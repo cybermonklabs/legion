@@ -86,7 +86,6 @@ func TestWorkerTitleIsTheOneStatementOfTheWorkerRule(t *testing.T) {
 		if ok != one.ok || got != one.want {
 			t.Errorf("WorkerTitle(%q) = %+v, %t; want %+v, %t", one.title, got, ok, one.want, one.ok)
 		}
-		// A title WorkerTitle refuses works no issue either: the issue half asks it first.
 		if works := RoleSessionWorks(one.title, one.want.Issue); !one.ok && works {
 			t.Errorf("RoleSessionWorks(%q, %q) = true, want false: the title is no worker's", one.title, one.want.Issue)
 		}

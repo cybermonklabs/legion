@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/approval/profile_page_test.go
-// What the approval page says about a record that asks for a profile: the scope the person
-// approves, as the profiles file gives it and as the record's signed target narrows it.
 package approval_test
 
 import (
@@ -18,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestTheApprovalPagePrintsTheProfilesScope: a record for a GitHub profile prints, beside the
-// name it asks for, the profile's source, its permissions, its accounts, its repositories, the
-// target the record's signed request narrows it to and the hosts its kind sends the credential to,
-// each read from the live policy and the record itself. Each is its own row, so a page that
-// leaves one of them out fails that row alone.
 func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	r := newRig(t)
 	local := r.machine.Secrets.(*memory.Store)

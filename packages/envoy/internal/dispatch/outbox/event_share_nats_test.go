@@ -37,7 +37,6 @@ func widestText(t *testing.T, units int) string {
 	return text
 }
 
-// capBody is the longest body an event carries whole, at its worst case in bytes.
 func capBody(t *testing.T) string {
 	t.Helper()
 	return widestText(t, contracts.DispatchEventBodyMax)

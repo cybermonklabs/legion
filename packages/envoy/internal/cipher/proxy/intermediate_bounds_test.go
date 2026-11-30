@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// boundsAnswer is the shape of the intermediate a stand-in pool answers each request with: the
-// CSR's key certified by the row's root.
 type boundsAnswer struct {
 	pathLen      int // MaxPathLen; 0 is path length 0, -1 is no constraint
 	lifetime     time.Duration
@@ -34,9 +32,6 @@ type boundsAnswer struct {
 	noConstraint bool
 }
 
-// boundsTemplate is answer's certificate, starting at notBefore, with serverAuth its one extended
-// key usage. Its name constraints, unless answer has none, are critical and exclude every IP
-// address, as the pod's own CSR asks.
 func boundsTemplate(answer boundsAnswer, notBefore time.Time) *x509.Certificate {
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
 	template := &x509.Certificate{
@@ -94,8 +89,6 @@ func boundsPool(t *testing.T, root testCertificate, now func() time.Time, answer
 	return server
 }
 
-// newBoundedPoolRig is a pool authority for hosts whose stand-in pool answers every request with
-// answer, on a clock the row moves. It returns the root that the leaves verify under.
 func newBoundedPoolRig(t *testing.T, hosts []string, answer boundsAnswer) (*poolRig, testCertificate) {
 	t.Helper()
 	clock := &steppedClock{now: time.Now().Truncate(time.Second)}
@@ -106,11 +99,6 @@ func newBoundedPoolRig(t *testing.T, hosts []string, answer boundsAnswer) (*pool
 	return &poolRig{clock: clock, authority: authority, log: log, pool: Pool{Name: testPoolName, Endpoint: server.URL}}, root
 }
 
-// TestThePodRefusesAnAnswerPastThePoolsBounds: an answer of path length 1, of no path length
-// constraint, of 30 days, with a name the profiles file does not bind, or with no name
-// constraints at all is refused: a WARN line naming why, no intermediate taken or logged, and the
-// pod not ready. Control: the same stand-in answering 7 days, path length 0 and the hosts' names
-// is taken.
 func TestThePodRefusesAnAnswerPastThePoolsBounds(t *testing.T) {
 	hosts := []string{"s.airlock.test", "*.googleapis.com"}
 	policy := []string{"googleapis.com", "s.airlock.test"}

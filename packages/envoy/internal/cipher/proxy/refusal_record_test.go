@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/refusal_record_test.go
-//
-// The airlock's half of the refusal record (internal/cipher/api's refusal_record_test.go is the
-// API port's half): a refusal driven through each place the proxy port refuses a call, on the
-// real proxy of the rig, reading the one record refuse writes under answer.RefusalMessage, the
-// answer id the answer carries in its X-Broker-Answer-Id header and at the end of its text body,
-// and the answer's count on broker_answers_total. Then the answers that are no refusal: each
-// carries its id, writes no record, and is counted.
 package proxy
 
 import (
@@ -33,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The places the proxy port refuses a call, each one no other row drives: the eight of the
-// outer server and the 407 among them, and the refusals of a call to a bound host that bound.go,
-// azure.go and aws.go hand to refuse.
 const (
 	siteNotAProxyRequest = "proxy.go serveProxy: a request that is no proxy request (400)"
 	siteCredential       = "proxy.go refuseCredential: a credential that opens nothing (407)"
@@ -57,7 +46,6 @@ const (
 	siteAzureBound       = "azure.go exchangeToken: a token request as an application the document does not name"
 )
 
-// refusalSites is every site above, in the order the table names them.
 var refusalSites = []string{
 	siteNotAProxyRequest, siteCredential, siteGrantRefused, siteHeldConnection, siteConnectTarget,
 	siteConnectAddress, sitePlainBound, sitePlainAddress, siteBoundConnection, siteHeldRequest,
@@ -65,10 +53,8 @@ var refusalSites = []string{
 	siteFederatedSwap, siteAzureAssertion, siteAzureBound,
 }
 
-// answerIDPattern is an answer id: 16 random bytes, in hex (answer.NewID).
 var answerIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// proxyAnswer is one answer of the proxy port as its client read it.
 type proxyAnswer struct {
 	status int
 	header http.Header
@@ -77,19 +63,16 @@ type proxyAnswer struct {
 
 func (a proxyAnswer) id() string { return a.header.Get(answer.Header) }
 
-// answeredBy reads what the rig's helpers answer.
 func answeredBy(response *http.Response, body string) proxyAnswer {
 	return proxyAnswer{status: response.StatusCode, header: response.Header, body: body}
 }
 
-// connectAnswer is the answer to one CONNECT of target with the header lines given.
 func connectAnswer(t *testing.T, r *rig, target string, headers ...string) proxyAnswer {
 	t.Helper()
 	response, _, _ := r.connectRaw(target, headers...)
 	return answeredBy(response, bodyOf(t, response))
 }
 
-// answersCounted is registry's broker_answers_total sample naming labels, 0 when it has none.
 func answersCounted(t *testing.T, registry *metrics.Registry, labels string) int {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -120,7 +103,6 @@ func answersCountedReach(t *testing.T, registry *metrics.Registry, labels string
 	}
 }
 
-// linesNaming is every line of lines that names the answer id.
 func linesNaming(lines []logLine, id string) []logLine {
 	var naming []logLine
 	for _, line := range lines {
@@ -131,7 +113,6 @@ func linesNaming(lines []logLine, id string) []logLine {
 	return naming
 }
 
-// boundCaller is the caller a line names for the rig's grant.
 const boundCaller = testGrantID + "@" + testEnrollID
 
 // TestEveryRefusalOfTheAirlockWritesOneRecord drives a refusal through each place the proxy port
@@ -560,14 +541,6 @@ func TestAnAirlockRefusalLineStaysUnderOneLogEntryWhateverHostTheCallerNames(t *
 	}
 }
 
-// TestEveryAnswerOfTheAirlockThatIsNoRefusalIsCountedAndWritesNoRecord: a call the airlock
-// carried writes its one call line, a failure keeps the line its writer writes, and neither
-// writes a refusal record; each carries its answer id and is counted, a carried call served
-// whatever the service answered, and a failure failed under its code. A token endpoint's 429 the
-// proxy forwards is no refusal record either, as a 429 of the API port is none: it keeps its
-// call line and is counted rate_limited. A call to the bound host is two answers of the port,
-// each counted: the 200 of the CONNECT its client opened, and the call's own on the decrypted
-// connection.
 func TestEveryAnswerOfTheAirlockThatIsNoRefusalIsCountedAndWritesNoRecord(t *testing.T) {
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)

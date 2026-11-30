@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// peopleLockAt is the time every write of the people lock steps test is made at.
 var peopleLockAt = time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
 
 // TestAuthoredAndReachedTakeTheStoreLockOrder holds the two writers of the people and agents
@@ -202,8 +201,6 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			"the node arm upserts `do nothing`, which locks no row that is already there, and a settle that made no node states no base attribute")
 		release()
 
-		// The second attempt reaching the session appends nothing: the node was already there,
-		// and its base attributes are the first settle's to state.
 		requirePeopleRows(t, database, node, 1, Tuple{
 			FromKind: node.Kind, FromID: node.ID, Kind: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
 			SourceEvent: first, Asserted: true,
@@ -256,19 +253,12 @@ func startPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, 
 	return conn, pid, done
 }
 
-// runPeopleWrite runs write in a transaction of its own and commits it, with nothing holding any
-// row it takes: the write a later step finds already there.
 func runPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, what string, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
 	_, _, done := startPeopleWrite(t, ctx, database, write)
 	requireCommitted(t, done, what)
 }
 
-// requireUnblockedBy holds the write on backend pid to committing while holder holds rows,
-// without ever queueing behind it. It waits through storetest.WaitForQueuedBehind until the write
-// answers or queues behind the holder: a write that queues fails at once, with the statement it
-// waits at and why it may not, and a write that does neither fails at the shared wait's give-up,
-// which names the locks its backend waited for at the last read.
 func requireUnblockedBy(t *testing.T, ctx context.Context, database *store.Store, holder pgx.Tx, pid uint32, done chan error, what, why string) {
 	t.Helper()
 	answer, answered := storetest.WaitForQueuedBehind(t, holder, pid, done)
@@ -280,8 +270,6 @@ func requireUnblockedBy(t *testing.T, ctx context.Context, database *store.Store
 	}
 }
 
-// requirePeopleRows holds a write to what it left: nodes rows of node's key, and tuples rows
-// carrying tuple's from end, kind, far end and cause.
 func requirePeopleRows(t *testing.T, database *store.Store, node Node, nodes int, tuple Tuple, tuples int) {
 	t.Helper()
 	var gotNodes, gotTuples int

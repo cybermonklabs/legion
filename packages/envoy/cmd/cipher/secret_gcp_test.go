@@ -172,7 +172,6 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 }
 
-// fakeOwnerOf is the owner annotation of the secret f holds under slug, "" when it holds none.
 func fakeOwnerOf(f *gcptest.FakeSecretManager, slug string) string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -183,8 +182,6 @@ func fakeOwnerOf(f *gcptest.FakeSecretManager, slug string) string {
 	return entry.Secret.GetAnnotations()[policy.TagOwner]
 }
 
-// requireNothingWritten fails t unless Secret Manager holds no secret and the broker was asked
-// for no reread: what a refused write leaves.
 func requireNothingWritten(t *testing.T, fake *gcptest.FakeSecretManager, broker *secretBroker) {
 	t.Helper()
 	if n := fake.Written(); n != 0 {
@@ -335,10 +332,6 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	}
 }
 
-// TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates: a form signed in with a gcloud login
-// whose caller's own gcloud settings impersonate a service account
-// (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the
-// account it impersonates.
 func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:349); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
@@ -602,11 +595,6 @@ func TestGCPSecretListShowsOwnerTierAndValue(t *testing.T) {
 	}
 }
 
-// TestGCPSecretRefusalNamesTheSourceAndTheChoice: a create the store refuses (PermissionDenied)
-// exits 1, and its refusal names the sign-in the store refused - its source and whom it acts as -
-// and how to choose another, in the writer's words (Identity, ChooseAnother), with no userinfo call
-// to learn either. The sign-in is the active gcloud configuration's login, on a Google VM whose
-// metadata server and a person's gcloud configuration are there too.
 func TestGCPSecretRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer, t.Setenv at google.go:141); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	const (

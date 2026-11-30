@@ -22,8 +22,6 @@ var browserWrites = map[string]string{
 	"/":                 "the dashboard's files are read and never written",
 }
 
-// recordingMux is the ServeMux the census hands the real mounting code (mount), keeping the
-// pattern of each route mounted on it.
 type recordingMux struct {
 	http.ServeMux
 	patterns []string

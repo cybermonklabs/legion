@@ -35,7 +35,6 @@ func TestASettlesNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 	requireOneCause(t, database, KindSession, session, receipt)
 }
 
-// runInOneTransaction runs write in a transaction of its own and commits it.
 func runInOneTransaction(t *testing.T, database *store.Store, what string, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()

@@ -27,7 +27,6 @@ const (
 	notAUUIDSignInID = "not-a-uuid"
 )
 
-// wirePersonSignIn is one sign-in in GET /v1/person-signins's answer.
 type wirePersonSignIn struct {
 	SignInID   string    `json:"signin_id"`
 	Machine    string    `json:"machine"`
@@ -44,7 +43,6 @@ func (ts *testServer) signIn(t *testing.T, person, thumbprint, machine string) {
 	ts.signInAs(t, person, thumbprint, machine, accountOf(person))
 }
 
-// signInAs is signIn as the account account.
 func (ts *testServer) signInAs(t *testing.T, person, thumbprint, machine string, account store.IssuerSubject) {
 	t.Helper()
 	ctx := context.Background()
@@ -121,9 +119,6 @@ func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsItAndLeavesThePersonsOthers: the revoke answers "revoked" with how many
-// access tokens it ended, takes the sign-in off the person's list, and leaves their other boxes
-// and everybody else's alone. Revoking it again answers the same and ends nothing.
 func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

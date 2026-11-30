@@ -169,7 +169,6 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			if got := Quiet(tc.event); got != tc.quiet {
 				t.Fatalf("Quiet(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, tc.quiet)
 			}
-			// Notify is unchanged by the split: it is quiet, a child event, or a person's.
 			wantNotify := !tc.quiet && tc.event.Actor.Kind == "user"
 			if got := broker.Notify(tc.event); got != wantNotify {
 				t.Fatalf("Notify(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, wantNotify)
@@ -285,9 +284,6 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
 			want:  "ownerless event requires session target",
 		},
-		// The priority path is told by its payload, so a priority.updated whose payload is any
-		// other shape is every other ownerless event, and a priority payload is held to its type
-		// and to naming its priority.
 		{
 			name:  "priority type without the priority payload",
 			event: model.Event{Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "ship-the-daemon"}},
@@ -541,7 +537,6 @@ func (l *statementLog) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatc
 
 func (l *statementLog) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// count is how many statements sent from since on contain text.
 func (l *statementLog) count(since int, text string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -656,8 +651,6 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 	}
 }
 
-// seedEventOwners creates one of every kind of event owner: project PP, issues PP-1 and PP-2,
-// and an unlinked artifact of PP, whose id it returns.
 func seedEventOwners(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()
@@ -687,9 +680,6 @@ func issueUpdated(key string) model.Event {
 	}
 }
 
-// A write on one issue must never wait for an open write on another: Append locks only its
-// owner's row (Broker.Append). The second write here must commit while the first is still open,
-// and its own backend must never queue behind a lock the first holds.
 func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 	// Not parallel: the second write must commit within its 5 s deadline, and load could hold a
 	// correct write past it.

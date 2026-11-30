@@ -40,8 +40,6 @@ func (c *clock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// registry is one test's store over its own NATS account, with the bucket's raw handle beside it so
-// a test can say what the bucket holds.
 type registry struct {
 	store *legionagents.Store
 	raw   natsgo.KeyValue
@@ -73,7 +71,6 @@ func openRegistryAt(t *testing.T, uri string) *registry {
 	return &registry{store: store, raw: raw, clock: c}
 }
 
-// contents is every key the bucket holds and its value.
 func (r *registry) contents(t *testing.T) map[string]string {
 	t.Helper()
 	keys, err := r.raw.Keys()
@@ -662,7 +659,6 @@ func (r *registry) keys(t *testing.T) []string {
 	return keys
 }
 
-// listsUnder requires the session lists of issue and of its role token to be want.
 func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	t.Helper()
 	byIssue, err := r.store.ByIssue(ctx(t), issue)
@@ -681,9 +677,6 @@ func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	}
 }
 
-// Two writes moving one session to different issues, both reading it before either claims it,
-// record it once: one is stored, the other is refused naming the winner's issue, and only the
-// winner's issue and role token list the session.
 func TestConcurrentWritesOfOneSessionRecordItOnce(t *testing.T) {
 	r := openRegistry(t)
 	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
@@ -782,9 +775,6 @@ func (f *failingPuts) Put(key string, value []byte) (uint64, error) {
 	return f.KeyValue.Put(key, value)
 }
 
-// A write that ends after its claim leaves the session key, and no issue key, so it orphans no
-// index key: a later write moving the session to another issue is refused and changes nothing, and
-// the same write sent again completes the session's listings.
 func TestAWriteEndingAfterItsClaimIsCompletedByItsRetry(t *testing.T) {
 	for name, tc := range map[string]struct {
 		puts int

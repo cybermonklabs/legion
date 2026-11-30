@@ -40,7 +40,6 @@ func TestAMessageOfTheStoreASettingNamedBeforeMakesNoStartingRead(t *testing.T) 
 		t.Fatalf("INFRA's cursor after the write is %s, want no sequence, no store, nothing owed, no holder and the store %s it held recorded", c, rigStateID)
 	}
 
-	// The daemon named before publishes its next event, under its own run and store.
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
 	rig.settled()
 	if served := named.served(); served != 0 {
@@ -189,8 +188,6 @@ func TestAWriteBackWhoseFirstReadFailsIsReadAgainAtItsDaemonsNextMessage(t *test
 	}
 	before := currentValues(t, rig.database, "INFRA")
 
-	// left before the read is due, the daemon's next message holds the owed read: it goes back to
-	// the stream, unapplied, and makes no read yet.
 	daemon.serves(daemonState("INFRA", 12, strings.Replace(planning("INFRA"), `"planning"`, `"testing"`, 1)))
 	rig.clock.advance(ReadRetryAfter - left)
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
@@ -773,8 +770,6 @@ func TestAWriteOfTheSameURLKeepsTheHoldAndAWriteOfAnotherURLRecordsItsRelease(t 
 				}
 				return row
 			}
-			// held writes INFRA's cursor holding the read, as the test's doc says, and answers its
-			// columns.
 			held := func() string {
 				t.Helper()
 				if _, err := database.Pool.Exec(t.Context(), `delete from legion_event_cursors where project = 'INFRA'`); err != nil {
@@ -931,13 +926,10 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	}
 }
 
-// daemonStateIn is daemonState as a daemon of its own serves it: in the store store, under the run
-// run.
 func daemonStateIn(project string, stateSeq int, issues, store, run string) string {
 	return strings.Replace(strings.Replace(daemonState(project, stateSeq, issues), rigStateID, store, 1), rigRun, run, 1)
 }
 
-// inPhase is planning("INFRA") with INFRA-1 in phase.
 func inPhase(phase string) string {
 	return strings.Replace(planning("INFRA"), `"planning"`, fmt.Sprintf("%q", phase), 1)
 }

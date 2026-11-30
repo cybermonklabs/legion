@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/api/judge_hold_test.go
-// What the broker's answers say about a request for keys the model judge decides — held for the
-// judge, linking no approval page, refused by the decision routes — and what GET /v1/settings
-// says about which keys those are and on what guidance.
 package api_test
 
 import (
@@ -17,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// tagJudge gives the judge seconds of name, and guidance unless it is "", on the server d builds:
-// the judge and guidance tags on its stored secret, as its owner's retag writes them, and the
-// policy read again (policytest.JudgeTags).
 func tagJudge(t *testing.T, d *api.Deps, name string, seconds int, guidance string) {
 	t.Helper()
 	local, isMemory := d.Machine.Secrets.(*memory.Store)
@@ -29,15 +22,12 @@ func tagJudge(t *testing.T, d *api.Deps, name string, seconds int, guidance stri
 	policytest.JudgeTags(t, local, d.Policy, name, seconds, guidance)
 }
 
-// judgeTags tags DEEL_API_KEY, testApprover's own human-tier secret, with a judge of 900 seconds
-// and guidance, and SHARED_KEY, which nobody owns, with a judge of 300.
 func judgeTags(t *testing.T, d *api.Deps) {
 	t.Helper()
 	tagJudge(t, d, "DEEL_API_KEY", 900, "grant for the payroll export job")
 	tagJudge(t, d, "SHARED_KEY", 300, "")
 }
 
-// withJudge wires a judge to the server's machine, with the tags judgeTags writes.
 func withJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		judgeTags(t, d)
@@ -45,13 +35,10 @@ func withJudge(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// withTagsAndNoJudge is withJudge's tags on a broker that runs no judge.
 func withTagsAndNoJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) { judgeTags(t, d) }
 }
 
-// createFor signs and sends one request for names from the session, answering its status code and
-// its create answer.
 func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enrollmentID, reason string, lifetime int, names ...string) (int, wireCreateRequestResponse, []byte) {
 	t.Helper()
 	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
@@ -59,10 +46,6 @@ func (ts *testServer) createFor(t *testing.T, sessionKey *ecdsa.PrivateKey, enro
 	return status, decode[wireCreateRequestResponse](t, body), body
 }
 
-// TestARequestTheJudgeHoldsLinksNoPage: the create answer and the status answer of a request for a
-// key the judge decides say the judge is deciding it and carry no approval page — there is nothing
-// for a person to approve — and the person's pending list does not show it. No reason cites
-// anything. The same request on a broker that runs no judge is an ordinary card, with its page.
 func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
@@ -89,9 +72,6 @@ func TestARequestTheJudgeHoldsLinksNoPage(t *testing.T) {
 	}
 }
 
-// TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten: a judge key grants at most its own judge
-// seconds, and a request that asks for longer is refused in its create answer, naming the --ttl
-// that would do, as a max-grant tag refuses one. Nothing waits for anybody.
 func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))
@@ -103,10 +83,6 @@ func TestAJudgeKeysLongerLifetimeIsRefusedWhenWritten(t *testing.T) {
 	}
 }
 
-// TestTheDecisionRoutesRefuseARecordTheJudgeHolds: POST /v1/credential-requests/{record}/approve
-// and /deny, which refuse every secret request, refuse one the model judge holds by saying so —
-// 403 JUDGE_DECIDES — and never with the approval page they name for a request a person decides,
-// which a card on a broker with no judge still gets. Nothing is written.
 func TestTheDecisionRoutesRefuseARecordTheJudgeHolds(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withJudge(t))

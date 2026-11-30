@@ -34,8 +34,6 @@ var consumerNamesRenderings = []struct {
 // mode.
 var consumerNamesRefusals = []string{"Fresh", "fresh ", "on", "fixed,fresh"}
 
-// consumerNamesVars is the consumer-name variable a container's environment holds, NAME=value, or
-// none.
 func consumerNamesVars(env map[string]any) []string {
 	if value, ok := env["ENVOY_CONSUMER_NAMES"]; ok {
 		return []string{"ENVOY_CONSUMER_NAMES=" + value.(string)}
@@ -43,12 +41,6 @@ func consumerNamesVars(env map[string]any) []string {
 	return nil
 }
 
-// withoutCreatorsConsumerNames is objects, renderedObjects of a render with the setting, with
-// ENVOY_CONSUMER_NAMES taken out of the containers of the creators' Deployments, named creators,
-// and of no other object, so it compares with the render without the setting on everything else:
-// a variable that reached any other container, an init container of a creator's included, still
-// differs; a container with no environment is left as it is. It edits objects, which
-// renderedObjects builds afresh on each call.
 func withoutCreatorsConsumerNames(objects map[string]any, creators ...string) map[string]any {
 	for _, name := range creators {
 		deployment := objects[deploymentType+"::"+name].(map[string]any)
@@ -109,9 +101,6 @@ func requireRecreatedWithNoRollingUpdate(t *testing.T, rendered map[string]any, 
 	require.NotContains(t, strategy, "rollingUpdate", "%s renders no rollingUpdate under Recreate", key)
 }
 
-// creatorDeployments renders the Deployments of m named names, each without its pod template,
-// whose goldens requirePodGolden holds, as one indented JSON object keyed by name: what the writer
-// hold's update rule may change.
 func creatorDeployments(t *testing.T, m *pulumitest.Mocks, names ...string) string {
 	t.Helper()
 	deployments := map[string]any{}
@@ -138,13 +127,6 @@ var clusteredListenerPlaces = []struct {
 	{"listener", ownListener},
 }
 
-// gcp:ClusteredNatsHub renders its session listener's consumer-name setting into the listener
-// container's environment exactly as it is given, wherever the listener is declared, and changes
-// nothing else of any object the hub renders, the tailnet hosts' Deployment among them; unset, it
-// renders no variable, so the pod is what it was before the input existed
-// (clustered-hub-listener-pod.golden, and testdata/production-render.golden byte for byte). A
-// setting the creators refuse stops the constructor with the InputError naming the listener's
-// input, quoting the value, before anything registers.
 func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 	for _, place := range clusteredListenerPlaces {
 		args := clusteredArgs()
@@ -179,13 +161,6 @@ func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 	}
 }
 
-// gcp:Dispatch renders its consumer-name setting into both creators' environments, the app's
-// envoy-dispatch and the listener's envoy-listener, exactly as it is given, and changes nothing
-// else of any object it renders, the front door's Deployment, which creates no consumer, among
-// them; unset, it renders no variable (dispatch-pod.golden, dispatch-listener-pod.golden, and
-// testdata/production-render.golden byte for byte). A setting the creators refuse stops the
-// constructor with the InputError naming the input, quoting the value, before anything but the
-// test's providers registers.
 func TestDispatchConsumerNames(t *testing.T) {
 	baseMocks, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -300,14 +275,6 @@ func TestDispatchReplaceUnderHold(t *testing.T) {
 	}
 }
 
-// The writer hold's update rule, pinned in goldens: the creators' Deployments, without their pod
-// templates. Without replaceUnderHold (unset or false, one Go value) they render as main rendered
-// them before the input existed, which dispatch-creators-at-2-replicas.golden and
-// clustered-hub-listener-deployment.golden hold, each written from main's render: Dispatch's app
-// and listener at two replicas each roll, as #2404's standby listener pod would run them, and the
-// hub's listener surges its one pod. With it each is recreated, with no rollingUpdate block, and
-// carries pulumi.com/skipAwait, whatever its replica count. The two goldens of a component differ,
-// so a render that ignored the input fails one row.
 func TestTheWriterHoldsUpdateRuleMatchesItsGoldens(t *testing.T) {
 	dispatchAtTwo := func(held bool) string {
 		args := dispatchArgs()

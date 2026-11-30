@@ -23,27 +23,19 @@ import (
 // of its own is passed over, so each root must yield Go files of its own module.
 var lockWaitRoots = []string{"../..", "../../infra", "../../../daemon"}
 
-// lockWaitHelper is the one Go file that spells the lock-wait predicate, from this directory.
 const lockWaitHelper = "../../lockwaittest/lockwaittest.go"
 
-// lockWaitTerm is the column the check reads, in the forms the check's documentation names.
 const lockWaitTerm = `(?:\w*\s*\(\s*(?:\w+\.)?wait_event(?:_type)?\s*(?:,[^)]*)?\)|(?:\w+\.)?wait_event(?:_type)?)(?:\s*::\s*\w+)?`
 
 // lockWaitValue is Lock, or one of pg_locks' locktype values, which wait_event reports for a lock.
 const lockWaitValue = `e?'(?:lock|relation|extend|frozenid|page|tuple|transactionid|virtualxid|spectoken|object|userlock|advisory|applytransaction)'`
 
-// lockWaitOperator is =, <> or !=, is distinct from and is not distinct from, or like, ilike and
-// their negations.
 const lockWaitOperator = `(?:\s*(?:=|<>|!=)\s*|\s+is\s+(?:not\s+)?distinct\s+from\s+|\s+(?:not\s+)?i?like\s+)`
 
 var (
-	// lockWaitEvent is a lockWaitTerm compared with a lockWaitValue in either order, or tested
-	// against a list that holds one, in either case and across lines.
 	lockWaitEvent = regexp.MustCompile(`(?i)` + lockWaitTerm + lockWaitOperator + lockWaitValue +
 		`|` + lockWaitValue + lockWaitOperator + lockWaitTerm +
 		`|` + lockWaitTerm + `\s+(?:not\s+)?in\s*\([^)]*` + lockWaitValue)
-	// lockWaitPredicate is lockwaittest's select written out, followed by the ) that closes it or
-	// by the end of the literal.
 	lockWaitPredicate = regexp.MustCompile(`(?i)select\s+pid\s+from\s+pg_locks\s+where\s+not\s+granted(?:\s+and\s+locktype\s*=\s*'\w+')?(?:\s*\)|\s*;?\s*$)`)
 )
 
@@ -206,12 +198,6 @@ func TestTheLockWaitCheckSeesWhatItGuards(t *testing.T) {
 	}
 }
 
-// lockWaitReads names, as path:line: what, sorted, each Go string literal under roots that compares
-// a wait event with a lock (lockWaitEvent) or writes out lockwaittest's predicate
-// (lockWaitPredicate), the file helper passed over for the second. Each root must hold a go.mod,
-// as a module's root does, and is walked alone, its node_modules, vendor, testdata and dot
-// directories and each directory below it holding a go.mod passed over, and a root that yields
-// no Go file is an error. Comments are not literals, so prose about a read is not read.
 func lockWaitReads(roots []string, helper string) ([]string, error) {
 	skip, err := filepath.Abs(helper)
 	if err != nil {
@@ -265,9 +251,6 @@ func lockWaitReads(roots []string, helper string) ([]string, error) {
 	return offences, nil
 }
 
-// lockWaitReadsIn is lockWaitReads for the string literals of one file's source. A match in a raw
-// literal is named at its own line; one in an interpreted literal, which holds no line break, at
-// the literal's.
 func lockWaitReadsIn(path string, source []byte, helper bool) []string {
 	files := token.NewFileSet()
 	file := files.AddFile(path, files.Base(), len(source))

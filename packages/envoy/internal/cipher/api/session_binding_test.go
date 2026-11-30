@@ -1,9 +1,3 @@
-// session_binding_test.go drives the binding of a session name to the daemon that first registered
-// it, at POST /v1/oauth/exchange/pod-sessions and at the token exchange on the real broker
-// api_test.go mounts: a second daemon listed for the same pod account is refused a name the first
-// registered, for good, whatever the first's registrations of it, and a pod it registered cannot
-// trade under that name; nor can a pod under a name bound to no daemon, until a registration of
-// it binds the name.
 package api_test
 
 import (
@@ -26,9 +20,6 @@ import (
 // the session name.
 const heldMessage = "broker: a pod's session registration was refused: another registrar holds the session name"
 
-// admits fails the test unless the registration of the pod podToken names for session, written by
-// the registrar whose login token registrar is, is answered 200 naming that pod and that session;
-// what names the registration.
 func (ts *testServer) admits(t *testing.T, what, registrar, podToken, pod, session string) {
 	t.Helper()
 	status, body := ts.registerPodSession(t, registrar, podToken, session)
@@ -47,8 +38,6 @@ func (ts *testServer) writesLiveRowByHand(t *testing.T, pod, session, registrar 
 	}
 }
 
-// loggedAs is every record capture holds whose message is message, each as its level, its message
-// and its attributes, in the order they were logged.
 func loggedAs(capture *logtest.Recorder, message string) []map[string]any {
 	var logged []map[string]any
 	for _, record := range capture.Records() {
@@ -136,8 +125,6 @@ func TestASessionNameStaysWithItsFirstRegistrar(t *testing.T) {
 	ts.admits(t, "B's registration of "+podB+" for a name of its own, "+ownSession, daemonB, ts.rolesPodToken(t, podB), podB, ownSession)
 }
 
-// notThisRegistrarsMessage is the exchange's WARN line for a pod's trade under a session name
-// bound to a daemon other than the one whose registration of the pod the trade found.
 const notThisRegistrarsMessage = "broker: the token exchange refused a pod's trade under a session name another daemon holds"
 
 // TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName: daemon A registers its pod P_A for S
@@ -200,8 +187,6 @@ func TestAPodAnotherDaemonRegisteredCannotTradeUnderAHeldName(t *testing.T) {
 	}
 }
 
-// boundToNoDaemonMessage is the exchange's WARN line for a pod's trade under a session name bound
-// to no daemon, though the registration of the pod the trade found names a registrar.
 const boundToNoDaemonMessage = "broker: the token exchange refused a pod's trade under a session name bound to no daemon"
 
 // TestATradeUnderANameBoundToNoDaemonIsRefused: a live registration of pod P for S naming daemon

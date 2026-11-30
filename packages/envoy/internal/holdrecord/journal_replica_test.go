@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// replicaName names one of the rig's two replicas in a failure.
 func replicaName(second bool) string {
 	if second {
 		return "the second replica"
@@ -26,10 +25,6 @@ func replicaName(second bool) string {
 	return "the first replica"
 }
 
-// replicaRows are TestTheHoldJournal's rows of two broker replicas on one database
-// (holdrecordtest's UseReplica), each with a records floor of its own. A cohort the routes delete
-// reads as deleted on both, since the delete the store keeps is the operator's signed one, and a
-// cohort gone with no delete that verifies reads as unknown on each replica that saw it.
 func replicaRows(t *testing.T) {
 	ctx := context.Background()
 
@@ -81,8 +76,6 @@ func replicaRows(t *testing.T) {
 				t.Fatalf("the abort's rerun of DeleteCohort on %s: %v", replicaName(second), err)
 			}
 		}
-		// A database writer puts the deleted cohort back: on each replica it is a deleted record
-		// put back, which reads as unknown.
 		if _, err := r.Pool.Exec(ctx, `insert into nats_hold_records (hold_id, kind, key, value, gen, written_at, sig)
 			values ('h-replicas', 'cohort', 'cohort', $1::jsonb, $2, now(), $3)`, value, gen, sig); err != nil {
 			t.Fatal(err)
@@ -192,8 +185,6 @@ func replicaRows(t *testing.T) {
 	})
 }
 
-// savedHoldRow is the hold row's every column as the table holds it, for a database writer to put
-// back (putHoldRowBack).
 func savedHoldRow(t *testing.T, r rig) []any {
 	t.Helper()
 	var gen int64
@@ -206,7 +197,6 @@ func savedHoldRow(t *testing.T, r rig) []any {
 	return []any{gen, phase, holdID, reason, updatedAt, updatedBy, signedAt, sig}
 }
 
-// putHoldRowBack writes saved over the hold row, as a database writer other than the operator can.
 func putHoldRowBack(t *testing.T, r rig, saved []any) {
 	t.Helper()
 	if _, err := r.Pool.Exec(context.Background(), `update nats_hold set gen = $1, phase = $2, hold_id = $3, reason = $4, updated_at = $5, updated_by = $6, signed_at = $7, sig = $8`, saved...); err != nil {
@@ -214,16 +204,9 @@ func putHoldRowBack(t *testing.T, r rig, saved []any) {
 	}
 }
 
-// rowFloorRows are TestTheHoldJournal's rows of the routes' floor of the hold row: a row a
-// database writer puts back below the gen the broker served or wrote, or another verified row at
-// that gen, reads as unknown, no move is made from it, and no refusal hands it out.
 func rowFloorRows(t *testing.T) {
 	ctx := context.Background()
 
-	// replayedPrepare is the reviewer's replay: prepare at gen 2, held at gen 3 with hold set done
-	// and a command's intent pending, both written through the routes; then a database writer puts
-	// the signed prepare row back and deletes log row 3. It returns the rig, its client and the
-	// prepare row.
 	replayedPrepare := func(t *testing.T, holdID string) (rig, *holdrecord.Client, holdrecord.Row) {
 		t.Helper()
 		r := newRig(t)
@@ -302,9 +285,6 @@ func rowFloorRows(t *testing.T) {
 	})
 
 	t.Run("a move from a row put back below the log, on a replica that served only that row, is 409 below_floor", func(t *testing.T) {
-		// TN's round-4 case: the second replica served the prepare row alone, so its floor takes
-		// the prepare row put back after the move to held, and the move from it would store gen 3,
-		// which the log already holds. Fails while that collision answers 503 DATABASE_UNAVAILABLE.
 		r := newRig(t)
 		c := r.client(t)
 		current := row(t, c)
@@ -356,9 +336,6 @@ func rowFloorRows(t *testing.T) {
 	})
 
 	t.Run("a records write refused against a prepare row put back carries no row, and reads as unknown", func(t *testing.T) {
-		// After the replay, a records PUT the store refuses 409 carries the row it read in current.
-		// Fails while that row skips the floor: the body hands out the put-back prepare row, which
-		// verifies, as the row the write was refused against.
 		r, c, _ := replayedPrepare(t, "h-replayed-current")
 		var body string
 		r.once(recordPut, func(w http.ResponseWriter, req *http.Request) bool {
@@ -378,8 +355,6 @@ func rowFloorRows(t *testing.T) {
 	})
 
 	t.Run("another verified row at the gen the broker served reads as unknown", func(t *testing.T) {
-		// A database writer holding a released row signed at the held row's gen (the second effect
-		// of the replay above) swaps it in. Fails while the floor keeps no digest of the row.
 		r := newRig(t)
 		c := r.client(t)
 		held := hold(t, c, "h-swapped", holdrecord.WorkflowCutover, nil)

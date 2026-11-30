@@ -31,8 +31,6 @@ func addedRoute(name string) (row, shape string) {
 		"\t\"GET /api/v1/adopt-test-" + name + "\": {Status: http.StatusOK, Response: routeIndex{}},\n"
 }
 
-// scratchRepo is a git repository holding package api in the old layout on main, with its
-// commits made by a fixed author.
 type scratchRepo struct {
 	t    *testing.T
 	root string
@@ -71,7 +69,6 @@ func fixture(t *testing.T, name string) string {
 	return string(content)
 }
 
-// git runs git in the repository and answers its stdout, failing the test on an error.
 func (r *scratchRepo) git(args ...string) string {
 	r.t.Helper()
 	output, err := r.run("git", args...)
@@ -81,12 +78,10 @@ func (r *scratchRepo) git(args ...string) string {
 	return output
 }
 
-// run runs a command in the repository and answers its combined output and error.
 func (r *scratchRepo) run(name string, args ...string) (string, error) {
 	return runIn(r.root, name, args...)
 }
 
-// runIn runs a command in dir and answers its combined output and error.
 func runIn(dir, name string, args ...string) (string, error) {
 	command := exec.Command(name, args...)
 	command.Dir = dir
@@ -122,9 +117,6 @@ func (r *scratchRepo) commit(message string) string {
 	return strings.TrimSpace(r.git("rev-parse", "HEAD"))
 }
 
-// moveMain makes main the new layout: the old layout split into its route files, and the files
-// the split leaves holding shared code alone, read_classes.go among them where the old layout
-// holds one (#4557's).
 func (r *scratchRepo) moveMain() map[string][]byte {
 	r.t.Helper()
 	r.git("checkout", "-q", "main")
@@ -144,9 +136,6 @@ func (r *scratchRepo) moveMain() map[string][]byte {
 	return files
 }
 
-// moveTheRead commits, on the branch checked out, the old layout as #4557 left it: a route's read
-// is an entry of readClasses in read_classes.go, not a name in readScopeRoutes. It answers the
-// commit.
 func (r *scratchRepo) moveTheRead() string {
 	r.t.Helper()
 	r.write(tableFile, fixture(r.t, "testdata/main_routes_table.go.txt"))
@@ -162,9 +151,6 @@ const (
 	branchReadHelper = "\n// branchReadHelper is the branch's own, beside the map.\nfunc branchReadHelper() string { return \"the branch's read helper\" }\n"
 )
 
-// changeReadClassesOn makes a branch from base, which holds read_classes.go, that adds GET
-// /api/v1/adopt-test-a with its read class, removes GET /api/v1/limits' read class, and writes a
-// helper of its own outside the map. It answers the branch's head.
 func (r *scratchRepo) changeReadClassesOn(branch, base string) string {
 	r.t.Helper()
 	r.addRouteOn(branch, base, "a")
@@ -177,7 +163,6 @@ func (r *scratchRepo) changeReadClassesOn(branch, base string) string {
 	return r.commit("the branch changes its read classes")
 }
 
-// addRouteOn makes a branch from the base commit that adds one route in the old layout.
 func (r *scratchRepo) addRouteOn(branch, base, name string) string {
 	r.t.Helper()
 	r.git("checkout", "-q", "-b", branch, base)
@@ -195,7 +180,6 @@ func (r *scratchRepo) addRouteOn(branch, base, name string) string {
 	return r.commit("add GET /api/v1/adopt-test-" + name)
 }
 
-// adoptBranch merges main into the branch, runs the adopt step and commits the merge.
 func (r *scratchRepo) adoptBranch(branch string) (*adoptReport, string) {
 	r.t.Helper()
 	r.git("checkout", "-q", branch)
@@ -258,7 +242,6 @@ func TestTheAdoptStepCarriesARouteAcrossTheMoveAndTwoAddedRoutesMerge(t *testing
 	}
 }
 
-// editOn makes a branch from the base commit whose one change to the old layout is edit's.
 func (r *scratchRepo) editOn(branch, base string, edit func(table, shapes string) (string, string)) {
 	r.t.Helper()
 	r.git("checkout", "-q", "-b", branch, base)
@@ -268,7 +251,6 @@ func (r *scratchRepo) editOn(branch, base string, edit func(table, shapes string
 	r.commit("edit " + branch)
 }
 
-// adoptMain runs the step on the branch checked out, which makes the merge of main itself.
 func (r *scratchRepo) adoptMain() (*adoptReport, error) {
 	r.t.Helper()
 	found, err := findRepo(r.root)
@@ -278,7 +260,6 @@ func (r *scratchRepo) adoptMain() (*adoptReport, error) {
 	return adopt(found, "main")
 }
 
-// cutLine removes the one line of text that holds marker.
 func cutLine(t *testing.T, text, marker string) string {
 	t.Helper()
 	at := strings.Index(text, marker)
@@ -318,10 +299,6 @@ func TestTheAdoptStepRemovesARouteTheBranchRemoved(t *testing.T) {
 	}
 }
 
-// When the move's own branch, which holds the route files, merges a main that still holds the old
-// table, main is the side that added or changed each route the step writes, and the report says
-// so. It once named the branch whichever side held the old layout, so here it said the branch
-// added the route main added. Main adds one route and changes another after the move branched.
 func TestTheReportNamesTheRevisionThatAddedARouteWhenTheBranchHoldsTheRouteFiles(t *testing.T) {
 	repo := newScratchRepo(t)
 	base := strings.TrimSpace(repo.git("rev-parse", "HEAD"))
@@ -447,11 +424,6 @@ func TestASecondRunIsRefusedBecauseTheStepOwnsTheMerge(t *testing.T) {
 	}
 }
 
-// Three states the step leaves alone: a route main removed and the branch changes, a route the
-// branch adds exactly as main did, and a route the branch removes that main has changed. Each is
-// reported and nothing is written for it, and a run after the step is refused because the step
-// owns the merge. Four readings of file content tried to answer "has this run already?" and each
-// missed one of these or another state; the step no longer asks.
 func TestARouteTheStepLeavesAloneIsNotPendingForEver(t *testing.T) {
 	limitsFile, _ := routeFileName("GET", "/api/v1/limits")
 	const limits = "The bounds a write is held to"
@@ -511,8 +483,6 @@ func TestARouteTheStepLeavesAloneIsNotPendingForEver(t *testing.T) {
 	})
 }
 
-// refusesASecondRun merges main into branch-a, runs the step, holds its report to expect, and
-// then holds a second run to being refused with nothing carried thrown away.
 func (r *scratchRepo) refusesASecondRun(t *testing.T, file string, expect func(*testing.T, *adoptReport)) {
 	t.Helper()
 	r.git("checkout", "-q", "branch-a")
@@ -570,8 +540,6 @@ func TestASecondRunIsRefusedAfterAConflictIsResolvedByHand(t *testing.T) {
 		t.Fatalf("the first run left %v in conflict, want %s alone", report.conflicted, file)
 	}
 
-	// The person resolves the route by hand, keeping neither side's words, and stages it as git
-	// asks; then carries an edit into the shared file the step took from the new side.
 	resolved := strings.Replace(repo.read(file), limits, "The bounds both sides meant", 1)
 	for _, marker := range []string{"<<<<<<< ", "||||||| ", "=======", ">>>>>>> "} {
 		var kept []string
@@ -624,7 +592,6 @@ func TestTheStepRefusesATreeItDidNotStart(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "a merge is in progress") || !strings.Contains(err.Error(), "git -C "+shellQuoted(repo.root)+" merge --abort") || !strings.Contains(err.Error(), "is lost") {
 			t.Fatalf("the step ran in a merge it did not start, or said nothing useful: %v", err)
 		}
-		// And it runs once the merge is ended by the commands the refusal names.
 		repo.runNamed(err.Error(), "git")
 		if _, err := repo.adoptMain(); err != nil {
 			t.Fatalf("adopt after the refusal's own commands: %v", err)
@@ -669,7 +636,6 @@ func TestTheStepRefusesATreeItDidNotStart(t *testing.T) {
 		if !strings.Contains(err.Error(), "jj -R "+shellQuoted(repo.root)+" new") {
 			t.Fatalf("the refusal names no jj command that acts on the adopted workspace: %v", err)
 		}
-		// The person describes the change, as the refusal says, and runs the commands it names.
 		if output, err := repo.run("jj", "describe", "-m", "a change of the person's own"); err != nil {
 			t.Fatalf("jj describe: %v: %s", err, output)
 		}
@@ -705,7 +671,6 @@ func TestARowUnderAnotherConditionIsRefused(t *testing.T) {
 	}
 }
 
-// oneFileTree is package api as a map of file names to their text.
 type oneFileTree map[string]string
 
 func (t oneFileTree) read(name string) ([]byte, error) {
@@ -727,9 +692,6 @@ func (t oneFileTree) filesNaming(word string) ([]string, error) {
 	return names, nil
 }
 
-// A statement the branch writes in the test hooks' block, beside their rows, is shared code the
-// person must carry: the hooks' routeRow operands alone are cut before the comparison, so a
-// planted statement and an edit to another append's operands both show, and the rows do not.
 func TestAStatementInTheHooksBlockIsSharedCode(t *testing.T) {
 	table := fixture(t, oldTableFixture)
 	const hooks = "if s.deps.TestHooksEnabled {\n"
@@ -793,11 +755,8 @@ func TestTheAdoptStepResolvesAJJMerge(t *testing.T) {
 	}
 }
 
-// readClassesPath is read_classes.go from the repository's root, as git and the report name it.
 const readClassesPath = apiDir + "/" + readClassesFile
 
-// readClassesRun is one run of the step over a merge in which read_classes.go is at stake, with
-// the checks the tests of such merges make of it, each written once.
 type readClassesRun struct {
 	t      *testing.T
 	repo   *scratchRepo
@@ -805,8 +764,6 @@ type readClassesRun struct {
 	out    string // the report as printed
 }
 
-// adoptReadClasses runs the step on branch-a under vcs, "git" or "jj", and fails the test where
-// the merge still holds a path in conflict, which no merge of read_classes.go may leave.
 func (r *scratchRepo) adoptReadClasses(t *testing.T, vcs string) *readClassesRun {
 	t.Helper()
 	if vcs == "jj" {
@@ -834,8 +791,6 @@ func (r *scratchRepo) adoptReadClasses(t *testing.T, vcs string) *readClassesRun
 	return &readClassesRun{t: t, repo: r, report: report, out: out.String()}
 }
 
-// tookItWhole holds read_classes.go to main's, taken whole, and the report's line of what it took
-// to naming it, taken from the new side.
 func (run *readClassesRun) tookItWhole() {
 	run.t.Helper()
 	if got, want := run.repo.read(readClassesFile), run.repo.git("show", "main:"+readClassesPath); got != want {
@@ -846,7 +801,6 @@ func (run *readClassesRun) tookItWhole() {
 	}
 }
 
-// tookItNot holds the report's line of what it took to naming no read_classes.go.
 func (run *readClassesRun) tookItNot() {
 	run.t.Helper()
 	if strings.Contains(tookLine(run.out), readClassesPath) {
@@ -854,8 +808,6 @@ func (run *readClassesRun) tookItNot() {
 	}
 }
 
-// carriesTheHelperAlone holds the report's carry to one edit, the branch's to read_classes.go,
-// which holds the branch's helper, and answers that edit.
 func (run *readClassesRun) carriesTheHelperAlone() string {
 	run.t.Helper()
 	carry := run.report.carry
@@ -865,12 +817,6 @@ func (run *readClassesRun) carriesTheHelperAlone() string {
 	return carry[0]
 }
 
-// A branch made after #4557 changes readClasses in read_classes.go: it adds a route with its read
-// class, removes another route's, and writes a helper beside the map. read_classes.go is taken
-// whole from main, as routes_table.go and routes_shapes.go are, so under git and under jj the
-// merge holds it in conflict nowhere: the branch's read classes are in the route files the step
-// wrote, and its helper is the one edit printed for the person to carry by hand. The step once
-// took the table and the shapes alone, and left read_classes.go in conflict.
 func TestReadClassesIsTakenWholeFromTheNewSide(t *testing.T) {
 	for _, vcs := range []string{"git", "jj"} {
 		t.Run(vcs, func(t *testing.T) {
@@ -901,7 +847,6 @@ func TestReadClassesIsTakenWholeFromTheNewSide(t *testing.T) {
 			if len(report.stale) > 0 {
 				t.Fatalf("the report names stale lines %v:\n%s", report.stale, run.out)
 			}
-			// Staged as every file the step writes is: the working tree holds what the index does.
 			if vcs == "git" {
 				if unstaged := repo.git("diff", "--name-only", "--", readClassesPath); unstaged != "" {
 					t.Fatalf("%s is written and not staged", unstaged)
@@ -911,7 +856,6 @@ func TestReadClassesIsTakenWholeFromTheNewSide(t *testing.T) {
 	}
 }
 
-// tookLine is the line of a printed report that names the files taken whole from the new side.
 func tookLine(report string) string {
 	for line := range strings.Lines(report) {
 		if strings.HasPrefix(line, "  took ") {
@@ -921,14 +865,6 @@ func tookLine(report string) string {
 	return ""
 }
 
-// read_classes.go is #4557's, so a side can hold none. Each row is one such merge, and none leaves
-// the file in conflict:
-//   - a branch made before #4557 merges a main that holds one: main's is taken whole, and nothing
-//     is carried from a file the branch never had;
-//   - main removed it and the branch changed it: it is removed, as main removed it, which settles
-//     git's conflict between the two, and the branch's edit outside the map is printed to carry;
-//   - the branch added it with #4557 and main, made before #4557, holds none: the merge adds it as
-//     the branch wrote it, nothing is taken for it, and its readClasses is named as stale.
 func TestReadClassesWhereASideHoldsNone(t *testing.T) {
 	t.Run("the branch was made before #4557", func(t *testing.T) {
 		repo := newScratchRepo(t)
@@ -988,12 +924,6 @@ func TestReadClassesWhereASideHoldsNone(t *testing.T) {
 	})
 }
 
-// A branch adds read_classes.go, with a helper beside the map, over a merge base that holds none,
-// and main's new layout holds one. read_classes.go is taken whole from main, so the branch's code
-// outside readClasses is printed for the person to carry by hand: a diff from nothing to the
-// branch's shared code, with readClasses' entries cut out as from every carry. The step once read
-// a file the merge base lacks as no change, and dropped the helper in silence. Under git and
-// under jj the merge holds nothing in conflict.
 func TestReadClassesTheMergeBaseLacksIsCarriedFromNothing(t *testing.T) {
 	for _, vcs := range []string{"git", "jj"} {
 		t.Run(vcs, func(t *testing.T) {
@@ -1020,8 +950,6 @@ func TestReadClassesTheMergeBaseLacksIsCarriedFromNothing(t *testing.T) {
 	}
 }
 
-// Splitting the frozen old layout writes one route file per row, each named by routeFileName and
-// no two alike, and splitting it again writes the same bytes.
 func TestTheSplitterIsDeterministic(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
@@ -1190,8 +1118,6 @@ func TestTheSplitterReadsTheApproveList(t *testing.T) {
 	if got := route(t, listedFiles, unlisted); strings.Contains(got, "ApproveOnly") {
 		t.Errorf("a route the approve list does not name was written with ApproveOnly:\n%s", got)
 	}
-	// The control: the same table with no approve list states the field nowhere, so the field
-	// above came from the list and not from the route.
 	for name, content := range split(t, table) {
 		if strings.Contains(string(content), "ApproveOnly") {
 			t.Errorf("%s states ApproveOnly though the table holds no approve list:\n%s", name, content)
@@ -1412,7 +1338,6 @@ func (r *scratchRepo) jjOn(branch string) gitRepo {
 	return found
 }
 
-// jjParents is the working-copy commit's parents, in order.
 func (r *scratchRepo) jjParents() []string {
 	r.t.Helper()
 	output, err := r.run("jj", "log", "--no-graph", "-r", "@", "-T", `parents.map(|c| c.commit_id()).join(" ")`)
@@ -1507,7 +1432,6 @@ func TestUnderJJTheMergeJoinsTheCommitTheStepRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// @ moves between the read and the merge.
 	if output, err := repo.run("jj", "new", "-m", "@ moved after the read"); err != nil {
 		t.Fatalf("jj new: %v: %s", err, output)
 	}

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// censusRoleHolder is the session that holds every role this file's outbox resolves.
 const censusRoleHolder = "ses_census_role_holder"
 
 // censusRoles is the role claim store and the session reader of this file's outbox, standing in
@@ -36,8 +35,6 @@ const censusRoleHolder = "ses_census_role_holder"
 // verdict compares it with another clock.
 type censusRoles struct{ roles.Windows }
 
-// newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
-// moment, and the record is stamped at it.
 func newCensusRoles(at time.Time) censusRoles {
 	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
 }
@@ -108,9 +105,6 @@ func (w addressingWrites) write(t *testing.T, rows func(ctx context.Context, tx 
 	return w.writeCausing(t, rows, nil)
 }
 
-// writeCausing is write with what the event causes, queued in the same transaction right after
-// the event with that event's id as its cause in hand, as a handler queues what its event caused
-// right after it (graphstore.LatestEvent). A nil caused writes nothing more.
 func (w addressingWrites) writeCausing(
 	t *testing.T, rows func(ctx context.Context, tx pgx.Tx) (model.Event, error), caused func(b *store.WriteBatch, event int64) error,
 ) model.Event {
@@ -374,7 +368,6 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	agent := model.Actor{Kind: "session", ID: "ses_census_routing_agent"}
 
-	// The measured case: routed, published, re-routed, published again.
 	rig.createIssue(t, "CENS-1", 1, "U", alice)
 	rig.route(t, "CENS-1", routedFirst, alice)
 	rig.published(t)
@@ -452,8 +445,6 @@ func requireTheRoleCensusAgrees(t *testing.T, database *store.Store, addressed .
 	}
 }
 
-// requireRoleAndPage fails unless the store holds role's node and its page live, with the page
-// part_of the role now, and answers the role's node.
 func requireRoleAndPage(t *testing.T, database *store.Store, role string) graphstore.Node {
 	t.Helper()
 	ctx := context.Background()

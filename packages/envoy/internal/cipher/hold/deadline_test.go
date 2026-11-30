@@ -25,8 +25,6 @@ const (
 	noAnswerReason   = "the broker could not ask Dispatch, and keeps no answer Dispatch gave for them"
 )
 
-// wantUncheckable fails t unless err is hold.ErrUncheckable alone, naming person, saying reason in
-// hold.Reason's words, and the check answered no deadline.
 func wantUncheckable(t *testing.T, until time.Time, err error, person, reason, when string) {
 	t.Helper()
 	if !errors.Is(err, hold.ErrUncheckable) || errors.Is(err, hold.ErrHeld) || !strings.Contains(err.Error(), person) || hold.Reason(err) != reason || !until.IsZero() {
@@ -34,7 +32,6 @@ func wantUncheckable(t *testing.T, until time.Time, err error, person, reason, w
 	}
 }
 
-// wantServedUntil fails t unless the check served person and answered deadline.
 func wantServedUntil(t *testing.T, until time.Time, err error, person string, deadline time.Time, when string) {
 	t.Helper()
 	if err != nil || !until.Equal(deadline) {
@@ -42,18 +39,6 @@ func wantServedUntil(t *testing.T, until time.Time, err error, person string, de
 	}
 }
 
-// TestHoldGateEnforcesNotHeldUntil (c-iap-deadline): Dispatch's answer that a person is not held,
-// with a deadline (not_held_until), serves until the gate's clock reaches that deadline and not at
-// it, whether the answer is fresh, cached or kept. Just before it the check serves ada and answers
-// the deadline. At it and past it, with the same answer still in the 30-second cache, the check is
-// hold.ErrUncheckable, saying the answer passed its deadline, logged as nothing served. A fresh
-// answer whose deadline has passed is the same, and so is Dispatch's unavailable answer, whose
-// not_held_until is its as_of. Once Dispatch cannot be asked, the answer person_standing keeps,
-// deadline included, is the same too. A new active answer with a later deadline serves again.
-//
-// Controls: the gate renewing a cached answer's deadline (reading it from when the answer was
-// asked, not from Dispatch's not_held_until), or serving a kept not-held answer past its deadline;
-// either serves ada at or past the deadline, and the test fails naming that step.
 func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
@@ -252,14 +237,6 @@ func TestHoldGateRequiresADeadlineUnderIAP(t *testing.T) {
 	}
 }
 
-// TestHoldGateDeadlineSurvivesARestart (c-iap-deadline): the deadline is kept in person_standing
-// with its answer, so a new gate over the same database, Dispatch stopped, serves the kept
-// not-held answer until its deadline and not at it, answering that deadline, and holds the kept
-// held one; with RequireDeadline it refuses a person of whom no answer is kept, and without it
-// serves them.
-//
-// Control: the client writing no deadline to person_standing (KeepPersonAnswer handed none); the
-// new gate serves ada past her deadline, and the test fails naming her.
 func TestHoldGateDeadlineSurvivesARestart(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)

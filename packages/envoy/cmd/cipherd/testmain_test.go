@@ -20,8 +20,6 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const cipherdTestParallelism = 4
 
-// TestMain sets the package's default -parallel (cipherdTestParallelism) and removes the binaries
-// the package's tests built (cmdtest.Main).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())

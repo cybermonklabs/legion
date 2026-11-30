@@ -13,7 +13,6 @@ import (
 // compiles none of theirs, so a GCP-only consumer's plugin build and SDK hold no AWS type. go list
 // lists the gcp package's whole import graph, its tests' imports aside.
 func TestTheHubCompilesNoAWSPackage(t *testing.T) {
-	// Beside the other go list of this package, for the reason its test gives.
 	t.Parallel()
 	deps := moduleDeps(t, "./gcp")
 	require.Contains(t, deps, "github.com/sjawhar/envoy/infra/nats", "the hub takes the shared rules type")

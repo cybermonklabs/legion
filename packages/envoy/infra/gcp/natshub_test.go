@@ -140,11 +140,8 @@ func registeredMetadataWith(args pulumi.MockResourceArgs, key, value string) res
 	return metadata
 }
 
-// mockServiceAccountUID is the uid the mocks give the ServiceAccount registered as name.
 func mockServiceAccountUID(name string) string { return name + "-uid" }
 
-// getClusterToken is the gcp provider's getCluster invoke, which gcp:Dispatch looks the cluster
-// existingCluster names up with.
 const getClusterToken = "gcp:container/getCluster:getCluster"
 
 // oneBlock is block as the gcp provider's getCluster answers each block a cluster has: a list of
@@ -153,7 +150,6 @@ func oneBlock(block resource.PropertyMap) resource.PropertyValue {
 	return resource.NewArrayProperty([]resource.PropertyValue{resource.NewProperty(block)})
 }
 
-// children returns every registration but the hub and the test's provider.
 func children(m *pulumitest.Mocks) []pulumitest.Registration {
 	var out []pulumitest.Registration
 	for _, r := range m.Registrations() {
@@ -164,15 +160,11 @@ func children(m *pulumitest.Mocks) []pulumitest.Registration {
 	return out
 }
 
-// run constructs a hub named example-hub from args, with a gcp provider when withProvider is set,
-// and returns what the mocks saw and the run's error. check, when not nil, runs on the constructed
-// hub inside the program.
 func run(t *testing.T, args *gcp.NatsHubArgs, check func(*gcp.NatsHub), withProvider bool) (*pulumitest.Mocks, error) {
 	t.Helper()
 	return runNamed(t, "example-hub", args, check, withProvider)
 }
 
-// runNamed is run with the hub's name as a parameter, for the tests that refuse a seed there.
 func runNamed(t *testing.T, name string, args *gcp.NatsHubArgs, check func(*gcp.NatsHub), withProvider bool) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -239,15 +231,11 @@ func inputsOf(r pulumitest.Registration) map[string]any {
 	return in
 }
 
-// child is one child's expected type, name and recorded inputs.
 type child struct {
 	typ, name string
 	inputs    map[string]any
 }
 
-// wantChildren are the children exampleArgs register, with network and subnetwork the hub's inputs
-// ("" for none given): with no network, the hub creates one and the firewall and the template name
-// its self link.
 func wantChildren(t *testing.T, network, subnetwork string) []child {
 	t.Helper()
 	created := network == ""
@@ -363,8 +351,6 @@ func requireChildren(t *testing.T, m *pulumitest.Mocks, parent string, want []ch
 	requireAuthKeyOnlyInTheSecretVersion(t, m)
 }
 
-// requireAuthKeyOnlyInTheSecretVersion requires the secret version's secretData to be the auth
-// key, as a secret, unknown under preview, and no plain value of any registration to hold it.
 func requireAuthKeyOnlyInTheSecretVersion(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	data, secret := pulumitest.Plain(m.One(t, versionType).Inputs["secretData"])
@@ -379,7 +365,6 @@ func requireAuthKeyOnlyInTheSecretVersion(t *testing.T, m *pulumitest.Mocks) {
 	}
 }
 
-// named returns the single registration of type typ and name name.
 func named(t *testing.T, m *pulumitest.Mocks, typ, name string) pulumitest.Registration {
 	t.Helper()
 	var found []pulumitest.Registration
@@ -392,7 +377,6 @@ func named(t *testing.T, m *pulumitest.Mocks, typ, name string) pulumitest.Regis
 	return found[0]
 }
 
-// plainStrings returns every string v holds outside a secret.
 func plainStrings(v resource.PropertyValue) []string {
 	switch {
 	case v.IsSecret():
@@ -420,7 +404,6 @@ func plainStrings(v resource.PropertyValue) []string {
 	return nil
 }
 
-// allStrings returns every string v holds, a secret's included.
 func allStrings(v resource.PropertyValue) []string {
 	switch {
 	case v.IsSecret():

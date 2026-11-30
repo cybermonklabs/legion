@@ -26,8 +26,6 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 		wrote JudgedWrite
 		err   error
 	}
-	// hold runs the judge's approval of recordID in the background, held uncommitted with its
-	// rows written, and answers once it is held; release ends the hold with err, nil to commit.
 	hold := func(t *testing.T, m *Machine, recordID string) (release func(error), approved <-chan error) {
 		t.Helper()
 		held, releases, done := make(chan struct{}), make(chan error), make(chan error, 1)
@@ -61,7 +59,6 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 		}()
 		select {
 		case got := <-answered:
-			// LogJudged did not wait: let the approval commit, and count what the trail holds.
 			release(nil)
 			<-approved
 			t.Fatalf("LogJudged = %q, %v while the approval's COMMIT was in flight, and the trail holds %d request.judged rows %+v; want it to wait for the COMMIT and write nothing", got.wrote, got.err, len(readJudged(t, m, *req.RecordID)), readJudged(t, m, *req.RecordID))

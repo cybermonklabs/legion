@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory: the directory holds the root and a
-// named pipe; the pipe is passed over, the root is read, and the answer comes.
 func TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory(t *testing.T) {
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
@@ -80,10 +78,6 @@ func TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInAfterTheLook(t *testing.T) 
 	}
 }
 
-// TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInForACertificateDirectory: a wgetrc's
-// ca_directory that is a directory when the decision looks and a named pipe by the time it opens
-// it is opened without waiting, and as a directory (openDirNoWait), so the open fails rather than
-// wait, and the decision answers false.
 func TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInForACertificateDirectory(t *testing.T) {
 	root := proxyTestRoot(t, "test proxy root")
 	store := proxyTestPool(t, root)
@@ -204,7 +198,6 @@ func TestPrepareAirlockReadsAPipeOrDeviceATrustSettingNames(t *testing.T) {
 		}
 		return string(data)
 	}
-	// No row carries the nine settings, so each takes the bundle path.
 	environ := func(t *testing.T, setting string) []string {
 		return []string{"XDG_RUNTIME_DIR=" + t.TempDir(), setting}
 	}

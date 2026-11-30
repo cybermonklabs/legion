@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/proofkinds_test.go
-//
-// The four kinds of proof one role key signs, put to the five checks that judge a proof of key,
-// with the real broker (ciphertest.NewRig: real handlers, real Postgres) behind the two that ask
-// it. It skips without BROKER_TEST_DATABASE_URL, as every rig test does.
 package main
 
 import (
@@ -32,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The names this test gives the proof kinds and the checks, which its failures print.
 const (
 	requestObjectKind = "the request object (fileSigner.SignRequestObject)"
 	perRequestKind    = "the per-request proof (fileSigner.Sign)"
@@ -40,8 +34,6 @@ const (
 	connectionKind    = "the NATS connection proof (cipherclient.ConnectionProof)"
 )
 
-// roleEnrollment is the enrollment the role's per-request proofs name, and the one the
-// per-request check's lookup answers the role's key for.
 const roleEnrollment = "enrollment-of-the-role"
 
 // TestARoleKeysProofsAreNotInterchangeable: one role key signs four kinds of proof — the
@@ -80,7 +72,6 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 		t.Fatalf("MachineKey over the role's directory: %v", err)
 	}
 
-	// The role's access token, traded at the rig's token endpoint and bound to the role's key.
 	subjectFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(subjectFile, []byte(rig.MintSubjectToken(t, ciphertest.ExchangeAccount, uuid.NewString())), 0o600); err != nil {
 		t.Fatal(err)
@@ -237,9 +228,6 @@ func tradeWithProof(t *testing.T, rig *ciphertest.Rig, signed string) error {
 	return nil
 }
 
-// dpopProof is the proof cipherclient's DPoP signer puts on an HTTP request of method to target,
-// presenting accessToken under the DPoP scheme where it is not "", read off the request the
-// transport sent.
 func dpopProof(t *testing.T, key *ecdsa.PrivateKey, method, target, accessToken string) string {
 	t.Helper()
 	request, err := http.NewRequest(method, target, nil)
@@ -258,7 +246,6 @@ func dpopProof(t *testing.T, key *ecdsa.PrivateKey, method, target, accessToken 
 	return sent.request.Header.Get("DPoP")
 }
 
-// proofCapture keeps the request a transport sent through it and answers 204.
 type proofCapture struct{ request *http.Request }
 
 func (c *proofCapture) RoundTrip(r *http.Request) (*http.Response, error) {

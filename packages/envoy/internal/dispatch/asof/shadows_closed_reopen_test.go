@@ -43,8 +43,6 @@ func TestTheShadowClosedAtAtACutDoesNotMoveWhenTheIssueIsReopenedLater(t *testin
 	}
 	beforeReopen := closedAtTheCut(t)
 
-	// The reopen as api/issue_patch.go writes it: the row's status and its closed_at nulled, and
-	// an issue.updated whose payload is the reopened issue.
 	if _, err := w.database.Pool.Exec(context.Background(),
 		`update issues set status = 'todo', closed_at = null where key = $1`, issue.Key); err != nil {
 		t.Fatalf("reopen the issue's row: %v", err)

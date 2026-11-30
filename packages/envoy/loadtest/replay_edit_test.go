@@ -80,7 +80,6 @@ func resolveAsDispatch(d *mdDoc, quote string) (int, string) {
 	return at, ""
 }
 
-// lineOf is the index of d's line holding the byte at.
 func lineOf(d *mdDoc, at int) int {
 	for i := len(d.lines) - 1; i >= 0; i-- {
 		if d.lines[i].start <= at {
@@ -90,10 +89,6 @@ func lineOf(d *mdDoc, at int) int {
 	return 0
 }
 
-// TestApplyAsDispatchRefusals holds the model to the refusals the first replay met at 35efd326:
-// a find holding a list marker and a line break (400 TARGET_SPANS_BLOCKS), one holding escapes
-// (404 TARGET_NOT_FOUND), a with forming two paragraphs and one opening with the block's own
-// marker (400 INVALID_OP), and a repeated find (409 TARGET_AMBIGUOUS).
 func TestApplyAsDispatchRefusals(t *testing.T) {
 	doc := "# Plan\n\n- first item here\n- second item here\n\nThe word \\_\\_kmem stays escaped.\n\nAlpha beta. Alpha beta.\n"
 	for _, c := range []struct {
@@ -148,13 +143,10 @@ func TestPlainBytes(t *testing.T) {
 }
 
 func TestPlanEditDiffAndSubstitute(t *testing.T) {
-	// A complete diff changing a line: one replace of the changed word, unique in the text.
 	ops, next, fromDiff, ok := planEdit(rpDocText, rpDiff, 0, 1, "D1", "e1")
 	if !ok || !fromDiff || len(ops) != 1 || ops[0].Find != "dog" || *ops[0].With != "cat" || next != strings.Replace(rpDocText, "lazy dog", "lazy cat", 1) {
 		t.Fatalf("diff edit: ok %v diff %v ops %+v", ok, fromDiff, ops)
 	}
-	// A repeated word widens until unique; two changed lines are two replaces; a paragraph added
-	// between two is an insert after the one before it.
 	two := "--- a\n+++ b\n@@ -3,3 +3,5 @@\n-Alpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike november.\n+Alpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike october.\n \n+Inserted paragraph here.\n+\n-Oscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again here.\n+Oscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again there.\n"
 	ops, next, fromDiff, ok = planEdit(rpDocText, two, 0, 1, "D1", "e2")
 	want := strings.NewReplacer("november.", "october.", "again here.", "again there.", "\n\nOscar", "\n\nInserted paragraph here.\n\nOscar").Replace(rpDocText)
@@ -188,13 +180,11 @@ func TestPlanEditDiffAndSubstitute(t *testing.T) {
 	if _, _, fromDiff, _ := planEdit(strings.Replace(rpDocText, "# Plan", "# Plan `x`", 1), code, 0, 1, "D1", "e5"); fromDiff {
 		t.Fatal("a change inside a code span came from the diff")
 	}
-	// One seed, one substitute.
 	a, _, _, _ := planEdit(rpDocText, "", 5, 1, "D1", "e4")
 	b, _, _, _ := planEdit(rpDocText, "", 5, 1, "D1", "e4")
 	if !reflect.DeepEqual(a, b) {
 		t.Fatal("the substitute is not deterministic")
 	}
-	// A diff of exactly the cap is cut.
 	if !diffCut(strings.Repeat("x", replayDiffCap)) || diffCut(rpDiff) {
 		t.Fatal("diffCut")
 	}

@@ -1,8 +1,3 @@
-// brokertoken_address_test.go drives the source address's introspection bucket
-// (DefaultAddressLimit) of the broker-token check: that it bounds a flood of tokens the broker
-// never issued before the broker, that its refusal is its own outcome, that a burst on one cold
-// token takes one request of it, and that only the broker's answer that a token is live gives the
-// request back, stamped with the verifier's own clock (R11, Verifier.known).
 package ciphertoken_test
 
 import (
@@ -41,7 +36,6 @@ func TestAFloodOfDistinctUnknownTokensFromOneAddressIsBoundedBeforeTheBroker(t *
 		t.Fatalf("%d requests from one address cost %d introspections, want the bucket's burst of %d and fewer than %d",
 			flood, bounded, ciphertoken.DefaultAddressLimit.Burst, flood)
 	}
-	// The negative control: the same flood with the bucket wide enough to admit all of it.
 	unbounded := spend(t, newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: flood}
 	}))
@@ -143,12 +137,6 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 	}
 }
 
-// The three tests below hold R11 of INFRA-4425, the give-back rule Verifier.known states. Each
-// runs on newRig's default bucket (DefaultAddressLimit) and its held clock, which none of them
-// advances, so the bucket refills nothing and every answer falls inside one AffirmativeCacheTTL.
-// Every request comes from one source address, presents a token no request before it presented,
-// and is sent only once the one before it has its answer.
-
 // TestOnlyALiveAnswerGivesItsRequestBack (R11): each row presents twice the bucket's burst of
 // distinct tokens the broker answers one way. The first burst all reach the broker and are each
 // answered the row's error. Where the row's answer gives its request back, so are the second
@@ -234,11 +222,6 @@ func TestOnlyALiveAnswerGivesItsRequestBack(t *testing.T) {
 	}
 }
 
-// TestOnlyTokensTheBrokerCallsNotLiveSpendTheBucket (R11): a burst of live tokens leaves the
-// bucket whole for what follows, so after the bucket's burst of distinct live tokens, all
-// admitted, the next burst of distinct not-live tokens are each refused ErrNotActive by the
-// broker, and only the request after them, the first the bucket cannot take, is refused
-// ErrRateLimited.
 func TestOnlyTokensTheBrokerCallsNotLiveSpendTheBucket(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)

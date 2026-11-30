@@ -23,7 +23,6 @@ func init() {
 	readsWithoutAViewer["NextExcerptRetryAt"] = serverWork
 }
 
-// driftAt is what DriftedExcerptsAt lists at the moment at.
 func driftAt(t *testing.T, database *store.Store, at time.Time) []ExcerptDrift {
 	t.Helper()
 	drifted, err := DriftedExcerptsAt(context.Background(), database.Pool, 20, &at)
@@ -33,14 +32,6 @@ func driftAt(t *testing.T, database *store.Store, at time.Time) []ExcerptDrift {
 	return drifted
 }
 
-// A deferral stamped at a fake's moment (DeferExcerptsAt) counts its backoff from that moment,
-// and the drift (DriftedExcerptsAt) judges it by the moment it is handed, never the database's
-// now(): the document is held back from the moment it was deferred until its next attempt, and
-// listed at that attempt, as the fake moves and the test waits out nothing. Each deferral again
-// at the moment the last one fell due (the backoff row's update) counts from that moment too, and
-// doubles the wait until the ceiling: the n-th waits 2^(n-1) bases, at most the ceiling, times the
-// fifth of jitter a deferral adds. The next retry (NextExcerptRetryAt) is the wait from the fake's
-// moment to the next attempt; with no backoff row, nothing is owed.
 func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -62,7 +53,6 @@ func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&due); err != nil {
 		t.Fatalf("read the deferral's next attempt: %v", err)
 	}
-	// A first failure waits least(base, ceiling), the base, times 1 + 0.2 * random().
 	if wait := due.Sub(deferred); wait < base || wait > base+base/5 {
 		t.Fatalf("the deferral at %v falls due at %v, %v later; want [%v, %v] later", deferred, due, wait, base, base+base/5)
 	}
@@ -75,9 +65,6 @@ func TestADeferralAtAMomentFallsDueOnThatMomentsClock(t *testing.T) {
 		t.Fatalf("drift at the deferral's moment %v = %#v; want none, the document waits out its backoff", clock.Now(), drifted)
 	}
 	backedOff := ExcerptDrift{FromID: document, Version: 1, BackedOff: true}
-	// The first deferral, then three more, each at the moment the one before fell due: the n-th
-	// waits least(2^(n-1) bases, the ceiling) times [1, 1.2] (DeferExcerptsAt's doubling), so the
-	// fourth reaches the ceiling.
 	for n, wait := 1, base; n <= 4; n, wait = n+1, min(2*wait, ceiling) {
 		if n > 1 {
 			deferred = clock.Now()
@@ -210,11 +197,6 @@ func TestTheDriftQueryAtAMomentReadsRefsThroughTheDriftIndexAlone(t *testing.T) 
 	}
 }
 
-// A body planned once for items that do not exist yet (PlanNewItemIndex) and bound to a new item
-// and the time it was written (For) is the plan PlanItemIndex makes of that body for that item
-// against the index ReadItemIndex reads of it, never indexed: the same blocks, ids, excerpts,
-// links and moved targets, and the item's own id and time, all that Queue writes. One plan
-// bound to two items is each one's.
 func TestANewItemPlanBoundToAnItemIsThePlanOfThatItem(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -233,7 +215,6 @@ func TestANewItemPlanBoundToAnItemIsThePlanOfThatItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan the body for a new item: %v", err)
 	}
-	// Each comment's row is inserted and never indexed: its state reads as no block-aware build's.
 	for _, item := range []struct {
 		id string
 		at time.Time

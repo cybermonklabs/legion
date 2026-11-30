@@ -8,14 +8,6 @@ import (
 	"time"
 )
 
-// TestReadBoundsTheWaitAtAnHour: Read keeps the one rule on a clock the test sets. A wait past an
-// hour reads as MaxWait, an hour: a Retry-After of two hours, which a bound at the longest
-// Duration would read as itself, and the counts and dates past what a Duration holds, which
-// converted as they came read as zero or a negative wait. A negative Retry-After and a reset
-// already past read as no wait, and an ordinary value of each header, an hour included, reads as
-// itself. A reset with requests still left, a value in neither of Retry-After's forms and no header
-// at all name no wait, which leaves the caller's own fallback. The test counts the rows it drove
-// and fails under the number the table must hold.
 func TestReadBoundsTheWaitAtAnHour(t *testing.T) {
 	const rowsToDrive = 16
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)

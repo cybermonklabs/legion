@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey drives the kind-free pair against a real
-// broker: enroll-session-key enrolls a key the helper never held as kind session, under the
-// operator's machine login, and that key's own proof is accepted; unenroll-session-key ends it, so
-// the same proof is refused.
 func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)

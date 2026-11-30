@@ -11,7 +11,6 @@ import (
 )
 
 func TestLoggerOutputsValidJSON(t *testing.T) {
-	// Capture stderr
 	oldStderr := os.Stderr
 	r, w, _ := os.Pipe()
 	os.Stderr = w
@@ -22,18 +21,15 @@ func TestLoggerOutputsValidJSON(t *testing.T) {
 	w.Close()
 	os.Stderr = oldStderr
 
-	// Read captured output
 	var buf bytes.Buffer
 	buf.ReadFrom(r)
 	output := buf.String()
 
-	// Parse as JSON
 	var logEntry map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
 		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
 	}
 
-	// Verify required fields
 	if logEntry["machine_id"] != "test-machine" {
 		t.Errorf("expected machine_id=test-machine, got %v", logEntry["machine_id"])
 	}
@@ -47,7 +43,6 @@ func TestLoggerOutputsValidJSON(t *testing.T) {
 		t.Errorf("expected key=value, got %v", logEntry["key"])
 	}
 
-	// Verify timestamp is ISO 8601
 	ts, ok := logEntry["ts"].(string)
 	if !ok {
 		t.Fatalf("ts field is not a string: %v", logEntry["ts"])
@@ -72,7 +67,6 @@ func TestNewWithWriterWritesToTheGivenWriter(t *testing.T) {
 }
 
 func TestDeliveryLogIncludesDeliveryFields(t *testing.T) {
-	// Capture stderr
 	oldStderr := os.Stderr
 	r, w, _ := os.Pipe()
 	os.Stderr = w
@@ -83,18 +77,15 @@ func TestDeliveryLogIncludesDeliveryFields(t *testing.T) {
 	w.Close()
 	os.Stderr = oldStderr
 
-	// Read captured output
 	var buf bytes.Buffer
 	buf.ReadFrom(r)
 	output := buf.String()
 
-	// Parse as JSON
 	var logEntry map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
 		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
 	}
 
-	// Verify delivery-specific fields
 	if logEntry["session_id"] != "session-123" {
 		t.Errorf("expected session_id=session-123, got %v", logEntry["session_id"])
 	}
@@ -108,14 +99,12 @@ func TestDeliveryLogIncludesDeliveryFields(t *testing.T) {
 		t.Errorf("expected delivery_status=delivered, got %v", logEntry["delivery_status"])
 	}
 
-	// Verify base fields still present
 	if logEntry["machine_id"] != "test-machine" {
 		t.Errorf("expected machine_id=test-machine, got %v", logEntry["machine_id"])
 	}
 }
 
 func TestLoggerErrorLevel(t *testing.T) {
-	// Capture stderr
 	oldStderr := os.Stderr
 	r, w, _ := os.Pipe()
 	os.Stderr = w
@@ -126,12 +115,10 @@ func TestLoggerErrorLevel(t *testing.T) {
 	w.Close()
 	os.Stderr = oldStderr
 
-	// Read captured output
 	var buf bytes.Buffer
 	buf.ReadFrom(r)
 	output := buf.String()
 
-	// Parse as JSON
 	var logEntry map[string]interface{}
 	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
 		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
@@ -190,7 +177,6 @@ func TestTheCloudHandlerWritesEachLevelAsItsSeverity(t *testing.T) {
 	}
 }
 
-// TestTheCloudHandlerIsAtInfo: the handler writes INFO and above, as the listener's does.
 func TestTheCloudHandlerIsAtInfo(t *testing.T) {
 	handler := NewCloudHandler(&bytes.Buffer{})
 	if handler.Enabled(context.Background(), slog.LevelDebug) || !handler.Enabled(context.Background(), slog.LevelInfo) {
@@ -199,10 +185,6 @@ func TestTheCloudHandlerIsAtInfo(t *testing.T) {
 	}
 }
 
-// TestTheCloudHandlerWritesMessageTimeAndDurationsAsCloudLoggingReadsThem: the message is under
-// message and not msg, the time is RFC 3339 with its nanoseconds in UTC whatever zone the record
-// was stamped in, every attribute is a field of its own, and a time.Duration, at the top or
-// inside a group, is Go's duration string rather than slog's integer nanoseconds.
 func TestTheCloudHandlerWritesMessageTimeAndDurationsAsCloudLoggingReadsThem(t *testing.T) {
 	stamped := time.Date(2026, 11, 13, 9, 30, 15, 123456789, time.FixedZone("UTC+2", 2*60*60))
 	record := slog.NewRecord(stamped, slog.LevelInfo, "broker reread rate", 0)

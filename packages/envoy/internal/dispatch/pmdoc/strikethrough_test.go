@@ -42,8 +42,6 @@ func TestTildeRunsReadAsTheEngineReadsThem(t *testing.T) {
 		{`[~a~~](u)`, `paragraph: "~a~~" link(u)`, false},
 		{`![~a~~](u)`, `paragraph: image "~a~~"`, false},
 		{`[~\~~](u)`, `paragraph: "~" link(u) strike_through`, false},
-		// An escaped `~` is text, and a run directly after it may open or close; a `\` that is
-		// itself escaped escapes nothing.
 		{`\~~a~~`, `paragraph: "~~a~~"`, false},
 		{`a\~~~b~~`, `paragraph: "a~" | "b" strike_through`, false},
 		{`~\~~~`, `paragraph: "~~~~"`, false},
@@ -55,13 +53,9 @@ func TestTildeRunsReadAsTheEngineReadsThem(t *testing.T) {
 		{`\~\~~a~~`, `paragraph: "~~~a~~"`, false},
 		{`\~~~a~~ b`, `paragraph: "~" | "a" strike_through | " b"`, false},
 		{"| h |\n| --- |\n| ~\\~~ |", `paragraph: "h" / paragraph: "~" strike_through`, true},
-		// A `~` written as a character reference is text and never a run.
 		{`&#126;~a~`, `paragraph: "~" | "a" strike_through`, false},
 		{`~&#126;~`, `paragraph: "~" strike_through`, false},
 		{`~a~&#126;`, `paragraph: "a" strike_through | "~"`, false},
-		// The order the two groups pair in: the group whose run was tokenized first, where a run that
-		// can neither open nor close, one in a link's label and one after an escaped `~` count, and
-		// one inside a www URL or a defined footnote call's label does not.
 		{`*a ~b* c~`, `paragraph: "a ~b" emphasis | " c~"`, false},
 		{`~a *b~ c*`, `paragraph: "a *b" strike_through | " c*"`, false},
 		{`x* ~~a*b~~c*`, `paragraph: "x* ~~a" | "b~~c" emphasis`, false},
@@ -73,9 +67,6 @@ func TestTildeRunsReadAsTheEngineReadsThem(t *testing.T) {
 		{`\~~ x* ~~a*b~~c*`, `paragraph: "~~ x* " | "a*b" strike_through | "c*"`, false},
 		{`> **\~~](u)![_![~_`, `paragraph: "**~~](u)![" | "![~" emphasis`, true},
 		{`[**~~**d**~~**](u)`, `paragraph: "d" link(u) strike_through strong`, false},
-		// A `**` run directly after a `~~` opener, inside a `*` pair: the reader before
-		// sjawhar/legion#2360 read these as the engine does (the `**` stays text, struck inside the
-		// emphasis), so pairing in separate passes must not pair the `**` with the outer closer.
 		{`*~~**b~~*`, `paragraph: "**b" emphasis strike_through`, false},
 		{`p *~~**a~~* q`, `paragraph: "p " | "**a" emphasis strike_through | " q"`, false},
 		{`*x ~~**b~~ y*`, `paragraph: "x " emphasis | "**b" emphasis strike_through | " y" emphasis`, false},
@@ -143,8 +134,6 @@ func TestTildeRunsReadAsTheEngineReadsThem(t *testing.T) {
 	})
 }
 
-// readingSummary is a document's reading, each textblock's inline nodes in document order
-// (markedSummary), separated by " / ".
 func readingSummary(doc *Node) string {
 	if doc == nil {
 		return "no reading"
@@ -164,8 +153,6 @@ func readingSummary(doc *Node) string {
 	return strings.Join(blocks, " / ")
 }
 
-// markedSummary is inline nodes as inlineSummary gives them, with every mark: a text's text, an
-// image's alt, a footnote call's label, each followed by its marks and a link's href.
 func markedSummary(nodes []*Node) string {
 	var parts []string
 	for _, node := range nodes {

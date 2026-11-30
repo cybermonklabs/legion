@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchClusterOnlyArgs are every input the cluster-only mode takes: clusterOnly itself and the
-// region and hostname that name the cloud resources. deletionProtection and regionalNetwork are the
-// fourth and fifth inputs the mode keeps live and are left to their defaults here; every other
-// input is refused by name (TestDispatchClusterOnlyRefusesEveryDispatchInput).
 func dispatchClusterOnlyArgs() *gcp.DispatchArgs {
 	return &gcp.DispatchArgs{Region: "us-central1", Hostname: "example-dispatch", ClusterOnly: pulumi.BoolRef(true)}
 }
@@ -30,8 +26,6 @@ func runDispatchClusterOnly(t *testing.T, args *gcp.DispatchArgs) (*pulumitest.M
 	return runDispatchWithProviders(t, "example-dispatch", args, newGCPProvider)
 }
 
-// dispatchClusterOnlyTypes are the resources the mode registers: the VPC, its subnetwork, the
-// router and Cloud NAT the private nodes reach the internet through, and the Autopilot cluster.
 var dispatchClusterOnlyTypes = []string{
 	"gcp:compute/network:Network",
 	"gcp:compute/subnetwork:Subnetwork",
@@ -271,7 +265,6 @@ func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 			require.Equal(t, row.input, refused.Input)
 		})
 	}
-	// The same inputs unset, which is what a cluster-only consumer sends, resolve.
 	_, err := gcp.ResolveDispatch(dispatchClusterOnlyArgs())
 	require.NoError(t, err)
 }

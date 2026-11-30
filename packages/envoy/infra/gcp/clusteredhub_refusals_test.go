@@ -24,10 +24,6 @@ type clusteredRefusal struct {
 	err   []string
 }
 
-// requireClusteredRefusals runs each row through the resolver, which must refuse it as a
-// core.InputError naming the row's input, never quoting the tailnet auth key or the kubeconfig.
-// It counts the rows it ran and fails on none, because a table that tries no input refuses
-// nothing and would pass whatever the resolver does.
 func requireClusteredRefusals(t *testing.T, rows []clusteredRefusal) {
 	t.Helper()
 	require.NotEmpty(t, rows, "the table tries no input, so it proves no refusal")
@@ -49,7 +45,6 @@ func requireClusteredRefusals(t *testing.T, rows []clusteredRefusal) {
 	}
 }
 
-// listener is args' tailnet listener, for the rows that edit it.
 func listener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs { return a.Tailnet.Listener }
 
 const (
@@ -60,16 +55,11 @@ const (
 	clusteredListenerAccount  = "system:serviceaccount:legion:legion-worker"
 )
 
-// withCredential gives l the token check a listener that requires a credential takes, and
-// returns it.
 func withCredential(l *gcp.ClusteredHubListenerArgs) *gcp.ClusteredHubListenerArgs {
 	l.OidcIssuer, l.OidcAudience, l.OidcAccounts = clusteredListenerIssuer, clusteredListenerAudience, []string{clusteredListenerAccount}
 	return l
 }
 
-// ownListener moves args' tailnet listener out to the hub's own listener input, as a consumer
-// declares it outside the tailnet entry, with the token check such a listener requires, and
-// returns it, for the rows that edit it there.
 func ownListener(a *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubListenerArgs {
 	if a.Listener == nil {
 		a.Listener, a.Tailnet.Listener = withCredential(a.Tailnet.Listener), nil
@@ -363,9 +353,6 @@ type clusteredSeedRow struct {
 	edit              func(a *gcp.ClusteredNatsHubArgs, seed string)
 }
 
-// clusteredSeedRows has a row for each string input the hub itself refuses a seed in, and one for
-// each input whose seed refusal is core's (a user's and the session user's name and nkey, the
-// listener's nkey), which the hub passes on.
 func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef

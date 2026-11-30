@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// loopTestPlan is the plan of the embedded source file at seed 1, planned once for every test that
-// reads it: one plan walks all 464,602 comment rows, and no test changes the plan it gets.
 var (
 	loopTestOnce sync.Once
 	loopTestPlan *loopPlan
@@ -36,7 +34,6 @@ func loopPlanned(t *testing.T) *loopPlan {
 	return loopTestPlan
 }
 
-// loopSourceRows parses the embedded source file.
 func loopSourceRows(t *testing.T) []loopRow {
 	t.Helper()
 	rows, err := readLoopRows(loopSource, loopSourceTSV)
@@ -46,8 +43,6 @@ func loopSourceRows(t *testing.T) []loopRow {
 	return rows
 }
 
-// TestLoopSourceTotals reads the embedded source file and counts it: the seed's identity is these
-// eight totals, and every count the planner makes is one of them spread over proposals.
 func TestLoopSourceTotals(t *testing.T) {
 	rows := loopSourceRows(t)
 	var ids, live, replies, drivers, empty int
@@ -88,8 +83,6 @@ func TestLoopSourceTotals(t *testing.T) {
 	}
 }
 
-// loopTSVEdit is the source file with fields of its data rows replaced: the key is the row's index
-// among the data rows and the column's index in it.
 func loopTSVEdit(edits map[[2]int]string) string {
 	lines := strings.Split(strings.TrimSuffix(loopSourceTSV, "\n"), "\n")
 	for at, v := range edits {
@@ -100,9 +93,6 @@ func loopTSVEdit(edits map[[2]int]string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// TestLoopSourceRefusesATotalThatDiffers changes one total of the source file at a time: a file
-// that is not the seed's own is refused by the name of the total that differs, never planned under
-// the seed's name.
 func TestLoopSourceRefusesATotalThatDiffers(t *testing.T) {
 	rows := loopSourceRows(t)
 	firstDoc, secondDoc, firstQuiet := -1, -1, -1
@@ -179,8 +169,6 @@ func TestLoopSourceRefusesATotalThatDiffers(t *testing.T) {
 		if err == nil {
 			t.Fatal("a thread_bytes total of 4294967296 was read without a word about the seed's total")
 		}
-		// Read, not refused at its width: what rejects it is the seed's own total, so the refusal
-		// names the total rather than a bound.
 		if strings.Contains(err.Error(), "2147483647") {
 			t.Errorf("the refusal is %q, so thread_bytes was held to a count's width", err)
 		}
@@ -190,8 +178,6 @@ func TestLoopSourceRefusesATotalThatDiffers(t *testing.T) {
 	})
 }
 
-// TestLoopPlanTotals is the seed the plan holds: one issue per proposal, every comment row and
-// every byte of the source file's threads, and the loop's review pages.
 func TestLoopPlanTotals(t *testing.T) {
 	p := loopPlanned(t)
 	for _, c := range []struct {
@@ -217,7 +203,6 @@ func TestLoopPlanTotals(t *testing.T) {
 	if p.Source != loopSource || p.SourceSHA256 != loopSourceSum() || p.Seed != 1 {
 		t.Errorf("the plan names %s at %s under seed %d", p.Source, p.SourceSHA256, p.Seed)
 	}
-	// Every proposal is an issue of its own, with its row's counts and at least one part.
 	rows := loopSourceRows(t)
 	parts, generated := 0, 0
 	for i, pr := range p.Proposals {
@@ -423,7 +408,6 @@ func TestLoopPlanPartsExpandToTheirCounts(t *testing.T) {
 			replies += partReplies
 			bytes += partBytes
 		}
-		// A proposal's threads carry its own status mix, and its live ids are the open ones.
 		if open != pr.LiveIDs || status["live"] != pr.LiveIDs || status["met"] != pr.Met ||
 			status["rejected"] != pr.Rejected || status["parked"] != pr.Parked ||
 			status["withdrawn"] != pr.Withdrawn || status["other"] != pr.Other {
@@ -441,8 +425,6 @@ func TestLoopPlanPartsExpandToTheirCounts(t *testing.T) {
 	}
 }
 
-// TestLoopPlanIsDeterministic plans the seed twice: one seed gives one plan, byte for byte, and
-// another seed gives another, so a run can be repeated and two runs can differ.
 func TestLoopPlanIsDeterministic(t *testing.T) {
 	dir := t.TempDir()
 	plan := func(name string, args ...string) []byte {
@@ -475,8 +457,6 @@ func TestLoopPlanIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestLoopReviewPageDistribution weighs the review pages the plan drew: their total is the load
-// the loop's own pages are, and their median and mean are the distribution it measured.
 func TestLoopReviewPageDistribution(t *testing.T) {
 	p := loopPlanned(t)
 	sizes := make([]int64, 0, len(p.ReviewPages))
@@ -501,8 +481,6 @@ func TestLoopReviewPageDistribution(t *testing.T) {
 		t.Errorf("the plan records a median of %d and a mean of %.1f, and its pages give %.0f and %.1f",
 			p.Totals.ReviewPageMedianBytes, p.Totals.ReviewPageMeanBytes, median, mean)
 	}
-	// Every live proposal has a review index and at least one page, and the pages are shared out
-	// in proportion to its requirement ids.
 	pages := map[int]int{}
 	for _, page := range p.ReviewPages {
 		pages[page.Proposal]++
@@ -547,9 +525,6 @@ func TestLoopReviewPageDistribution(t *testing.T) {
 	}
 }
 
-// TestLoopShareGivesEachWeightAtLeastOne is the share the review pages are spread by: in
-// proportion, by largest remainder, every weight with one of its own, and the total exact however
-// small the weights are.
 func TestLoopShareGivesEachWeightAtLeastOne(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -559,8 +534,6 @@ func TestLoopShareGivesEachWeightAtLeastOne(t *testing.T) {
 	}{
 		{"proportional", 10, []int{1, 1, 3}, []int{2, 2, 6}},
 		{"largest remainder first", 7, []int{1, 1, 1}, []int{3, 2, 2}},
-		// Weights so uneven that the ones rounded up take the share past the total: the smallest
-		// remainders give it back, and none of them loses its one.
 		{"a one for every weight", 4, []int{100, 1, 1, 1}, []int{1, 1, 1, 1}},
 		{"zero weights", 5, []int{8, 0, 0}, []int{3, 1, 1}},
 	}
@@ -587,9 +560,6 @@ func TestLoopShareGivesEachWeightAtLeastOne(t *testing.T) {
 	}
 }
 
-// TestLoopRehearsalIsATrueSubsetOfTheWholePlan: a rehearsal of n proposals holds the whole plan's
-// first n unchanged, the review pages and indexes of those proposals alone, and totals of its own,
-// so what it writes is byte for byte what the whole seed writes for those proposals.
 func TestLoopRehearsalIsATrueSubsetOfTheWholePlan(t *testing.T) {
 	whole := loopPlanned(t)
 	const n = 10

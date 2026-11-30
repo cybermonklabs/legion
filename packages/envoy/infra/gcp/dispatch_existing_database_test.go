@@ -28,15 +28,12 @@ const (
 	databaseInstanceURNPart = "$" + sqlInstanceType + "::"
 )
 
-// existingDatabaseInstanceArgs is dispatchArgs with existingDatabaseInstance naming the replica.
 func existingDatabaseInstanceArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 	return args
 }
 
-// proxyConnectionName is the app pod's cloud-sql-proxy sidecar's last argument, the connection
-// name of the instance it connects to.
 func proxyConnectionName(t *testing.T, m *pulumitest.Mocks) any {
 	t.Helper()
 	args := proxyContainer(t, deploymentPodTemplate(t, m, "example-dispatch"))["args"].([]any)
@@ -44,12 +41,6 @@ func proxyConnectionName(t *testing.T, m *pulumitest.Mocks) any {
 	return args[len(args)-1]
 }
 
-// With existingDatabaseInstance the component registers exactly what the default inputs register,
-// less its own DatabaseInstance, Database and User: the network half, the cluster half, the
-// generated passwords, the grants and every Kubernetes object keep the names and parents the
-// default gives them (TestDispatchRegistrationsMatchTheGolden pins those). The comparison is of the
-// whole registration set, so any of the three registered while an instance is named, or any
-// resource the default does not register, is a line it does not hold.
 func TestDispatchExistingDatabaseInstanceRegistersNoInstanceOfItsOwn(t *testing.T) {
 	m, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
 	require.NoError(t, err)

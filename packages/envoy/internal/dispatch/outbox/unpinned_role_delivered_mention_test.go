@@ -178,7 +178,6 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 	// The mention of the holder itself failed: its send may never have landed, so nothing says
 	// that host claimed the key it went under.
 	seedMentionDelivery(t, rig.database, commentID, holder, "failed")
-	// Both role mentions are owed a resend and no one key stands for them, as above.
 	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
 	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
 

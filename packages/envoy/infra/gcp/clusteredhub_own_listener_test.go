@@ -72,8 +72,6 @@ func listenerCredentialProblem(env map[string]any, accounts string) string {
 	return ""
 }
 
-// withoutListenerDeployment is a clusteredRender with the listener's Deployment taken out, and how
-// many lines that took out.
 func withoutListenerDeployment(render string) (string, int) {
 	var kept []string
 	removed := 0
@@ -87,12 +85,6 @@ func withoutListenerDeployment(render string) (string, int) {
 	return strings.Join(kept, "\n"), removed
 }
 
-// A listener declared as the hub's own input beside the tailnet entry requires a credential, where
-// the same listener declared as tailnet.listener serves the tailnet hosts with none. Every object
-// the hub registers is the same but the listener's Deployment, and in that the container's
-// environment differs by exactly the token check in place of the open flag and the hosts it
-// serves with no credential. The controls feed the check an environment that forces the flag back
-// in, and one that drops a part of the token check, and require it to see each.
 func TestClusteredNatsHubListenerOutsideTheTailnetEntryRequiresACredential(t *testing.T) {
 	insideHub := runClusteredHub(t, clusteredArgs())
 	args := clusteredArgs()
@@ -130,11 +122,6 @@ func TestClusteredNatsHubListenerOutsideTheTailnetEntryRequiresACredential(t *te
 	require.Contains(t, listenerCredentialProblem(shared(outsideEnv, "ENVOY_OIDC_ACCOUNTS"), clusteredListenerAccount), "ENVOY_OIDC_ACCOUNTS is <nil>")
 }
 
-// Without tailnet a hub's own listener runs as a workload of its own, reached inside the cluster
-// alone: its ServiceAccount, Deployment, Service, NetworkPolicy and budget, and none of the
-// tailnet hosts' objects. Its policy admits the pods of its client namespaces to port 9020 and
-// nothing else, it requires each caller's token, and the hub admits it to NATS and renders its
-// user; the hub's tailnet URLs stay null.
 func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 	args := clusteredArgs()
 	standaloneListener(args).ClientNamespaces = []string{"legion", "agents"}
@@ -166,11 +153,6 @@ func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 	require.Nil(t, s.Tailnet)
 }
 
-// A tailnet.listener given client namespaces serves both, and so requires a credential of every
-// caller, the tailnet hosts' included: its policy takes the tailnet hosts' rule first, then the
-// namespaces', and its container renders the token check and no open flag. Without client
-// namespaces it renders what it always rendered (TestClusteredNatsHubListenerNetworkPolicy and
-// TestClusteredNatsHubListenerEnvironment).
 func TestClusteredNatsHubTailnetListenerWithClientNamespacesRequiresACredential(t *testing.T) {
 	args := clusteredArgs()
 	withCredential(listener(args)).ClientNamespaces = []string{"legion"}
@@ -182,12 +164,6 @@ func TestClusteredNatsHubTailnetListenerWithClientNamespacesRequiresACredential(
 	require.Empty(t, listenerCredentialProblem(env, clusteredListenerAccount))
 }
 
-// Whether the session listener requires a caller's token follows from where it is declared, the
-// hub's own listener input or the tailnet entry's, and from clientNamespaces, never from the name
-// its refusals give it: resolved with that name swapped for the other place's, or for a name
-// neither place has, each listener resolves the environment and the token check it resolves under
-// its own name. Control: under its own name the tailnet listener with no clientNamespaces
-// requires no token and the other two require one, so the comparison sees both outcomes.
 func TestClusteredNatsHubListenerTokenCheckFollowsWhereItIsDeclared(t *testing.T) {
 	type resolved struct {
 		env              []string
@@ -229,9 +205,6 @@ func TestClusteredNatsHubListenerTokenCheckFollowsWhereItIsDeclared(t *testing.T
 	}
 }
 
-// natsReplicas is the session listener's, so a hub without tailnet takes it beside its own
-// listener and renders it there, as it refuses it with no listener at all
-// (TestClusteredNatsHubResolverRefusesInvalidInputs).
 func TestClusteredNatsHubTakesNatsReplicasBesideItsOwnListener(t *testing.T) {
 	args := clusteredArgs()
 	standaloneListener(args)

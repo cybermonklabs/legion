@@ -83,7 +83,6 @@ func TestTheFrontRoundRobinsOverBackendsItLearnsAfterItBound(t *testing.T) {
 	if err := os.WriteFile(backendsFile, []byte("# the two brokers\n"+first+"\n"+second+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Four connections over two backends: each is reached twice, in turn.
 	var got []string
 	for range 4 {
 		got = append(got, reached(t, report.Address))

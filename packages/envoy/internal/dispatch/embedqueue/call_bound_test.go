@@ -103,7 +103,6 @@ func TestABedrockCallPastTheBoundEndsWithTheDeadline(t *testing.T) {
 	}
 }
 
-// silentEmbedder never answers: its call ends only when its context does, or after 10 minutes.
 type silentEmbedder struct{ bedrockShaped }
 
 func (silentEmbedder) Embed(ctx context.Context, texts []string, _ embed.InputType) ([][]float32, error) {

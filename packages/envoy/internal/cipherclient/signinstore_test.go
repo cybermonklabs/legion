@@ -20,13 +20,11 @@ import (
 	"time"
 )
 
-// storeFor is an empty store in a directory of this test's own.
 func storeFor(t *testing.T) SignInStore {
 	t.Helper()
 	return SignInStore{Dir: filepath.Join(t.TempDir(), "signins")}
 }
 
-// signedIn is the record `agent-secrets login` keeps for person, with a box key of its own.
 func signedIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -45,9 +43,6 @@ func signedIn(t *testing.T, person string) SignInRecord {
 	}
 }
 
-// TestASecondPersonSignsInBesideTheFirst: one record per person, each holding its own box key
-// and refresh token, and a second sign-in as the same person replaces that person's record
-// alone.
 func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 	store := storeFor(t)
 	ada, grace := signedIn(t, "ada@example.com"), signedIn(t, "grace@example.com")
@@ -67,7 +62,6 @@ func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 		t.Error("the two sign-ins share a refresh token or a box key; each person's is their own")
 	}
 
-	// Signing in again as one of them replaces that person's record, and only that one.
 	again := signedIn(t, "ada@example.com")
 	again.EnrollmentID = "enrollment-2"
 	if err := store.Write(again); err != nil {
@@ -85,8 +79,6 @@ func TestASecondPersonSignsInBesideTheFirst(t *testing.T) {
 	}
 }
 
-// TestOneSignInIsUsedWithoutBeingNamed: the common machine, where the person who signed in is
-// the person every session of theirs acts as.
 func TestOneSignInIsUsedWithoutBeingNamed(t *testing.T) {
 	store := storeFor(t)
 	if err := store.Write(signedIn(t, "ada@example.com")); err != nil {
@@ -135,7 +127,6 @@ func TestMoreThanOneSignInIsRefusedUntilToldWhich(t *testing.T) {
 	}
 }
 
-// TestNobodySignedInNamesTheCommandThatSignsOneIn.
 func TestNobodySignedInNamesTheCommandThatSignsOneIn(t *testing.T) {
 	store := storeFor(t)
 	records, err := store.List()

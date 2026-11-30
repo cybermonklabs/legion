@@ -30,11 +30,6 @@ func lateAutomaticGrants(t *testing.T, m *Machine) int {
 	return late
 }
 
-// TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail races Create, RevokeByApprover,
-// RevokeGrant, Values and ApplyDecision on a few sessions. No call may fail with a deadlock (40P01)
-// or an error outside the refusals each one answers, including REQUEST_PENDING when another
-// in-flight request already holds one of the secret names. No automatic grant of a withheld name
-// may be written after the withhold that covers it committed.
 func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 	t.Parallel()
 	m, enr0, key0, operator := newFixture(t)

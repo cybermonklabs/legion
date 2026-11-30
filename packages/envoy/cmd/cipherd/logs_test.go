@@ -45,16 +45,6 @@ func isolateAWS(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 }
 
-// TestTheBrokersLogMasksWhatALibraryWrites: the broker's own logging (setUpLogging), which main
-// sets up first, is what every line of slog, the log package, the AWS SDK, grpc and
-// OpenTelemetry goes through, one subtest for each route, each reading the lines written while
-// it ran. A placeholder written through any of them is written masked, in a value, a key and a
-// group's name alike; a line of the log package is a library's (logmask.StandardLog): the bytes it
-// quotes from a peer hidden, its first line cut to 256 bytes with no date before it, and the rest
-// of the write its stack; the AWS SDK's line is a WARNING of the broker's own shape, cut as a call
-// line's fields are, and its debug line is not written; grpc's error is an ERROR, cut as a call
-// line's fields are and with no newline at its end, its info and its warning are not written, and
-// its V is true at level 0 and false past it; and OpenTelemetry's error is an ERROR.
 func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.isolateAWS, t.Setenv); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Keep, slog.SetDefault).
 	placeholder := placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"
@@ -96,8 +86,6 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	})
 	setUpLogging(out)
 
-	// during is the lines written to the broker's log while write ran, each a JSON object of its
-	// own, none holding the placeholder in any case.
 	during := func(t *testing.T, write func()) (string, []map[string]any) {
 		t.Helper()
 		before := out.Len()
@@ -222,13 +210,11 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	})
 }
 
-// stringOf is v when it is a string, and "" otherwise.
 func stringOf(v any) string {
 	text, _ := v.(string)
 	return text
 }
 
-// redirectedStderr writes to os.Stderr, or to the writer a check points it at for a moment.
 type redirectedStderr struct {
 	mu sync.Mutex
 	to io.Writer
@@ -243,7 +229,6 @@ func (r *redirectedStderr) Write(p []byte) (int, error) {
 	return os.Stderr.Write(p)
 }
 
-// point sends what r is written to w, or to os.Stderr again when w is nil.
 func (r *redirectedStderr) point(w io.Writer) {
 	r.mu.Lock()
 	r.to = w

@@ -70,8 +70,6 @@ type signInFixture struct {
 	replaced     map[string]bool
 }
 
-// newSignInFixture starts the Google issuer and builds a provider that takes a person's sign-in
-// on a machine of the one listed fleet.
 func newSignInFixture(t *testing.T) *signInFixture {
 	t.Helper()
 	return newSignInFixtureAt(t, "")
@@ -201,8 +199,6 @@ func (f *signInFixture) machineToken(t *testing.T, account, audience string, ver
 	})
 }
 
-// signInForm is a complete sign-in trade: the person's token as the subject and the machine's as
-// the actor, under the two types the exchange client is registered for.
 func signInForm(personToken, machineToken, session string) url.Values {
 	form := exchangeForm(personToken, oauthwire.SubjectTokenTypePerson, session)
 	form.Set("actor_token", machineToken)
@@ -210,11 +206,6 @@ func signInForm(personToken, machineToken, session string) url.Values {
 	return form
 }
 
-// TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth is the whole of the grant at this
-// layer: the person's own Google identity token with the machine's as the actor is answered an
-// access token bound to the box key the proof named, which introspects as the person, the
-// machine and the session asked for, held to no one project; and the sign-in the exchange
-// recorded names that person, that box key and that machine.
 func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 	f := newSignInFixture(t)
 	key := newKey(t)
@@ -302,9 +293,6 @@ func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T
 	}
 }
 
-// TestARevokedSignInIsRefusedAndNamesTheSignInCommand: once the person has revoked the box key,
-// the very next trade of it is invalid_grant and the refusal says what to run, while the
-// person's other box keeps trading.
 func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
 	f := newSignInFixture(t)
 	revoked, kept := newKey(t), newKey(t)
@@ -413,10 +401,6 @@ func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
 	}
 }
 
-// TestASignInTradeIsRefusedWhatItCannotDecide walks the refusals this layer owns, each the trade
-// that works but for one thing: another domain, an unverified address, either token minted for
-// the other's audience, a machine no entry lists, and no actor token at all. Each gives its own
-// message, so the person reading it knows which of the five to fix.
 func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 	f := newSignInFixture(t)
 	key := newKey(t)
@@ -605,17 +589,6 @@ func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 	return compact
 }
 
-// TestAReadTradeBindsItsTokenToTheHoldersKey: a person's read trade proves its sign-in with the
-// box key's DPoP proof and sends a DPoP-Holder proof by a key made for the token's holder; the
-// token it mints is the holder's, in its introspection's jkt and in its stored row, names the
-// person and the sign-in's credential. Each of these is refused and mints nothing, each with its
-// own refusal: no DPoP-Holder; the DPoP proof signed by the holder key and no proof by the box
-// key, which names a sign-in of another key, one that holds no launcher credential; a holder
-// proof signed by the box key; a holder proof of another method, and of another URL; and the
-// holder proof already spent, replayed. A machine login's read trade proved with machine.json's
-// key, which holds a launcher credential, binds a holder key it proves, and without one is
-// refused; a DPoP-Holder on a trade that asks for no scope is refused. Once the sign-in is
-// revoked, its read token introspects not live.
 func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
@@ -709,8 +682,6 @@ func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
 	}
 }
 
-// postTokenWith posts form to the token endpoint at tokenURL with headers, for a goroutine to run:
-// it fails nothing itself and answers what came back.
 func postTokenWith(tokenURL string, form url.Values, headers http.Header) tokenAnswer {
 	req, err := http.NewRequest(http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {

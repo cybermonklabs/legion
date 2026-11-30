@@ -133,13 +133,11 @@ func TestCache_NotSeenAtExactTTLBoundary(t *testing.T) {
 
 	c.Record("key-1", "ses-A")
 
-	// At exactly TTL: Sub(t) == ttl, which satisfies <= ttl
 	clock.Advance(ttl)
 	if !c.Seen("key-1", "ses-A") {
 		t.Fatal("at exact TTL boundary, entry should still be seen (<=)")
 	}
 
-	// One nanosecond past: now expired
 	clock.Advance(1)
 	if c.Seen("key-1", "ses-A") {
 		t.Fatal("past TTL boundary, entry should not be seen")
@@ -216,8 +214,6 @@ func TestCache_StopHaltsCleanup(t *testing.T) {
 	c := New(10 * time.Millisecond)
 	c.Stop()
 
-	// Should not panic on stop — goroutine exits cleanly.
-	// Record after stop should still work (no cleanup, but functionally correct).
 	c.Record("key-1", "ses-A")
 	if !c.Seen("key-1", "ses-A") {
 		t.Fatal("Record/Seen should still work after Stop")
@@ -253,12 +249,10 @@ func TestCache_PreDeliveryAttemptDedupe(t *testing.T) {
 	dedupeKey := "publish.abc123"
 	sessionID := "ses-target"
 
-	// First delivery attempt: not yet seen
 	if attempts.Seen(dedupeKey, sessionID) {
 		t.Fatal("first attempt should not be seen")
 	}
 
-	// Record the attempt BEFORE the delivery it names is made
 	attempts.Record(dedupeKey, sessionID)
 
 	// Simulate JetStream redelivery (same dedupe_key) — should be skipped
@@ -266,17 +260,14 @@ func TestCache_PreDeliveryAttemptDedupe(t *testing.T) {
 		t.Fatal("redelivery should be seen after attempt was recorded")
 	}
 
-	// Different dedupe_key to same session is still allowed
 	if attempts.Seen("publish.different", sessionID) {
 		t.Fatal("different dedupe_key should not be blocked")
 	}
 
-	// Same dedupe_key to different session is still allowed
 	if attempts.Seen(dedupeKey, "ses-other") {
 		t.Fatal("same dedupe_key to different session should not be blocked")
 	}
 
-	// After 5-min TTL, redelivery is allowed again
 	clock.Advance(5*time.Minute + 1)
 	if attempts.Seen(dedupeKey, sessionID) {
 		t.Fatal("attempt should expire after TTL")

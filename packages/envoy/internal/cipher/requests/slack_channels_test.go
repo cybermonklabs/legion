@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/slack_channels_test.go
-// #t-d-12's release half: the airlock hands the proxy the channels a private project's
-// credential may post to, and the limit is a flag, never a non-nil list.
 package requests
 
 import (
@@ -138,7 +135,6 @@ func TestAPrivateProjectsSlackGrantCarriesItsOwnersChannels(t *testing.T) {
 func TestAJobPodsSlackTokenIsLimitedByItsList(t *testing.T) {
 	t.Parallel()
 	privateLists := []string{privProject, "public," + privProject}
-	// released grants the Slack token to pod and reads it as the proxy does.
 	released := func(t *testing.T, m *Machine, pod jobPod) AirlockSecret {
 		t.Helper()
 		_, grantID := grantOf(t, m, pod.enrollmentID, pod.key, "post the release notes", slackToken)

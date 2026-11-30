@@ -59,7 +59,6 @@ func TestGithubPushSubjectCutsARefPastTheSubjectBound(t *testing.T) {
 	}
 }
 
-// tail is the end of a subject, where a cut shows.
 func tail(subject string) string {
 	return subject[max(len(subject)-40, 0):]
 }

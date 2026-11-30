@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
-// TestCreateWritesTheProjectTag: create --project writes the secret's dispatch-project tag, the
-// key as named, beside its owner and tier, on each store; a create naming no project writes no
-// such tag, so the secret belongs to no project as before. The broker's answer to the reread
-// that follows reaches the person at once: a broker that cannot check projects refuses the
-// secret project-unchecked, which the create prints and exits 1 for.
 func TestCreateWritesTheProjectTag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -48,9 +43,6 @@ func TestCreateWritesTheProjectTag(t *testing.T) {
 	})
 }
 
-// TestRetagNoneRemovesTheProjectTag: retag --project writes the tag and keeps every other tag,
-// --project none removes it as every other none removes its own, and a removal beside another
-// change is refused before anything is written, since it is a retag of its own.
 func TestRetagNoneRemovesTheProjectTag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -82,10 +74,6 @@ func TestRetagNoneRemovesTheProjectTag(t *testing.T) {
 	})
 }
 
-// TestShowPrintsTheProject: show prints a project line holding the tag the store holds, and "-"
-// for a secret carrying none; list prints it in a PROJECT column. Each form's --json carries the
-// tag as the store holds it under project, and null for a secret carrying none, so a census of
-// the store's tagged secrets counts the rows whose project is not null.
 func TestShowPrintsTheProject(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -174,11 +162,6 @@ func TestShowPrintsTheProject(t *testing.T) {
 	})
 }
 
-// TestAMalformedProjectIsRefusedBeforeAnyWrite: --project takes one Dispatch project key as
-// written (policy.ParseProject), so a lowercase key, two keys, a key too short or too long and,
-// on create, the word none are each a usage error naming --project and the reason the broker
-// would refuse the secret for, refused before the sign-in is read or the store is called at all.
-// The refusal does not print the value it refused (valueNotPrinted), as no tag flag's refusal does.
 func TestAMalformedProjectIsRefusedBeforeAnyWrite(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {

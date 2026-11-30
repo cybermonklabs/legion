@@ -1,9 +1,3 @@
-// kept_member_kind_test.go holds the request machine's half of the rule that while Dispatch cannot
-// be asked a person last answered a full member is served as one: the machine reads its person's
-// member kind through a client that keeps each answer in the machine's own store
-// (projectaccess.Client.Keep), as the broker's does, and each read below is made by a client of a
-// broker process restarted since Dispatch went down, so the kept row, and nothing in memory,
-// decides it.
 package requests
 
 import (
@@ -38,7 +32,6 @@ type keptProcess struct {
 	registry *metrics.Registry
 }
 
-// newKeptProcess is a client of dispatch keeping its answers in st, as cmd/cipherd builds one.
 func newKeptProcess(dispatch *projectaccesstest.Server, st *store.Store) keptProcess {
 	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, nil), logs: &logtest.Recorder{}, registry: metrics.New()}
 	now := time.Now()
@@ -47,13 +40,11 @@ func newKeptProcess(dispatch *projectaccesstest.Server, st *store.Store) keptPro
 	return p
 }
 
-// unchecked is the broker_member_kind_unchecked_total sample labelled kept, 0 when there is none.
 func (p keptProcess) unchecked(t *testing.T, kept string) int {
 	t.Helper()
 	return p.sample(t, "broker_member_kind_unchecked_total", kept)
 }
 
-// sample is metric's sample labelled kept on p's registry, 0 when there is none.
 func (p keptProcess) sample(t *testing.T, metric, kept string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -71,7 +62,6 @@ func (p keptProcess) sample(t *testing.T, metric, kept string) int {
 	return 0
 }
 
-// servedLines is how many KeptFullMessage lines p logged for person.
 func (p keptProcess) servedLines(person string) int {
 	n := 0
 	for _, r := range p.logs.Records() {
@@ -85,8 +75,6 @@ func (p keptProcess) servedLines(person string) int {
 	return n
 }
 
-// requireUncheckable fails t unless err is the *projectaccess.MemberKindUncheckable naming person
-// that a read Dispatch did not answer is.
 func requireUncheckable(t *testing.T, what string, err error, person string) {
 	t.Helper()
 	var refused *projectaccess.MemberKindUncheckable
@@ -153,10 +141,8 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		return n
 	}
 	ines, outside, uma := open(fixtureOperator), open(outsider), open(unasked)
-	// Each holds a grant made before the machine asked Dispatch anything.
 	inesGrant, outsideGrant, umaGrant := granted(t, ines, "SHARED_TOKEN"), granted(t, outside, "SHARED_TOKEN"), granted(t, uma, "SHARED_TOKEN")
 
-	// The process before the outage reads ines and outsider, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	released(t, ines, inesGrant, "SHARED_TOKEN", "shared-token-v1", "while Dispatch answers")
 	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
@@ -221,25 +207,11 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	})
 }
 
-// TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked holds the approver's reads, the pending
-// list (PendingForApprover), the grant list (GrantsForApprover), the dismissal (Dismiss), the revoke
-// (RevokeByApprover) and the approval page's own read (DecidesSecrets), to the kept kind while
-// Dispatch is down: secondMember, a member of the group that owns TEAM_KEY whom Dispatch last
-// answered a full member, is listed the group's pending and expired requests and its grant, decides
-// on the page, dismisses the expired request and ends the grant, as while Dispatch answers;
-// guestMember, a member of the same group last answered restricted, is listed none of them, and
-// their dismissal and their page are refused *projectaccess.MemberKindUncheckable, with nothing
-// written, as for a person of whom no kind is kept (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
-//
-// Control: the same reads of secondMember on a client with no keeper leave the group's rows off
-// their list, so the outage is real. The fault: MemberKind not reading the kept kind; secondMember's
-// list leaves the group's rows off.
 func TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	rows := groupApproverRows(t)
 	m := rows.m
 	ctx := context.Background()
-	// The process before the outage reads both members, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(rows.dispatch, m.Store).client
 	for _, person := range []string{secondMember, guestMember} {
 		listedStates(t, m, person, bothStates)

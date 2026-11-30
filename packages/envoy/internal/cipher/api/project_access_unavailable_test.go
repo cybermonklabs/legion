@@ -1,7 +1,3 @@
-// project_access_unavailable_test.go pins what the routes answer while the broker cannot ask
-// Dispatch about a project (requests.ErrProjectAccessUnavailable): a session reads one fixed
-// sentence naming no project, with the detail in the broker's log, and an approver's pending list
-// leaves out only the request Dispatch could not answer for.
 package api_test
 
 import (
@@ -18,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// downDispatch is a Dispatch stand-in that fails every question, as one the broker cannot reach.
 func downDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	down := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
@@ -38,11 +33,6 @@ func projectsDownDispatch(t *testing.T) *projectaccesstest.Server {
 	return down
 }
 
-// TestAnUnansweredProjectNamesNoProjectToTheSession: while Dispatch cannot answer for a project,
-// a request for PRIV_KEY, tagged with the private project PRIV, and a release of a grant of
-// PUB_KEY, tagged with the public project PUB, each answer 503 PROJECT_ACCESS_UNAVAILABLE with the
-// same fixed sentence, which names neither project; what Dispatch answered goes to the broker's
-// log.
 func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	tagged := func(name, project string) memory.Secret {
@@ -105,10 +95,6 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 	}
 }
 
-// TestThePendingListLeavesOutOnlyTheRequestDispatchCannotAnswerFor: nothing is tagged and
-// Dispatch cannot answer for a project. GET /v1/pending answers 200 and lists the shared secret's
-// request whose reason names no issue; the one whose reason names INFRA-12, whose project Dispatch
-// could not be asked about, is left out of that list alone rather than failing it.
 func TestThePendingListLeavesOutOnlyTheRequestDispatchCannotAnswerFor(t *testing.T) {
 	t.Parallel()
 	down := projectsDownDispatch(t)

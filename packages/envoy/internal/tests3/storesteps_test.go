@@ -21,7 +21,6 @@ const (
 	checkLine      = `packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"`
 )
 
-// portWait matches the wait script's deadline for the S3 port's first answer, with its seconds.
 var portWait = regexp.MustCompile(`deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)\nuntil s3 \d+ "the S3 port's first request"`)
 
 // joins are the words that, ending the line before, would let the shell act on the failure of the
@@ -120,8 +119,6 @@ func storeStepFindings(workflow, wait, script string) []string {
 	return findings
 }
 
-// The shard job's file-store steps run one-collection.sh whole under bounds a reader sees, and each
-// fault this test names, planted, gives a finding.
 func TestTheStoreStepsRunTheRuleWholeUnderTheirBounds(t *testing.T) {
 	read := func(path string) string {
 		text, err := os.ReadFile("../../../../" + path)

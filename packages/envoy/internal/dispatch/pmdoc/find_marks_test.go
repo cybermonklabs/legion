@@ -167,8 +167,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "quick brown"}, {key: key("proofComment", "c2"), quote: "brown fox"}},
 		},
 		{
-			// A run carrying one identity twice counts once, and the attributes are the first's;
-			// an identity listed behind another of its type on a run is still found there.
 			name: "one identity twice on a run and one behind another of its type",
 			doc: doc(paragraph(
 				run("one", Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}, Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}),
@@ -186,7 +184,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "a"}},
 		},
 		{
-			// An id that is not a string names no identity, so its run ends the span.
 			name: "a non-string id",
 			doc: doc(paragraph(
 				run("x", comment("7")),
@@ -258,8 +255,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "😀𝔸"}, {key: key("proofComment", "c2"), quote: " 𝔸 post"}},
 		},
 		{
-			// Identities of every anchor type, asked out of document order, open and close at
-			// different runs.
 			name: "identities of every type",
 			doc: doc(
 				paragraph(
@@ -297,8 +292,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 		})
 	}
 
-	// MarkAttrs hands its caller attributes it may change, while FindMarks shares the tree's own:
-	// a change to MarkAttrs' result must reach neither the tree nor a later read.
 	t.Run("MarkAttrs returns a copy", func(t *testing.T) {
 		tree := doc(paragraph(run("a", comment("c1"))))
 		attrs, ok := MarkAttrs(tree, "proofComment", "c1")
@@ -321,13 +314,11 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 	})
 }
 
-// namedMarkdown is one markdown document a test reads, under the name its failures give it.
 type namedMarkdown struct {
 	name     string
 	markdown string
 }
 
-// corpusMarkdown is every testdata/corpus document.
 func corpusMarkdown(t testing.TB) []namedMarkdown {
 	t.Helper()
 	paths, err := filepath.Glob("testdata/corpus/*.md")
@@ -406,10 +397,6 @@ var realSizeWords = []string{
 	"résumé", "the", "of", "a", "and", "keeps", "reads", "once",
 }
 
-// realSizeMarkdown is a deterministic markdown document of at least targetBytes bytes shaped like a
-// real spec: sections and subsections, paragraphs of sentences carrying inline code, strong,
-// emphasis and links, bullet lists with nested items, ordered lists, tables and Go code blocks, in
-// words that include accented, astral and emoji characters.
 func realSizeMarkdown(targetBytes int, seed int64) string {
 	rng := rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15))
 	word := func() string { return realSizeWords[rng.IntN(len(realSizeWords))] }
@@ -516,7 +503,6 @@ func realSizeMarkdown(targetBytes int, seed int64) string {
 	return strings.Join(blocks, "\n\n") + "\n"
 }
 
-// anchorTextblock is a textblock placeAnchorMarks may mark: its text runs hold length code points.
 type anchorTextblock struct {
 	node    *Node
 	inTable bool
@@ -550,8 +536,6 @@ func anchorTextblocks(doc *Node) []anchorTextblock {
 	return blocks
 }
 
-// markTextblock adds mark to the code points from..to of block's text runs, splitting the runs it
-// starts or ends inside, so a mark can start and end mid-run. Each run keeps its marks sorted.
 func markTextblock(block *Node, from, to int, mark Mark) {
 	children := make([]*Node, 0, len(block.Children)+2)
 	piece := func(source *Node, text string) *Node {
@@ -601,7 +585,6 @@ func codePointByte(text string, count int) int {
 	return offset
 }
 
-// anchorPlacement is one mark placeAnchorMarks wrote within one textblock.
 type anchorPlacement struct {
 	block    int
 	from, to int
@@ -654,7 +637,6 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 
 	var refs []MarkRef
 	var placements []anchorPlacement
-	// written holds every identity's mark and the textblocks it lies in, for writing it again.
 	type writtenMark struct {
 		mark   Mark
 		blocks []int

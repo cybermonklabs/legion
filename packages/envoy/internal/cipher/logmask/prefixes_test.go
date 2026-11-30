@@ -41,9 +41,6 @@ func withPrefixes(t *testing.T, prefixes ...string) {
 	AddPrefixes(prefixes)
 }
 
-// wholeAt is the test's own reading of whether text holds prefix, in any ASCII case, followed by
-// placeholder.Length characters of placeholder.Alphabet: a whole placeholder of that prefix if
-// nothing before it counted. It reads no pattern of the mask's.
 func wholeAt(text, prefix string) bool {
 	for i := 0; i+len(prefix)+placeholder.Length <= len(text); i++ {
 		tail := text[i+len(prefix) : i+len(prefix)+placeholder.Length]
@@ -54,8 +51,6 @@ func wholeAt(text, prefix string) bool {
 	return false
 }
 
-// valueThrough is the line the broker's own handler writes for one record whose value v is text,
-// alone and through the mask, and v as the masked line holds it.
 func valueThrough(t *testing.T, text string) (plain, masked, v string) {
 	t.Helper()
 	plain, masked = brokerLines(t, nil, "a line", "v", text)
@@ -66,9 +61,6 @@ func valueThrough(t *testing.T, text string) (plain, masked, v string) {
 	return plain, masked, line.V
 }
 
-// TestTheKindPlaceholdersAreWhole: the premise of every test of this file, that each kind
-// placeholder it plants is its prefix and placeholder.Length characters of the alphabet, as the
-// release mints one (placeholder.Mint), and that hash is placeholder.Length characters of it too.
 func TestTheKindPlaceholdersAreWhole(t *testing.T) {
 	for _, c := range []struct{ prefix, held string }{{tinker, tinkerHeld}, {tinker, tinkerOther}, {second, secondHeld}, {"", hash}} {
 		tail, ok := strings.CutPrefix(c.held, c.prefix)
@@ -296,9 +288,6 @@ func TestAddPrefixesWithNoKindPrefixChangesNothing(t *testing.T) {
 	}
 }
 
-// TestAddPrefixesWhileLinesAreWritten: AddPrefixes may run while other goroutines write lines,
-// and every line written after it returns is read with its prefixes. Run under -race, the row
-// also shows that a line's read of the prefixes and AddPrefixes' write of them do not race.
 func TestAddPrefixesWhileLinesAreWritten(t *testing.T) {
 	before := current.Load()
 	t.Cleanup(func() { current.Store(before) })

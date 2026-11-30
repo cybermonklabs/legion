@@ -27,7 +27,6 @@ const (
 	projectSvc  = "priv-daemon"
 )
 
-// projectSecret is a namespace secret tagged with project, owned by owner at tier.
 func projectSecret(name, owner, tier, project string) memory.Secret {
 	s := policytest.Secret(name, owner, tier, "v")
 	s.Tags[policy.TagProject] = project
@@ -41,7 +40,6 @@ func projectLoader(store secretstore.Store) policy.Loader {
 	return loader
 }
 
-// loadProjects loads store through projectLoader, failing the test on an error.
 func loadProjects(t *testing.T, store *memory.Store) *policy.Set {
 	t.Helper()
 	set, err := projectLoader(store).Load(context.Background())
@@ -51,8 +49,6 @@ func loadProjects(t *testing.T, store *memory.Store) *policy.Set {
 	return set
 }
 
-// states is the plain data a caller resolves before it evaluates: PRIV private, PUB public and
-// GONE a project Dispatch does not hold.
 var states = map[string]policy.ProjectState{
 	privProject: policy.ProjectPrivate,
 	pubProject:  policy.ProjectPublic,
@@ -67,12 +63,6 @@ func credential(operator, service string, projects ...string) policy.Requester {
 	return policy.Requester{Operator: operator, Service: service, Named: projects, Projects: projects, ProjectStates: states}
 }
 
-// TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt is R11 in the policy: a secret tagged
-// with a private project is released to a credential that names that project, and refused,
-// project-not-named, to one naming another project, to one naming none, and to the dev-box
-// session of a person on the project's access list whose credential does not name it. Who the
-// person is decides nothing here: naming the project is what the rule reads. A pod of the
-// project's service whose credential names it gets the secret too.
 func TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *testing.T) {
 	set := loadProjects(t, memory.New(projectSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject)))
 	source := policytest.Source("PRIV_KEY")
@@ -107,11 +97,6 @@ func TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *testing.T) {
 	}
 }
 
-// TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner is the rule's other half: a credential
-// that names the project passes the project rule and nothing more. Owner, tier, the requesters
-// tag and a withheld name answer after it exactly as they answer for an untagged secret, so a
-// person's human-tier secret of PRIV still asks its owner, and its agent-tier one goes at once to
-// its owner's sessions alone.
 func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 	listed := projectSecret("PRIV_LISTED", carol, policy.TierHuman, privProject)
 	listed.Tags[policy.TagRequesters] = carol
@@ -145,9 +130,6 @@ func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 	}
 }
 
-// TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier is R9 for a tagged secret: a
-// secret whose project is public answers every credential, whatever projects it names or does
-// not, exactly as owner and tier answer an untagged one.
 func TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier(t *testing.T) {
 	set := loadProjects(t, memory.New(
 		projectSecret("PUB_SHARED", policy.OwnerShared, policy.TierAgent, pubProject),
@@ -227,7 +209,6 @@ func TestAPrivateProjectSecretWithNoStateIsAnError(t *testing.T) {
 			t.Errorf("Evaluate(PRIV_KEY) with %s = %+v, %v; want ErrNoProjectState", who, got, err)
 		}
 	}
-	// An untagged secret reads no state, so a caller that resolved none is answered as today.
 	if got, err := set.Evaluate("PLAIN_KEY", policy.Requester{Operator: carol}); err != nil || got.Outcome != policy.Automatic {
 		t.Errorf("Evaluate(PLAIN_KEY) with no states = %+v, %v; want automatic", got, err)
 	}
@@ -292,7 +273,6 @@ func TestAPrivateProjectSecretTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 			t.Errorf("%s: tagging it PRIV left the version at %s", name, set.Version)
 		}
 	}
-	// The golden namespace loads to the same version whether or not the broker checks projects.
 	checked, err := projectLoader(arnSourced{goldenFixture()}).Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)

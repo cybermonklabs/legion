@@ -162,11 +162,9 @@ func TestBuildEnvelope_DedupeKeyIsContentHash(t *testing.T) {
 
 	env, _ := BuildEnvelope(cfg, uri, contents)
 
-	// Dedupe key should start with source prefix
 	if !strings.HasPrefix(env.DedupeKey, "whatsapp.") {
 		t.Fatalf("dedupe_key should start with source prefix, got: %s", env.DedupeKey)
 	}
-	// Dedupe key should NOT contain the event ID (which is a UUID)
 	if strings.Contains(env.DedupeKey, env.EventID) {
 		t.Fatal("dedupe_key should not contain event_id — it should be content-based")
 	}

@@ -17,8 +17,6 @@ var (
 	dispatchNEGName = "example-dispatch-neg"
 )
 
-// dispatchEntranceArgs are dispatchPublicOriginArgs with the deployment's load balancer named:
-// the ranges it reaches the app from and the endpoint group it takes as its backend.
 func dispatchEntranceArgs() *gcp.DispatchArgs {
 	args := dispatchPublicOriginArgs()
 	args.LoadBalancerSourceRanges = dispatchLoadBalancerRanges
@@ -26,7 +24,6 @@ func dispatchEntranceArgs() *gcp.DispatchArgs {
 	return args
 }
 
-// appServiceAnnotations are the annotations on the app's Service, nil for none.
 func appServiceAnnotations(t *testing.T, args *gcp.DispatchArgs) map[string]any {
 	t.Helper()
 	m, err := runDispatch(t, args, true)
@@ -36,10 +33,6 @@ func appServiceAnnotations(t *testing.T, args *gcp.DispatchArgs) map[string]any 
 	return annotations
 }
 
-// The ranges render as ipBlock peers on 8766 alone, exactly the ranges given in their order, in
-// the app's own NetworkPolicy, which therefore is the one policy selecting the Dispatch pods; the
-// allowedNamespaces rule stays beside them. Control: the same arguments with no ranges render no
-// such rule, so the rule is the input's.
 func TestDispatchAdmitsTheLoadBalancersRanges(t *testing.T) {
 	args := dispatchEntranceArgs()
 	args.AllowedNamespaces = []string{"legion"}
@@ -196,10 +189,6 @@ func TestDispatchRefusesAnEntranceItHasNoOriginFor(t *testing.T) {
 	}
 }
 
-// With both inputs unset the component renders exactly what it rendered before they existed: the
-// registrations and the app's pod match the goldens publicOrigin's own test holds, the app's
-// policy has no rule, and its Service no annotation. Control: with both set the registrations
-// differ from that golden, so the comparison can see them.
 func TestDispatchRendersNoEntranceWithBothUnset(t *testing.T) {
 	m, err := runDispatch(t, dispatchPublicOriginArgs(), true)
 	require.NoError(t, err)

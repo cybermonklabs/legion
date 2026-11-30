@@ -53,15 +53,11 @@ func TestTheRelaysRecordOfAClientsStreamFindsItsOperationsWhereverTheStreamIsCut
 			t.Errorf("after %q at a boundary %v, want %v", step.piece, stream.atBoundary(), step.at)
 		}
 	}
-	// From a boundary, the next operation runs to the end of its payload.
 	if got := stream.toBoundary([]byte("PUB notes.next 3\r\nabc\r\nPING\r\n")); got != len("PUB notes.next 3\r\nabc\r\n") {
 		t.Errorf("toBoundary from a boundary = %d, want the PUB and its payload, %d", got, len("PUB notes.next 3\r\nabc\r\n"))
 	}
 }
 
-// What the server sends the client reaches it whole but for the PONGs the relay drops, each one
-// asked about in order however the stream is cut, and a PONG in a message's payload is the
-// message's, not a PONG.
 func TestTheRelayDropsOnlyThePongsItIsToldToWhereverTheServersStreamIsCut(t *testing.T) {
 	t.Parallel()
 	const info = "INFO {\"server_id\":\"a\",\"headers\":true}\r\n"
@@ -72,7 +68,6 @@ func TestTheRelayDropsOnlyThePongsItIsToldToWhereverTheServersStreamIsCut(t *tes
 		"PONG\r\n" +
 		"PING\r\n+OK\r\n-ERR 'Permissions Violation'\r\n" +
 		"pong\r\n"
-	// The second and the third of the three PONGs are the relay's.
 	const want = info +
 		"PONG\r\n" +
 		"MSG notes.one 1 _INBOX.reply 6\r\nPONG\r\n\r\n" +

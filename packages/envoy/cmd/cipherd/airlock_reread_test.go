@@ -43,7 +43,6 @@ import (
 // process actually took.
 const airlockProxyLine = "airlock proxy listening"
 
-// airlockProxyAddr is the address the broker bound its proxy port to.
 func airlockProxyAddr(t *testing.T, broker *brokerProcess) string {
 	t.Helper()
 	record := broker.AwaitRecord(t, airlockProxyLine, nil)
@@ -116,17 +115,11 @@ type airlockRereadRig struct {
 	memorySecretsFile string
 }
 
-// startAirlockReread starts the rig's broker serving profiles, each one entry's JSON, in a
-// profiles file that declares rereadKind on hosts (rereadKinds), with each of hosts resolved to
-// rereadBoundAddress.
 func startAirlockReread(t *testing.T, hosts []string, profiles ...string) *airlockRereadRig {
 	t.Helper()
 	return startAirlockRereadWith(t, airlockRereadExtras{}, hosts, profiles...)
 }
 
-// rereadKinds is the kinds list of the rig's profiles file: rereadKind, binding hosts, carried in
-// Authorization, served by its stored value or by a token the proxy mints from an App's key, with
-// an allow list that is present and empty and so allows nothing.
 func rereadKinds(t *testing.T, hosts []string) string {
 	t.Helper()
 	bound, err := json.Marshal(hosts)
@@ -136,14 +129,11 @@ func rereadKinds(t *testing.T, hosts []string) string {
 	return `[{"name": "` + rereadKind + `", "hosts": ` + string(bound) + `, "headers": ["authorization"], "ways": ["swap", "mint"], "allow": []}]`
 }
 
-// airlockRereadExtras is what a row adds to the rig's broker: entries of its memory store beside
-// AIRLOCK_TOKEN's, each one entry's JSON, and settings beside the rig's own.
 type airlockRereadExtras struct {
 	secrets []string
 	env     []string
 }
 
-// startAirlockRereadWith is startAirlockReread with extras added to the broker it starts.
 func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []string, profiles ...string) *airlockRereadRig {
 	t.Helper()
 	databaseURL := storetest.URL(t)
@@ -191,15 +181,11 @@ func (r *airlockRereadRig) writeSecrets(extra ...string) {
 	writeWhole(r.t, r.memorySecretsFile, `{"secrets": [`+strings.Join(entries, ",\n")+`]}`)
 }
 
-// proxied is a grant of name the rig's pod is granted at once, and a command's own client of it:
-// the proxy as its HTTPS_PROXY with the grant's password, the broker's airlock authority as the
-// one thing it trusts, and the placeholder it puts where the token would be.
 type proxied struct {
 	grantID, placeholder string
 	client               *http.Client
 }
 
-// grant asks for name as the rig's pod and opens the command's client of the grant.
 func (r *airlockRereadRig) grant(name string) proxied {
 	r.t.Helper()
 	granted := r.api.ask(r.pod, name)
@@ -265,8 +251,6 @@ func (r *airlockRereadRig) proxyReads(g proxied) int {
 	return reads
 }
 
-// reread rereads name through the route a session uses, failing r's test unless the broker
-// serves the stored secret it read.
 func (r *airlockRereadRig) reread(name string) {
 	r.t.Helper()
 	if status, _, reread := r.broker.sessionReread(r.t, r.databaseURL, name); status != http.StatusOK || reread["served"] != true {
@@ -274,7 +258,6 @@ func (r *airlockRereadRig) reread(name string) {
 	}
 }
 
-// requireReads fails r's test unless the proxy has read g's values want times, saying when.
 func (r *airlockRereadRig) requireReads(g proxied, want int, when string) {
 	r.t.Helper()
 	if reads := r.proxyReads(g); reads != want {
@@ -333,8 +316,6 @@ func TestARereadOfASourceReachesTheProxysValuesOfEachProfileOfIt(t *testing.T) {
 	r.requireReads(second, 3, "after a reread of its sibling profile, which rereads their one source")
 }
 
-// rereadAppSecret is the memory store's entry of AIRLOCK_APP, a github-app secret of the rig's
-// service at agent tier, behind rereadKind, whose github-owners tag names acme-org, holding value.
 func rereadAppSecret(t *testing.T, value string) string {
 	t.Helper()
 	quoted, err := json.Marshal(value)

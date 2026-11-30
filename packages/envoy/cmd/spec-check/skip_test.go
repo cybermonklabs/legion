@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// skipper is the part of a *testing.T that skipOutsideCI calls.
 type skipper interface {
 	Helper()
 	Fatalf(format string, args ...any)
@@ -26,7 +25,6 @@ func skipOutsideCI(t skipper, reason string) {
 	t.Skip(reason)
 }
 
-// skipRecord is a skipper that records the one call that skipOutsideCI makes.
 type skipRecord struct{ call string }
 
 func (*skipRecord) Helper() {}

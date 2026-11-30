@@ -13,7 +13,6 @@ import (
 	"testing"
 )
 
-// quotedName is the first quoted string of a finding's detail: the form that the rule read.
 var quotedName = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // referenceNames is "<rule> <form>" for each finding of the reference rules on body under c, in
@@ -276,10 +275,6 @@ func TestNoFormHoldsAnotherNotionOfAWord(t *testing.T) {
 // and makes none, so it is not one.
 var patternFunctions = []string{"Compile", "CompilePOSIX", "MustCompile", "MustCompilePOSIX", "Match", "MatchReader", "MatchString"}
 
-// patternsOutsideTheGuard reads source, the file path of the package, and counts the calls of a
-// function of package regexp that takes a pattern (patternFunctions) inside wordRegexp, and names
-// each one outside it. A dot import of regexp is named too, since a call through it names no
-// package, and so is each other name that the file gives the package.
 func patternsOutsideTheGuard(t *testing.T, path, source string) (inside int, outside []string) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), path, source, 0)
@@ -372,8 +367,6 @@ func TestEveryPatternOfTheRulesIsBuiltThroughTheGuard(t *testing.T) {
 	}
 }
 
-// A bare key or id names a record of Dispatch and links to none: the finding says so. A reference
-// links to the record.
 func TestABareKeyOrIdNamesARecordAndLinksToNone(t *testing.T) {
 	const id = "12345678-1234-1234-1234-123456789abc"
 	for _, test := range []struct{ body, detail string }{

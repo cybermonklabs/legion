@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/config/proxy_chain_test.go
-// The settings of the proxy's chain: the pool a pod asks for its intermediate, the roots every
-// release carries beside its own, and the local stack's three settings, each refused in a
-// cluster.
 package config
 
 import (
@@ -22,8 +18,6 @@ func poolEnv() map[string]string {
 	return e
 }
 
-// TestThePoolStandsInForTheMountedAuthority: with BROKER_PROXY_CA_POOL set the mounted pair is
-// not required, and the pool is read as written; without either, the refusal names both ways.
 func TestThePoolStandsInForTheMountedAuthority(t *testing.T) {
 	proxied := []string{"DEEL_API_KEY"}
 	cfg, err := Load(env(poolEnv()))
@@ -47,7 +41,6 @@ func TestThePoolStandsInForTheMountedAuthority(t *testing.T) {
 	}
 }
 
-// TestThePoolIsHeldToItsShape: a pool's resource name, and nothing else.
 func TestThePoolIsHeldToItsShape(t *testing.T) {
 	for _, value := range []string{
 		"proxy",
@@ -64,7 +57,6 @@ func TestThePoolIsHeldToItsShape(t *testing.T) {
 	}
 }
 
-// TestTheReleaseRootsFileIsReadAsWritten: the setting is a path, held as written.
 func TestTheReleaseRootsFileIsReadAsWritten(t *testing.T) {
 	e := poolEnv()
 	e["BROKER_PROXY_RELEASE_ROOTS_FILE"] = " /etc/broker/release-roots/roots.pem "
@@ -103,8 +95,6 @@ func TestTheProxyTestSettingsAreRead(t *testing.T) {
 	}
 }
 
-// TestTheProxyTestSettingsAreRefusedWhereTheyCannotMeanAnything: a stand-in URL or a margin
-// with no pool, a URL that is no http URL and a margin that is no duration of 0 or more.
 func TestTheProxyTestSettingsAreRefusedWhereTheyCannotMeanAnything(t *testing.T) {
 	for _, row := range []struct {
 		name, setting, value string

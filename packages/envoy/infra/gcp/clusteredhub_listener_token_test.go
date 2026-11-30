@@ -17,8 +17,6 @@ import (
 // BROKER_NATS_K8S_AUDIENCE, on a placeholder.
 const clusteredNatsAudience = "example-nats-audience"
 
-// clusteredListenerAt is args' session listener and the path its refusals name: listener where it
-// is declared as the hub's own input, and tailnet.listener otherwise.
 func clusteredListenerAt(a *gcp.ClusteredNatsHubArgs) (*gcp.ClusteredHubListenerArgs, string) {
 	if a.Listener != nil {
 		return a.Listener, "listener"
@@ -33,8 +31,6 @@ func byToken(l *gcp.ClusteredHubListenerArgs) *gcp.ClusteredHubListenerArgs {
 	return l
 }
 
-// tokenClusteredHub is calloutClusteredHub with its session listener declared by placement, an edit
-// of clusteredListenerPlacements, in the token mode.
 func tokenClusteredHub(placement func(*gcp.ClusteredNatsHubArgs)) *gcp.ClusteredNatsHubArgs {
 	args := calloutClusteredHub()
 	placement(args)
@@ -43,12 +39,6 @@ func tokenClusteredHub(placement func(*gcp.ClusteredNatsHubArgs)) *gcp.Clustered
 	return args
 }
 
-// The token-mode listener's pod, whole, for clusteredArgs' tailnet.listener behind the auth
-// service: the seeded pod of clustered-hub-listener-pod.golden but for its NATS credential, the
-// token's file in NATS_NKEY_SEED_FILE's place (NATS_SERVICE_TOKEN_FILE) and the projected token of
-// the pod's own ServiceAccount for natsAudience in the seed Secret's volume's (nats-token). It
-// prints how many objects the hub rendered and how many containers that pod holds, as the seeded
-// pod's golden test does.
 func TestAClusteredHubsTokenListenerPodMatchesGolden(t *testing.T) {
 	args := clusteredArgs()
 	args.Users = append(args.Users, authServiceUser())

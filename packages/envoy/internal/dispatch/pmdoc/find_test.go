@@ -216,10 +216,6 @@ func TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace(t *testing.T
 	}
 }
 
-// A heading quote matches each heading, at any level, whose whole text is its title, so a title
-// that is only part of a longer heading matches nothing there, and two headings of one title are
-// still ambiguous. The range is the title's text inside the heading, without the whitespace at the
-// heading's edges.
 func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 	backLinks := "# Back-links in issue specs\n\nA spec links back to its issue.\n\n## Back-link\n\nEach issue lists its specs.\n"
 	heading := func(level int, value string) *Node {
@@ -286,8 +282,6 @@ func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 	}
 }
 
-// headingTitles is the range of each top-level heading's text in doc, in document order, without
-// the whitespace at its edges. Each heading holds text alone.
 func headingTitles(doc *Node) []Range {
 	var titles []Range
 	pos := 0
@@ -447,9 +441,6 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 	}
 }
 
-// Two readers' record marks of one type may cover one character: Bob's comment over "quick brown",
-// Alice's over "brown fox". Whichever order the shared run lists them in, each reads as its own
-// whole text.
 func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
 	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}

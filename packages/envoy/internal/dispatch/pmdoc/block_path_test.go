@@ -109,7 +109,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 		header string
 	}{
 		{
-			// | Owner |  | Due | over | Sami | Lucas | Today |
 			name: "a header cell spanning two columns",
 			rows: []*Node{
 				{Type: "table_header_row", Children: []*Node{cell("table_header", "Owner", 2, 1), cell("table_header", "Due", 1, 1)}},
@@ -118,7 +117,6 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 			row: 1, column: 1, header: "Owner",
 		},
 		{
-			// | Line | Owner | Due | over | Backfill | Sami | Oct 1 | and |  | Lucas | Oct 2 |
 			name: "a body cell spanning two rows",
 			rows: []*Node{
 				{Type: "table_header_row", Children: []*Node{cell("table_header", "Line", 1, 1), cell("table_header", "Owner", 1, 1), cell("table_header", "Due", 1, 1)}},
@@ -222,9 +220,6 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 	}
 }
 
-// placementDocuments are the documents the placement tests read: the pmdoc fixtures, a list whose
-// ancestors carry no block id, an id two blocks carry (the first in document order keeps it, as
-// BlockPathOf finds it), tables with column and row spans, and a body row of more than 1,000 cells.
 func placementDocuments(t *testing.T) map[string]*Node {
 	t.Helper()
 	documents := map[string]*Node{}
@@ -406,7 +401,6 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 			{Type: "table_row", Children: []*Node{cell("table_cell", "Sami", 1, 1), cell("table_cell", "Oct 1", 1, 1), cell("table_cell", "late", 1, 1)}},
 		}}
 	}
-	// spending covers 1,000 columns of each of its 100 body rows, past what the budget holds.
 	spending := func() *Node {
 		table := &Node{Type: "table", Children: []*Node{{Type: "table_header_row", Children: []*Node{cell("table_header", "Wide", 1_000, 101)}}}}
 		for row := range 100 {
@@ -468,9 +462,6 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 	}
 }
 
-// Laying a table out whole, as the renderer writes it, leaves the column header of every cell of
-// the pmdoc fixtures where laying it out through the anchored row alone put it: the grid of the
-// rows above a cell and the header row alone (prefixColumnHeader, the layout BlockPathOf used).
 func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T) {
 	t.Parallel()
 	checked := 0
@@ -504,8 +495,6 @@ func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T)
 	}
 }
 
-// prefixColumnHeader is the header BlockPathOf named before it laid tables out whole: the grid of
-// the rows through the cell's, and the header row's grid laid out alone.
 func prefixColumnHeader(table *Node, row, column int) string {
 	rows, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:row+1]})
 	at := slices.Index(rows[row], table.Children[row].Children[column])

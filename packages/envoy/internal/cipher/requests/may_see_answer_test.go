@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/may_see_answer_test.go
-// The deep review's round 3 on cybermonklabs/legion#4779: once a list's clock has ended, an answer
-// the list or the client already holds is still answered (R3-1), and a project no read answered
-// never shows a row.
 package requests
 
 import (
@@ -14,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// TestAnAnswerTheListOrTheClientHoldsIsStillAnsweredOnceTheClockHasEnded: maySee asks every
-// project of a row whatever its context's state, so once a list's clock has ended
-// (listOwnRowsBound) an answer the list's memo or the client's cache already holds is still
-// answered, and only a question Dispatch would have to be asked now fails. Each case warms its
-// source with one maySee on a live context, then asks again on a context whose deadline has
-// passed: the reason naming TEAM-1 is shown, and Dispatch is asked nothing. On the same ended
-// context a reason naming PRIV-1, which neither source holds, is ErrProjectAccessUnavailable, so
-// the context has ended for every question Dispatch would have to answer.
 func TestAnAnswerTheListOrTheClientHoldsIsStillAnsweredOnceTheClockHasEnded(t *testing.T) {
 	t.Parallel()
 	const held, unheld = teamProject + "-1: rotate the deploy key", privProject + "-1: rotate the private key"
@@ -109,14 +97,6 @@ func (n noSuchProjectBare) States(ctx context.Context, projects []string) (map[s
 	return n.inner.States(ctx, projects)
 }
 
-// TestARowIsShownOnlyOnAnAnswerForEachOfItsProjects: maySee shows a row only when a read
-// answered for each project the row names (maySeeAnswer). Its loop stops asking only once a
-// project hides the row. A project no read answered, as a loop that stopped early for any other
-// reason would leave it, is ErrProjectAccessUnavailable and never reads as shown; a project that
-// hides the row hides it however many were left unasked. A project Dispatch does not hold still
-// hides nothing, whether the client answers it with the time it asked
-// (projectaccess.ProjectNotFoundError) or a source that keeps no clock answers
-// projectaccess.ErrProjectNotFound alone.
 func TestARowIsShownOnlyOnAnAnswerForEachOfItsProjects(t *testing.T) {
 	t.Parallel()
 	asked := time.Now()

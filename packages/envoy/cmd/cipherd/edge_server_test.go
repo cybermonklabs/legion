@@ -1,10 +1,3 @@
-// edge_server_test.go holds the broker's edge server (newEdgeServer) to its idle timeout, and its
-// access log (edgeHandler, edgeAccessLog) to its line: one at INFO for every request a handler of
-// the edge is handed, the 404 and 405 its mux answers and a refused login among them, naming the
-// method, the path, the protocol, the status the broker answered with, the User-Agent and
-// X-Forwarded-For, and nothing else the request carries. The access log's first rows drive the
-// server main builds over a mux of their own; the last drives the REAL compiled broker with its
-// edge, on a real Postgres.
 package main
 
 import (
@@ -55,15 +48,11 @@ func TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer(t *testing.T) {
 // writes on every line (logging.NewCloudHandler), and the six the line names.
 var edgeLogFields = []string{"time", "severity", "message", "method", "path", "protocol", "status", "user_agent", "x_forwarded_for"}
 
-// edgeLogRig is the edge's server as main builds it (newEdgeServer) over a mux of the test's own,
-// serving a socket of its own, with the default logger, which the answer recorder writes its
-// refusal lines on, and the access log both writing the broker's own JSON lines into log.
 type edgeLogRig struct {
 	url string
 	log *logtest.Buffer
 }
 
-// newEdgeLogRig serves mux on the edge's server, as main serves the edge's routes.
 func newEdgeLogRig(t *testing.T, mux http.Handler) *edgeLogRig {
 	t.Helper()
 	log := &logtest.Buffer{}
@@ -75,7 +64,6 @@ func newEdgeLogRig(t *testing.T, mux http.Handler) *edgeLogRig {
 	return &edgeLogRig{url: server.URL, log: log}
 }
 
-// lines are the access-log lines written so far, in order.
 func (r *edgeLogRig) lines() []map[string]any {
 	return recordsWith(r.log.String(), edgeRequestMessage, nil)
 }
@@ -103,15 +91,6 @@ func (r *edgeLogRig) send(t *testing.T, method, target string, headers http.Head
 	return response.StatusCode
 }
 
-// TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse: one request to the edge, carrying a
-// query string, a Referer, an Authorization header, a DPoP proof, a cookie and a body, each
-// holding a planted value of its own that the handler reads, writes one line at INFO that names
-// the method, the path, the protocol, the status, the User-Agent and X-Forwarded-For as sent, and
-// holds no other field. No planted value is anywhere in what the whole chain logged.
-//
-// The named reverts: log r.RequestURI or r.URL.String() as the path, and the query's planted value
-// is in the line; log a header the line does not name, and its planted value is; drop the access
-// log from edgeHandler, and the request writes no line.
 func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const (
@@ -189,21 +168,10 @@ func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestTheEdgeAccessLogWritesALineForEveryAnswer: every request a handler of the edge is handed
-// writes one line, in order, with the status the broker answered with, read once the handler has
-// returned: a path the edge serves no route for (the mux's 404), a method its login path does not
-// take (the mux's 405), a login a gate refuses (a 400 the answer recorder holds until the handler
-// returns, and writes no refusal line for), the health check, and a handler that panics, which
-// sends nothing and is written as a 500 marked aborted.
-//
-// The named reverts: write the line before next has returned, and the refused login's line says
-// 200; drop the access log from edgeHandler, and no row writes a line; let the line go unwritten
-// when the handler panics, and the last row writes none.
 func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
-		// As the edge's gate refuses a person of the Workspace: before any bucket, quiet.
 		answer.FromContext(r.Context()).NoteQuiet()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)

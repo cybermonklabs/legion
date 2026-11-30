@@ -23,8 +23,6 @@ type schemaCase struct {
 	At    []string        `json:"at"`
 }
 
-// The schema takes each valid row and refuses each invalid one exactly at the places the row
-// names.
 func TestSchemaCases(t *testing.T) {
 	t.Parallel()
 	content, err := os.ReadFile("testdata/schema-cases.json")

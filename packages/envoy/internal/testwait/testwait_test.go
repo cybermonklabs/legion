@@ -21,8 +21,6 @@ import (
 // parent names each flag, so each runs in a binary of its own.
 const childEnv = "TESTWAIT_CHILD"
 
-// childGiveUpAt is the moment the waits of a child give up (GiveUpAt), failing t when the child has
-// no deadline: a child's -timeout is the one its parent gives it.
 func childGiveUpAt(t *testing.T) time.Time {
 	t.Helper()
 	end, bounded := GiveUpAt(t)
@@ -40,8 +38,6 @@ func childTimeout(t *testing.T) time.Duration {
 	return Remaining(t, margin)
 }
 
-// A wait whose condition holds returns from its first question: it asks once and never sleeps
-// at the pace first.
 func TestAWaitThatHoldsReturnsAtOnce(t *testing.T) {
 	asks := 0
 	Eventually(t, "a condition that holds", func() bool { asks++; return true })
@@ -67,7 +63,6 @@ func TestAWaitThatHoldsReturnsAtOnce(t *testing.T) {
 	}
 }
 
-// Until returns the reading that held, not one it read before it.
 func TestUntilReturnsTheReadingThatHeld(t *testing.T) {
 	asks := 0
 	got := Until(t, "the third reading", func() (int, bool) { asks++; return asks, asks == 3 })
@@ -89,8 +84,6 @@ func TestUntilPollingAsksAtItsPace(t *testing.T) {
 	}
 }
 
-// Next reads a stream in order: it returns the first unread item that matches, and the items
-// before it are passed over, so no later Next reads them.
 func TestNextAdvancesItsCursor(t *testing.T) {
 	var stream Stream[string]
 	for _, item := range []string{"a", "b", "c"} {
@@ -99,11 +92,9 @@ func TestNextAdvancesItsCursor(t *testing.T) {
 	if got := Next(t, "b", &stream, func(item string) bool { return item == "b" }); got != "b" {
 		t.Fatalf("Next for b returned %q", got)
 	}
-	// a came before b, so the Next for b passed it over: a match for a or c finds c.
 	if got := Next(t, "a or c", &stream, func(item string) bool { return item == "a" || item == "c" }); got != "c" {
 		t.Fatalf("Next for a or c returned %q, want c: a was passed over by the Next for b", got)
 	}
-	// Every item is read: the next Next waits for an Add, which a producer makes.
 	go stream.Add("d")
 	if got := Next(t, "an item added after the wait began", &stream, func(string) bool { return true }); got != "d" {
 		t.Fatalf("Next for a later item returned %q, want d", got)
@@ -134,8 +125,6 @@ func TestNextReadsEveryItemThatConcurrentProducersAdd(t *testing.T) {
 	}
 }
 
-// Receive returns a value already sent and one a sender sends later, and returns on a close with
-// the zero value.
 func TestReceiveReturnsASentValueAndAClose(t *testing.T) {
 	ready := make(chan int, 1)
 	ready <- 7
@@ -154,8 +143,6 @@ func TestReceiveReturnsASentValueAndAClose(t *testing.T) {
 	}
 }
 
-// ReceiveInHelper returns a value a sender sends later with no error, and returns on a close with
-// the zero value and no error.
 func TestReceiveInHelperReturnsASentValueAndAClose(t *testing.T) {
 	sent := make(chan string)
 	go func() { sent <- "sent later" }()
@@ -169,11 +156,6 @@ func TestReceiveInHelperReturnsASentValueAndAClose(t *testing.T) {
 	}
 }
 
-// Returns waits for its function, run on a goroutine of its own, to return, and what the function
-// wrote is the caller's to read once it has. A function that never returns fails the test naming
-// what, at the margin before the deadline and before Go's alarm, with the same line on stderr: the
-// child (TestTheWaitsGiveUpChild's "returns") reads a clock it steps (stepClock), which reaches the
-// margin once the Receive that Returns waits in waits for its timer.
 func TestReturnsWaitsForItsFunctionAndFailsNamingOneThatNeverReturns(t *testing.T) {
 	release := make(chan struct{})
 	go close(release)
@@ -211,7 +193,6 @@ func TestReturnsWaitsForItsFunctionAndFailsNamingOneThatNeverReturns(t *testing.
 	}
 }
 
-// Context's deadline is the moment a wait gives up, and the context ends with the test that took it.
 func TestContextEndsWhereAWaitGivesUpAndWithTheTest(t *testing.T) {
 	var taken context.Context
 	t.Run("taker", func(t *testing.T) {
@@ -230,9 +211,6 @@ func TestContextEndsWhereAWaitGivesUpAndWithTheTest(t *testing.T) {
 	}
 }
 
-// A wait gives up the margin before the test binary's deadline, at the moment GiveUpAt names. A
-// *testing.T names that deadline; a testing.TB without Deadline, and TestMain, read it from the
-// -timeout flag and the process's start, which is no later than testing's own.
 func TestAWaitGivesUpTheMarginBeforeTheDeadline(t *testing.T) {
 	deadline, bounded := t.Deadline()
 	end, ok := GiveUpAt(t)
@@ -281,8 +259,6 @@ func TestTheWallClocksTimerFiresAtItsMoment(t *testing.T) {
 	}
 }
 
-// InMain returns nil from its first question when its condition holds, and once it holds when it
-// comes to.
 func TestInMainReturnsNilOnceItsConditionHolds(t *testing.T) {
 	asks := 0
 	if err := InMain("a condition that holds", func() bool { asks++; return true }); err != nil || asks != 1 {
@@ -294,14 +270,11 @@ func TestInMainReturnsNilOnceItsConditionHolds(t *testing.T) {
 	}
 }
 
-// Span and Quiet hold the test for their span when given a reason, and Quiet passes when nothing
-// comes.
 func TestSpanAndQuietHoldTheirSpan(t *testing.T) {
 	Span(t, time.Millisecond, "the test of Span itself: its span is what it proves")
 	Quiet(t, "a channel no one sends on", make(chan int), time.Millisecond, "the test of Quiet itself: its span is what it proves")
 }
 
-// Span and Quiet refuse a span with no reason: one is a sleep.
 func TestSpanAndQuietRefuseAnEmptyWhy(t *testing.T) {
 	for _, why := range []string{"", " \t\n"} {
 		failure := failureOf(t, func(tb testing.TB) { Span(tb, time.Hour, why) })
@@ -326,9 +299,6 @@ func TestIdleRefusesAnEmptyWhy(t *testing.T) {
 	}
 }
 
-// Idle returns once its span has passed on the bubble's clock and every other goroutine of the
-// bubble has blocked again: what a timer due at the very end of the span woke has run by then, and
-// a timer due past the span has not fired.
 func TestIdleHoldsItsSpanAndWaitsForWhatItsEndWoke(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const span = time.Minute
@@ -360,11 +330,6 @@ func TestIdleHoldsItsSpanAndWaitsForWhatItsEndWoke(t *testing.T) {
 	})
 }
 
-// Bubble hands its function a t whose deadline is what was left of the test's deadline as the
-// bubble began, that far past the bubble's start on the bubble's clock, so a wait in the bubble
-// gives up the margin before that moment (GiveUpAt). What was left is read on the real clock just
-// before Bubble and just after it returns, and the span the bubble's t names lies between the two.
-// Under -timeout 0 the test names no deadline, and neither does the bubble's t.
 func TestBubbleNamesWhatWasLeftOfTheDeadlinePastItsStart(t *testing.T) {
 	deadline, bounded := t.Deadline()
 	before := time.Until(deadline)
@@ -383,7 +348,6 @@ func TestBubbleNamesWhatWasLeftOfTheDeadlinePastItsStart(t *testing.T) {
 	}
 }
 
-// Quiet fails naming what yielded and the value, and a close counts as yielding.
 func TestQuietFailsWhenItsChannelYields(t *testing.T) {
 	sent := make(chan string, 1)
 	sent <- "an early stop"
@@ -612,11 +576,6 @@ func TestReceiveGivesUpAtTheMargin(t *testing.T) {
 	}
 }
 
-// runChildMeantToFail re-executes this binary, os.Args[0], to run only the test named child
-// (RunChild), under -timeout childTimeout and with childEnv set, and returns what the child wrote
-// to stdout and to stderr. It fails t unless the child failed before its deadline and with no
-// report of the race detector: a child that passed, one whose waits ran into go test's alarm rather
-// than giving up at their end, and one the detector failed, fail t at once.
 func runChildMeantToFail(t *testing.T, child string) (stdout, stderr string) {
 	t.Helper()
 	stdout, stderr, err := RunChild(t, os.Args[0], childTimeout(t), "^"+child+"$", childEnv+"=1")
@@ -657,11 +616,6 @@ func requireNoRace(t *testing.T, output ...string) {
 	}
 }
 
-// TestReceiveGivesUpAtTheMarginChild is the child of TestReceiveGivesUpAtTheMargin. Its Receives
-// read a stepClock an hour before the margin: the first arms its timer, which fires once that
-// Receive waits on it and moves the clock to the moment it was armed for, so the Receives after it
-// begin past the margin when the first armed it for the margin. It runs only when the parent
-// re-executes this binary.
 func TestReceiveGivesUpAtTheMarginChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestReceiveGivesUpAtTheMargin")
@@ -801,8 +755,6 @@ func TestEventuallyGivesUpAtItsEndChild(t *testing.T) {
 	})
 }
 
-// eventuallyRun is what one Eventually did on a step clock: the clock at each of its questions,
-// and the timers it armed there.
 type eventuallyRun struct {
 	asked  []time.Time
 	timers []armedTimer
@@ -942,8 +894,6 @@ func (f *failing) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// failureOf runs call on a goroutine of its own with a failing testing.TB, and returns the text it
-// failed with, or "" when it returned.
 func failureOf(t *testing.T, call func(testing.TB)) string {
 	t.Helper()
 	tb := &failing{TB: t}

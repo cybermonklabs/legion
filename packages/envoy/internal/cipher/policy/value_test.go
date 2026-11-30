@@ -18,14 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// undecodable is a stored value no type's decoder reads: it is not JSON.
 const undecodable = "not json"
 
 // errReadRefused is what a refusing store answers a value read, as a store's permissions refuse
 // a role the read: AWS IAM's words for it.
 var errReadRefused = errors.New("AccessDeniedException: not authorized to perform: secretsmanager:GetSecretValue")
 
-// refusingReads is a store whose Read answers errReadRefused while refusing is set.
 type refusingReads struct {
 	*memory.Store
 	mu       sync.Mutex
@@ -48,13 +46,11 @@ func (r *refusingReads) refuse(refusing bool) {
 	r.refusing = refusing
 }
 
-// valueCurrent is the Current a pod boots over store, read through its refusals (bootThrough).
 func valueCurrent(t *testing.T, store *refusingReads) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
 	return bootThrough(t, store)
 }
 
-// valueReads is how many values the policy over registry has read: its read="value" count.
 func valueReads(t *testing.T, registry *metrics.Registry) int {
 	t.Helper()
 	for line := range strings.Lines(samplesOf(t, registry, "broker_policy_store_reads_total")) {
@@ -69,7 +65,6 @@ func valueReads(t *testing.T, registry *metrics.Registry) int {
 	return 0
 }
 
-// logChecker answers, each time it is called, what logged gained since the call before.
 func logChecker(logged fmt.Stringer) func() string {
 	seen := 0
 	return func() string {
@@ -80,7 +75,6 @@ func logChecker(logged fmt.Stringer) func() string {
 	}
 }
 
-// refresh is cur.Refresh, failing t on its error.
 func refresh(t *testing.T, cur *policy.Current) {
 	t.Helper()
 	if err := cur.Refresh(context.Background()); err != nil {
@@ -88,15 +82,6 @@ func refresh(t *testing.T, cur *policy.Current) {
 	}
 }
 
-// TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest: NewCurrent reads each type
-// secret's value before it answers, so the policy it answers already refuses a type secret
-// whose value does not decode, as value-malformed with its owner, in one first_load
-// RefusedMessage line and one broker_unservable_secrets series, while a type secret whose value
-// decodes is served and a secret of no type is never read. A reload, and a reread of either name,
-// read no value and write nothing, and the reread of the refused one answers its reason.
-//
-// The named revert: drop readValues' decode (take every read as decoded); the first load then
-// serves BAD_APP and this test fails.
 func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testing.T) {
 	store := &refusingReads{Store: memory.New(
 		typeSecret("BAD_APP", policy.TypeAzureLogin, undecodable),
@@ -143,14 +128,6 @@ func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testi
 	}
 }
 
-// TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead: the policy reads a type secret's value
-// once for each version a load lists, never at each load: the boot reads it, two reloads and a
-// reread read nothing, a new value is read by the one load that first lists it, and the load
-// after reads nothing. A secret of no type is never read, however its value changes. A new value
-// moves no policy Version, so a value write ends no grant.
-//
-// The named revert: decode on every load (ignore the decoded key); the second load's read=value
-// count then fails this test.
 func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 	login := typeSecret("LOGIN_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
 	store := &refusingReads{Store: memory.New(login, policytest.Secret("PLAIN_KEY", typeOwner, policy.TierAgent, "plain-v1"))}
@@ -249,15 +226,6 @@ func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 	}
 }
 
-// TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds: a read of a new value that the store
-// refuses marks nothing: the secret, served before, stays served through three loads that each
-// read again, and the run writes one ValueReadFailedMessage line, naming the secret, the version
-// read and the store's refusal and never the value. The load whose read succeeds writes one
-// ValueReadRecoveredMessage line, and, the value being one the decoder refuses, its
-// RefusedMessage line; the load after writes nothing.
-//
-// The named revert: write the failure line on every failed read, not only the first of a run; the
-// second failing load then fails this test.
 func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))}
 	cur, registry, logged := valueCurrent(t, store)
@@ -306,13 +274,6 @@ func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 	}
 }
 
-// TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead: a pod whose load could not read a
-// value (its one failure line written) still refuses the secret once a mint's decoder refuses it
-// (RefuseValue, at the version the policy lists), with one RefusedMessage line and one series; a
-// refusal naming a version the policy no longer lists does nothing. Later loads that still cannot
-// read keep the refusal while they list that version, and the first that lists a new version
-// drops it, though that read fails too, writing ServableMessage. The load that reads that version
-// and finds it refused refuses the secret again.
 func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable)), refusing: true}
 	cur, registry, logged := valueCurrent(t, store)
@@ -366,10 +327,6 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 	}
 }
 
-// TestASecretThatLeavesTheListingDropsItsValueRefusal: a refused value is the secret's while the
-// listing holds it: a delete ends the refusal (ServableMessage, now=absent, and no series), the
-// same value stored again is read again by the load that lists it and refused again, and a new
-// value the decoder reads makes it servable.
 func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))}
 	cur, registry, logged := valueCurrent(t, store)
@@ -405,9 +362,6 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 	}
 }
 
-// bootThrough is the Current a pod boots over store, with the store-read counter and
-// broker_unservable_secrets on a registry of its own as main wires them, and the lines it writes
-// captured from before its first load.
 func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
 	registry := metrics.New()
@@ -463,8 +417,6 @@ func TestAValueThatIsNotTextIsRefusedAndReadOnce(t *testing.T) {
 	}
 }
 
-// stalledRead is a store whose next Read, once stall arms it, waits until released and then
-// answers errReadRefused; every other read is the store's own.
 type stalledRead struct {
 	*memory.Store
 	mu       sync.Mutex
@@ -472,8 +424,6 @@ type stalledRead struct {
 	released chan struct{}
 }
 
-// stall arms the next read, answering the channel it closes once that read is waiting and the
-// one to close to let it fail.
 func (s *stalledRead) stall() (entered <-chan struct{}, release chan<- struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -508,7 +458,6 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 		t.Fatalf("the first load logged:\n%s", got)
 	}
 
-	// A new value that decodes, so a new version for both to read.
 	local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)+"\n"))
 	entered, release := store.stall()
 	reloaded := make(chan error, 1)
@@ -537,10 +486,6 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 	}
 }
 
-// lockedOutRead is a memory store whose next Read, once armRead arms it, waits until released and
-// then answers the store's own value, and whose next List, once holdList arms it, waits until let
-// go and then answers the store's listing as it stands then: a reread's value read
-// that returns while a reload, stuck on a slow listing, holds the writer lock.
 type lockedOutRead struct {
 	*memory.Store
 	mu                       sync.Mutex
@@ -548,8 +493,6 @@ type lockedOutRead struct {
 	listEntered, listRelease chan struct{}
 }
 
-// armRead arms the next value read, answering the channel it closes once that read is waiting and
-// the one to close to let it answer.
 func (s *lockedOutRead) armRead() (entered <-chan struct{}, release chan<- struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -557,7 +500,6 @@ func (s *lockedOutRead) armRead() (entered <-chan struct{}, release chan<- struc
 	return s.readEntered, s.readRelease
 }
 
-// holdList arms the next listing the same way.
 func (s *lockedOutRead) holdList() (entered <-chan struct{}, release chan<- struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

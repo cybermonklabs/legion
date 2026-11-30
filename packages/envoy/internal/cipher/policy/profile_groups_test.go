@@ -1,9 +1,5 @@
 package policy_test
 
-// A profile and a Google group meet in three places: a profile's requesters may name a group, a
-// profile of a group-owned source is the group's, and a full load names every group to the group
-// reader, the profiles' among them.
-
 import (
 	"slices"
 	"testing"
@@ -15,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// profiledWithGroups is profiled with fake as the loader's group reader, so every set the policy
-// makes live asks fake who is a member of a group, and each full load names its groups to fake.
 func profiledWithGroups(t *testing.T, stored []memory.Secret, fake *groupstest.Directory, profiles ...string) *policy.Current {
 	t.Helper()
 	loader := policytest.Loader(memory.New(stored...), daemonService)
@@ -29,8 +23,6 @@ func profiledWithGroups(t *testing.T, stored []memory.Secret, fake *groupstest.D
 	return cur
 }
 
-// groupListedApp is GROUP_LISTED_APP, an agent-tier GitHub App that the members of approversGroup
-// and the daemon service may ask for, for an hour at most.
 func groupListedApp() memory.Secret {
 	app := policytest.TypeSecret("GROUP_LISTED_APP", appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	app.Tags[policy.TagRequesters] = approversOwner + " " + daemonService
@@ -38,7 +30,6 @@ func groupListedApp() memory.Secret {
 	return app
 }
 
-// evaluated fails t unless set answers r's ask for name with outcome and reason.
 func evaluated(t *testing.T, set *policy.Set, name, what string, r policy.Requester, outcome, reason string) {
 	t.Helper()
 	d, err := set.Evaluate(name, r)

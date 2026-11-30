@@ -82,7 +82,6 @@ func TestXidWindowRigPassesBackToBackStatementsAfterTheFirstWrite(t *testing.T) 
 	t.Logf("%s\n%s", window.Summary(), window.Detail())
 }
 
-// xidRigWindow is the rig transaction's window: its insert, its two reads and its COMMIT.
 var xidRigWindow = storetest.XidWindowOf(4, "the rig transaction's insert, its two reads and its COMMIT")
 
 // rigInjectedGap is the statement-free gap the deliberate-fault self-tests put inside the window
@@ -141,9 +140,6 @@ func TestXidWindowRigKeepsItsOwnWorkOutOfTheGaps(t *testing.T) {
 	t.Logf("%s\n%s", window.Summary(), window.Detail())
 }
 
-// The rig sees a gap inside the window: the same transaction with Go work between its write and
-// its commit breaks D6, and the report names the statement the gap follows. The gap is four
-// times the bound and is spent in Go, so this test is a reading of the bound alone.
 func TestXidWindowRigCatchesAGapAfterTheFirstWrite(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
@@ -248,15 +244,11 @@ func TestXidWindowRigJudgesAWriteThePollerNeverSaw(t *testing.T) {
 	}
 }
 
-// runRigTransaction runs, under a marked context, a transaction that reads, spends 20 ms in Go
-// before its first write, writes, waits gap, reads twice more and commits.
 func runRigTransaction(t *testing.T, database *store.Store, gap time.Duration) {
 	t.Helper()
 	runRigTransactionDoing(t, database, func() { time.Sleep(gap) })
 }
 
-// runRigTransactionDoing is runRigTransaction with between run after the write instead of a
-// sleep: what the transaction does in Go while it holds its transaction id.
 func runRigTransactionDoing(t *testing.T, database *store.Store, between func()) {
 	t.Helper()
 	if err := rigTransactionDoing(database, func() error { between(); return nil }); err != nil {
@@ -458,12 +450,6 @@ func TestXidWindowReconcileTaskProgress(t *testing.T) {
 		"one task-count update per issue of the batch and its COMMIT"))
 }
 
-// The block-index tick's window arm gives windows to the owners whose blocks carry none: a
-// document in a transaction of its own, which reads the document the server serves before it
-// takes the owner row (windowDocument), and a comment in one of its own, which reads the body
-// its blocks were split from under the owner's lock and takes no row lock (windowItem). Either
-// way the whole write is the one statement that writes the windows, so the window is that
-// statement and the commit after it.
 func TestXidWindowBlockIndexWindowArm(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel

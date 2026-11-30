@@ -75,18 +75,14 @@ func TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn(t *testing.T) {
 	states := []string{graphstore.StateLive, laterBlockState}
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 
-	// A version that changes the words of another block.
 	index(2, withRequirement("We ship it.", "bb changed"))
 	changedIn(other, 2)
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 
-	// A version that changes the words of the requirement itself, whose node the pass writes
-	// again, live.
 	index(3, withRequirement("We ship it today.", "bb changed"))
 	changedIn(requirement, 3)
 	requireBlockState(t, document, requirement, laterBlockState, visibility, states)
 
-	// A version that drops the requirement makes it gone, and one that restores it brings it back.
 	index(4, without("bb changed"))
 	states = append(states, graphstore.StateGone)
 	requireBlockState(t, document, requirement, graphstore.StateGone, visibility, states)
@@ -128,10 +124,6 @@ func markBlockState(t *testing.T, document parentDocument, blockID, state string
 	}
 }
 
-// requireBlockState fails unless the block's node row holds state, and visibility where one is
-// given, the log's newest state and visibility are the row's, and the log states exactly states,
-// in order, and one visibility. It answers the visibility the row holds. Each failure names the
-// block, the value it reads and the value it wants.
 func requireBlockState(t *testing.T, document parentDocument, blockID, state, visibility string, states []string) string {
 	t.Helper()
 	ctx := context.Background()

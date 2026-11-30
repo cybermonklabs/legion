@@ -70,8 +70,6 @@ func (r iapRig) login(assertion string, headers map[string]string) (string, erro
 	return r.identity.Login(request)
 }
 
-// A member's assertion, signed by IAP's key for this audience, names them, lowercased, and records
-// them as a person.
 func TestIAPIdentityAdmitsAMemberAndRecordsThem(t *testing.T) {
 	rig := newIAPRig(t)
 	email, err := rig.login(rig.assertion(t, rig.signing, "example.com", nil), nil)
@@ -156,14 +154,11 @@ func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
 	if len(rig.people.people) != 0 {
 		t.Errorf("refused requests recorded people: %#v", rig.people.people)
 	}
-	// The control: the same rig admits a member's assertion signed by IAP's key.
 	if _, err := rig.login(rig.assertion(t, rig.signing, "example.com", nil), nil); err != nil {
 		t.Fatalf("control: a member's assertion: %v", err)
 	}
 }
 
-// IAP's key set that cannot be read decides nothing about the person: the request is answered as
-// the sign-in issuer being unavailable (503), never as a refusal.
 func TestIAPIdentityAnswersAnUnreadableKeySetAsSignInUnavailable(t *testing.T) {
 	rig := newIAPRig(t)
 	rig.keys.FailKeys(http.StatusServiceUnavailable)

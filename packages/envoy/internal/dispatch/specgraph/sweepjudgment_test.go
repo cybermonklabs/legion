@@ -64,9 +64,6 @@ type stateKind struct {
 	top    string
 }
 
-// stateKinds is each kind of state that scenarioStates gives, by the package's own constants: a check
-// true, false or unknown; a statement, and its own state, not_built, met, not_met or unknown; and a
-// wait that ends or holds.
 func stateKinds() []stateKind {
 	statement := []string{statementNotBuilt, statementMet, statementNotMet, statementUnknown}
 	return []stateKind{
@@ -77,7 +74,6 @@ func stateKinds() []stateKind {
 	}
 }
 
-// kindAt is the kind of the state at the place at, by the words of the place (scenarioStates).
 func kindAt(at string) (stateKind, error) {
 	words := strings.SplitN(at, " ", 3)
 	if len(words) == 3 && words[0] == "subject" {

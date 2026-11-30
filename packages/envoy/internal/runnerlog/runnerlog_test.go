@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// Say writes its prefix, then the formatted rest, the whole line escaped by Printable and ended
-// by one "\n": an argument's line break prints as \n, and a "##[" that the prefix and the text
-// after it make together is escaped too.
 func TestSay(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -31,9 +28,6 @@ func TestSay(t *testing.T) {
 	}
 }
 
-// Printable leaves an ordinary name as it is, a name that is not ASCII included, escapes each
-// control character, each format character, the line and paragraph separators and each byte that
-// is not UTF-8 as a Go string literal writes it, and writes the "[" of every "##[" as \x5b.
 func TestPrintable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, in, want string }{

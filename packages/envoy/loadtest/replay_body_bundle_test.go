@@ -28,8 +28,6 @@ type sizeAt struct {
 	where string
 }
 
-// body measures v as the request carries it (json.Marshal, as jsonBody and api.call encode it),
-// and the document a create or an upload carries in content or spec.
 func (b *bodySizes) body(kind, where string, v map[string]any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -293,8 +291,6 @@ func askBodies(t *testing.T, s *replaySeeder, a replayAsk, docs map[string]*issu
 	}
 }
 
-// anchoredBodies measures body anchored at every quote anchored may try for the logged anchor:
-// the choice's candidates, and the choice's without the logged quote.
 func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *replayAnchor, body map[string]any, sizes *bodySizes) {
 	if d == nil {
 		sizes.body(kind, where, body)

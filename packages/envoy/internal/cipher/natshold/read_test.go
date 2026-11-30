@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// testPool is a pool on a migrated schema of the test's own, and that schema's name, which the
-// hold's read names its table by.
 func testPool(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	dsn := storetest.URL(t)
@@ -58,9 +56,6 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	}
 }
 
-// The auth service's read and the routes' read are one read: Read answers the columns Store.Row
-// answers, for no row and for a stored row. A copy of the query that drifted, a column read from
-// another place, fails this.
 func TestTheHoldReadIsTheStoresRead(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()

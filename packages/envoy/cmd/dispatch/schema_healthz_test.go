@@ -113,7 +113,6 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 // reads and the highest since among the elements it may create.
 type schemaNumbers struct{ version, creatable int }
 
-// registeredSchema reads the schema numbers of the one live process registered on the database.
 func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	var held schemaNumbers
@@ -123,9 +122,6 @@ func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schem
 	return held
 }
 
-// installedNumbersOf is the schema numbers this build serves over the store as it stands: the
-// test's own process installs it, as the server does, and the schema it served before is put back
-// once the test is over.
 func installedNumbersOf(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
@@ -174,12 +170,10 @@ func moveStoreAboveTheBuild(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-// servedType reports whether served declares the typed block name.
 func servedType(served pmdoc.BlockSchema, name string) bool {
 	return slices.ContainsFunc(served.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == name })
 }
 
-// servedSchema reads the schema the process serves (GET /api/v1/schema/blocks, the installed value).
 func (p *dispatchProcess) servedSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	return decodeSchema(t, p.call(t, http.MethodGet, "/api/v1/schema/blocks", "", http.StatusOK))
@@ -209,7 +203,6 @@ type schemaHealthBody struct {
 	DB bool `json:"db"`
 }
 
-// schemaHealth reads /healthz once, bounded so a probe that hangs fails the test.
 func (p *dispatchProcess) schemaHealth(t *testing.T) (int, schemaHealthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

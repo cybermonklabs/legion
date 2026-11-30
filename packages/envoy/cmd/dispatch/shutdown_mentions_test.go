@@ -102,7 +102,6 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 	}
 }
 
-// mention posts a comment on the issue key mentioning each of targets and returns its id.
 func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...string) string {
 	t.Helper()
 	id, err := p.postMention(key, body, targets...)
@@ -140,7 +139,6 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-// handover is one send a handoverListener took: the session it was for and its idempotency key.
 type handover struct{ session, key string }
 
 // handoverListener is a stand-in Envoy listener for the mention tests that run Dispatch: every
@@ -223,8 +221,6 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 // receipt is one comment handed to one session.
 type receipt struct{ comment, session string }
 
-// handedComments counts the times each session was handed each comment, by the comment id that
-// leads each idempotency key.
 func (l *handoverListener) handedComments() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -236,7 +232,6 @@ func (l *handoverListener) handedComments() map[receipt]int {
 	return got
 }
 
-// sendCounts counts the sends the listener took of each comment to each session, repeats included.
 func (l *handoverListener) sendCounts() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -248,7 +243,6 @@ func (l *handoverListener) sendCounts() map[receipt]int {
 	return got
 }
 
-// lastSend is when the last send reached the listener.
 func (l *handoverListener) lastSend() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()

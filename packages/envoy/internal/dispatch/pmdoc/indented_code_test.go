@@ -18,7 +18,6 @@ import (
 func TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps(t *testing.T) {
 	t.Parallel()
 	checkCodeAndSpread(t, []codeAndSpreadRow{
-		// Code text.
 		{name: "top level", markdown: "          x\n        \n       \nx\n", codes: []string{"      x\n    \n   "}},
 		{name: "four columns then a blank line", markdown: "    code\n    \n\nafter\n", codes: []string{"code"}},
 		{name: "two lines of four columns", markdown: "    code\n    \n    \nafter\n", codes: []string{"code\n"}},
@@ -36,23 +35,18 @@ func TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps(t *testing.T) {
 		{name: "in a quoted typed block, with no final line feed", markdown: ">   :::callout{}\n>       code\n>         ", codes: []string{"code\n  "}},
 		{name: "in a typed block in an item, with no final line feed", markdown: "- a\n\n    :::callout{}\n          code\n            ", codes: []string{"  code\n    "}},
 		{name: "in an item in a quoted typed block, with no final line feed", markdown: ">\t:::callout{}\n>\t-     x\n>            ", codes: []string{"x\n   "}},
-		// Code the engine holds a list or a quote open over keeps none.
 		{name: "right after a list", markdown: "100. a\n\n    x\n          \nb\n", codes: []string{"x"}},
 		{name: "right after a quote", markdown: "> # h\n    x\n      \nb\n", codes: []string{"x"}},
 		{name: "right after a quoted rule", markdown: "> ***\n    x\n        \n", codes: []string{"x"}},
-		// Whitespace-only lines kept as code spread no list.
 		{name: "quoted item holding only code", markdown: "> -\n>       code\n>       \n>       note\n>       \n>   \n\nafter\n", codes: []string{"code\n\nnote"}, lists: []bool{false}, items: []bool{false}},
 		{name: "item ending in code before the next item", markdown: "- a\n\n          x\n        \n- b\n", codes: []string{"    x\n  "}, lists: []bool{false}, items: []bool{true, false}},
 		{name: "quoted item ending in code before the next item", markdown: "> - a\n>\n>       code\n>       \n> - b\n", lists: []bool{false}, items: []bool{true, false}},
 		{name: "quoted item opening with code", markdown: "> -       x\n>       \n>   b\n", codes: []string{"  x"}, items: []bool{false}},
 		{name: "a blank line after the code spreads the list", markdown: "- a\n\n          x\n        \n\n- b\n", lists: []bool{true}},
-		// Whitespace-only lines inside the code are kept as they were.
 		{name: "internal line", markdown: "- a\n\n      code\n          \n      more\n", codes: []string{"code\n    \nmore"}},
 	})
 }
 
-// codeAndSpread is what an indented code block's whitespace-only lines decide in a document: every
-// code block's text and every list's and list item's spread, in document order.
 type codeAndSpread struct {
 	codes        []string
 	lists, items []bool
@@ -73,8 +67,6 @@ func readCodeAndSpread(doc *Node) (reading codeAndSpread) {
 	return reading
 }
 
-// codeAndSpreadRow is markdown and what the engine reads in it, every code block's text and every
-// list's and list item's spread in document order; a nil slice is not checked.
 type codeAndSpreadRow struct {
 	name, markdown string
 	codes          []string
@@ -93,7 +85,6 @@ func checkCodeAndSpread(t *testing.T, rows []codeAndSpreadRow) {
 		{"ParseRendering", ParseRendering},
 		{"ParseForWrite", func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
 	}
-	// check reports where doc's reading differs from the row's, as reader reads it.
 	check := func(t *testing.T, reader string, doc *Node, markdown string, codes []string, lists, items []bool) {
 		t.Helper()
 		got := readCodeAndSpread(doc)

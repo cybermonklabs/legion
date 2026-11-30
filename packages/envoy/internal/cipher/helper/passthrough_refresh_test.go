@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/passthrough_refresh_test.go
 //go:build linux
 
 package helper
@@ -51,8 +50,6 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t 
 	const what = "enroll-session-key refused while the machine login is refreshing"
 	replies := sendCall(t, r.sock, Request{Op: "enroll-session-key", RuntimeID: "rt-during-the-refresh", Thumbprint: "tp-during-the-refresh"})
 	armBrokerCall(t, r.clock, replies, what)
-	// The broker has refused the enrolment and the op is dropping the credential it signed with,
-	// which waits for the refresh; the bound ends that wait.
 	testwait.Receive(t, what+": the drop of the refused credential to wait for the refresh", dropping)
 	r.clock.Advance(DefaultBrokerCallBound)
 	resp := replyOf(t, replies, what)
@@ -60,8 +57,6 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileARefreshHoldsTheMachineLogin(t 
 		t.Fatalf("%s: %+v; want %s with the broker's LAUNCHER_INVALID, a known refusal", what, resp, CodeEnrollFailed)
 	}
 
-	// The drop that gave up dropped nothing: the refresh settles the credential, and the helper
-	// holds the one it refreshed.
 	if err := finishRefresh(); err != nil {
 		t.Fatalf("the refresh the call stood behind: %v", err)
 	}

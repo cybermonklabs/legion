@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The documents the memory tests (memory_test.go) upload: each shape at the 1 MiB cap, and the
-// heaviest document of each shape the element limit admits.
-
-// bodyAtTheCap is the JSON request body that build makes of the longest quote of unit repeated that
-// fits the 1 MiB request cap.
 func bodyAtTheCap(t *testing.T, unit string, build func(quote string) map[string]any) []byte {
 	t.Helper()
 	encode := func(units int) []byte {
@@ -39,14 +34,11 @@ func bodyAtTheCap(t *testing.T, unit string, build func(quote string) map[string
 	return body
 }
 
-// memoryShape is a markdown document a memory test uploads.
 type memoryShape struct {
 	name     string
 	markdown func() string
 }
 
-// capShapeAnswersWithin is how long the upload of a cap shape that once took far longer may take
-// to answer, by the shape's name.
 var capShapeAnswersWithin = map[string]time.Duration{"link reference definitions": 10 * time.Second}
 
 // capShapes are the shapes LEGION-481 names, each exactly at the 1 MiB cap: the ones LEGION-465's
@@ -113,19 +105,15 @@ func capShapes() []memoryShape {
 	}
 }
 
-// fill is unit repeated to exactly the document cap.
 func fill(unit string) string {
 	return strings.Repeat(unit, documentCap/len(unit)+1)[:documentCap]
 }
 
-// admittedShape is a document the element limit admits.
 type admittedShape struct {
 	name     string
 	markdown string
 }
 
-// admittedBuild names a shape and builds its document of a number of units, which heaviestAdmitted
-// searches for the most of that the element limit admits.
 type admittedBuild struct {
 	name  string
 	build func(units int) string
@@ -184,7 +172,6 @@ func escapedAdmittedBuilds() []admittedBuild {
 	return builds
 }
 
-// widestTableBuild is the widest table: one header row and one body row of the most cells.
 var widestTableBuild = admittedBuild{"the widest table", func(cells int) string {
 	return strings.Repeat("| a ", cells) + "|\n" + strings.Repeat("| - ", cells) + "|\n" + strings.Repeat("| b ", cells) + "|\n"
 }}

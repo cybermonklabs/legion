@@ -50,7 +50,6 @@ type versionRecord struct {
 	event  int64
 }
 
-// parentDatabase opens the database this file's documents are written to.
 func parentDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.Open(t)
@@ -158,8 +157,6 @@ func (d parentDocument) highestTuple(t *testing.T) int64 {
 	return highest
 }
 
-// tupleCount is how many tuples the log holds, which a pass that appends nothing leaves as it
-// found it.
 func (d parentDocument) tupleCount(t *testing.T) int64 {
 	t.Helper()
 	var count int64
@@ -169,8 +166,6 @@ func (d parentDocument) tupleCount(t *testing.T) int64 {
 	return count
 }
 
-// tuplesAfter is every tuple appended after seq, in log order, as q sees the log: what one
-// transaction stated.
 func (d parentDocument) tuplesAfter(t *testing.T, q Queryer, seq int64) []graphstore.Tuple {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -200,7 +195,6 @@ func (d parentDocument) tuplesAfter(t *testing.T, q Queryer, seq int64) []graphs
 	return stated
 }
 
-// address is one block's node address.
 func (d parentDocument) address(blockID string) string { return d.refKey + "#" + blockID }
 
 // currentParent is the one far end the store asserts for a block's part_of now. It fails unless
@@ -269,8 +263,6 @@ func (d parentDocument) joined(t *testing.T) map[string]time.Time {
 	return joined
 }
 
-// projectedParents is document_blocks.parent_block_id for every block of the document, by block
-// id, with the empty string for a block at the document's top level.
 func (d parentDocument) projectedParents(t *testing.T) map[string]string {
 	t.Helper()
 	rows, err := d.database.Pool.Query(context.Background(),
@@ -462,8 +454,6 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 			t.Errorf("block %s's membership is dated %s, want its document_blocks row's created_at %s", block, member.At, joinedAt[block])
 		}
 	}
-	// The block's node carries the same cause, and the write that made it names the version's
-	// writer and time.
 	node, found, err := graphstore.ReadNode(ctx, database.Pool, BlockNodeKind, nested.address("leaf"))
 	if err != nil || !found {
 		t.Fatalf("read the node of the innermost block: %v, found %v", err, found)
@@ -472,7 +462,6 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		t.Errorf("the innermost block's node is %+v, want it live, caused by event %d and made at %s", node, first.event, first.at)
 	}
 
-	// The tuple and the node are one transaction's work: a pass that rolls back leaves neither.
 	added := nestedDocument("tail one\n")
 	added.blocks = append(added.blocks, model.ArtifactBlock{
 		ID: "extra", Type: "paragraph", From: len(added.markdown), To: len(added.markdown),
@@ -539,9 +528,6 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 	nested.requireParentsProjected(t, "the text-only version")
 
-	// The same version indexed twice states nothing at all: the mark only moves forward, and a
-	// pass that does not move it writes neither a projection row nor a tuple. The second pass
-	// loses the revision fence, and the log holds as many tuples after it as before.
 	logged := nested.tupleCount(t)
 	won, stated = nested.indexVersion(t, 3, changed, textOnly)
 	if won {
@@ -619,9 +605,6 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		nested.currentMembership(t, block)
 	}
 
-	// A move with no text change: the new parent reads from the tuples, the old one is retracted
-	// and still in the history, the column follows, no block's change moved, and nothing of any
-	// other kind is stated.
 	mover := newParentDocument(t, database, "MOVE", "mover-md")
 	placed := mover.writeVersion(t, 1, moverMarkdown, writer)
 	if won, _ := mover.indexVersion(t, 1, moverUnderLeft(), placed); !won {
@@ -728,7 +711,6 @@ func retractParents(t *testing.T, database *store.Store, document parentDocument
 	}
 }
 
-// statesParent reports whether stated holds a part_of tuple out of address with that assertion.
 func statesParent(stated []graphstore.Tuple, address string, asserted bool) bool {
 	return slices.ContainsFunc(stated, func(tuple graphstore.Tuple) bool {
 		return tuple.Kind == graphstore.TuplePartOf && tuple.FromID == address && tuple.Asserted == asserted
@@ -784,7 +766,6 @@ func unwriteTheStore(t *testing.T, document parentDocument) {
 	}
 }
 
-// blockNodesOf is how many nodes the store holds of the document's blocks.
 func blockNodesOf(t *testing.T, document parentDocument) int {
 	t.Helper()
 	var nodes int
@@ -875,7 +856,6 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 		}
 	}
 
-	// A version after it states no membership at all: every row names its node now.
 	third := document.writeVersion(t, 3, nestedDocument("tail three\n").markdown, indexer)
 	_, again := document.indexVersion(t, 3, nestedDocument("tail three\n"), third)
 	for _, tuple := range again {
@@ -963,7 +943,6 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 	second := document.writeVersion(t, own, added.markdown, writer)
 	before := document.highestTuple(t)
 
-	// The pass, through its read phase.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the pass: %v", err)
@@ -991,7 +970,6 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 		t.Fatalf("the pass at version %d lost the fence in its read phase, so its statement has nothing to refuse and this test proves nothing", own)
 	}
 
-	// A newer revision, committed between the plan and the write phase.
 	if _, err := database.Pool.Exec(ctx, `
 		update document_block_versions set version = $2, store_version = $2 where artifact_id = $1::uuid
 	`, document.artifact, newer); err != nil {

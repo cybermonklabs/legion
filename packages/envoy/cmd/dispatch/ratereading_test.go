@@ -64,7 +64,6 @@ const (
 	listingNotJSON     = "a repository listing that is no JSON"
 )
 
-// secondaryRetryAfter is the Retry-After, in seconds, of the secondary limit the fake answers.
 const secondaryRetryAfter = 60
 
 // rateReadingGitHub is a fake GitHub for the rate reading: the App's own GET /app, its installation
@@ -93,8 +92,6 @@ type rateReadingGitHub struct {
 	workflowReads           []string
 }
 
-// newRateReadingGitHub serves a fake GitHub listing installations, whose counters reset at
-// coreReset and graphQLReset unless an installation names its own, and answers its base URL.
 func newRateReadingGitHub(t *testing.T, coreReset, graphQLReset time.Time, installations ...rateInstallation) (*rateReadingGitHub, string) {
 	t.Helper()
 	github := &rateReadingGitHub{
@@ -104,15 +101,12 @@ func newRateReadingGitHub(t *testing.T, coreReset, graphQLReset time.Time, insta
 	return github, githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 }
 
-// change changes the installations GitHub lists and answers for, under the fake's lock, for a
-// test that changes GitHub between two passes.
 func (g *rateReadingGitHub) change(change func([]rateInstallation) []rateInstallation) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.installations = change(g.installations)
 }
 
-// listed is the installation id as GitHub lists it now.
 func (g *rateReadingGitHub) listed(id int64) (rateInstallation, bool) {
 	for _, installation := range g.installations {
 		if installation.id == id {
@@ -262,7 +256,6 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// cmpOr is value, or otherwise where value is the zero value.
 func cmpOr[T comparable](value, otherwise T) T {
 	var zero T
 	if value == zero {
@@ -741,7 +734,6 @@ func TestAReadingThatFailsKeepsItsInstallationsKnownResets(t *testing.T) {
 	}
 }
 
-// failing sets installation id's failure.
 func failing(id int64, failure string) func([]rateInstallation) []rateInstallation {
 	return func(installations []rateInstallation) []rateInstallation {
 		for index := range installations {
@@ -1050,7 +1042,6 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 	})
 }
 
-// counts is want as the JSON object a line carries it as: each count a number.
 func counts(want map[string]int) map[string]any {
 	decoded := map[string]any{}
 	for kind, count := range want {
@@ -1245,8 +1236,6 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 	}
 }
 
-// heldInstallation is the shared ledger of GitHub's rate limits (githubapp.Limits) with a limit
-// in force on scope for the next half hour and on no other scope, and that records nothing.
 type heldInstallation struct{ scope string }
 
 func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
@@ -1383,8 +1372,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 // intakeCaller), which the binary test reads its counts under.
 const intakeKind = "webhook_intake"
 
-// The intakes' reads the binary test's GitHub counts: the GitHub intake's of the merged pull
-// request, its commits among them, and the job intake's of the deploy run's jobs.
 const (
 	intakePullRequest = "/repos/acme/deploy/pulls/77"
 	intakeJobs        = "/repos/acme/deploy/actions/runs/9001/jobs"
@@ -1421,8 +1408,6 @@ func ownCounts(reading map[string]any) map[string]float64 {
 	return own
 }
 
-// publishGitHubEvent publishes a GitHub-shaped envelope on subject, as the Envoy listener
-// publishes a webhook's, with payload's fields as its payload.
 func publishGitHubEvent(t *testing.T, publisher *bus.Client, subject string, payload map[string]string) {
 	t.Helper()
 	encoded, err := json.Marshal(payload)

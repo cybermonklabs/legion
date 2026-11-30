@@ -31,7 +31,6 @@ import (
 // bucket is the one bucket Operator(OperatorPhaseReleased) can read message by message.
 const bucket = "envoy_session_consumers"
 
-// userEntry is one nkey user of a server's configuration, holding exactly grant.
 func userEntry(nkey string, grant natsgrant.Permissions) string {
 	quoted := func(subjects []string) string {
 		out := make([]string, len(subjects))
@@ -81,7 +80,6 @@ func newRig(t *testing.T) *rig {
 	return &rig{admin: admin, js: js, operator: operator, daemon: daemon, key: private, keys: []ed25519.PublicKey{public}}
 }
 
-// newKey is a fresh Ed25519 key pair.
 func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -89,7 +87,6 @@ func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return public, private
 }
 
-// stored is one message as the server stores it, read back with STREAM.MSG.GET by the admin.
 type stored struct {
 	Subject string    `json:"subject"`
 	Seq     uint64    `json:"seq"`
@@ -124,13 +121,11 @@ func (r *rig) storedMessages(t *testing.T, stream string) []stored {
 	return messages
 }
 
-// keyState is a key's last stored message, which a bucket reads as the key's value or marker.
 type keyState struct {
 	operation string
 	data      string
 }
 
-// keyStates is each key of bucketName and its last stored message, read by the admin.
 func (r *rig) keyStates(t *testing.T, bucketName string) map[string]keyState {
 	t.Helper()
 	states := map[string]keyState{}
@@ -144,8 +139,6 @@ func (r *rig) keyStates(t *testing.T, bucketName string) map[string]keyState {
 	return states
 }
 
-// restore publishes each of records into the fresh bucket named fresh as a restore does: its key's
-// subject there, with its headers and data, in order. Each publish must be accepted.
 func (r *rig) restore(t *testing.T, fresh string, records []kvrecords.Record) {
 	t.Helper()
 	_, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: fresh})
@@ -490,8 +483,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 	_, err = kvrecords.Write(context.Background(), r.operator, bucket, source, r.key)
 	require.ErrorContains(t, err, "exists already")
 
-	// nameOf is the name a caller that recorded dir's manifest as it is now would pass, or the
-	// genuine copy's when there is no manifest.
 	nameOf := func(dir string) string {
 		data, err := os.ReadFile(filepath.Join(dir, kvrecords.ManifestFile))
 		if err != nil {
@@ -505,7 +496,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		require.NoError(t, err)
 		return data
 	}
-	// resum rewrites SHA256SUMS to the files as they are.
 	resum := func(t *testing.T, dir string) {
 		t.Helper()
 		var sums strings.Builder
@@ -514,14 +504,12 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.SumsFile), []byte(sums.String()), 0o600))
 	}
-	// resign signs the manifest as it is with key.
 	resign := func(t *testing.T, dir string, key ed25519.PrivateKey) {
 		t.Helper()
 		sig, err := signedrecord.Sign(key, signedrecord.RecordsManifest(read(t, dir, kvrecords.ManifestFile)))
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.SignatureFile), []byte(sig+"\n"), 0o600))
 	}
-	// manifest rewrites the manifest with change applied, its records sum kept true to the file.
 	manifest := func(t *testing.T, dir string, change func(*kvrecords.Manifest)) {
 		t.Helper()
 		var m kvrecords.Manifest
@@ -533,8 +521,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.ManifestFile), append(raw, '\n'), 0o600))
 	}
-	// line rewrites records.jsonl's first line with change applied to its fields, and the manifest
-	// with it.
 	line := func(t *testing.T, dir string, change func(map[string]any)) {
 		t.Helper()
 		lines := strings.SplitAfter(string(read(t, dir, kvrecords.RecordsFile)), "\n")
@@ -547,7 +533,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, kvrecords.RecordsFile), []byte(strings.Join(lines, "")), 0o600))
 		manifest(t, dir, func(*kvrecords.Manifest) {})
 	}
-	// signed is tamper, then the sums and the signature made true to what it wrote.
 	signed := func(tamper func(t *testing.T, dir string)) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {
 			tamper(t, dir)
@@ -626,9 +611,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 		_, _, err := kvrecords.Read(source, bucket, r.keys, "")
 		require.ErrorContains(t, err, "names no manifest.json SHA-256")
 	})
-	// A genuine copy of another bucket is refused, though it verifies and its name is the one
-	// recorded. Run by hand, the control is the reader at bb2b623923, which takes no bucket: a
-	// caller that means envoy_session_consumers reads a copy of envoy_sessions with err=<nil>.
 	t.Run("a copy of another bucket", func(t *testing.T) {
 		_, _, err := kvrecords.Read(source, "envoy_sessions", r.keys, copied.ManifestSHA256)
 		require.ErrorContains(t, err, `a copy of another bucket than "envoy_sessions"`)
@@ -691,13 +673,6 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 	})
 }
 
-// An older copy the operator signed, put in a newer copy's place, is refused: the bucket's one key
-// is copied as "old", then as "new", and the older copy's directory is moved over the newer's. Read
-// under the newer copy's name, the one its caller recorded, refuses it naming manifest.json; under
-// the older copy's own name it reads, since it is that copy.
-//
-// Run by hand, the control is the reader at bb2b623923, which names no copy: it reads the older
-// copy in the newer's place with err=<nil>, last_seq=1 and s-a="old".
 func TestAnOlderCopyInANewersPlaceIsRefused(t *testing.T) {
 	r := newRig(t)
 	kv, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, History: 1})
@@ -725,7 +700,6 @@ func TestAnOlderCopyInANewersPlaceIsRefused(t *testing.T) {
 	require.Equal(t, "old", string(records[0].Data))
 }
 
-// sha is data's hex SHA-256.
 func sha(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

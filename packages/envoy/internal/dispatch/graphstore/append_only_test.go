@@ -206,7 +206,6 @@ var storeRowRemoval = regexp.MustCompile(`(?i)\b(` +
 	`(?:` + removalName + `\s*\.\s*){0,2}(?:` + storeTables + `|(?-i:"` + storeTables + `"))` +
 	`)(?:\s*(?:[^a-z0-9_$.\s]|\z)|\s+[^.\s])`)
 
-// storeTables is the store's two tables, as storeRowRemoval and storeTableName match them.
 const storeTables = `graph_(?:nodes|tuples)`
 
 // storeRemoval is one statement found that takes rows out of the store: the file, from the
@@ -233,7 +232,6 @@ type segment struct {
 // built is one string the scan read, as the pieces it is built from.
 type built []segment
 
-// text is the string itself.
 func (b built) text() string {
 	var text strings.Builder
 	for _, piece := range b {
@@ -242,7 +240,6 @@ func (b built) text() string {
 	return text.String()
 }
 
-// slice is the part of piece from byte from to byte to, on the line that part starts on.
 func (piece segment) slice(from, to int) segment {
 	part := piece
 	part.text = piece.text[from:to]

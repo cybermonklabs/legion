@@ -51,8 +51,6 @@ func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T
 	}
 	holdsNothingOf(t, release, "auto-v1")
 	holdsNothingOf(t, release, "second-v1")
-	// AUTO_TOKEN sorts first, so its prefixed placeholder is the password, and a connection opens
-	// with it as with any other.
 	if release.Airlock.ProxyPassword != prefixed.Value {
 		t.Errorf("proxy password = %q; want AUTO_TOKEN's placeholder %q", release.Airlock.ProxyPassword, prefixed.Value)
 	}
@@ -64,12 +62,6 @@ func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T
 	}
 }
 
-// TestAProxyTagIsReadAtEachLoad: whether a name is behind the proxy is its secret's proxy tag as
-// the policy last read it, not as the broker read it at start. A secret whose tag is taken off is
-// released as its value from the next load on, and one whose tag is put on is held back from
-// then; the rules the proxy reads (Machine.AirlockRules) move with them. A grant of either made
-// before the change ends at its next release, since the kind a name is behind is in its
-// fingerprint, and a grant made after it releases the name as the policy now reads it.
 func TestAProxyTagIsReadAtEachLoad(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newAirlockFixture(t, policytest.KindsFile())
@@ -133,8 +125,6 @@ var (
 	casedKind      = exampleKinds(`"api.example.com", "uploads.example.com"`, `"AUTHORIZATION"`)
 )
 
-// kindFile is the profiles file of kinds whose profiles put each of names behind example by its
-// own name, as a proxy string.
 func kindFile(kinds string, names ...string) string {
 	profiles := make([]string, len(names))
 	for i, name := range names {
@@ -209,14 +199,6 @@ func TestAKindThatLosesAHostOrAHeaderEndsTheGrantsDecidedUnderIt(t *testing.T) {
 	}
 }
 
-// TestAnApprovalRecordsTheKindItWasGivenUnder: a request that waits for a person records its
-// name's kind again when it is approved, as it records its fingerprint (decidedUnder), so a grant
-// approved after its kind lost a host is decided under the narrower kind and releases, rather than
-// ending at its first release for a loss the person approved past; and the kind it was approved
-// under is what a later loss is measured from, so getting the host back ends nothing and losing it
-// again ends nothing either. A request Create reuses the live grant of is held to the same rule:
-// once the kind loses a host the grant was approved under, Create ends the grant rather than hand
-// it back, and asks afresh.
 func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newAirlockFixture(t, kindFile(baseKind, "SHARED_KEY"))

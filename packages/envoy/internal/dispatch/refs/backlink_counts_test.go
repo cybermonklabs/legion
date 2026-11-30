@@ -97,7 +97,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		t.Fatalf("read the notes document's id: %v", err)
 	}
 
-	// asks and comments, anchored on the notes document and owned by it: anchored_to, owned_by.
 	anchoredAsk := scanFixture(t, tx, "create the anchored ask", `
 		insert into asks (issue_key, author, question, anchor)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'anchored?', jsonb_build_object('artifact_id', $1::text))
@@ -117,7 +116,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		returning id::text
 	`, notesID)
 
-	// comments.reply_to, comments.ask_id, messages.in_reply_to: replies_to.
 	citingComment := scanFixture(t, tx, "create the reply comment", `
 		insert into comments (issue_key, author, body, reply_to)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'a reply that cites', $1::uuid)
@@ -172,7 +170,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		insert into issue_component_members (issue_key, project_key, component_id) values ('CORE-1', 'CORE', 'core')
 	`)
 
-	// document_blocks: a document block's part_of. block_refs: a document block's mention.
 	specBlock := specRef + "#b1"
 	notesBlock := notesRef + "#b1"
 	for _, block := range []struct{ artifact, node string }{{artifact: specID, node: specBlock}, {artifact: notesID, node: notesBlock}} {
@@ -483,8 +480,6 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	}
 }
 
-// A node kind with no arms declared is refused rather than counted from its mention arms alone,
-// and every kind this build resolves is declared, so no node a list shows is counted short.
 func TestBacklinkCountsRefuseANodeKindWithNoDeclaredArms(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -591,7 +586,6 @@ type backlinkAddressShape struct {
 	literal   string
 }
 
-// backlinkAddressShapes are both of them, over the addresses a fixture holds.
 func backlinkAddressShapes(ids []string) []backlinkAddressShape {
 	return []backlinkAddressShape{
 		{name: "every address", addresses: ids, sqlType: "text[]", literal: textArrayLiteral(ids)},
@@ -600,7 +594,6 @@ func backlinkAddressShapes(ids []string) []backlinkAddressShape {
 	}
 }
 
-// customPlan is the plan Postgres builds for statement knowing the values bound to it.
 func customPlan(t *testing.T, connection *pgxpool.Conn, statement string, args []any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -635,9 +628,6 @@ func textArrayLiteral(values []string) string {
 	return `'` + strings.ReplaceAll(`{`+strings.Join(elements, ",")+`}`, `'`, `''`) + `'::text[]`
 }
 
-// graphViewArm is one arm of graph_edges as the view's own text declares it: the first relation
-// its FROM names, and the literal value of each of its from_kind, kind and to_kind select items,
-// empty where the arm selects a column instead.
 type graphViewArm struct {
 	table    string
 	fromKind string
@@ -764,9 +754,6 @@ func armTexts(arms []graphViewArm) []string {
 	return texts
 }
 
-// armLiteralItem matches a select item that writes a literal, `'<value>'::text AS <name>`, and
-// armColumnItem one that selects a column, `<alias>.<name>`. A select item of graph_edges is one
-// or the other; anything else fails the parse rather than passing as a shape it did not read.
 var (
 	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
 	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)

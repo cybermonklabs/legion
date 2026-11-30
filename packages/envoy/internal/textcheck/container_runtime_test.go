@@ -22,7 +22,6 @@ import (
 // module imports, and so made that rig's own tests run on every change; here it runs with the
 // module's other checks of its source, in the job with no database.
 
-// envoyModule is the module's path, and envoyRoot its directory, from this package's own.
 const (
 	envoyModule = "github.com/sjawhar/envoy"
 	envoyRoot   = "../.."
@@ -41,7 +40,6 @@ var containerRigs = []string{
 	envoyModule + "/internal/tests3",
 }
 
-// containerModule is the import prefix every testcontainers package shares.
 const containerModule = "github.com/testcontainers/testcontainers-go"
 
 // dockerDriver matches a file of this module driving a container runtime by hand: exec's run with
@@ -107,9 +105,6 @@ func TestTheDockerDriverMatchCatchesEveryContextArgument(t *testing.T) {
 	}
 }
 
-// The import walk finds an import of testcontainers in a test file, in a file of the package, and
-// not in a file an untagged build leaves out, and names the package, not the file: the three
-// readings a finding rests on, against a module written for this test.
 func TestTheImportWalkReadsWhatAnUntaggedBuildCompiles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -150,9 +145,6 @@ func TestTheImportWalkReadsWhatAnUntaggedBuildCompiles(t *testing.T) {
 // client nor modules/nats, and the finding has to say which it did import.
 type containerImport struct{ pkg, imported string }
 
-// containerImporters lists every package of this module, outside the rigs allowed one, whose
-// untagged build or test build imports a testcontainers package, with the first such import of
-// each, and how many files it read.
 func containerImporters(t *testing.T) ([]containerImport, int) {
 	t.Helper()
 	findings, read := importersUnder(t, envoyRoot)

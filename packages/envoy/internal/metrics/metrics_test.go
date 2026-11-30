@@ -51,8 +51,6 @@ func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	}
 }
 
-// A nil gauge, a field a test's handler config leaves unset, takes a set and stores nothing, as a
-// nil counter takes an add; a registered gauge's set is its next scrape's sample.
 func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	var unset *Gauge
 	unset.Set(7)
@@ -63,10 +61,6 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
-// A gauge set writes, at each scrape, one sample for each series its function answers then, in
-// the order of their label text whatever order the function answered them in, and nothing for a
-// series it has stopped answering: a series leaves the scrape with no call to delete it. An empty
-// set still names itself, so a scraper knows the metric and reads no series of it.
 func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 	var mu sync.Mutex
 	var current []GaugeSample

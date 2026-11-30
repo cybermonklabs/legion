@@ -12,9 +12,6 @@ import (
 
 const where = "spec.md version 12"
 
-// planted is the context of the planted texts: project ACME exists, the server's address is
-// dispatch.example.com, it serves dispatch.example.net too, and it served dispatch-old.example.com
-// before.
 func planted(people ...string) Context {
 	return Context{
 		IsProjectKey: func(key string) bool { return key == "ACME" },
@@ -31,7 +28,6 @@ func finding(text Text, rule Rule, detail string) Finding {
 	return Finding{Node: text.Node, Kind: text.Kind, Where: text.Where, Rule: rule, Detail: detail, Excerpt: text.Body}
 }
 
-// brokenFinding is the finding of Check for found, a break of text.
 func brokenFinding(text Text, found broken) Finding {
 	return finding(text, found.rule, found.detail)
 }
@@ -43,9 +39,6 @@ func sameFindings(got, want []Finding) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// TestCheckRefusesEachFormFault holds Check to the seven planted texts of the plan, each with the
-// rule and the detail it breaks. A sentence of 26 words also breaks ste-lint's long-sentence,
-// which is the second finding of its text.
 func TestCheckRefusesEachFormFault(t *testing.T) {
 	claim := Text{Node: "planted", Kind: KindClaim, Body: "Ada Lovelace approves each change before it lands.", Where: where}
 	for _, test := range []struct {
@@ -82,8 +75,6 @@ func TestCheckRefusesEachFormFault(t *testing.T) {
 	}
 }
 
-// TestCheckTakesTwoSentencesOfTwentyFiveWords is the control of the planted texts: two sentences
-// of 25 words each, which ste-lint passes, break no rule.
 func TestCheckTakesTwoSentencesOfTwentyFiveWords(t *testing.T) {
 	text := statement("Dispatch shows the person each question of each issue that the person follows, with the time of the question and the name of its project. Dispatch shows the person each approval request that waits on the person, with the document, its version and the short summary that its agent wrote.")
 	if got := check(planted("ada.lovelace@example.com"), Input{Texts: []Text{text}}); len(got) != 0 {
@@ -91,10 +82,6 @@ func TestCheckTakesTwoSentencesOfTwentyFiveWords(t *testing.T) {
 	}
 }
 
-// TestAPieceWithNoLetterIsNoSentence holds a statement to sentences that hold a word with a
-// letter: a text of numbers or marks alone has no sentence, so it breaks the rule of one or two
-// sentences, and a piece with no letter beside a real sentence does not count. A number inside a
-// sentence is a word of it.
 func TestAPieceWithNoLetterIsNoSentence(t *testing.T) {
 	const none = "it has 0 sentences, and a statement has one or two"
 	for _, test := range []struct {
@@ -128,7 +115,6 @@ func TestCheckLetsTheWordIncidentStand(t *testing.T) {
 	}
 }
 
-// pullRequestNamed and incidentNamed are the details of the two rules for the text they matched.
 func pullRequestNamed(match string) string {
 	return fmt.Sprintf("it names a pull request: %q. Dispatch reads these forms as the name of a pull request: #<n>, number <n>, <owner>/<repo>#<n> and its address", match)
 }
@@ -137,9 +123,6 @@ func incidentNamed(match string) string {
 	return fmt.Sprintf("it names an incident: %q. Dispatch reads these forms as the name of an incident: #<n>, number <n>, a key such as INC-<n> and a date", match)
 }
 
-// TestACountAfterPullRequestOrIncidentNamesNoRecord holds the two rules to the forms that only a
-// name has. A bare number after the words is a count, such as "10 minutes", and names nothing.
-// The rows that name a record are the control: each form of a name keeps its finding.
 func TestACountAfterPullRequestOrIncidentNamesNoRecord(t *testing.T) {
 	for _, body := range []string{
 		"Legion merges each pull request 10 minutes after its checks pass.",
@@ -170,8 +153,6 @@ func TestACountAfterPullRequestOrIncidentNamesNoRecord(t *testing.T) {
 	}
 }
 
-// TestFailingExampleAndNameTakeOnlyReferenceRules holds the two kinds that are no prose of The
-// Spec to the four reference rules.
 func TestFailingExampleAndNameTakeOnlyReferenceRules(t *testing.T) {
 	example := Text{Node: "v-one", Kind: KindFailingExample, Where: where,
 		Body: strings.Repeat("word ", 39) + "and; more."}
@@ -199,9 +180,6 @@ func TestReferenceRuleReadsInsideCodeSpans(t *testing.T) {
 	}
 }
 
-// TestCheckFindsEachLinkToARecordOfDispatch holds the dispatch-link rule to what names a record:
-// a reference, which links to it, and a bare key of a project that exists, a message id and a bare
-// id, which name it.
 func TestCheckFindsEachLinkToARecordOfDispatch(t *testing.T) {
 	const id = "0195f3c2-7b1d-7c3e-9a4f-2b6d8e1f0a37"
 	for _, test := range []struct {
@@ -264,7 +242,6 @@ func TestTheReferenceRulesCutAReferenceAsTextCutsIt(t *testing.T) {
 	}
 }
 
-// TestCheckFindsAnAddressAndAHandle holds the person rule to an email address and an @handle.
 func TestCheckFindsAnAddressAndAHandle(t *testing.T) {
 	for _, test := range []struct{ body, name string }{
 		{"Dispatch mails ada@example.com about each change.", "ada@example.com"},
@@ -278,8 +255,6 @@ func TestCheckFindsAnAddressAndAHandle(t *testing.T) {
 	}
 }
 
-// TestCheckJudgesEachProposedDefinition holds Check to a definition it is given as a term: one
-// text of Kind definition, named by its term, at the term's place.
 func TestCheckJudgesEachProposedDefinition(t *testing.T) {
 	term := Term{Name: "session", Definition: "One conversation of an agent; it holds the work.", Where: "terms.md version 3"}
 	text := Text{Node: "session", Kind: KindDefinition, Body: term.Definition, Where: term.Where}
@@ -304,7 +279,6 @@ func TestCheckJoinsTheLinesOfAText(t *testing.T) {
 	}
 }
 
-// TestCheckCutsTheExcerpt holds the excerpt to the first 160 characters of the text.
 func TestCheckCutsTheExcerpt(t *testing.T) {
 	text := statement(strings.Repeat("é", 150) + "; " + strings.Repeat("x", 40))
 	got := check(planted(), Input{Texts: []Text{text}})
@@ -324,8 +298,6 @@ func breaking(count int) []Finding {
 
 const more = "dispatch spec-form --issue ACME-2 --artifact spec.md lists them all."
 
-// TestMessageListsTwentyAndCountsTheRest holds the refusal to 20 finding lines and a count of
-// the rest, before the next step.
 func TestMessageListsTwentyAndCountsTheRest(t *testing.T) {
 	lines := strings.Split(Message(ActRequest, breaking(23), 23, more).String(), "\n")
 	listed := 0
@@ -345,9 +317,6 @@ func TestMessageListsTwentyAndCountsTheRest(t *testing.T) {
 	}
 }
 
-// TestMessageEndsWithTheNextStep holds each act's head and last line, and the count's grammar.
-// The next step is the refusal's second part, and the whole refusal is the first part, then the
-// next step on a line of its own.
 func TestMessageEndsWithTheNextStep(t *testing.T) {
 	two := breaking(2)
 	for _, test := range []struct {
@@ -374,7 +343,6 @@ func TestMessageEndsWithTheNextStep(t *testing.T) {
 	}
 }
 
-// TestMessageIsTheRefusalOfThePlan holds the request's refusal to the copy of the plan.
 func TestMessageIsTheRefusalOfThePlan(t *testing.T) {
 	findings := []Finding{
 		{Node: "ship-at-head", Kind: KindStatement, Where: where, Rule: "sentences", Detail: "it has 3 sentences, and a statement has one or two"},
@@ -389,9 +357,6 @@ func TestMessageIsTheRefusalOfThePlan(t *testing.T) {
 	}
 }
 
-// TestTheRefusalHeadCountsTheTextsThatBreak holds the first line of each refusal to the count of
-// the texts that hold a finding: one statement with several faults is one text, with one line for
-// each fault. Control: a second text with its own faults makes the head say 2.
 func TestTheRefusalHeadCountsTheTextsThatBreak(t *testing.T) {
 	text := statement("Dispatch spins up a seamless lease; it starts. It ends.")
 	findings := check(planted(), Input{Texts: []Text{text}})
@@ -418,10 +383,6 @@ func TestTheRefusalHeadCountsTheTextsThatBreak(t *testing.T) {
 	}
 }
 
-// TestADefinitionLineInAnotherFormIsNotPassedInSilence holds Check to each line under Terms: a
-// line in another form than "- **<term>**: <definition>" gets a finding that names it, so a
-// definition that breaks the form cannot pass because its line has another form. Control: the
-// same definition in the term line's form gets findings of its own rules.
 func TestADefinitionLineInAnotherFormIsNotPassedInSilence(t *testing.T) {
 	control, err := ExtractDocument("terms.md", 1, "# Terms\n\n- **beacon**: A seamless signal that each session spins up; it repeats. It stops. It starts.\n")
 	if err != nil {

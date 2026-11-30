@@ -39,8 +39,6 @@ func sessionNameHolder(t *testing.T, svc *Service, session string) string {
 	return principal
 }
 
-// enrollmentsNaming counts the enrollment rows carrying a session name, so a refused enrolment
-// shows as having written none.
 func enrollmentsNaming(t *testing.T, svc *Service, session string) int {
 	t.Helper()
 	var rows int
@@ -67,13 +65,11 @@ func pairAccounts(t *testing.T, svc *Service, a, b string) {
 // the account paired with its own has committed.
 const enrollmentTookName = "broker: an enrollment took a session name from the account paired with its own"
 
-// nameTake is one enrollmentTookName line, as its level and attributes say it.
 type nameTake struct {
 	Level                         slog.Level
 	Session, From, To, Enrollment string
 }
 
-// nameTakes is every enrollmentTookName line capture holds, in the order they were logged.
 func nameTakes(capture *logtest.Recorder) []nameTake {
 	var takes []nameTake
 	for _, r := range capture.Records() {
@@ -99,16 +95,12 @@ func nameTakes(capture *logtest.Recorder) []nameTake {
 	return takes
 }
 
-// adoption is one enrollment.adopted row: the predecessor it took from, the rule it moved by,
-// and how many grants, requests and withheld names moved.
 type adoption struct {
 	From                       uuid.UUID
 	Rule                       string
 	Grants, Requests, Withheld int64
 }
 
-// adoptionsOf is every enrollment.adopted row on enrollment to, in the order of the predecessor
-// each names.
 func adoptionsOf(t *testing.T, svc *Service, to uuid.UUID) []adoption {
 	t.Helper()
 	rows, err := svc.Store.Pool.Query(context.Background(), `select (detail->>'from')::uuid, coalesce(detail->>'rule',''),
@@ -187,14 +179,12 @@ func replacedPod(t *testing.T) pairedMove {
 	return m
 }
 
-// pod is the enrollment the pod uid, running as account, presents under replacedSession.
 func (m pairedMove) pod(t *testing.T, account, uid string) Enrollment {
 	t.Helper()
 	return Enrollment{Kind: "pod", RuntimeID: uid, Thumbprint: "tp-" + uid, SessionID: str(replacedSession),
 		PodToken: mintPodToken(t, m.issuer, m.key, account, uid)}
 }
 
-// next is the enrollment the role's next pod, running as pairedWorkerPodAccount, presents.
 func (m pairedMove) next(t *testing.T) Enrollment {
 	t.Helper()
 	return m.pod(t, pairedWorkerPodAccount, "pod-uid-new")
@@ -252,11 +242,6 @@ func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
 	}
 }
 
-// tookNoneOfIt fails t unless enrollment moved, the paired account's pod another daemon's login
-// enrolled (otherDaemon), took the session name and nothing the replaced pod held: the name is
-// held by the moved account; the grant and the pending request still hang off the replaced pod,
-// which still withholds withheldFromReplacedPod and is still dormant holding both for the next pod
-// its own daemon enrols; and moved withholds nothing and has no enrollment.adopted row.
 func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
 	t.Helper()
 	if got := sessionNameHolder(t, m.svc, replacedSession); got != m.movedPrincipal {
@@ -282,14 +267,6 @@ func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
 	}
 }
 
-// TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing: the second principal reaching for
-// a name the first holds is refused the whole enrollment — ErrSessionHeld, no row of its own, and
-// nothing adopted — and the grant the first principal's session was approved for stays exactly
-// where it was, held by the box the session left for its own session to take.
-//
-// The two arms are the two ways a second principal turns up under one name: another fleet's
-// Google account, whose machine enrols a session of its own, and another person, signed in on a
-// box of their own.
 func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -394,9 +371,6 @@ func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestAnEnrollmentNamingNoSessionBindsNothing: the pair a grant follows is a name and a
-// principal, so an enrolment that states no name has no name to bind. Nothing is written to the
-// table of holders and nothing is refused, however many such enrolments one credential makes.
 func TestAnEnrollmentNamingNoSessionBindsNothing(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -491,12 +465,6 @@ func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.
 	})
 }
 
-// TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment: a box whose key the person revoked
-// never reaches an enrolment to be refused one. The revoke ends both halves at once
-// (RevokePersonSignIn): the sign-in row, so the box's next trade is store.ErrSignInRevoked and it
-// is minted no credential to enrol with, and the launcher credential that sign-in's trades had
-// already minted, so the credential it still holds authenticates nothing either
-// (ErrUnauthenticated). Nothing about a session name is involved in either.
 func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)

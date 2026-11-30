@@ -10,12 +10,6 @@ import (
 // spreadDifferences), so it must share nothing with the document it was given, nor with the tree a
 // later rendering of that document reads, which shares the document's nodes (asWritten).
 
-// stripSampleDoc holds every shape the copy and the merge must carry: anchor marks a strip
-// removes (proofComment, dispatchAsk), runs the strip makes mergeable, a link mark with
-// attributes, a U+0000 in text and in a link href, which the strip leaves as it is, the two line
-// breaks a rendering writes and a strip does not - a hard break the editor kept from a paste
-// (isInline) and a line feed in text outside code - and a paragraph the rendering writes as it is,
-// which writtenTree gives back unchanged and only cloneNode copies.
 func stripSampleDoc() *Node {
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	strong := Mark{Type: "strong"}
@@ -38,10 +32,6 @@ func stripSampleDoc() *Node {
 	}}
 }
 
-// The copy holds exactly the written marks, in their order, the merged runs' first attributes and
-// children, nil in place of every empty slice and map (cloneNode, cloneAttrs, cloneMarks), and
-// every line break as the document holds it: the strip copies what writtenTree gives with
-// lineBreaks false, which rewrites none of them.
 func TestStripAnchorMarksIsItsDocumentStripped(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
@@ -90,8 +80,6 @@ func TestStripAnchorMarksIsItsDocumentStripped(t *testing.T) {
 	}
 }
 
-// Nothing the copy holds is the document's, or the rendering's: every node, attribute map and mark
-// slice is its own, and writing all of them leaves the document rendering as it did.
 func TestStripAnchorMarksSharesNothingWithItsDocument(t *testing.T) {
 	t.Parallel()
 	doc := stripSampleDoc()
@@ -119,8 +107,6 @@ func TestStripAnchorMarksSharesNothingWithItsDocument(t *testing.T) {
 	}
 }
 
-// sharedWith names the first node, attribute map or mark slice of tree that other also holds, or
-// "" when they share none.
 func sharedWith(tree, other *Node) string {
 	held := map[uintptr]bool{}
 	walkAddresses(other, func(address uintptr, _ string) { held[address] = true })
@@ -133,8 +119,6 @@ func sharedWith(tree, other *Node) string {
 	return shared
 }
 
-// walkAddresses gives visit the address and the name of every node, non-empty attribute map,
-// mark slice and children slice under node.
 func walkAddresses(node *Node, visit func(address uintptr, name string)) {
 	visit(reflect.ValueOf(node).Pointer(), "the node "+node.Type)
 	if len(node.Attrs) > 0 {
@@ -156,7 +140,6 @@ func walkAddresses(node *Node, visit func(address uintptr, name string)) {
 	}
 }
 
-// writeOverTree writes over every text, attribute and mark under node.
 func writeOverTree(node *Node) {
 	node.Text = "written over"
 	for name := range node.Attrs {

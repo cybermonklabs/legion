@@ -377,9 +377,6 @@ func TestSummaryTickRearmsGenerationForCheckAndNewSuite(t *testing.T) {
 	}
 }
 
-// A re-settlement carries a higher generation than the settlement it
-// supersedes whether the aggregate gained a name (lint alongside build) or a
-// run was corrected in place (build re-observed failed at the same id).
 func TestSummaryTickCarriesGenerationAcrossResettlements(t *testing.T) {
 	cases := []struct {
 		name          string

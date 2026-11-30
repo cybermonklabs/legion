@@ -44,8 +44,6 @@ var buildKinds = map[string][]string{
 	c2: {"anchored_to", "in_document", "mentions", "owned_by"},
 }
 
-// serving is the Deps of a process of build commit: it announces only that commit, with that
-// build's kinds.
 func serving(pool *store.Pool, publisher Publisher, commit string) Deps {
 	return Deps{Pool: pool, Publisher: publisher, Commit: commit, TupleKinds: func() []string { return buildKinds[commit] }}
 }
@@ -57,7 +55,6 @@ func serving(pool *store.Pool, publisher Publisher, commit string) Deps {
 // sends nothing once its ctx has ended. A hanging publisher's publish never answers before its ctx
 // ends.
 type recordingPublisher struct {
-	// held, when set, holds every publish until release closes it.
 	held         chan struct{}
 	mu           sync.Mutex
 	disconnected bool
@@ -111,7 +108,6 @@ func (p *recordingPublisher) hang(hanging bool) {
 	p.hanging = hanging
 }
 
-// release answers every held publish, and lets every later one answer at once.
 func (p *recordingPublisher) release() {
 	close(p.held)
 }
@@ -134,8 +130,6 @@ func (p *recordingPublisher) envelopes() []contracts.Envelope {
 	return append([]contracts.Envelope(nil), p.published...)
 }
 
-// register registers a server process serving commit, and deregisters it when the test ends
-// unless the test has.
 func register(t *testing.T, database *store.Store, commit string) *processes.Registration {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys("startup-test-key")
@@ -161,7 +155,6 @@ func deregister(t *testing.T, registrations ...*processes.Registration) {
 	}
 }
 
-// announcement is one row of server_build_announcements.
 type announcement struct {
 	seq         int64
 	commit      string
@@ -192,9 +185,6 @@ func announcements(t *testing.T, database *store.Store) []announcement {
 	return all
 }
 
-// requireEnvelopes requires one announcement row per commit of commits, in that order, each
-// published and listing the kinds of the build it names, and the publisher to hold exactly their
-// envelopes, each the one Envelope builds from its row.
 func requireEnvelopes(t *testing.T, database *store.Store, publisher *recordingPublisher, commits ...string) {
 	t.Helper()
 	got := publisher.envelopes()
@@ -276,8 +266,6 @@ func TestTheFleetsBuildIsAnnouncedOnceEachTimeItChanges(t *testing.T) {
 	requireFleetCommit(t, onC1, c1)
 }
 
-// A build nothing stamped names nothing, so a fleet any of whose live processes carries no commit
-// is never announced: not alone, and not beside a stamped one.
 func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -297,11 +285,6 @@ func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 	requireEnvelopes(t, database, publisher, c1)
 }
 
-// Two processes passing at once, each on a pool of its own, announce one build once and publish
-// it once between them, though one of them reads the announcement as unpublished while the
-// other's publish of it is in flight: the publish answers only once a process has passed
-// meanwhile, and that pass finds the lock held, reads the announcement and leaves the publish to
-// the lock's holder. Each then names the build as the fleet's.
 func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -350,9 +333,6 @@ func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 	}
 }
 
-// An announcement made while the publish fails, or while this process's bus is down, stays
-// unpublished, and is published once by the first pass whose publish succeeds, this process's
-// or another's.
 func TestAnAnnouncementIsPublishedOnceAPublishSucceeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -422,8 +402,6 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 // and with packages/contracts: the build this package publishes is the one the daemon reads.
 const fixturePath = "../../../../daemon/internal/intake/testdata/dispatch/server-started.json"
 
-// The envelope of announcement 7 of commit 0f1e2d3… at a fixed time is, field for field, the
-// shared fixture.
 func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(fixturePath)
@@ -443,9 +421,6 @@ func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	}
 }
 
-// Every Announcer New builds bounds its publishes by production's ten seconds
-// (defaultPublishTimeout): the bound TestAPublishThatOutlivesItsBoundIsAbandoned shortens is its
-// own Announcer's field, so shortening it there leaves production's bound as it is.
 func TestANewAnnouncerTakesProductionsPublishTimeout(t *testing.T) {
 	t.Parallel()
 	if got := New(Deps{}).publishTimeout; got != 10*time.Second {

@@ -17,11 +17,9 @@ const (
 	// dispatchOutsideOrigin is outsideOrigin as a consumer sets it: a host of its own, on no
 	// tailnet in particular, since the component names no way in.
 	dispatchOutsideOrigin = "https://dispatch-outside.example.com"
-	// dispatchOutsideGolden is the app's pod with both outside inputs set.
 	dispatchOutsideGolden = "dispatch-pod-with-outside-sign-in.golden"
 )
 
-// dispatchOutsideArgs is the default fixture, sign-in on, with both outside inputs set.
 func dispatchOutsideArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.OutsideOrigin = dispatchOutsideOrigin
@@ -29,8 +27,6 @@ func dispatchOutsideArgs() *gcp.DispatchArgs {
 	return args
 }
 
-// appEnvNames is the names of the app's envoy-dispatch container's environment, in the order the
-// pod template lists them.
 func appEnvNames(t *testing.T, m *pulumitest.Mocks) []string {
 	t.Helper()
 	var names []string
@@ -40,7 +36,6 @@ func appEnvNames(t *testing.T, m *pulumitest.Mocks) []string {
 	return names
 }
 
-// requireRightAfter holds name to the variable right after after in the app's environment.
 func requireRightAfter(t *testing.T, m *pulumitest.Mocks, after, name string) {
 	t.Helper()
 	names := appEnvNames(t, m)
@@ -150,9 +145,6 @@ func TestDispatchOutsideOriginTakesAnyHostWithoutBrowserSignIn(t *testing.T) {
 	}
 }
 
-// With both inputs unset, a tailnet Dispatch with no browser sign-in and a sandbox render neither
-// setting, as the goldens of a deployment with sign-in on show for that mode
-// (TestDispatchPodWithoutOutsideInputsIsUnchanged).
 func TestDispatchOutsideSettingsAbsentInEveryModeWhenUnset(t *testing.T) {
 	for name, args := range map[string]func() *gcp.DispatchArgs{
 		"tailnet without sign-in": dispatchTailnetWithoutSignInArgs,
@@ -168,7 +160,6 @@ func TestDispatchOutsideSettingsAbsentInEveryModeWhenUnset(t *testing.T) {
 	}
 }
 
-// dispatchArgsWith is the default fixture with set applied to it.
 func dispatchArgsWith(set func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := dispatchArgs()
@@ -177,13 +168,7 @@ func dispatchArgsWith(set func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	}
 }
 
-// With both inputs unset nothing renders differently: every committed golden of the app's pod
-// renders byte for byte as it was committed, none of them regenerated for this change, and the
-// table is held to the goldens on disk, so a pod golden added later without its fixture here
-// fails rather than escaping the check.
 func TestDispatchPodWithoutOutsideInputsIsUnchanged(t *testing.T) {
-	// Every committed golden of the app's pod rendered with the outside inputs unset, with the
-	// fixture it was committed for.
 	goldens := []struct {
 		golden string
 		args   func() *gcp.DispatchArgs
@@ -216,16 +201,7 @@ func TestDispatchPodWithoutOutsideInputsIsUnchanged(t *testing.T) {
 	require.ElementsMatch(t, committed, covered, "every committed pod golden has its fixture in this test's table")
 }
 
-// Each outside input the component cannot serve is refused by its own name before anything
-// registers: outside sign-in with no browser sign-in to extend, either input in a sandbox, and a
-// second origin weborigin.Parse refuses, that is no https origin, that is the front door's own, or
-// whose host Google refuses in a redirect URI while browser sign-in is on. An nkey seed in
-// outsideOrigin is refused with every other plain input's
-// (TestDispatchRefusesAnNKeySeedInAPlainInput), and clusterOnly refuses both as it refuses every
-// input that configures Dispatch (TestDispatchClusterOnlyRefusesEveryDispatchInput).
 func TestDispatchRefusesOutsideInputsItCannotServe(t *testing.T) {
-	// weborigin.Parse's own test holds its whole table; the rows here that expect notOrigin hold
-	// that the component asks it and prefixes its refusal with the input's name.
 	const notOrigin = "outsideOrigin: must be an absolute http or https URL with no path, user, query or fragment, as an origin is (not echoed)"
 	withOrigin := func(origin string) func() *gcp.DispatchArgs {
 		return func() *gcp.DispatchArgs {
@@ -323,9 +299,6 @@ func TestDispatchRefusesOutsideInputsItCannotServe(t *testing.T) {
 	}
 }
 
-// The two inputs reach the pod over the wire a consumer's SDK sends them on, through the plugin's
-// own Construct, in a preview: outsideOrigin as a plain string and signInOutside as a plain
-// boolean, decoded and rendered as the direct path renders them.
 func TestConstructRendersTheOutsideInputsInAPreview(t *testing.T) {
 	inputs := dispatchConstructBaseInputs()
 	inputs["outsideOrigin"] = property.New(dispatchOutsideOrigin)

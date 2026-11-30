@@ -75,8 +75,6 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 	}
 }
 
-// connectCluster connects to every member of cluster in one server list, reconnecting to another
-// member when the one it holds stops.
 func connectCluster(t *testing.T, cluster *Cluster) *natsgo.Conn {
 	t.Helper()
 	Connect(t, cluster.URL()).Close()

@@ -51,8 +51,6 @@ func readAnswer(t *testing.T, req *http.Request) answerRead {
 	return answerOf(t, got.status, got.body)
 }
 
-// answerOf is status and body as requireSameAnswers compares them: a JSON body with its answer_id
-// taken out, and any other body as it is. Headers are not compared.
 func answerOf(t *testing.T, status int, body []byte) answerRead {
 	t.Helper()
 	var fields map[string]any
@@ -67,8 +65,6 @@ func answerOf(t *testing.T, status int, body []byte) answerRead {
 	return answerRead{status: status, body: string(normal)}
 }
 
-// requireSameAnswers fails t unless every answer in answers, keyed by what its call named, is the
-// same answer: one status, one code and one body.
 func requireSameAnswers(t *testing.T, what string, answers map[string]answerRead) {
 	t.Helper()
 	names := slices.Sorted(maps.Keys(answers))
@@ -81,7 +77,6 @@ func requireSameAnswers(t *testing.T, what string, answers map[string]answerRead
 	}
 }
 
-// accepted is the body of the reread's 202, as readAnswer reads it.
 func accepted(t *testing.T) string {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"accepted": true, "reason": api.RereadAcceptedReason})
@@ -91,13 +86,6 @@ func accepted(t *testing.T) string {
 	return string(raw)
 }
 
-// TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordID: approve and deny,
-// called with no credential, with a bearer token that does not verify, with the token of an
-// account BROKER_API_ACCOUNTS does not list, and with a session's proof, which these routes do not
-// take, answer each caller one answer for a pending secret request's id, a pending machine login's
-// id and an id no record has, and write nothing. Before the decide routes checked the caller
-// first, the secret request's id answered 403 DECIDE_ON_BROKER_PAGE naming its page where the
-// other two answered 401, so any caller could tell which ids named a secret request.
 func TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordID(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -163,20 +151,12 @@ func TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordI
 	}
 }
 
-// refusedSecret is a secret the broker holds and refuses to serve, for its missing owner tag: a
-// third answer a reread could give, beside served and absent.
 func refusedSecret(name string) memory.Secret {
 	secret := policytest.Secret(name, testApprover, policy.TierAgent, "v1")
 	delete(secret.Tags, policy.TagOwner)
 	return secret
 }
 
-// TestARereadAnswersACallerWithNoSessionTheSameForEveryName: POST /v1/secrets/{name}/reread,
-// called with no proof, answers one answer for a secret the broker serves, one it serves as a
-// type, one it refuses, and a name no secret carries: 202, accepted and the fixed reason. So does a call
-// whose proof the broker does not accept, a proof that is no proof and a session's proof naming an
-// enrollment the broker does not hold, each its own one answer. Before, the reread answered every
-// caller whether the broker served the name, why not and as which type.
 func TestARereadAnswersACallerWithNoSessionTheSameForEveryName(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
@@ -214,9 +194,6 @@ func TestARereadAnswersACallerWithNoSessionTheSameForEveryName(t *testing.T) {
 	}
 }
 
-// TestASessionsRereadStillGetsTheAnswerItGotBefore: a session that signs its reread is answered
-// once the reread is done, as every caller was before: whether the broker serves the name, as
-// which type, and why not, for each of the four names the row above asks about.
 func TestASessionsRereadStillGetsTheAnswerItGotBefore(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
@@ -319,7 +296,6 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	}
 }
 
-// failingDescriber fails every Describe as a throttled store does.
 type failingDescriber struct{ secretstore.Store }
 
 func (failingDescriber) Describe(context.Context, string, secretstore.ReadOptions) (secretstore.Listing, error) {
@@ -360,7 +336,6 @@ func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	}
 }
 
-// panickingDescriber panics on every Describe, as a store client with a defect of its own would.
 type panickingDescriber struct{ secretstore.Store }
 
 func (panickingDescriber) Describe(context.Context, string, secretstore.ReadOptions) (secretstore.Listing, error) {

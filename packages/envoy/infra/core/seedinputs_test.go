@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// listenerEnv runs Check, as a component does before it registers anything, then Env, and returns
-// the environment one variable per line.
 func listenerEnv(c core.ListenerConfig, urls ...string) (string, error) {
 	if err := c.Check(); err != nil {
 		return "", err

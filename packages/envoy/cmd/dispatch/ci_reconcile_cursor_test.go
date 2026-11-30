@@ -75,8 +75,6 @@ func TestTheCIReconcileCursorResumesInTheDispatchProcess(t *testing.T) {
 		t.Fatalf("one pass covered all %d heads, which is not the cycle this test is about: %v", ciReconcileCursorHeads, cycle)
 	}
 
-	// Every pass says where in the order it read, and the first that began reading ended on its
-	// own bound rather than covering the order.
 	for i, pass := range cycle {
 		if _, named := pass["first_head"]; !named {
 			t.Fatalf("pass %d logged no first_head: %v", i, pass)
@@ -137,8 +135,6 @@ func TestTheCIReconcileCursorResumesInTheDispatchProcess(t *testing.T) {
 			last, ciReconcileHeadName(ciReconcileLimitedHead), after[stopped])
 	}
 
-	// Once GitHub's reset has passed, the pass that reads again starts at the head the limit cut
-	// short, not at the head after it.
 	resumed := waitForCIReconcilePasses(t, process, "a pass reading again after the limit's reset",
 		func(passes []map[string]string) bool {
 			for _, pass := range passes[min(stopped+1, len(passes)):] {
@@ -308,10 +304,6 @@ func startCIReconcileCursorProcess(t *testing.T, github *cursorGitHub) (*dispatc
 	return process, natsURL
 }
 
-// requireCIReconcileCursorOrder requires that each pass began at the head after the one the pass
-// before it finished, and at the first head of the order again after a pass that covered the
-// cycle. A pass that finished no head -- one a limit stopped before it read one whole -- moves
-// the cursor nowhere, so the pass after it is held to the same rule.
 func requireCIReconcileCursorOrder(t *testing.T, passes []map[string]string) {
 	t.Helper()
 	finished, covered := "", false
@@ -337,8 +329,6 @@ func requireCIReconcileCursorOrder(t *testing.T, passes []map[string]string) {
 	}
 }
 
-// cycleCompleted is the index of the first pass that covered the whole order, and -1 while no
-// pass has.
 func cycleCompleted(passes []map[string]string) int {
 	for i, pass := range passes {
 		if pass["cycle_complete"] == "true" {
@@ -402,24 +392,16 @@ func ciReconcileHeadNumber(t *testing.T, name string) int {
 	return number
 }
 
-// ciReconcileCursorSHA is the head commit of one of the stand-in's pull requests: its number in
-// the forty hex characters a commit has.
 func ciReconcileCursorSHA(number int) string {
 	return fmt.Sprintf("%040x", number)
 }
 
-// ciReconcileCursorSuitesPath is where the stand-in lists one head's check suites, the second of
-// the two reads a head takes.
 func ciReconcileCursorSuitesPath(number int) string {
 	return "/repos/" + ciReconcileRepository + "/commits/" + ciReconcileCursorSHA(number) + "/check-suites"
 }
 
-// ciReconcileCursorQueryPath is where the stand-in answers the pass's GraphQL query.
 const ciReconcileCursorQueryPath = "/graphql"
 
-// cursorGitHub is the loopback GitHub the cursor test's process calls: the installation lookup
-// and the token mint, the repository's identity, its ten open pull requests and each head's two
-// listings, the one-shot rate limit a test arms on one of those reads, and the one-shot hold.
 type cursorGitHub struct {
 	t      *testing.T
 	server *httptest.Server
@@ -470,8 +452,6 @@ func (g *cursorGitHub) rateLimitNext(path string, reset time.Duration) {
 	g.limits[path] = reset
 }
 
-// limited answers one request as GitHub's own exhausted limit when a test armed its path, and
-// reports whether it did.
 func (g *cursorGitHub) limited(w http.ResponseWriter, r *http.Request) bool {
 	g.mu.Lock()
 	reset, armed := g.limits[r.URL.Path]
@@ -564,7 +544,6 @@ func startCIReconcileCursorGitHub(t *testing.T) *cursorGitHub {
 			write(w, http.StatusOK, map[string]any{"total_count": 0, "check_runs": []map[string]any{}})
 			return
 		}
-		// The one completed run of the whole stand-in, at the last head of the order.
 		write(w, http.StatusOK, map[string]any{"total_count": 1, "check_runs": []map[string]any{
 			{
 				"id": 11, "name": "build", "head_sha": ciReconcileCursorSHA(ciReconcileRecordedHead),

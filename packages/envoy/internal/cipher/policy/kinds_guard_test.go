@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheKindsRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere is the head half of the kinds'
-// rollback guard check (kindsguard_base_test.go). The golden is what the broker before the kinds
-// answered for each case: it must refuse every guarded secret by name, requesters-malformed, and
-// serve every bare twin, the control that shows the guard, and no other tag of the shape, is what
-// refuses, and that a broker before the kinds hands a secret behind a kind out as its value
-// without it. This broker must serve every guarded secret exactly as it serves its bare twin,
-// behind its kind: the guard reaches no Secret field, so a requesters tag holding it alone is no
-// list and a real list beside it keeps its meaning.
 func TestTheKindsRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere(t *testing.T) {
 	for base, head := range map[string]string{
 		baseKindsGuard:       policy.KindsRollbackGuard,
@@ -73,11 +65,6 @@ func TestTheKindsRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere(t *testing.T
 	}
 }
 
-// TestBothGuardsAreTakenOutOfTheRequesters: a secret of a private project behind a kind carries
-// both guards, as `agent-secrets secret` writes them (WithGuards(list, true, true)), and this
-// broker serves it with its list alone, as it serves the same secret with neither; a tag holding
-// the two guards and no list is no list. The broker before the kinds refused the kinds guard (the
-// golden), and the broker before the project tags the project one, so either refuses it.
 func TestBothGuardsAreTakenOutOfTheRequesters(t *testing.T) {
 	secret := func(name, requesters string) memory.Secret {
 		s := policytest.Proxied(policytest.Secret(name, guardOwner, policy.TierHuman, "v"), "github")

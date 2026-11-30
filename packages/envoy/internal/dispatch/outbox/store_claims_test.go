@@ -120,7 +120,6 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 			rows, retried, stated)
 	}
 	recordResolution(t, deps, role, newer, second, newerAt)
-	// The retry carries the resolution its first record made, older than event 11's.
 	recordResolution(t, deps, role, retried, first, retriedAt)
 
 	if holder := currentHolder(t, database, role); holder != second {
@@ -166,7 +165,6 @@ func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 	recordResolution(t, deps, role, stated, first, statedAt)
 	recordResolution(t, deps, role, retried, first, retriedAt)
 	recordResolution(t, deps, role, newer, "", newerAt)
-	// The retry carries the resolution its first record made, older than event 11's.
 	recordResolution(t, deps, role, retried, first, retriedAt)
 
 	if holder := currentHolder(t, database, role); holder != "" {
@@ -225,8 +223,6 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 	}
 }
 
-// recordResolution records event released, as a batch whose one event routed to role and whose
-// resolution read holder at resolvedAt states it (resolvedRoleWrite).
 func recordResolution(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) {
 	t.Helper()
 	reached := resolvedRoleWrite(role, event, holder, resolvedAt)
@@ -266,8 +262,6 @@ func tuplesUnder(t *testing.T, database *store.Store, event int64) int {
 	return rows
 }
 
-// claimTuplesUnder is the held_by tuples of one role that name event as their cause, in the
-// order the log holds them.
 func claimTuplesUnder(t *testing.T, database *store.Store, role string, event int64) []claimTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -293,17 +287,6 @@ func claimTuplesUnder(t *testing.T, database *store.Store, role string, event in
 	return claims
 }
 
-// TestAFallbackCopyThePassPublishedIsADelivery holds the fallback pass's record to R14 and R15: a
-// copy of a comment the pass published to a session's own topic, once the mention's attempt past
-// its lease failed, is a delivery, so the record appends its delivered_to tuple from the comment to
-// the session, caused by the comment.created event the copy is the envelope of, and the session's
-// node beside it. A copy the pass did not publish delivered nothing and states nothing.
-//
-// recordFallbackCopies is a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed
-// lists, and this is its lock order: one statement on a pooled connection, like recordBatch, that
-// takes no owner row and appends no event, writes the session's node row first and the tuple
-// after it. Both are held, each in a transaction of its own, and the record must queue behind the
-// node before the tuple (lockstep.RequireTheStoreLockOrder).
 func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	t.Parallel()
 	const (

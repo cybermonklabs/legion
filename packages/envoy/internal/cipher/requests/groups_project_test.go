@@ -1,6 +1,3 @@
-// groups_project_test.go holds the sites where a Google group's rule and a private Dispatch
-// project's rule both decide: a group's secret tagged with a private project is listed, decided,
-// and revoked by a member only while the member may also see the project.
 package requests
 
 import (
@@ -20,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestAGroupsSecretOfAPrivateProject: PRIV_GROUP_KEY, the group's human-tier secret tagged PRIV,
-// is asked for by the operator's session naming PRIV. The group lists insider, on PRIV's list,
-// and outsider, who is not. The request is on insider's Inbox and not outsider's; outsider's
-// approval finds no such record, insider's grants it; the grant is on insider's grant list and
-// not outsider's; and outsider's revoke finds no such grant, while insider's ends it.
 func TestAGroupsSecretOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

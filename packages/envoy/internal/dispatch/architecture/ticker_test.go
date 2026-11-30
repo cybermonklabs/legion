@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// One import pass imports every enabled source, two of one project included, and a source whose
-// import fails - here the second of CORE's, before OPS's - records its failure and leaves the
-// sources after it to import.
 func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,7 +61,6 @@ func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
 	}
 }
 
-// writeStatement is a statement that writes rows.
 var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete)\b`)
 
 // transactionStatement frames a transaction instead of writing anything itself. Every write the
@@ -74,7 +70,6 @@ var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete)\b`)
 // say) the unchanged-head pass has no business opening.
 var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\b`)
 
-// touchStatement is the unchanged-head short-circuit's one write (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
 // The import timer stays, because it repairs a push that never arrived, and most of its passes
@@ -142,14 +137,11 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	}
 }
 
-// readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
-// passes recorded them, so a test reads what a pass gave GET /healthz to answer.
 type readRecorder struct {
 	mu       sync.Mutex
 	recorded []recordedRead
 }
 
-// recordedRead is one attempt a readRecorder was handed.
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
@@ -163,7 +155,6 @@ func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeede
 	return nil
 }
 
-// take answers the attempts recorded since the last take, and forgets them.
 func (r *readRecorder) take() []recordedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -188,14 +179,9 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	}, reads
 }
 
-// Each leased import pass records its attempt at reading GitHub, which GET /healthz answers: a
-// pass whose first request GitHub answered 503 records failed, with that answer as its cause; the
-// next pass, which GitHub answered, records succeeded; and a pass with no enabled source, which
-// asks GitHub nothing, records nothing at all.
 func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The first request of a sync looks the installation of the source's repository up.
 	fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusServiceUnavailable}
 	importer, database := newImporterFixture(t, fake)
 	pass, reads := leasedImports(t, importer, database)

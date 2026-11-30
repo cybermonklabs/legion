@@ -15,8 +15,6 @@ import (
 func TestParseGitHubLoginReadsOneLogin(t *testing.T) {
 	for raw, want := range map[string]string{
 		"Ada": "ada", "x-": "x-", "A-b-C9": "a-b-c9", strings.Repeat("a", 39): strings.Repeat("a", 39),
-		// a_b was refused here while the broker held a login to letters, digits and hyphens, which
-		// left a managed user's account one no github-app secret could name.
 		"a_b":           "a_b",
 		"mona-cat_octo": "mona-cat_octo",
 	} {

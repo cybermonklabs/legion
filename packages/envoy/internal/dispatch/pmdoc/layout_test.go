@@ -68,9 +68,6 @@ func percent(part, whole int) float64 {
 	return 100 * float64(part) / float64(whole)
 }
 
-// assertSpliceIsWhole splices next's touched blocks into markdown, layout's rendering of an earlier
-// document, and, when Splice answers, asserts that it answers what RenderWithLayout renders and
-// records for next, and that layout is left as it was. It reports whether Splice answered.
 func assertSpliceIsWhole(t *testing.T, name, markdown string, layout *Layout, next *Node, touched []int) bool {
 	t.Helper()
 	before := cloneLayout(layout)
@@ -116,7 +113,6 @@ func cloneLayout(layout *Layout) *Layout {
 	return &clone
 }
 
-// replaceBlocks is doc with each block in with standing in for the block at its index.
 func replaceBlocks(doc *Node, with map[int]*Node) *Node {
 	children := slices.Clone(doc.Children)
 	for index, block := range with {
@@ -125,7 +121,6 @@ func replaceBlocks(doc *Node, with map[int]*Node) *Node {
 	return &Node{Type: "doc", Attrs: doc.Attrs, Children: children}
 }
 
-// mutationKinds are the edits mutate makes to a block.
 var mutationKinds = []string{"insert", "delete", "empty", "mark", "attribute", "anchor", "break"}
 
 // insertions are the texts mutate inserts: every character that opens or closes markdown syntax,
@@ -244,7 +239,6 @@ func mutate(block *Node, kind string, rng *rand.Rand, texts []string) {
 	}
 }
 
-// collect lists every node under root, root included, that keep accepts, in document order.
 func collect(root *Node, keep func(*Node) bool) []*Node {
 	var found []*Node
 	Walk(root, func(n *Node) bool {
@@ -265,8 +259,6 @@ func runeBoundary(text string, rng *rand.Rand) int {
 	return boundaries[rng.IntN(len(boundaries))]
 }
 
-// randomInlineText is a text node of a paragraph or heading under block, split so that the
-// node answered is a part of it rng picks, or nil.
 func randomInlineText(block *Node, rng *rand.Rand) *[]*Node {
 	textblocks := collect(block, func(n *Node) bool {
 		if n.Type != "paragraph" && n.Type != "heading" {
@@ -285,8 +277,6 @@ func randomInlineText(block *Node, rng *rand.Rand) *[]*Node {
 	return &textblocks[rng.IntN(len(textblocks))].Children
 }
 
-// toggleMarkOnPart removes mark from a text node of children that carries it, or adds it to a
-// part of one that does not, splitting it there.
 func toggleMarkOnPart(children *[]*Node, mark Mark, rng *rand.Rand) {
 	var texts []int
 	for index, child := range *children {
@@ -319,7 +309,6 @@ func toggleMarkOnPart(children *[]*Node, mark Mark, rng *rand.Rand) {
 	*children = slices.Concat((*children)[:index], parts, (*children)[index+1:])
 }
 
-// changeAttribute changes one attribute of a node under block that rng picks.
 func changeAttribute(block *Node, rng *rand.Rand, texts []string) {
 	nodes := collect(block, func(n *Node) bool {
 		switch n.Type {
@@ -360,8 +349,6 @@ func changeAttribute(block *Node, rng *rand.Rand, texts []string) {
 	}
 }
 
-// isTextEdit reports whether kind on block is a text insert or delete in a paragraph, a heading or a
-// list: the edits that must splice in the large majority.
 func isTextEdit(kind string, block *Node) bool {
 	return (kind == "insert" || kind == "delete") && (block.Type == "paragraph" || block.Type == "heading" || isList(block))
 }
@@ -444,10 +431,6 @@ func assertMostTextEditsSplice(t *testing.T, tally *spliceTally) {
 	}
 }
 
-// generatedDocument is a document of at least minBytes of markdown holding every kind of block:
-// headings, paragraphs with every mark, footnote references and definitions, nested bullet and
-// ordered lists and task lists, tables with and without spans, quotes, code, callouts, asks, and
-// rules, none first.
 func generatedDocument(t *testing.T, minBytes int) *Node {
 	t.Helper()
 	var source strings.Builder
@@ -523,8 +506,6 @@ func withAttr(attrs Attrs, name string, value any) Attrs {
 	return attrs
 }
 
-// TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument runs the splice differential over a
-// generated document of at least 390 KB holding every kind of block, every top-level block mutated.
 func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	t.Parallel()
 	doc := generatedDocument(t, 400<<10)
@@ -685,8 +666,6 @@ func footnoteDefinition(label string, children ...*Node) *Node {
 	return &Node{Type: "footnote_definition", Attrs: Attrs{"label": label}, Children: children}
 }
 
-// spliceCase renders doc whole, then splices changes into it, asserting that Splice answers as
-// want says and, where it answers, what the whole render of the changed document is.
 func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, want bool) {
 	t.Helper()
 	markdown, _, layout, err := RenderWithLayout(doc)
@@ -699,8 +678,6 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 	}
 }
 
-// TestIncrementalRenderGuards holds one case for each guard of Layout.Splice, and the cases next
-// to them that splice.
 func TestIncrementalRenderGuards(t *testing.T) {
 	t.Parallel()
 	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}

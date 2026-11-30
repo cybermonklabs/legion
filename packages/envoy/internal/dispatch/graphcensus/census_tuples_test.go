@@ -63,9 +63,6 @@ func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		// kind is the census kind that reads the difference, at the row or node at names; lose
-		// breaks the one link in the store alone. node says the difference is a live node no
-		// row projects rather than a row that disagrees with its node.
 		kind string
 		at   func(seeded agreeingStore) string
 		lose func(t *testing.T, database *store.Store, seeded agreeingStore)
@@ -187,8 +184,6 @@ func TestTheStoreCensusReportsARowWhoseNodeIsGone(t *testing.T) {
 	database := storetest.Open(t)
 	seeded := seedAgreeingStore(t, database)
 
-	// The node is written again with its state alone moved, so every other column stands as the
-	// seed left it and the writer states the one state tuple the move is.
 	node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, seeded.outer)
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("read the outer block's node: held %t, state %q, %v; want it live", held, node.State, err)

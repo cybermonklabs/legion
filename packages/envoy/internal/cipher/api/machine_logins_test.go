@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// capturingHandler records every slog record it is asked to handle, so a test can assert what the
-// broker logged (as cipher/wake/envoy_test.go does).
 type capturingHandler struct {
 	records *[]slog.Record
 }
@@ -43,7 +41,6 @@ func (h capturingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 
-// wireLauncherCredential is one machine login in GET /v1/launcher-credentials's answer.
 type wireLauncherCredential struct {
 	CredentialID   string    `json:"credential_id"`
 	Host           string    `json:"host"`
@@ -70,9 +67,6 @@ func (ts *testServer) machineLogins(t *testing.T, approver string) []wireLaunche
 	}](t, body).Credentials
 }
 
-// enrollBox enrolls a box under launcher credential credentialID, signing the launcher proof with
-// machineKey, and returns the broker's status and body, the box's enrollment id (when enrolled)
-// and its own key.
 func (ts *testServer) enrollBox(t *testing.T, machineKey *ecdsa.PrivateKey, credentialID, runtimeID string) (int, []byte, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	key := newSigningKey(t)
@@ -82,7 +76,6 @@ func (ts *testServer) enrollBox(t *testing.T, machineKey *ecdsa.PrivateKey, cred
 	return status, body, decode[wireEnrolled](t, body).EnrollmentID, key
 }
 
-// enrolledBox is enrollBox for a box that must enroll: it fails t on anything but 201.
 func (ts *testServer) enrolledBox(t *testing.T, machineKey *ecdsa.PrivateKey, credentialID, runtimeID string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	status, body, enrollmentID, key := ts.enrollBox(t, machineKey, credentialID, runtimeID)
@@ -285,10 +278,6 @@ func TestAnyoneRevokesAServiceLogin(t *testing.T) {
 	}
 }
 
-// TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment: DELETE /v1/enrollments/{id} on a pod
-// enrollment by a second service login, another daemon's token login, is 403
-// NOT_ENROLLING_CREDENTIAL and ends nothing (the pod still renews); the login that enrolled the pod
-// ends it (204), and its renew is refused from then on.
 func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -325,13 +314,6 @@ func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 	}
 }
 
-// TestAPodRenewsCarryingItsCurrentToken: POST /v1/enrollments/{id}/renew on a pod enrollment with
-// a body naming another pod's or account's projected token is 403 POD_IDENTITY_MISMATCH, and with
-// the pod's own token past its expiry 403 POD_TOKEN_EXPIRED. A new pod enrollment renews with no
-// body, and the broker logs each such renewal, naming it, until it first renews with its own token
-// (200); from then on a renewal with no body is 403 POD_TOKEN_REQUIRED, and so is one from a second
-// login's enrollment of the same pod UID. A machine session sending a pod token is 403
-// POD_IDENTITY_MISMATCH.
 func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
@@ -413,7 +395,6 @@ func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 			if r.Level == slog.LevelWarn && r.Message == "broker: pod enrollment renewal refused: projected token required" && attrs["enrollment"] == id {
 				refusedWarn++
 			}
-			// The answer's own record, beside that line, names the session the proof proved.
 			if r.Level == slog.LevelWarn && r.Message == answer.RefusalMessage && attrs["code"] == "POD_TOKEN_REQUIRED" &&
 				attrs["caller_class"] == answer.CallerSession && attrs["caller"] == id {
 				recorded++
@@ -460,9 +441,6 @@ func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 	})
 }
 
-// TestAPersonsPendingMachineLoginWaitsInTheirsAlone: a person's pending machine login is in their
-// own pending list and no one else's, and a service's device-code login opens nothing to wait in
-// anyone's.
 func TestAPersonsPendingMachineLoginWaitsInTheirsAlone(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -494,10 +472,6 @@ func TestAPersonsPendingMachineLoginWaitsInTheirsAlone(t *testing.T) {
 	}
 }
 
-// mintOutstandingServiceCredential writes a service login a person approved on a broker before
-// token logins — its launcher_credential record naming anyone, the credential its approval minted,
-// and the approved event recording approvedBy — as one still in its lifetime when this broker
-// deployed, and returns the credential's id and key.
 func (ts *testServer) mintOutstandingServiceCredential(t *testing.T, approvedBy string) (credentialID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
@@ -527,9 +501,6 @@ func (ts *testServer) mintOutstandingServiceCredential(t *testing.T, approvedBy 
 	return id.String(), key
 }
 
-// TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved: a service's device-code login a
-// broker opened before token logins, still pending, is refused 400 SERVICE_LOGS_IN_WITH_TOKEN to anyone who
-// approves it, and mints nothing; anyone signed in may still deny it.
 func TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -559,7 +530,6 @@ func TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved(t *testing.T) 
 	}
 }
 
-// stateBody is a {"state"} answer.
 type stateBody struct {
 	State string `json:"state"`
 }

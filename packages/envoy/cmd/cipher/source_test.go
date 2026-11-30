@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/source_test.go
-//
-// Every answer and every refusal about a secret names where it came from. The unit tests hold
-// what a source carries for each store the broker's settings can describe, and the command tests
-// run the built binary against the fake broker to hold that the injection form names its source
-// before it execs, that a refusal names it, and that a broker whose settings cannot be read still
-// leaves every line naming the broker itself.
 package main
 
 import (
@@ -56,8 +49,6 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333 in us-east-1"},
 		{"a broker from before the store field", "http://127.0.0.1:13380", Settings{Fields: map[string]string{"aws_account_id": "111122223333"}},
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333"},
-		// The memory store's line keeps main's word, "(memory)", which main printed for it as for
-		// any store it did not know; its store name adds the file the settings name.
 		{"memory", "http://127.0.0.1:13380", Settings{Store: "memory", Fields: map[string]string{"memory_secrets_file": "/tmp/memory-secrets.json"}},
 			"the broker AGENT_SECRETS_URL names (memory)", "memory file /tmp/memory-secrets.json"},
 		{"a store this release does not know", "http://127.0.0.1:13380", Settings{Store: "vault"},
@@ -237,10 +228,6 @@ func TestNoFormPrintsACredentialTheBrokerURLCarries(t *testing.T) {
 	}
 }
 
-// TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName: against a broker that verifies the
-// proof as the real one does (proof.Verifier, with the htu rebuilt from the decoded path), a
-// request id url.PathEscape would change is refused before any call, naming the id and not the
-// broker's address, while an ordinary id still verifies and is answered.
 func TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -288,9 +275,6 @@ func TestAnIDThatWouldNotNameOnePathSegmentIsRefusedByName(t *testing.T) {
 	}
 }
 
-// TestAPeerThatBrokeTheExchangeIsNamed: with a clean AGENT_SECRETS_URL, a real http server asked
-// over https and a real server that closes the connection each read as a peer that answered and
-// broke the exchange, with net/http's own cause.
 func TestAPeerThatBrokeTheExchangeIsNamed(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -470,15 +454,12 @@ func approveURLOf(args []string, brokerURL string) string {
 	return ""
 }
 
-// TestWhatAScriptReadsIsUnchanged pins the bytes a script parses: --json stdout is the broker's
-// body verbatim, and each outcome keeps its exit code, whatever the human-read lines say.
 func TestWhatAScriptReadsIsUnchanged(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
-	// unreached is a port this test holds that refuses each dial.
 	unreached := "http://" + testport.Refused(t)
 	for _, row := range []struct {
 		name   string
@@ -543,8 +524,6 @@ func TestExecFormRefusalsNameWhereItLooked(t *testing.T) {
 	}
 }
 
-// TestStatusFormsNameTheirSource: self and status report the broker and store this session's
-// secrets come from, beside what they already report.
 func TestStatusFormsNameTheirSource(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -743,10 +722,6 @@ func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
 	}
 }
 
-// plantHostSignIn gives the rest of t a test process whose own home, config and state directories
-// hold what a developer's machine holds after `agent-secrets login`: ada@example.com's sign-in
-// with a live enrollment, the client's settings file naming a sign-in client and its secret file,
-// and a machine cache, each where the client looks for it when nothing else is set.
 func plantHostSignIn(t *testing.T) {
 	t.Helper()
 	r := &chainRig{t: t, home: t.TempDir(), state: t.TempDir()}

@@ -35,10 +35,6 @@ func (h *heldLookupTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	return recorder.Result(), nil
 }
 
-// Two requests for one repository's token arrive together, as the GitHub proxy serves two
-// browser reads of one repository. The first caller goes away (its browser tab closed) while
-// GitHub is still answering the installation lookup. The second caller, still waiting, gets its
-// token: one caller's cancellation is never another caller's failure.
 func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testing.T) {
 	_, pemText := testKeyPEM(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -59,7 +55,6 @@ func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testi
 		callers.Go(func() { _, _ = client.RepositoryToken(firstCtx, "acme", "web") })
 		<-transport.held
 		callers.Go(func() { secondToken, secondErr = client.RepositoryToken(context.Background(), "acme", "web") })
-		// Both callers are now waiting on GitHub's answer to the lookup.
 		synctest.Wait()
 
 		cancelFirst()

@@ -41,7 +41,6 @@ var (
 	}}
 )
 
-// causedWriter is the writer of every version of the lock order test.
 var causedWriter = model.Actor{Kind: "user", ID: "alice"}
 
 // TestCausedTakesTheStoreLockOrder holds graphstore.Uncaused.Caused, the step of a block index
@@ -185,7 +184,6 @@ func newCausedDocument(t *testing.T, database *store.Store, name, slug string) (
 	return document, recordCausedVersion(t, database, document, 2, causedSecondVersion.markdown)
 }
 
-// recordCausedVersion writes one artifact_versions row of the document and answers its time.
 func recordCausedVersion(t *testing.T, database *store.Store, document parentDocument, number int, markdown string) time.Time {
 	t.Helper()
 	authors, err := json.Marshal([]model.Actor{causedWriter})
@@ -202,9 +200,6 @@ func recordCausedVersion(t *testing.T, database *store.Store, document parentDoc
 	return at
 }
 
-// causedPass is one pass of the block index over a document's second version, left open after
-// its event: the transaction, the connection it runs on and that connection's backend, what the
-// pass stated, and the event Caused moves it onto.
 type causedPass struct {
 	conn  *pgxpool.Conn
 	tx    pgx.Tx
@@ -258,8 +253,6 @@ func beginCausedPass(t *testing.T, database *store.Store, document parentDocumen
 	return pass
 }
 
-// causeInBackground runs Caused and the commit on the pass's own transaction, off the test's
-// goroutine so the test can watch where it waits, and answers the channel its result arrives on.
 func (p *causedPass) causeInBackground(ctx context.Context) chan error {
 	done := make(chan error, 1)
 	p.finished = make(chan struct{})
@@ -309,9 +302,6 @@ func beginCausedHolder(t *testing.T, database *store.Store) (pgx.Tx, func()) {
 	return tx, release
 }
 
-// lockFreeNodeRows takes, in holder, every graph_nodes row no other transaction holds, at the
-// level a node write takes it, and answers each as kind/id. Given nodes it reads only those;
-// given none it reads every node of the store.
 func lockFreeNodeRows(t *testing.T, holder pgx.Tx, nodes []graphstore.Node) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -415,7 +405,6 @@ func causedSources(t *testing.T, database *store.Store, document parentDocument)
 	return sources
 }
 
-// causedSpaces is a run of whitespace, which a statement is read with as one space.
 var causedSpaces = regexp.MustCompile(`\s+`)
 
 // causedStatement is the statement one backend is running, as one lower-case line: for a backend

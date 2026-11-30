@@ -251,12 +251,8 @@ func TestStatementTimings(t *testing.T) {
 	for _, list := range lists {
 		list.measure(t, runner)
 	}
-	// The comment loader at the first 1,000 ids of its list, or at the whole list where the read
-	// passes fewer, which its name then counts.
 	comments.pair(t, runner, "the first of "+comments.read, comments.ids[:min(1000, len(comments.ids))])
 
-	// The index pairs on subjects.Issue, after the plan under each side's Setup is known to read
-	// the index that Setup builds.
 	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", subjects.Issue, false)
 	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", subjects.Issue, false)
 	issueEdges := []any{"issue", subjects.Issue}
@@ -267,7 +263,6 @@ func TestStatementTimings(t *testing.T) {
 		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: mainsTargetIndex}},
 		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}})
 
-	// The probe fixture's pairs, after every pair that measures the seed as it is.
 	fixture := writeProbeFixture(t)
 	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue, true)
 	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue, true)
@@ -438,9 +433,6 @@ func linksIntoIssue(issue string) string {
 // +5.4% of the read without them, inside the 19.4% one side read against itself.
 var closureBudgetStatement = benchtime.Statement{SQL: ClosureTag + `select set_config('statement_timeout', $1, true)`, Args: []any{"2000ms"}}
 
-// closureRead is the references read of one issue, recorded: name, the subject as the pairs over
-// it name it; issue, its key; and sent, every statement Closure sent for it as it sent them, the
-// out statement and the in statement first.
 type closureRead struct {
 	name, issue string
 	sent        []recordedStatement
@@ -650,7 +642,6 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
 
-// idCount is n ids in words, as the loaders' pairs and lines count a list.
 func idCount(n int) string {
 	if n == 1 {
 		return "1 id"
@@ -788,7 +779,6 @@ type blockRefsScan struct {
 	conds   []string
 }
 
-// String names the scan with its indexes and its conditions, as a failure cites it.
 func (scan blockRefsScan) String() string {
 	description := scan.node.String()
 	if scan.node.Type == "Bitmap Heap Scan" {
@@ -834,15 +824,12 @@ func blockRefsScans(t *testing.T, plan json.RawMessage) []blockRefsScan {
 	return scans
 }
 
-// probeFixture is what writeProbeFixture wrote that its pairs read: the key of the issue X that
-// its documents mention, and the id and ref_key of the first of them.
 type probeFixture struct {
 	issue          string
 	documentID     string
 	documentRefKey string
 }
 
-// probeFixtureDocuments is how many documents mention the fixture's issue.
 const probeFixtureDocuments = 1000
 
 // probeFixtureWrites are round 12's statements (TestR22HeldFixture of the earlier measurement) for

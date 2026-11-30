@@ -83,7 +83,6 @@ func (f *failures) Fatal(args ...any) { f.messages = append(f.messages, fmt.Spri
 
 func (f *failures) Error(args ...any) { f.messages = append(f.messages, fmt.Sprint(args...)) }
 
-// want asserts findings are exactly the types named, in order, each passed to call.
 func want(t *testing.T, findings []wirecheck.Finding, call string, types ...string) {
 	t.Helper()
 	if len(findings) != len(types) {
@@ -143,8 +142,6 @@ func post(ctx context.Context, url string, body []byte) error {
 }
 `
 
-// A body the client declares itself, though it has the wire body's one field and its JSON name,
-// is the one finding: the same send of the wire package's own type is none.
 func TestCheckFindsACopiedBody(t *testing.T) {
 	want(t, check(t, sendFixture, "fixture/fixture.post"), "encoding/json.Marshal", "fixture.sendBody")
 }
@@ -193,8 +190,6 @@ func TestCheckFindsAMarshalIndentBody(t *testing.T) {
 	want(t, check(t, source, "fixture/fixture.post"), "encoding/json.MarshalIndent", "fixture.sendBody")
 }
 
-// A marshal converted to a string is a payload only where the string goes into a body's field: the
-// same string sent as the request body itself is the body, and is judged.
 func TestCheckFindsABodySentAsAString(t *testing.T) {
 	source := strings.Replace(sendFixture, `return post(ctx, url, body)
 }
@@ -206,9 +201,6 @@ func SendWire`, 1)
 	want(t, check(t, source, "fixture/fixture.post"), "encoding/json.Marshal", "fixture.sendBody")
 }
 
-// A payload string may reach its body's field through a variable, by value or by its address, as
-// the daemon's publisher and the broker's wake carry theirs, and by an assignment to the field of a
-// body that is then sent; it is a payload all the same.
 func TestCheckIgnoresAPayloadCarriedThroughAVariable(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.Marshal(sendBody{Message: "hello"})
@@ -245,8 +237,6 @@ func TestCheckIgnoresAPayloadAssignedToADeclaredVariable(t *testing.T) {
 	}
 }
 
-// A conversion given to one variable of several, by an assignment or a declaration of several
-// values, is held by that variable alone.
 func TestCheckIgnoresAPayloadHeldByOneOfSeveralVariables(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.Marshal(sendBody{Message: "hello"})
@@ -262,7 +252,6 @@ func TestCheckIgnoresAPayloadHeldByOneOfSeveralVariables(t *testing.T) {
 	}
 }
 
-// MarshalIndent's result carried as a payload is exempt as Marshal's is.
 func TestCheckIgnoresAMarshalIndentPayload(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.MarshalIndent(sendBody{Message: "hello"}, "", "  ")
@@ -275,9 +264,6 @@ func TestCheckIgnoresAMarshalIndentPayload(t *testing.T) {
 	}
 }
 
-// A string goes into a body's field only where that field is one of a wire type's: a map, a struct
-// of the client's own, or an anonymous struct the string is put in and read back out of before it
-// is sent carries the body past nothing.
 func TestCheckFindsABodySentThroughAValueOfItsOwn(t *testing.T) {
 	for name, carrier := range map[string]string{
 		"a map": `held := map[string]string{"body": string(body)}
@@ -392,9 +378,6 @@ func Format(r row) string {
 }
 `
 
-// An answer read by a function that called a helper returning the response, and an error answer
-// read by a function handed the response, are both read from the listener; a marshal in a
-// function that touches no request or answer is not.
 func TestCheckFindsACopiedAnswer(t *testing.T) {
 	findings := check(t, answerFixture)
 	if len(findings) != 2 {
@@ -567,9 +550,6 @@ func (b *B) WireRow(ctx context.Context) (wire.Row, error) {
 }
 `
 
-// A helper that hands its own any to a JSON call is a transport helper, and each caller's
-// argument for it is judged where the caller passes it: a copy there is the finding, at the
-// call site, and a wire type is none.
 func TestCheckFollowsAnyThroughATransportHelper(t *testing.T) {
 	want(t, check(t, helperFixture), "(*fixture/fixture.B).do", "fixture.reply")
 }

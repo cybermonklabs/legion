@@ -17,9 +17,6 @@ import (
 // measured.
 const unreachablePG = "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable"
 
-// TestReadErrorsLogsTheFirstAndATotalPastThem: every failure counts; run.log gets one line for each
-// of the first pollErrorsLogged, then one line naming the probe and the total, only when more
-// failed.
 func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
 	for _, failures := range []int{1, pollErrorsLogged, pollErrorsLogged + 2} {
 		var buf bytes.Buffer

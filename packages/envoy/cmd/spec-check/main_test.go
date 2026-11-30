@@ -19,8 +19,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// noList is the line tree writes after the directory when it reads no --retired list: the
-// instrument says what it did not read.
 const noList = ": no --retired list, so no id is checked against the ids the approved spec removed\n"
 
 // plantedFaults is each fixture tree of specgraph's TestEachPlantedFaultIsNamed with the one
@@ -58,8 +56,6 @@ var plantedFaults = []struct {
 	{"structure-statement-without-about", "spec.yaml", 1, "legion-reads-issues-only-through-dispatch", "schema: node: missing property 'about'", "1 statement, 1 check, 0 components, 0 interfaces, 0 terms"},
 }
 
-// TestTheBuiltBinary builds the command once and runs it as a process over specgraph's fixture
-// trees, each row asserting the exit status and both streams byte for byte.
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -113,9 +109,6 @@ func TestTheBuiltBinary(t *testing.T) {
 			stderr: "spec-check: " + dir + noList,
 		})
 	})
-	// The reader normalizes nothing: a CRLF copy of the valid tree reads as the same nodes, so the
-	// counts stay, and each file is refused at its first line, as Print writes no CR; the line
-	// shows the carriage return and the line that print writes.
 	t.Run("tree refuses a CRLF copy of the valid tree and counts the same nodes", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -212,8 +205,6 @@ func TestTheBuiltBinary(t *testing.T) {
 			stderr: "spec-check: " + dir + noList,
 		})
 	})
-	// A *.md file of the block form, beside the YAML files, is no spec file: the command warns of
-	// it, says what a spec file is, and reads the tree without it.
 	t.Run("tree warns of each entry that is not a spec file", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -420,14 +411,11 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-// result is what one run of the binary did.
 type result struct {
 	code           int
 	stdout, stderr string
 }
 
-// runBinary runs binary with args in dir, the test's own directory when dir is empty, in the
-// environment of childEnv with no variable added, and answers its exit status and output.
 func runBinary(t *testing.T, binary, dir string, args ...string) result {
 	t.Helper()
 	return runBinaryIn(t, binary, dir, nil, args...)
@@ -474,7 +462,6 @@ func childEnv(extra ...string) []string {
 	return append(append(env, "GOMAXPROCS=1"), extra...)
 }
 
-// expect fails the test unless got is want.
 func expect(t *testing.T, got, want result) {
 	t.Helper()
 	if got != want {
@@ -482,8 +469,6 @@ func expect(t *testing.T, got, want result) {
 	}
 }
 
-// fixture is the absolute path of internal/dispatch/specgraph/testdata/<parts>, the fixture trees
-// specgraph's own tests read.
 func fixture(t *testing.T, parts ...string) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
@@ -493,7 +478,6 @@ func fixture(t *testing.T, parts ...string) string {
 	return dir
 }
 
-// readDir reads each file directly in dir, by name, as specgraph.Parse takes them.
 func readDir(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -511,7 +495,6 @@ func readDir(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -519,7 +502,6 @@ func writeFile(t *testing.T, path string, content []byte) {
 	}
 }
 
-// copyOf is a copy of the files of dir in a new temporary directory.
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), filepath.Base(dir))

@@ -1013,8 +1013,6 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 			rig.awaitStartingRead("INFRA")
 			h := tc.setup(t, rig)
 
-			// The messages that wait on the runner fill it, and three more arrive past the cap;
-			// every one is past the read's snapshot.
 			at := time.Now().UTC().Truncate(time.Microsecond)
 			seq := h.first
 			for range stateMaxWaiting - h.waiting {
@@ -1219,7 +1217,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 	rig.start()
 	rig.awaitStartingRead("INFRA")
 
-	// A gap read made at once, which starts the minute the next one waits after.
 	daemon.serves(daemonState("INFRA", 15, inPhase("implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.waitFor(20*time.Second, func() bool {
@@ -1229,7 +1226,6 @@ func TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet(t 
 		return fmt.Sprintf("control: the gap read at 12 did not land at 15: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
 
-	// Near the end of that minute, a gap the cursor owes and the message at 17 holds.
 	rig.clock.advance(ReadRetryAfter - 3*time.Second)
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 40, inPhase("testing")))
@@ -1307,8 +1303,6 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	rig.start()
 	rig.awaitStartingRead("INFRA")
 
-	// A gap read at 12 starts the minute; near its end the message at 17 owes and holds a gap read,
-	// and its redelivery makes that read, which the daemon holds at 40.
 	daemon.serves(daemonState("INFRA", 15, inPhase("implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.waitFor(20*time.Second, func() bool {
@@ -1413,7 +1407,6 @@ func TestAMessageOfANewStorePastTheCapDuringAReadOfTheOldStoreIsFound(t *testing
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
-	// The redeploy: every later read serves the new store.
 	daemon.serves(daemonStateIn("INFRA", 41, inPhase("reviewing"), newStore, newRun))
 	rig.clock.advance(ReadRetryAfter - 5*time.Second)
 	for seq := 13; seq < 13+stateMaxWaiting-1; seq++ {

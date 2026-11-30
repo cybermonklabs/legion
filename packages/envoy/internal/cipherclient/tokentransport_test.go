@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/tokentransport_test.go
-
 package cipherclient
 
 import (
@@ -62,8 +60,6 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
-// TestAFailedTradeSendsNothing: a request whose token the broker will not trade for answers the
-// broker's refusal and never reaches the server, so no request goes out without a token.
 func TestAFailedTradeSendsNothing(t *testing.T) {
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
@@ -85,10 +81,6 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 	}
 }
 
-// TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs: a client whose token is inside its
-// renewal window, and whose renewal loop is stuck on a trade the broker never answers, still sends
-// each request at once, presenting the token in hand, which is good for minutes yet, rather than
-// queue behind a renewal the request does not need.
 func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	hanging, release := make(chan struct{}), make(chan struct{})
 	var hang sync.Once
@@ -119,8 +111,6 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	if _, err := client.Token(t.Context()); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	// The renewal loop trades at once, the token in hand being inside its renewal window, and
-	// hangs there.
 	go func() { _ = client.Run(t.Context(), func(context.Context, *Token) error { return nil }) }()
 	select {
 	case <-hanging:
@@ -163,7 +153,6 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	}
 }
 
-// presentTo sends GET target through caller, answering the status and the body.
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()
 	response, err := caller.Get(target)

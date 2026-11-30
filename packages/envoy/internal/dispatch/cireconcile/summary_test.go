@@ -64,9 +64,6 @@ func (p *summaryWitness) record(key string) (scheduledRecord, bool, uint64) {
 	return r, ok, p.completed
 }
 
-// noSettlementAt covers every durable SHA on the pull request's subject, as the subscription
-// does. It waits for completed, matching decisions and rejects transient debounce/claim waits.
-// An acknowledged key listing witnesses an empty subject. Transport errors are failures.
 func (h *harness) noSettlementAt(sub *nats.Subscription, why, owner, repo, number string) {
 	h.t.Helper()
 	if _, err := h.waitForNoSettlement(sub, why, owner, repo, number); err != nil {

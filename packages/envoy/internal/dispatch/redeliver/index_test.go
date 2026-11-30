@@ -81,8 +81,6 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 					}
 				}
 			}
-			// A GUID holding dots of its own is still one key: `>` selects every token after the
-			// minute, however many there are.
 			dotted := pendingKey(from, "guid.a.b")
 			matched := 0
 			for _, filter := range filters {

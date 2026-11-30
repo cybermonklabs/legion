@@ -35,7 +35,6 @@ const (
 	resolverElsewhere = "7a7a7a7a-0000-4000-8000-000000000001"
 )
 
-// resolverSource is the id of the nth comment a test indexes text from.
 func resolverSource(n int) string {
 	return fmt.Sprintf("%08d-0000-4000-8000-000000000000", n)
 }
@@ -53,7 +52,6 @@ func insertResolverIssue(t *testing.T, tx pgx.Tx, key string, number int) {
 	}
 }
 
-// storedRefs is every edge stored for one source, in kind then id order.
 func storedRefs(t *testing.T, q Queryer, fromKind, fromID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -160,11 +158,6 @@ func TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist(t *testing.
 	}
 }
 
-// An ask or a comment written on a project document is owned by that document, and its
-// reference names it (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`), so a short id in it is
-// stored under the whole id the one item of that document carries. The same prefix carried only
-// by an item of another document of the project, or by one of an issue, names nothing there and
-// is stored as the text writes it.
 func TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -238,10 +231,6 @@ func TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference(t *testing.T) 
 	}
 }
 
-// A `#id` is stored as the edge the ask's own address makes, resolved against the question blocks
-// of the document the text belongs to: a comment anchored to a document reads that document's
-// questions, and one on an issue and no document its issue's spec. A `#id` the text's own
-// document does not declare names nothing and is stored as no edge.
 func TestQuestionReferencesResolveAgainstTheTextsOwnDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -355,8 +344,6 @@ func TestABareKeyLeavesALaterBlockMentionInItsOwnBlock(t *testing.T) {
 	}
 }
 
-// rebuildFixture writes, in one committed transaction, the project, issue, spec, question block
-// and ask a rebuild's text cites, and the comment whose text an older grammar stored no edge of.
 func rebuildFixture(t *testing.T, database *store.Store, source, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -379,8 +366,6 @@ func rebuildFixture(t *testing.T, database *store.Store, source, body string) st
 	return question
 }
 
-// rebuild-refs reads every source with this build's whole grammar, so text stored before it
-// gains the edges of the bare keys, `#id`s and short ids it writes, with no edit.
 func TestRebuildAllReadsTheWholeGrammarOfStoredText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -401,11 +386,8 @@ func TestRebuildAllReadsTheWholeGrammarOfStoredText(t *testing.T) {
 	}
 }
 
-// errResolverRead is the failure every read of a failingQueryer meets.
 var errResolverRead = errors.New("the database is unreachable")
 
-// failingQueryer is a database no read reaches, the failure the resolver answers as nothing
-// resolved.
 type failingQueryer struct{}
 
 func (failingQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
@@ -418,7 +400,6 @@ type failingRow struct{}
 
 func (failingRow) Scan(...any) error { return errResolverRead }
 
-// countingHandler counts the records logged at or above error, with the source each names.
 type countingHandler struct {
 	records []string
 }
@@ -490,16 +471,12 @@ func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
 	}
 }
 
-// failingScanQueryer is a database whose every read answers one row no scan reads: the failure a
-// candidate reader meets after its query has run rather than at it.
 type failingScanQueryer struct{ failingQueryer }
 
 func (failingScanQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return &failingRows{}, nil
 }
 
-// failingRows is one row whose scan fails with errResolverRead. The methods no candidate reader
-// calls are those of the nil pgx.Rows it embeds.
 type failingRows struct {
 	pgx.Rows
 	read bool
@@ -515,13 +492,6 @@ func (*failingRows) Scan(...any) error { return errResolverRead }
 func (*failingRows) Close()            {}
 func (*failingRows) Err() error        { return nil }
 
-// A short id whose read fails is logged (Reader.failed), and the error it logs, like the one
-// ResolvePrefix answers the API with, is built of constant words: it quotes nothing a reference
-// wrote, neither the prefix nor its length nor the owner, so two references of one kind that
-// differ in all three fail with the same text. It still wraps the database's failure, met at the
-// query or at the scan of each kind's reader. A comment or a message whose delete mark does not
-// decode fails with a text that names neither its kind nor its id, whose head is the prefix a
-// reference wrote.
 func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 	// Not parallel: it swaps the process's default logger (logtest.Swap, in loggedErrors), which
 	// Reader.failed writes to.
@@ -629,8 +599,6 @@ func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
 	}
 }
 
-// loggedErrors is every error a resolver over q logs as it reads body, failing t on a logged
-// error attribute that holds no error.
 func loggedErrors(t *testing.T, q Queryer, body string) []error {
 	t.Helper()
 	recorder := &logtest.Recorder{}
@@ -654,8 +622,6 @@ func loggedErrors(t *testing.T, q Queryer, body string) []error {
 	return logged
 }
 
-// requireQuotesNone fails t where err does not wrap errResolverRead or its text quotes any of
-// written, the text a reference wrote.
 func requireQuotesNone(t *testing.T, err error, written []string) {
 	t.Helper()
 	if !errors.Is(err, errResolverRead) {
@@ -713,7 +679,6 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 	}
 }
 
-// countingQueryer counts every read one resolver makes.
 type countingQueryer struct {
 	Queryer
 	reads *int
@@ -729,8 +694,6 @@ func (q countingQueryer) QueryRow(ctx context.Context, sql string, args ...any) 
 	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
-// One resolver resolves each distinct (kind, owner, prefix) once however many times the texts it
-// reads write it, so an ask whose question and options cite the same short id asks once.
 func TestAResolverResolvesEachPrefixOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

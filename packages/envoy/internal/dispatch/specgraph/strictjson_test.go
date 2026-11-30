@@ -7,8 +7,6 @@ import (
 	"unicode"
 )
 
-// longName is a name of 262,144 bytes, as the writer of a map of a format can pick it, with a line
-// break near its start and a tab near its end; jsonLongName is it as a JSON string.
 var (
 	longName     = "KEY\n" + strings.Repeat("y", 1<<18-8) + "\tEND"
 	jsonLongName = `"KEY\n` + strings.Repeat("y", 1<<18-8) + `\tEND"`

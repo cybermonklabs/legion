@@ -116,8 +116,6 @@ func TestSummarizeReconnectsGroupsTheWindowsReconnectsByKind(t *testing.T) {
 	}
 }
 
-// liveServer serves /ws/live: each socket's events subscription gets the events_start its handler
-// picks and the frames after it, then the socket ends.
 type liveServer struct {
 	mu      sync.Mutex
 	resumes []string // the resume each subscribe frame sent, "" for none

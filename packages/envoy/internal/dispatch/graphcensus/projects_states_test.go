@@ -307,9 +307,6 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 }
 
-// seedGoneRow writes project GONE, issue GONE-1 with its node, and a document GONE-1/notes-md
-// whose row a build before this one wrote at created, by author, after this build removed an
-// earlier document of that address and stated its node gone.
 func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author model.Actor) {
 	t.Helper()
 	ctx := context.Background()
@@ -336,7 +333,6 @@ func seedGoneRow(t *testing.T, database *store.Store, created time.Time, author 
 	}
 }
 
-// objectKindOf is the backfill's object kind named kind.
 func objectKindOf(t *testing.T, kind string) objectKind {
 	t.Helper()
 	for _, held := range objectKinds {

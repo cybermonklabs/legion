@@ -1,9 +1,5 @@
 package routes_test
 
-// A regression lock from the independent test of the route check at 5fcd79511e: it passes at that
-// head, and fails when the log rule's window opens at a later "Reloaded: cluster" line than the
-// first, which no other test of the change notices.
-
 import (
 	"context"
 	"testing"

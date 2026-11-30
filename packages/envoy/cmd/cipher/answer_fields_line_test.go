@@ -1,6 +1,3 @@
-// answer_fields_line_test.go drives the values this CLI prints from an answer it accepts - a
-// machine login's user_code and verification_uri, and a pending request's approve_url - with a
-// control character in them, each of which must print on one line.
 package main
 
 import (
@@ -23,7 +20,6 @@ var forgedValues = []string{
 	"KQ7M-X4PZ\x1b[2Kagent-secrets: FORGED",
 }
 
-// noControl reports a line of text that holds a control character, which none of these may.
 func noControl(t *testing.T, what, text string) {
 	t.Helper()
 	if strings.ContainsAny(strings.TrimSuffix(text, "\n"), "\r\n\x1b") {
@@ -31,10 +27,6 @@ func noControl(t *testing.T, what, text string) {
 	}
 }
 
-// TestMachineLoginPrintsTheBrokersCodeAndPageOnOneLine: machine login prints the user_code the
-// broker answered as it came where it holds no control character, and Go-quoted where it holds
-// one, so it stays on its own one line; a verification_uri with a control character in it is no
-// plain URL, so it prints as redact.NotPrinted, on one line too.
 func TestMachineLoginPrintsTheBrokersCodeAndPageOnOneLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at answer_fields_line_test.go:40).
 	t.Setenv("AGENT_SECRETS_APPROVE_URL", "")
@@ -66,10 +58,6 @@ func TestMachineLoginPrintsTheBrokersCodeAndPageOnOneLine(t *testing.T) {
 	}
 }
 
-// TestMachineLoginStatusPrintsTheBrokersCodeOnOneLine: every line login-status names the most
-// recent login's user_code in - a login waiting beside a held credential, a denied or expired one
-// beside it, and a login waiting with none held - prints the code as it came where it holds no
-// control character, and Go-quoted where it holds one.
 func TestMachineLoginStatusPrintsTheBrokersCodeOnOneLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at answer_fields_line_test.go:93).
 	for _, code := range append([]string{"KQ7M-X4PZ"}, forgedValues...) {

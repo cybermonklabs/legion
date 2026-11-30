@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/config/role_settings_test.go
 package config
 
 import (
@@ -8,25 +7,16 @@ import (
 	"testing"
 )
 
-// settingRole marks one setting Load reads: as giving a Kubernetes account a role, with the names
-// of the rows of mappedAccountRefusalCases that check its refusal in mappedAccountRefusal, or as
-// giving none, with why.
 type settingRole struct {
 	refusals []string
 	none     string
 }
 
-// givesARole marks a setting that gives a Kubernetes account a role, beside the rows of
-// mappedAccountRefusalCases that check its refusal.
 func givesARole(rows ...string) settingRole { return settingRole{refusals: rows} }
 
-// givesNone marks a setting that gives no Kubernetes account a role, with why.
 func givesNone(why string) settingRole { return settingRole{none: why} }
 
-// settingRoles marks every BROKER_ setting Load reads, in the order Load reads them with the
-// person sign-in on. TestEveryBrokerSettingLoadReadsIsMarked holds it to what Load reads.
 var settingRoles = map[string]settingRole{
-	// removedVars, each read so that a deployment still setting it is refused.
 	"BROKER_DISPATCH_URL":         givesNone("a removed setting, refused when set"),
 	"BROKER_DISPATCH_TOKEN":       givesNone("a removed setting, refused when set"),
 	"BROKER_DISPATCH_TOKEN_FILE":  givesNone("a removed setting, refused when set"),
@@ -177,7 +167,6 @@ var settingRoles = map[string]settingRole{
 	"BROKER_GITHUB_APP_FIELD_REQUESTERS": givesNone("services and people a github_app field is answered for"),
 	"BROKER_GITHUB_APP_FIELD_SECRETS":    givesNone("the stored secrets a github_app field hands over"),
 
-	// parseSignIn's.
 	"BROKER_SIGNIN_ISSUER":             givesNone("an issuer"),
 	"BROKER_SIGNIN_CLIENT_ID":          givesNone("an OAuth client id"),
 	"BROKER_SIGNIN_CLIENT_SECRET_FILE": givesNone("a file path"),
@@ -235,12 +224,6 @@ func TestEveryBrokerSettingLoadReadsIsMarked(t *testing.T) {
 	}
 }
 
-// settingsLoadReads loads two configurations through a getenv that wraps env and records each
-// name Load asks for, and answers the names recorded: one for each value of the person sign-in's
-// switch, BROKER_SIGNIN unset (parseSignIn reads the sign-in's settings) and off
-// (parseSignInSwitch reads each setting it refuses beside it). Each sets every condition Load
-// puts in front of a read: BROKER_ENVOY_URL, which reads BROKER_ENVOY_ACCOUNT_TOKEN_FILE. Each
-// must load, since a refused configuration stops reading.
 func settingsLoadReads(t *testing.T) map[string]bool {
 	t.Helper()
 	withEveryCondition := func(e map[string]string) map[string]string {

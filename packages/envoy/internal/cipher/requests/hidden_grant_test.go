@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// requireGrantLive fails t unless grant grantID has not been revoked.
 func requireGrantLive(t *testing.T, m *Machine, grantID string) {
 	t.Helper()
 	var revoked *time.Time
@@ -34,7 +33,6 @@ func requireGrantLive(t *testing.T, m *Machine, grantID string) {
 	}
 }
 
-// requireRevokedBy fails t unless grant grantID was revoked by login's revoke.
 func requireRevokedBy(t *testing.T, m *Machine, grantID, login string) {
 	t.Helper()
 	var revokedBy *string
@@ -60,13 +58,6 @@ func requireRevokedAsUnknown(t *testing.T, m *Machine, grantID, login, what stri
 	requireGrantLive(t, m, grantID)
 }
 
-// TestAnOutsiderCannotRevokeAJudgedGrantOfAProjectTurnedPrivate: the model judge approves
-// SHARED_KEY on a service's pod in anyone's stead, so the grant's approver is
-// record.AnyoneApprover, which mayRevoke lets every signed-in person end. Its reason names
-// INFRA-1353, and INFRA then turns private with carol alone on its list. mallory, outside INFRA
-// and named nowhere on the grant, is answered pgx.ErrNoRows, as for a grant id no grant has, the
-// grant stays live, and her list does not hold it; while Dispatch cannot answer, her revoke is
-// ErrProjectAccessUnavailable and the grant stays live; carol, on INFRA's list, ends it.
 func TestAnOutsiderCannotRevokeAJudgedGrantOfAProjectTurnedPrivate(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newJudgeFixture(t)
@@ -107,10 +98,6 @@ func TestAnOutsiderCannotRevokeAJudgedGrantOfAProjectTurnedPrivate(t *testing.T)
 	})
 }
 
-// TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject: a grant carol, on PRIV's list,
-// approved is refused to mallory, outside PRIV, as a grant id no grant has, not with
-// ErrNotApprover, whichever part of the grant makes it PRIV's: its secret's tag, the projects of
-// the credential that asked, or those of the credential it hangs off after an adoption moved it.
 func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

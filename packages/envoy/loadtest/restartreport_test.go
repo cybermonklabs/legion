@@ -20,8 +20,6 @@ func testRestartTimes() restartTimes {
 	return restartTimes{KillNs: testKillNs, FirstStartNs: testRestartNs, RestartNs: testRestartNs, AnsweredNs: testAnsweredNs, Starts: 1}
 }
 
-// frameAt is one relay frame: session, stream sequence, the seconds at which the stream stored it
-// and at which the session got it, and its event id.
 func frameAt(session string, seq uint64, storedS, recvS float64, id int64) relayFrameRow {
 	return relayFrameRow{
 		Session: session, Subject: "notifications.agent." + session, Seq: seq, Delivered: 1,
@@ -62,9 +60,6 @@ func TestRestartReportTimesEverySessionsBacklogFromTheRestartExec(t *testing.T) 
 	}
 }
 
-// TestRestartReportCountsEachBacklogEnvelopeOnceAndNamesTheMissing: every published envelope
-// should reach its session exactly once; one that reached none is missing and named, one that
-// reached two sessions is counted apart.
 func TestRestartReportCountsEachBacklogEnvelopeOnceAndNamesTheMissing(t *testing.T) {
 	frames := []relayFrameRow{
 		frameAt("ses-lg-0000", 1, 110, 133, 1000),
@@ -197,9 +192,6 @@ func TestRestartTimesMustBeInOrder(t *testing.T) {
 	}
 }
 
-// TestBacklogPlanGivesEverySessionItsShareInRounds: the publisher spreads its envelopes evenly
-// over the time it is given, in rounds, so every session has its first envelope before any has its
-// second, and the event ids run from the base in publish order.
 func TestBacklogPlanGivesEverySessionItsShareInRounds(t *testing.T) {
 	plans := planBacklog(3, 2, 10*time.Second, 900)
 	if len(plans) != 6 {

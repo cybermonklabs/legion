@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// TestARestrictedMembersMachineLoginIsNamedToItsOneProject: a machine login whose approver
-// Dispatch calls a restricted member is decided named, to exactly the one project its trade asked
-// for, and its token lives at most RestrictedLifetime, 270 seconds; one asking for no project or
-// for two is refused, the refusal naming the rule, the person and how to name the one project.
-//
-// Control: Machine deciding the person scope for every approver; the first row fails naming the
-// scope.
 func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
 	set := listed(t)
 	if exchange.RestrictedLifetime != 270*time.Second {
@@ -44,10 +37,6 @@ func TestARestrictedMembersMachineLoginIsNamedToItsOneProject(t *testing.T) {
 	}
 }
 
-// TestAMachineLoginNotRestrictedActsAsItsPerson is the restricted rows' control: a machine login
-// Dispatch calls no restricted member's is decided as it always was, the person scope with the
-// list it asked for and the broker's own lifetime. One whose approver's kind nobody decided is
-// refused, never read as either.
 func TestAMachineLoginNotRestrictedActsAsItsPerson(t *testing.T) {
 	set := listed(t)
 	for _, asked := range [][]string{nil, {project}, {"OTHER", project}} {

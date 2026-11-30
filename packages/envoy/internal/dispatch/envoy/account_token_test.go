@@ -58,8 +58,6 @@ func replaceAccountToken(path, token string) error {
 	return nil
 }
 
-// authorizations is a listener stand-in that records the Authorization of every send it is made
-// and answers each as a send the stream stored.
 type authorizations struct {
 	mu   sync.Mutex
 	seen []string
@@ -187,12 +185,8 @@ func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	}
 }
 
-// refusedRoleSendLine is the Error line a client with no identity writes for each send for a role
-// it refuses (Send).
 const refusedRoleSendLine = "dispatch: a send for a role is refused: this Dispatch presents no identity to the Envoy listener"
 
-// logLines counts the JSON log lines in logs at level whose msg is msg and whose fields include
-// each of fields.
 func logLines(logs *bytes.Buffer, level, msg string, fields map[string]any) int {
 	count := 0
 	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
@@ -229,8 +223,6 @@ func TestASendTheListenerKeptForTheRoleNamesTheKeptCopy(t *testing.T) {
 	}
 }
 
-// identityStand is a listener stand-in that answers 401 to every bearer but the ones it takes,
-// and records each call's Authorization and role mark.
 type identityStand struct {
 	mu    sync.Mutex
 	takes map[string]bool
@@ -387,9 +379,6 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 	})
 }
 
-// writeFailingTransport answers the first round trip 401, as a listener refusing the account token
-// does, and fails every later one before it writes anything, with a timeout: a second try that
-// never reached the listener.
 type writeFailingTransport struct {
 	calls atomic.Int32
 }

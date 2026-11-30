@@ -1,5 +1,3 @@
-// refusal_line_test.go drives a broker refusal whose code or words hold a control character to
-// this client's error, which must read as one line.
 package main
 
 import (

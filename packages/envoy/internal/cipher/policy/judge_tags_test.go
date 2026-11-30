@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestAKeysJudgeAndGuidanceAreItsOwnTags: who decides a key's requests is written on the key. A
-// judge tag of whole seconds from 1 to 900 makes it a key the model judge may decide for that
-// long, its guidance tag is what the judge reads, and Set.JudgeSeconds answers the seconds for a
-// served key that carries the tag and nothing for one that does not, or for a name not served.
 func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
 	judged := policytest.Secret("JUDGED_KEY", owner, policy.TierHuman, "v")
 	judged.Tags[policy.TagJudge] = "900"
@@ -52,10 +48,6 @@ func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
 	}
 }
 
-// TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey holds the judge's bound at the policy
-// load: a judge tag that is not a whole number of seconds from 1 to 900 refuses its key, as
-// ReasonJudgeOutOfRange, and the first load's line names that key. A judge of 900 seconds is the
-// bound itself and refuses nothing.
 func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 	store := memory.New()
 	want := map[string]policy.Refusal{}
@@ -183,9 +175,6 @@ func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
 	}
 }
 
-// TestAProfileTakesItsSourcesJudgeAndGuidance: a profile has no judge field of its own, so a
-// profile is decided as its source is: by the judge seconds and guidance the source key's tags
-// carry, as it takes the source's admin tag.
 func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 	source := policytest.Secret("RELEASE_PAT", owner, policy.TierHuman, "v")
 	source.Tags[policy.TagJudge] = "600"

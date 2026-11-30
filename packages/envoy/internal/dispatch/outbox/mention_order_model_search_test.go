@@ -6,11 +6,6 @@ import (
 	"strings"
 )
 
-// The order model's search (TestTheMentionCopyOrderModel, mention_order_model_test.go holds the
-// model itself): the depth-first walk of every state a scenario reaches, the counterexample it
-// names and carries on to s1 taking the event the copy passed, and the fair runs of the liveness
-// check.
-
 type moCounterexample struct {
 	scenario moScenario
 	// comment is the comment's event id.
@@ -38,7 +33,6 @@ func (c moCounterexample) took() []int {
 	return took
 }
 
-// observed is whether s1, along the run, takes an event earlier than the comment after it.
 func (c moCounterexample) observed() bool {
 	took := c.took()
 	at := slices.Index(took, c.comment)
@@ -127,8 +121,6 @@ func (m *moModel) explore() moResult {
 	return result
 }
 
-// counterexample names each step of path, a run that ends in a copy passing an earlier event, and
-// carries it on to s1 taking that event.
 func (m *moModel) counterexample(path []moState) *moCounterexample {
 	verbose := *m
 	verbose.verbose = true

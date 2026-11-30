@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// The principals a session name is claimed for here, spelled as the exchange spells them: a listed
-// service account, a listed workflow and a person, the three kinds the exchange decides, and a
-// second account standing for any other caller.
 const (
 	accountPrincipal  = "account:system:serviceaccount:example-ns:example-worker"
 	daemonPrincipal   = "account:system:serviceaccount:example-ns:example-daemon"
@@ -55,10 +52,6 @@ func exchangeRequest(t *testing.T, s *oauthstore.Store, requestID string) *oauth
 	return request
 }
 
-// TestASessionNameIsHeldByThePrincipalThatClaimedIt: the first principal to claim a session name
-// holds it until SessionRetention past the expiry of the last token it claimed it for: re-claiming
-// extends the claim and never shortens it, and another principal is refused by name meanwhile,
-// even once that token has expired. Only a claim past its retention is taken over.
 func TestASessionNameIsHeldByThePrincipalThatClaimedIt(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -105,14 +98,6 @@ func TestASessionNameIsHeldByThePrincipalThatClaimedIt(t *testing.T) {
 	}
 }
 
-// TestTheNamesTheConfigurationFixesAreHeldForTheirEntries: ReserveSessions holds every name it is
-// handed for its principal unless another principal holds it, and says who does; the entry's own
-// claim, which its configuration fixes the name for, takes it from that holder and says whom.
-// From then on any other principal is refused it, its own principal claims it as often as it
-// likes, and no claim or sweep lets it run out. A name a later configuration no longer fixes goes
-// back to the ordinary rule: its principal keeps it for SessionRetention from then, and nobody
-// else takes it meanwhile. A configuration re-pointing a name takes it at its new entry's claim,
-// and an older configuration reserving again afterwards takes nothing back.
 func TestTheNamesTheConfigurationFixesAreHeldForTheirEntries(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -160,8 +145,6 @@ func TestTheNamesTheConfigurationFixesAreHeldForTheirEntries(t *testing.T) {
 		}
 	}
 
-	// The next configuration fixes the daemon's name for another account and no longer fixes the
-	// workflow's. Reserving takes nothing; the other account's own claim does.
 	next := map[string]string{"legion-daemon:ACME": otherPrincipal}
 	left, err = s.ReserveSessions(ctx, next)
 	if err != nil {
@@ -266,11 +249,6 @@ func raceForName(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, session,
 	return firstTaken, a.taken, a.err
 }
 
-// TestAPairedAccountTakesTheNameItsPairHolds: an account paired with the holder of a live session
-// name takes it, says whom it took it from, and holds it for its own claim's retention rather
-// than for the longer hold it took the name from. The pair works both ways: the account the name
-// was taken from takes it back the same way, again for its own claim's retention, though the
-// claim it takes the name from runs out later.
 func TestAPairedAccountTakesTheNameItsPairHolds(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -334,12 +312,6 @@ func TestAnAccountNotPairedWithTheHolderIsRefused(t *testing.T) {
 	refused("the project's account, with no pairs given", projectWorkerPrincipal)
 }
 
-// TestAPairNeverTakesANameTheConfigurationFixes: a name the configuration fixes goes to its entry
-// and to no pair. The account paired with the holder is refused a name held with no expiry,
-// whether ReserveSessions or the entry's own fixed claim wrote it and though this replica's
-// configuration fixes neither (another replica's did); and it is refused a name this replica's
-// configuration fixes (Store.Reserved) that its pair still holds as an ordinary claim. Every row
-// keeps its principal and its expiry.
 func TestAPairNeverTakesANameTheConfigurationFixes(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -375,14 +347,6 @@ func TestAPairNeverTakesANameTheConfigurationFixes(t *testing.T) {
 	}
 }
 
-// TestTwoClaimsRacingForAPairsNameEndWithOneHolder: a claim that waits on a name's row behind
-// another claim decides on the row that claim committed, not on the one it found before waiting,
-// so the two end with one holder. With the shared account paired with the project's account and
-// with a third, which are not paired with each other, the project's account takes the shared
-// account's name: the third, waiting behind it, is refused, though it would have taken the name
-// from the shared account, and the shared account, waiting behind it, takes the name back. Two
-// claims racing for an unheld name end the same way: the later takes it only from an account it
-// is paired with.
 func TestTwoClaimsRacingForAPairsNameEndWithOneHolder(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -425,12 +389,6 @@ func TestTwoClaimsRacingForAPairsNameEndWithOneHolder(t *testing.T) {
 	}
 }
 
-// TestAPairedTakeNamesTheHolderTheUpdateRead: a claim that waited on a name's row behind a pair's
-// take answers the holder its own update took the name from, the principal whose take committed
-// while it waited, and not the one that held the name when it began. With the shared account
-// paired with the project's account and that one with a third, the project's account takes the
-// shared account's name, and the third, waiting behind it, takes the name from the project's
-// account, which is whom it must name.
 func TestAPairedTakeNamesTheHolderTheUpdateRead(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

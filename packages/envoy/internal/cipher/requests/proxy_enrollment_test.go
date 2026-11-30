@@ -76,8 +76,6 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("the enrollment's live grants after %s was revoked = %v; want %s alone", second, got, first)
 	}
 
-	// Written directly, as TestAirlockConnectionDropsAWithheldName writes it: what is read is
-	// withheld_secrets, and the grant is one the session got without asking.
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,$2)`, enr, "AUTO_TOKEN"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,13 +98,7 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 		t.Fatalf("an enrollment with no grant answered %v, %v; want none", grantIDs(none), err)
 	}
 
-	// An enrollment with no operator — a pod's own session — reads the same empty Operator from
-	// both functions. main populated AirlockConnection's Operator and not ProxyGrantsOfEnrollment's,
-	// so the two disagreed on a field until the fix; the empty case is the one mintedConnection has
-	// no operator to set, and the one the direct-read tests cover but this parity check did not.
 	pod, podKey := newEnrollment(t, m.Store, "session", "box-pod-"+t.Name(), nil, nil)
-	// A pod session's own request is not granted at once - a person approves it - but the grant
-	// is still the pod enrollment's, which names no operator.
 	podReq, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "a pod session asks for AUTO_TOKEN", "AUTO_TOKEN"), "")
 	if err != nil || podReq.RecordID == nil {
 		t.Fatalf("Create on a no-operator enrollment = %+v, %v; want a pending record", podReq, err)
@@ -169,12 +161,6 @@ func TestAGrantHoldingNoBoundNameIsNotCheckedWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered: the read of a session's other grants
-// makes AirlockConnection's restricted-member check. Once Dispatch calls the session's person a
-// restricted member, the read answers no grant and is refused ErrGrantNotLive for a restricted
-// member (errRestrictedMember), and every grant it listed is ended, as a connection opened with
-// each grant's own placeholder would end it. The control: the same read while Dispatch calls the
-// person a full member answers both grants and ends neither.
 func TestARestrictedMembersEnrollmentGrantsAreEndedNotAnswered(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example"), rule("SECOND_TOKEN", "example")))
@@ -289,12 +275,6 @@ func TestProxyPlaceholderGrantNamesTheGrantOfAPlaceholderLiveOrEnded(t *testing.
 	named("an ended grant's placeholder after the sweep", held, "")
 }
 
-// TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives: a minted capability's placeholder is
-// read as AirlockConnection reads it (mintedConnection), so the refusal of a request that still
-// carries one after the swap names the grant, by its kind's word and its id, exactly when a
-// connection of it would be opened. Its grant past its end names none, nor does a grant made
-// under another entry digest than this broker's, nor a minted placeholder of a kind this broker
-// does not serve.
 func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -315,7 +295,6 @@ func TestProxyPlaceholderGrantNamesAMintedGrantWhileItLives(t *testing.T) {
 	}
 }
 
-// grantIDs is each grant's id, in the order given.
 func grantIDs(grants []AirlockConnection) []string {
 	ids := make([]string, len(grants))
 	for i, grant := range grants {

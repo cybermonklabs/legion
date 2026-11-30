@@ -252,7 +252,6 @@ func xidTracerMappings(t *testing.T) []xidTracerRange {
 	return xidTracerRanges(maps)
 }
 
-// xidAbsentPages names each page of ranges that is not present (mincore).
 func xidAbsentPages(ranges []xidTracerRange) []string {
 	page := uintptr(os.Getpagesize())
 	var absent []string
@@ -277,15 +276,6 @@ func xidThreadRusage(usage *unix.Rusage) {
 	unix.RawSyscall(unix.SYS_GETRUSAGE, uintptr(unix.RUSAGE_THREAD), uintptr(unsafe.Pointer(usage)), 0)
 }
 
-// On a kernel that names no anonymous mapping, the hold finds the execution tracer's memory as what
-// was mapped since the rig started the trace (xidUnnamedTracerRanges): each part of an anonymous
-// private writable mapping that no range mapped before the trace covers, less the Go heap's
-// mapping, the one that holds the heap object, and each thread's stack, a mapping right above a
-// one-page guard of no access. Where the runtime's names are on the mappings, it is the mappings
-// named the tracer's, whatever else was mapped meanwhile; and with no trace the rig started, it
-// finds none without names (xidTracerRanges). With the ranges mapped before the trace, the heap
-// object or the guard planted out of xidUnnamedTracerRanges, or the names planted unread, the rows
-// that rule is for fail.
 func TestWithoutNamesTheTracersMemoryIsWhatWasMappedSinceTheTraceStarted(t *testing.T) {
 	page := uintptr(os.Getpagesize())
 	const base, heap = uintptr(0x7f0000000000), uintptr(0xc000010000)
@@ -405,11 +395,6 @@ func xidStallTheCalibration(t *testing.T) {
 	testcleanup.Add(t, func() { xidTraceNow = time.Now })
 }
 
-// A stall inside the trace's calibration shifts no moment the rig maps onto the trace. With the
-// stall planted (xidStallTheCalibration), a moment that two monotonic reads bracket, read after
-// the trace started, maps onto the monotonic clock within the bracket and the calibration's bound.
-// With the calibration planted to take its first read whatever the reads around it say, the moment
-// maps about 50 ms late.
 func TestAStallInTheTracesCalibrationShiftsNoMoment(t *testing.T) {
 	if trace.IsEnabled() {
 		t.Fatal("an execution trace is already running - go test -trace takes one - and this test takes its own; run it without go test -trace")
@@ -492,8 +477,6 @@ func TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade(t *testing.T) {
 	}
 }
 
-// xidOneGapWindow is a window of two statements and the one gap between them, its statements
-// taking 3 ms, as analyzeXidWindows would build it from gap.
 func xidOneGapWindow(gap XidGap) XidWindow {
 	return XidWindow{
 		Transaction:   XidTransaction{PID: 7},
@@ -631,9 +614,6 @@ func TestASleepAfterARuntimeHandoffIsNotErasedByIt(t *testing.T) {
 	}
 }
 
-// xidLockedRunsFrom is a trace in which goroutine 1, locked to thread 7, is first seen running at
-// from ms, and is runnable on the runtime, its thread asleep, over each of runnable's [start, end]
-// stretches; it runs again after each, until it waits at 14 ms.
 func xidLockedRunsFrom(base time.Time, from float64, runnable ...[2]float64) *xidTraceReading {
 	at := func(ms float64) exptrace.Time { return exptrace.Time(ms * float64(time.Millisecond)) }
 	reading := &xidTraceReading{

@@ -127,8 +127,6 @@ func TestTheDocumentedClaimsAreTheClaimsAnExchangedTokenCarries(t *testing.T) {
 	}
 }
 
-// claimsSubject is one kind of subject token decide decides on, with its actor token where the kind
-// takes one.
 type claimsSubject struct {
 	tokenType    string
 	token, actor map[string]any
@@ -251,8 +249,6 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	}}
 }
 
-// decideOn runs provider's decide for subject on session, as an exchange of that kind would, and
-// answers the request it decided, whose granted scopes are what the decision granted.
 func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *oauthstore.ExchangeSession) *oauth2.Request {
 	t.Helper()
 	name := subject.session
@@ -286,11 +282,6 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 	return request
 }
 
-// issuedClaims are the claim names an exchanged token carries, sorted: the keys decide writes onto
-// an exchange session over each kind of subject token and each project scope, `scope` once any
-// decision grants an OAuth scope, and the launcher credential a machine's exchange adds after
-// decide has run. A scope that wrote a claim nothing documents, or stopped writing one the list
-// still carries, lands in this set.
 func issuedClaims(t *testing.T) []string {
 	t.Helper()
 	provider, subjects := claimsDecider(t)

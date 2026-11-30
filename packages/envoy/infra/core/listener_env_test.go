@@ -17,7 +17,6 @@ import (
 // heredoc and run a command of its own in the create script, which runs as root on the host.
 const heredocEscape = "nats://hub.internal.example:4222\nENVEOF\ntouch /root/injected\ncat > /dev/null << 'ENVEOF'"
 
-// requireInputError requires err to be a core.InputError refusing input, whose message holds msg.
 func requireInputError(t *testing.T, err error, input, msg string) {
 	t.Helper()
 	require.ErrorContains(t, err, msg)
@@ -78,7 +77,6 @@ func TestListenerConfigCheck(t *testing.T) {
 			if c.err != "" {
 				requireInputError(t, err, c.input, c.err)
 				require.NotContains(t, strings.ToUpper(err.Error()), readmeSeed[:12], "the refusal quotes no part of the seed")
-				// Env runs Check itself, so a caller that skips Check still gets its refusal.
 				require.Nil(t, env)
 				requireInputError(t, envErr, c.input, c.err)
 				return
@@ -89,7 +87,6 @@ func TestListenerConfigCheck(t *testing.T) {
 	}
 }
 
-// Env runs Check, then renders the environment, and refuses the URLs itself.
 func TestListenerConfigEnv(t *testing.T) {
 	cases := []struct {
 		name string
@@ -205,9 +202,6 @@ func TestListenerConfigSOCKS5Proxy(t *testing.T) {
 	requireInputError(t, err, "socks5Proxy", "natsUrls")
 }
 
-// Check refuses a sender limit the listener refuses when it boots, and takes every limit it boots
-// on: none, and a rate from 1 to 60000 with or without a burst. Env runs Check, so a refused limit
-// renders nothing.
 func TestListenerConfigCheckRefusesASenderMessageLimitTheListenerRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name        string

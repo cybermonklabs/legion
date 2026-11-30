@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The read-only personal token half of the two-build suite: a token this tree mints read-only,
-// kept in agent_read_tokens (migration 20261120023712_agent_read_tokens), presented to the
-// previous build on the database both builds share (twobuild_harness_test.go holds the harness
-// both builds start with).
-
 package main
 
 import (

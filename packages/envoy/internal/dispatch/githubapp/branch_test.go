@@ -91,8 +91,6 @@ func TestBranchRefusesAnAnswerForAnotherRef(t *testing.T) {
 	}
 }
 
-// Any other status is a failed read naming the status and the target, never ErrNoBranch; with no
-// App key there is no client, and Branch answers ErrNoAppKey.
 func TestBranchOtherFailures(t *testing.T) {
 	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)

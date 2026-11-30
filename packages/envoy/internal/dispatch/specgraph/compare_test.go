@@ -12,16 +12,12 @@ import (
 	"time"
 )
 
-// The Detail of each rule of Compare.
 const (
 	wantUnapprovedID   = "unapproved-id: the approved spec never held this id"
 	wantUnapprovedText = "unapproved-text: the approved spec never held this text"
 	wantRemovedID      = "removed-id: the approved spec removed this id and never held this text for it"
 )
 
-// The files of approved-text hold the current approved text of each node of its approved.json, a
-// valid tree. The comparison passes, and the files hold each approved node at its current text.
-// Each other fixture of testdata/compare is this one with one change.
 func TestTheApprovedTextPasses(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/compare/approved-text/spec")
@@ -42,9 +38,6 @@ func TestTheApprovedTextPasses(t *testing.T) {
 	}
 }
 
-// Each fixture holds one node in a text that the approved spec never held, of each kind that R2
-// names and of a term, or one node whose id it never held. The comparison fails on that node alone
-// and names it with its file and line (v-two-specs, the five "never held" controls).
 func TestTheComparisonFailsOnATextNeverApproved(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -71,9 +64,6 @@ func TestTheComparisonFailsOnATextNeverApproved(t *testing.T) {
 	}
 }
 
-// The files may hold an earlier approved text of a statement: the comparison passes, and the
-// holding says which version the files hold and that it is not the current one (R2: "The files can
-// hold the text of an earlier approval").
 func TestTheFilesMayHoldAnEarlierApprovedText(t *testing.T) {
 	t.Parallel()
 	got := compareFixture(t, "earlier-text")
@@ -106,10 +96,6 @@ func TestAStatementTheFilesDoNotHoldIsNotPresent(t *testing.T) {
 	}
 }
 
-// The text that Print writes for each current approved node, copied into files, passes the
-// comparison; the same files with one planted word in one statement fail it on that statement
-// (v-two-specs: "A change copies the text that Dispatch prints ... The same text with one word
-// changed fails it").
 func TestAPrintedTextPassesAndOneWordMoreFails(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir("testdata/compare")
@@ -163,9 +149,6 @@ func TestAPrintedTextPassesAndOneWordMoreFails(t *testing.T) {
 	}
 }
 
-// A node that uses an id the approved spec removed, in a text that the node never held there,
-// fails removed-id: the id is used again (R1: "never used again"). Its check, which the files hold
-// in its approved text, passes.
 func TestARemovedIdThatComesBackIsRefused(t *testing.T) {
 	t.Parallel()
 	got := compareFixture(t, "removed-id-reused")
@@ -210,8 +193,6 @@ func TestAChangeThatLeavesARemovedStatementPasses(t *testing.T) {
 					t.Errorf("Holds[%s] = %+v, want no entry for a removed node", id, h)
 				}
 			}
-			// R28: "the files hold one that is no longer approved" is a difference, so the
-			// comparison names each removed node that the files still hold.
 			if want := []string{"a-second-payment-is-refused", "an-order-is-paid-once"}; !reflect.DeepEqual(got.Removed, want) {
 				t.Errorf("Removed = %q, want %q", got.Removed, want)
 			}
@@ -222,10 +203,6 @@ func TestAChangeThatLeavesARemovedStatementPasses(t *testing.T) {
 	}
 }
 
-// One unapproved statement among three approved ones, one of them at an earlier approved text, is
-// the one node the comparison names. The statement at its earlier text and the approved check that
-// serves the unapproved statement are no cause (prototype: a comparison read false at every
-// commit while it named another cause).
 func TestTheFirstFailingNodeIsNamedNotTheGate(t *testing.T) {
 	t.Parallel()
 	got := compareFixture(t, "one-of-four")
@@ -246,8 +223,6 @@ func TestTheFirstFailingNodeIsNamedNotTheGate(t *testing.T) {
 	}
 }
 
-// ReadApproved refuses a version whose document does not read, here YAML that yaml.v3 does not
-// read, and names the node and the version (Review focus 1).
 func TestTheApprovedFixtureRefusesADocumentThatDoesNotRead(t *testing.T) {
 	t.Parallel()
 	_, err := ReadApproved(strings.NewReader(`{"nodes":[{"id":"a-page-shows-it","versions":[` +
@@ -301,8 +276,6 @@ func TestReadApprovedRefusesAMalformedFixture(t *testing.T) {
 			`approved node "a-page-shows-it" version 1: bad-approved-document: parent " " is no id`},
 		{"a document that Print does not write", `{"nodes":[{"id":"a-page-shows-it","versions":[` + version("1", "2026-11-10T00:00:00Z", `"---\ntype: requirement\nid: a-page-shows-it\nkind:  behavior\ntext:\n  - The page shows it.\n"`) + `]}]}`,
 			`approved node "a-page-shows-it" version 1: not-printed: line 4 is "kind:  behavior\n", and print writes "kind: behavior\n" there (other spaces)`},
-		// A problem of the schema that keeps the node leaves the printed form to the reader, which
-		// names the line; one that loses or changes the node leaves it to ReadApproved.
 		{"a document that Print does not write, of a node that breaks a rule of the schema", `{"nodes":[{"id":"a-page-shows-it","versions":[` + version("1", "2026-11-10T00:00:00Z", `"---\ntype: requirement\nid: a-page-shows-it\ntext:\n  -   The page shows it.\n"`) + `]}]}`,
 			`approved node "a-page-shows-it" version 1: not-printed: line 5 is "  -   The page shows it.\n", and print writes "  - The page shows it.\n" there (other spaces)`},
 		{"a document that Print does not write, of a node that the schema changes", `{"nodes":[{"id":"a-page-shows-it","versions":[` + version("1", "2026-11-10T00:00:00Z", `"---\ntype: requirement\nid: a-page-shows-it\nkind: behavior\ntext:\n  - The page shows it.\nsurprise: true\n"`) + `]}]}`,
@@ -371,8 +344,6 @@ func TestAnApprovedRelationNamesANodeOfTheApprovedSpecOfItsKind(t *testing.T) {
 	envoyToDispatch.Interface, envoyToDispatch.Joins = true, []string{"dispatch", "envoy"}
 	oldEnvoyToDispatch := envoyToDispatch
 	oldEnvoyToDispatch.ID = "old-envoy-to-dispatch"
-	// others is the approved spec beside the row's node: a node of each kind kept, and a node of each
-	// kind that it removed.
 	others := func(t *testing.T) []ApprovedNode {
 		return []ApprovedNode{
 			approvedNode(t, "pages", statement("pages"), false),
@@ -524,7 +495,6 @@ func TestOnlyTheCurrentTextOfANodeIsJudgedByTheKindOfTheNodesThatItNames(t *test
 	component := func(id, parent string, joins ...string) Component {
 		return Component{ID: id, Name: "Envoy", Purpose: "It delivers each stored message.", Parent: parent, Interface: len(joins) > 0, Joins: joins}
 	}
-	// versions is the approved node of the texts of one node, oldest first.
 	versions := func(t *testing.T, texts ...interface{ Print() (string, error) }) ApprovedNode {
 		t.Helper()
 		n := ApprovedNode{Removed: false, PartlyChecked: false}
@@ -609,7 +579,6 @@ func TestOnlyTheCurrentTextOfANodeIsJudgedByTheKindOfTheNodesThatItNames(t *test
 	}
 }
 
-// mustParse is the tree of the one file text, and fails the test when Parse finds a problem.
 func mustParse(t *testing.T, text string) Tree {
 	t.Helper()
 	tree, problems := Parse(map[string][]byte{"x.yaml": []byte(text)})
@@ -619,7 +588,6 @@ func mustParse(t *testing.T, text string) Tree {
 	return tree
 }
 
-// idsOf is the set of the ids of the nodes of tree.
 func idsOf(tree Tree) map[string]bool {
 	ids := map[string]bool{}
 	for _, n := range Nodes(tree) {
@@ -710,8 +678,6 @@ func TestTheLinesOfTheApprovedSpecCutALongNodeID(t *testing.T) {
 	})
 }
 
-// ReadApproved reads each field of the fixture, and the current text of a node is its newest
-// version unless the approved spec removed the node.
 func TestCurrentIsTheNewestTextOfEachNodeThatIsNotRemoved(t *testing.T) {
 	t.Parallel()
 	approved := readApproved(t, "testdata/compare/removed-kept/approved.json")
@@ -749,10 +715,6 @@ func TestCurrentIsTheNewestTextOfEachNodeThatIsNotRemoved(t *testing.T) {
 	}
 }
 
-// An approved spec that a caller builds holds Removed as a value: a node that leaves it false is
-// one that the approved spec keeps, and Current, Since and Compare read its current text; one that
-// sets it true has none. The reader of approved.json refuses a node that leaves removed out
-// (TestReadApprovedRefusesAMalformedFixture).
 func TestCurrentReadsRemovedAsTheCallerSetsIt(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
@@ -783,9 +745,6 @@ func TestCurrentReadsRemovedAsTheCallerSetsIt(t *testing.T) {
 	}
 }
 
-// An approved spec that a caller builds, as the pilot builds it from the store, can hold a document
-// that the reader refuses. Current leaves that node out and names it with its version; Compare
-// counts no text of it as approved.
 func TestCurrentNamesADocumentThatDoesNotRead(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
@@ -809,8 +768,6 @@ func TestCurrentNamesADocumentThatDoesNotRead(t *testing.T) {
 	}
 }
 
-// A text that the approved spec held at two versions is the newer of them: with the history A, B,
-// then A again, the files that hold A hold version 3, the current text.
 func TestATextThatComesBackIsItsNewestVersion(t *testing.T) {
 	t.Parallel()
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }
@@ -829,11 +786,6 @@ func TestATextThatComesBackIsItsNewestVersion(t *testing.T) {
 	}
 }
 
-// WriteApproved writes approved.json in the one form that ReadApproved reads (approvedFile): what it
-// writes for each fixture reads back as the same approved spec, and it writes the nodes in the
-// order of their ids, so two writes give the same bytes. It writes removed and partly_checked of a
-// node that leaves them false, which ReadApproved refuses a file to leave out. For an approved spec
-// that ReadApproved would refuse, it writes nothing and names the fault.
 func TestWriteApprovedWritesWhatReadApprovedReads(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir("testdata/compare")
@@ -892,7 +844,6 @@ func TestWriteApprovedWritesWhatReadApprovedReads(t *testing.T) {
 	})
 }
 
-// readApproved reads the approved fixture at path and fails the test when ReadApproved refuses it.
 func readApproved(t *testing.T, path string) Approved {
 	t.Helper()
 	f, err := os.Open(path)
@@ -907,7 +858,6 @@ func readApproved(t *testing.T, path string) Approved {
 	return approved
 }
 
-// compareFixture compares the spec files of testdata/compare/<name>/spec with its approved.json.
 func compareFixture(t *testing.T, name string) Comparison {
 	t.Helper()
 	dir := filepath.Join("testdata/compare", name)

@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// withProvider gives svc an OAuth provider on its own database whose device codes last
-// deviceLifetime.
 func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	t.Helper()
 	st := oauthstore.New(svc.Store.Pool)
@@ -41,8 +39,6 @@ func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	}
 }
 
-// deviceLogin opens a device login for a fresh machine key through svc.OAuth with LoginDevice as
-// its onRequest, answering the user code.
 func deviceLogin(t *testing.T, svc *Service) string {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -217,8 +213,6 @@ func TestRefreshedAndLiveRunOnlyInATransaction(t *testing.T) {
 	}
 }
 
-// TestTheTokenHooksRefuseOnlyAnEndedLogin: a session naming no credential, and a credential that
-// ended, are login-ended refusals; a grant the hooks do not know is an error that is not.
 func TestTheTokenHooksRefuseOnlyAnEndedLogin(t *testing.T) {
 	svc := newFixture(t)
 	_, credentialID := approvedCredential(t, svc)

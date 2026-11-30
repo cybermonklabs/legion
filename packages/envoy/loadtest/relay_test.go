@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestJoinDeliveryTimesFromPublish: a receipt that carries the stream's store time gets a delivery
-// latency from publish; one whose frame carried no readable Envoy-Stored-At gets none.
 func TestJoinDeliveryTimesFromPublish(t *testing.T) {
 	writes := []writeRec{{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Sent: 990 * msNs, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201}}
 	commits := []commitRow{{EventID: 10, Type: "comment.created", Marker: 1, CommitNs: 1050 * msNs}}
@@ -30,7 +28,6 @@ func TestJoinDeliveryTimesFromPublish(t *testing.T) {
 	}
 }
 
-// relayFrame is a relay frame of event id on subject, stream sequence seq, stored at storedAt.
 func relayFrame(t *testing.T, subject string, seq string, delivered string, storedAt time.Time, id int64) *nats.Msg {
 	t.Helper()
 	payload, _ := json.Marshal(map[string]any{"id": id, "type": "comment.created"})
@@ -44,9 +41,6 @@ func relayFrame(t *testing.T, subject string, seq string, delivered string, stor
 	return m
 }
 
-// TestRelayHandlerCountsEachSequenceOnce: a session's relay frames are its receipts, each stream
-// sequence once, on the agent topic when the frame's subject is the session's agent subject, and
-// with the stream's store time; a frame delivered again is counted as a duplicate and redelivery.
 func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 	ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
 	ns.relay = newRelaySessions(1, 1)
@@ -71,9 +65,6 @@ func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 	}
 }
 
-// TestRelayAnswersCountTheSessionsOnConsumerDelivery: the summary counts each session by its last
-// registration answer -- consumer delivery, an answer naming no consumer, or none at all -- and
-// counts the answers that changed a session's mode.
 func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
 	r := newRelaySessions(4, 2)
 	if r.epochs[0] == "" || r.epochs[0] == r.epochs[1] {
@@ -93,9 +84,6 @@ func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
 	}
 }
 
-// TestRelayResumePointFollowsDoneFrames: as the plugin's, a session's registration carries no
-// resume point before it answered a frame done, then its stream and highest done sequence; an
-// answer naming another stream starts the resume point again.
 func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
 	ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
 	ns.relay = newRelaySessions(1, 1)
@@ -120,9 +108,6 @@ func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
 	}
 }
 
-// TestTablesShowSessionDelivery: the session-delivery table shows the sessions on consumer
-// delivery, the latency from publish, and the listener's and NATS's trends; a step with no
-// delivery summary shows "-" where consumer delivery has no value.
 func TestTablesShowSessionDelivery(t *testing.T) {
 	consumers, pulls, sessionPulls := 1003.0, 40.0, 33.3
 	consumer := stepData{name: "after", sum: summary{

@@ -37,10 +37,6 @@ func emptyResources() *resourcesSummary {
 	return &resourcesSummary{CPUCoresMean: map[string]float64{}, CPUCoresPeak5s: map[string]float64{}, RSSMiBMax: map[string]float64{}}
 }
 
-// TestTablesTakeTheResourcesCellsFromCgroupJSON: with cgroup.json, the Resources row takes
-// Dispatch's cores and peak, Postgres, listener, the sum of the NATS pods and the runner from it, the
-// Dispatch working set max, and the CPU-s per operation from Dispatch's cpu_s; an unbracketed role
-// is "-" with its mark, and a step marked failed by cgroup.json is "-" in every such cell.
 func TestTablesTakeTheResourcesCellsFromCgroupJSON(t *testing.T) {
 	late := defaultSeries("runner", 1)
 	late.from = cgWinStart.Add(4 * time.Second)
@@ -69,8 +65,6 @@ func TestTablesTakeTheResourcesCellsFromCgroupJSON(t *testing.T) {
 	if !strings.Contains(text, "| Dispatch RSS max MiB | "+cgroupWorkingSetH+" | heap live MiB p50 / max |") {
 		t.Fatalf("the Resources header lacks the working-set column after the RSS one:\n%s", text)
 	}
-	// The columns: Dispatch cores, Postgres, listener, NATS, loadgen, proxy, ..., working set (10),
-	// ..., CPU-s per operation (16).
 	const dispatch, postgres, listener, nats, loadgen, workingSet, perOp = 1, 2, 3, 4, 5, 10, 16
 	c := rowCells(text, "c-1x")
 	if c == nil {
@@ -105,8 +99,6 @@ func TestTablesTakeTheResourcesCellsFromCgroupJSON(t *testing.T) {
 	checkRowWidths(t, md)
 }
 
-// TestTablesWithoutCgroupJSONAreUnchanged: a step directory without cgroup.json renders no
-// working-set column and no cgroup mark or note.
 func TestTablesWithoutCgroupJSONAreUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	b, _ := json.Marshal(summary{Config: summaryConfig{Step: "local"}, Resources: &resourcesSummary{CPUCoresMean: map[string]float64{"dispatch": 1.5}, CPUCoresPeak5s: map[string]float64{"dispatch": 1.9}}})

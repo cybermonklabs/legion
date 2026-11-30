@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// syncBuffer collects the stub's log while its server goroutines write it and the test reads it.
 type syncBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -80,8 +79,6 @@ func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint strin
 	return "https://" + stub.addr(), client, logged
 }
 
-// azureClientFor is Dispatch's own Azure client pointed at the stub, built as cmd/dispatch builds
-// it for the key form of credential (cmd/dispatch/embedder.go:newEmbedder).
 func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *embed.AzureClient {
 	t.Helper()
 	azure, err := embed.NewAzure(embed.AzureConfig{
@@ -97,7 +94,6 @@ func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *em
 	return azure
 }
 
-// norm is a vector's length, which the stub's vectors are scaled to 1.
 func norm(vector []float32) float64 {
 	square := 0.0
 	for _, component := range vector {
@@ -106,9 +102,6 @@ func norm(vector []float32) float64 {
 	return math.Sqrt(square)
 }
 
-// TestStubEmbedAnswersDispatchsOwnAzureClient: embed.AzureClient, over https it trusts only
-// through the PEM the stub wrote, gets one unit-length vector of embed.Dimension floats per text,
-// and the same text embeds to the same vector in a later call.
 func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 	endpoint, client, logged := startStubEmbed(t, "stub-key", 0)
 	azure := azureClientFor(t, endpoint, "stub-key", client)
@@ -149,8 +142,6 @@ func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 	t.Logf("the stub logged: %s", strings.TrimSpace(logged.String()))
 }
 
-// TestStubEmbedRefusesABatchPastAzuresByteLimit: more than 320,000 bytes of input is refused with
-// a code and a status that is not 2xx, which Dispatch's client reports rather than decodes.
 func TestStubEmbedRefusesABatchPastAzuresByteLimit(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
 	azure := azureClientFor(t, endpoint, "stub-key", client)
@@ -170,8 +161,6 @@ func TestStubEmbedRefusesABatchPastAzuresByteLimit(t *testing.T) {
 	t.Logf("11 texts of 30,000 bytes: %v", err)
 }
 
-// TestStubEmbedRefusesAWrongAPIKey: the stub checks the api-key header Dispatch sends for the key
-// form of credential (internal/dispatch/embed/azure.go:211), and 401 says nothing about the text.
 func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
 	azure := azureClientFor(t, endpoint, "another-key", client)
@@ -182,8 +171,6 @@ func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 	t.Logf("a wrong api-key: %v", err)
 }
 
-// TestStubEmbedThrottlesEveryNthBatch: -throttle-every makes the stub answer 429, which
-// embed.IsThrottled reads as the throttle the queue backs off from and retries.
 func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 2)
 	azure := azureClientFor(t, endpoint, "stub-key", client)
@@ -228,8 +215,6 @@ func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body
 	return response.StatusCode, refusal.Error.Code
 }
 
-// TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse: 97 texts and a width other than 1536, each
-// answered with a code and a status that is not 2xx.
 func TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
 	tooMany := make([]string, stubEmbedMaxTexts+1)
@@ -357,8 +342,6 @@ func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 		t.Errorf("the key is %q, want the file's content with its trailing white space trimmed", opts.key)
 	}
 
-	// A file that cannot be read, and one that holds no credential: each refused by the flag and
-	// the path, before the port is taken.
 	absent := filepath.Join(t.TempDir(), "absent-key")
 	for _, bad := range []string{absent, credentialFileAt(t, "empty-key", " \n")} {
 		if _, err := stubEmbedArgs([]string{"-key-file", bad}); err == nil ||

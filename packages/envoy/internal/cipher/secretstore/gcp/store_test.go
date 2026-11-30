@@ -35,7 +35,6 @@ func servedSecret(value string) gcptest.Stored {
 	}
 }
 
-// noVersionCreated is when the fake's no-version secret was created, as its create_time names it.
 var noVersionCreated = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
 func TestGCPListReadsAnnotationsKeyStateAndExpiry(t *testing.T) {
@@ -99,10 +98,6 @@ func TestGCPListReadsAnnotationsKeyStateAndExpiry(t *testing.T) {
 	}
 }
 
-// TestGCPListAndDescribeReadNoLabel: the broker reads a secret's tags from its annotations alone,
-// so the label `agent-secrets secret create` leaves on a secret it made (agent-secrets-create,
-// a random value of that create's) reaches neither List's nor Describe's tags: the secret lists
-// and describes with exactly its annotations as tags, and is served as the same secret without it.
 func TestGCPListAndDescribeReadNoLabel(t *testing.T) {
 	labelled := servedSecret("v1")
 	labelled.Labels = map[string]string{secretstore.CreateLabel: "0123456789abcdef0123456789abcdef"}
@@ -315,8 +310,6 @@ func TestGCPReadQuotaCost(t *testing.T) {
 	}
 }
 
-// TestGCPRetriesAnUnavailableMetadataCall pins NewGCPClient's retry: a transient UNAVAILABLE on
-// ListSecrets, GetSecret or GetSecretVersion is retried, so it fails neither a reload nor a reread.
 func TestGCPRetriesAnUnavailableMetadataCall(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "a": servedSecret("v")})
 	f.Unavailable = map[string]int{"ListSecrets": 1, "GetSecret": 1, "GetSecretVersion": 2}
@@ -333,9 +326,6 @@ func TestGCPRetriesAnUnavailableMetadataCall(t *testing.T) {
 	}
 }
 
-// TestGCPReadChecksDeletionOncePerWindow pins Read's cache: releasing the same secret again within
-// gcpHeldFor costs no metadata read, the first release after it reads again, and a secret
-// scheduled for deletion since is refused from that read on.
 func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "a": servedSecret("v")})
 	store := gcp.New(gcptest.Start(t, f), fakeKey)
@@ -367,9 +357,6 @@ func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 	}
 }
 
-// TestGCPReadCachesARefusalAndCoalescesConcurrentChecks pins the rest of Read's bound: repeated
-// releases of a secret scheduled for deletion cost one metadata read per window, as readable ones
-// do, and concurrent releases of a cold secret wait for one check.
 func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 	gone := servedSecret("v")
 	gone.Expires = time.Now().Add(30 * 24 * time.Hour)
@@ -544,8 +531,6 @@ func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 	}
 }
 
-// TestGCPReadCachesADisabledVersionsVerdict pins that a secret whose latest version is disabled
-// costs one GetSecretVersion per window however often it is released, as Read's other check does.
 func TestGCPReadCachesADisabledVersionsVerdict(t *testing.T) {
 	off := servedSecret("v")
 	off.State = secretmanagerpb.SecretVersion_DISABLED

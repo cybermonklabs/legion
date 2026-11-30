@@ -54,7 +54,6 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 	if _, err := store.Get(ctx, strings.Repeat("ab", 32)); !errors.Is(err, files.ErrNotFound) {
 		t.Fatalf("Get of an absent hash: %v, want ErrNotFound", err)
 	}
-	// The server refuses a body that does not hash to the checksum the store sends with it.
 	if err := store.Put(ctx, files.SHA256([]byte("other")), "text/plain", []byte("the bytes")); err == nil {
 		t.Fatal("the server stored a body under a hash that is not its own")
 	}

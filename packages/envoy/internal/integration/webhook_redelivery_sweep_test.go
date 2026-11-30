@@ -117,7 +117,6 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 		}
 	}
 
-	// The next sweep finds GitHub's OK attempts and closes every delivery.
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 		t.Fatalf("second sweep: %v", err)
 	}

@@ -50,7 +50,6 @@ const (
 	holdProbeAccount    = "system:serviceaccount:envoy-operator:envoy-hold-probe"
 )
 
-// holdServices is the hold rig's BROKER_NATS_SERVICES.
 var holdServices = strings.Join([]string{
 	"operator/-/*=" + holdOperatorAccount,
 	"listener/example-hub/*=" + holdListenerAccount,
@@ -120,9 +119,6 @@ func newHoldRig(t *testing.T) *holdRig {
 	return rig
 }
 
-// restart mounts the hold's routes afresh on the rig's tables, as a broker process that starts
-// again does: everything the routes kept in memory is gone, and every later request is served by
-// the new routes.
 func (r *holdRig) restart() {
 	mux := http.NewServeMux()
 	api.Register(mux, r.deps)
@@ -145,14 +141,12 @@ type holdAnswer struct {
 	body   []byte
 }
 
-// str is the answer's string member name, "" for none.
 func (a holdAnswer) str(name string) string {
 	var s string
 	_ = json.Unmarshal(a.fields[name], &s)
 	return s
 }
 
-// num is the answer's number member name, -1 for none.
 func (a holdAnswer) num(name string) int64 {
 	n := int64(-1)
 	if raw, ok := a.fields[name]; ok {
@@ -161,7 +155,6 @@ func (a holdAnswer) num(name string) int64 {
 	return n
 }
 
-// do sends method path with token as its bearer and body as its JSON, and answers what came back.
 func (r *holdRig) do(method, path, token string, body any) holdAnswer {
 	r.t.Helper()
 	var raw []byte
@@ -174,7 +167,6 @@ func (r *holdRig) do(method, path, token string, body any) holdAnswer {
 	return r.doRaw(method, path, token, raw)
 }
 
-// doRaw is do with raw as the body's bytes, none when raw is nil.
 func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 	r.t.Helper()
 	var payload io.Reader
@@ -207,7 +199,6 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 	return answer
 }
 
-// sign signs lines with the operator's key.
 func (r *holdRig) sign(lines []string) string {
 	r.t.Helper()
 	sig, err := signedrecord.Sign(r.key, lines)
@@ -220,8 +211,6 @@ func (r *holdRig) sign(lines []string) string {
 // signingTime is a signing time Postgres stores exactly: a timestamptz keeps microseconds.
 func signingTime() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
-// moveBody is PUT /v1/nats-hold's body moving the row from expected to phase under holdID,
-// signed over the gen it will store.
 func (r *holdRig) moveBody(expected uint64, phase, holdID string) map[string]any {
 	at := signingTime()
 	return map[string]any{
@@ -230,7 +219,6 @@ func (r *holdRig) moveBody(expected uint64, phase, holdID string) map[string]any
 	}
 }
 
-// restoreBody is POST /v1/nats-hold/restore's body writing the row at gen, signed over it.
 func (r *holdRig) restoreBody(gen uint64, phase, holdID string) map[string]any {
 	at := signingTime()
 	return map[string]any{
@@ -239,8 +227,6 @@ func (r *holdRig) restoreBody(gen uint64, phase, holdID string) map[string]any {
 	}
 }
 
-// recordBody is PUT /v1/nats-hold/records' body writing value at expected, signed over the gen it
-// will store.
 func (r *holdRig) recordBody(holdID, kind, key string, expected uint64, value string) map[string]any {
 	return map[string]any{
 		"hold_id": holdID, "kind": kind, "key": key, "value": json.RawMessage(value), "expected_gen": expected,
@@ -248,8 +234,6 @@ func (r *holdRig) recordBody(holdID, kind, key string, expected uint64, value st
 	}
 }
 
-// deletePath is DELETE /v1/nats-hold/records' path deleting holdID's record of kind and key at
-// gen, with sig as its signature (none when sig is empty).
 func deletePath(holdID, kind, key string, gen uint64, sig string) string {
 	query := url.Values{"hold_id": {holdID}, "kind": {kind}, "key": {key}, "gen": {strconv.FormatUint(gen, 10)}}
 	if sig != "" {
@@ -258,17 +242,14 @@ func deletePath(holdID, kind, key string, gen uint64, sig string) string {
 	return "/v1/nats-hold/records?" + query.Encode()
 }
 
-// deleteSig is the operator's signature of holdID's record of kind and key deleted at gen.
 func (r *holdRig) deleteSig(holdID, kind, key string, gen uint64) string {
 	return r.sign(signedrecord.RecordDelete(holdID, kind, key, gen))
 }
 
-// signedDelete is deletePath signed over gen.
 func (r *holdRig) signedDelete(holdID, kind, key string, gen uint64) string {
 	return deletePath(holdID, kind, key, gen, r.deleteSig(holdID, kind, key, gen))
 }
 
-// cutoverBody is PUT /v1/nats-hold/cutover's body, signed over holdGen.
 func (r *holdRig) cutoverBody(family, state, holdID string, holdGen uint64) map[string]any {
 	return map[string]any{
 		"family": family, "state": state, "hold_id": holdID,
@@ -276,10 +257,8 @@ func (r *holdRig) cutoverBody(family, state, holdID string, holdGen uint64) map[
 	}
 }
 
-// operator is the operator entry's token.
 func (r *holdRig) operator() string { return r.token(holdOperatorAccount) }
 
-// require fails t unless the answer has status and, when code is not empty, that error code.
 func (a holdAnswer) require(t *testing.T, what string, status int, code string) holdAnswer {
 	t.Helper()
 	if a.status != status || (code != "" && a.str("error") != code) {
@@ -296,8 +275,6 @@ func (r *holdRig) bootstrap() holdAnswer {
 		require(r.t, "the bootstrap restore", http.StatusOK, "")
 }
 
-// move PUTs the row from expected to phase under holdID as the operator, requiring 200 at
-// expected+1, and answers the row.
 func (r *holdRig) move(expected uint64, phase, holdID string) holdAnswer {
 	r.t.Helper()
 	answer := r.do(http.MethodPut, "/v1/nats-hold", r.operator(), r.moveBody(expected, phase, holdID)).
@@ -308,7 +285,6 @@ func (r *holdRig) move(expected uint64, phase, holdID string) holdAnswer {
 	return answer
 }
 
-// count is how many rows query counts.
 func (r *holdRig) count(query string, args ...any) int {
 	r.t.Helper()
 	var n int
@@ -318,12 +294,6 @@ func (r *holdRig) count(query string, args ...any) int {
 	return n
 }
 
-// TestASecondHoldCanBeSetAfterARelease: a hold is set, held and released, and a second hold is
-// set after it, each PUT at the gen the answer before it gave; a PUT at a stale gen is 409
-// gen_mismatch and moves nothing, released to released is 400 bad_transition, and a listener
-// entry's token is 403 not_operator. After the test's admin deletes the row, the restore makes it
-// again above every logged gen, and a second restore is 409 row_exists. Fails if the gen check
-// goes: the stale PUT lands.
 func TestASecondHoldCanBeSetAfterARelease(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -366,11 +336,6 @@ func TestASecondHoldCanBeSetAfterARelease(t *testing.T) {
 		require(t, "a second restore", http.StatusConflict, "row_exists")
 }
 
-// TestTheCutoverRecordIsWrittenOnlyUnderItsHold: under held with hold id H, a cutover PUT of
-// session/done stores hold_gen equal to the row's gen, and a second PUT of session/rolled_back
-// replaces it; the same PUT under prepare, or naming another hold id, is 409 hold_mismatch; a
-// listener entry's token is 403; GET lists the row. Fails if the held check goes: the PUT under
-// prepare lands.
 func TestTheCutoverRecordIsWrittenOnlyUnderItsHold(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -407,9 +372,6 @@ func TestTheCutoverRecordIsWrittenOnlyUnderItsHold(t *testing.T) {
 	}
 }
 
-// TestThePrepareOperatorWritesTheCohort is the routes' half of the prepare operator's step: a
-// records PUT of kind cohort under the current prepare hold id is stored, and one naming another
-// hold id is 409 hold_mismatch and stores nothing.
 func TestThePrepareOperatorWritesTheCohort(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -438,10 +400,6 @@ func TestThePrepareOperatorWritesTheCohort(t *testing.T) {
 	}
 }
 
-// A record moves only from the gen it names, a second insert of one is 409 gen_mismatch, and the
-// cohort's delete, hold abort's, deletes the cohort alone, while the journal stays, and keeps its
-// signed delete in nats_hold_record_deletes; a delete naming another hold id, or another kind,
-// deletes nothing and keeps nothing.
 func TestARecordMovesByItsGenAndTheAbortDeletesTheCohortAlone(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)
@@ -498,7 +456,6 @@ func TestTheCohortDeleteIsSignedAndRunsOnlyInPrepare(t *testing.T) {
 	cohorts := func(rig *holdRig) int {
 		return rig.count(`select count(*) from nats_hold_records where kind = 'cohort'`)
 	}
-	// prepared is a rig whose row is prepare under hold-d, with the cohort written twice: at gen 2.
 	prepared := func(t *testing.T) *holdRig {
 		rig := newHoldRig(t)
 		rig.bootstrap()
@@ -736,13 +693,6 @@ func mustJSON(v any) string {
 	return string(raw)
 }
 
-// TestTheHoldRoutesCarryTheirSignatures: GET /v1/nats-hold answers the row with its signed_at and
-// sig, and GET of the records and of the cutover rows each row with its sig, each verifying
-// against the operator's key; a record write and a cutover write with no sig, or with one over
-// another gen, are 400 bad_signature and store nothing; and /restore with the row absent and a
-// wrong gen is 409 gen_mismatch naming restore_gen, one above the log's highest, at which the
-// body signed afresh is stored. Fails if an answer drops its sig or signed_at, or the refusal its
-// restore_gen.
 func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	t.Parallel()
 	rig := newHoldRig(t)

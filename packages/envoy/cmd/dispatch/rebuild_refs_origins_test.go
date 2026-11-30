@@ -14,17 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestRebuildRefsReadsTheServedAndFormerOrigins: rebuild-refs reads a dashboard link at
-// DISPATCH_SERVER_URL, at an address DISPATCH_SERVED_ORIGINS lists and at one
-// DISPATCH_FORMER_ORIGINS lists as a reference to the issue its page names, as the server's own
-// index reads it (the API's TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins), and a
-// link at any other address as none, in a document's version and in a comment alike. A list the
-// server would refuse at its start stops rebuild-refs before it rewrites any reference: it exits 1
-// naming the setting, and the index holds what it held.
 func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// The issues each link names, by the address it is written at, and whether it is a reference.
 	links := []struct {
 		address, origin, issue string
 		reference              bool
@@ -39,8 +31,6 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 		pages = append(pages, link.origin+"/issues/"+link.issue)
 	}
 	text := "The plan is at " + strings.Join(pages, " and ") + " today.\n"
-	// What an earlier build wrote and indexed no reference of: four issues the links name, a fifth
-	// holding a document whose version holds the links, and a comment holding them.
 	const artifactID = "4f1d5c3e-8c55-4f43-9a7e-2b57b2f2b0a1"
 	const author = `{"kind":"user","id":"alice"}`
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
@@ -118,7 +108,6 @@ func TestRebuildRefsReadsTheServedAndFormerOrigins(t *testing.T) {
 	}
 }
 
-// citedIssues is the keys of the issues the refs index holds an edge to from the source kind id.
 func citedIssues(t *testing.T, database *store.Store, kind, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

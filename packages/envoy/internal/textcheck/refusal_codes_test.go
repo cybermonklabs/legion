@@ -34,7 +34,6 @@ var refusalCodes = []string{
 // envoy module, with packages/envoy/infra beneath it, and the Legion daemon's.
 var refusalCodeRoots = []string{"../..", "../../../daemon"}
 
-// generatedContracts is the one Go file that holds the codes as values, from this directory.
 const generatedContracts = "../contracts/generated.go"
 
 // No Go file of those modules holds one of the codes as a value but the generated one: a copy of
@@ -99,11 +98,6 @@ func TestTheRefusalCodeCheckSeesWhatItGuards(t *testing.T) {
 	}
 }
 
-// refusalCodeCopies names, as file:line: code, every Go string literal under root that holds one
-// of codes as a value: the literal's whole text, or a JSON string ("CODE") inside it, and counts
-// the Go files it read. The file generated names is passed over, and so are node_modules, vendor
-// and hidden directories. Comments are not literals, so prose about a code is not read, and neither
-// is a literal that names a code in a sentence, as a failure message does.
 func refusalCodeCopies(t *testing.T, root, generated string, codes []string) (offences []string, read int) {
 	t.Helper()
 	skip, err := filepath.Abs(generated)

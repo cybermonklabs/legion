@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// TestRetagWritesAndRemovesProjectChannels: create and retag --project-channels slack write the
-// secret's project-channels tag beside its owner and tier, and the rollback guard in its requesters
-// tag, on each store, and keep every other tag; --project-channels none removes it as every other
-// none removes its own, and a removal beside another change is refused before anything is
-// written, since it is a retag of its own. Any
-// value but slack, and none on create, is a usage error naming --project-channels and the reason
-// the broker would refuse the secret for, refused before the sign-in is read or the store is
-// called at all. show prints a project_channels line holding the tag ("-" for none), list prints
-// it in a PROJECT_CHANNELS column, and each form's --json carries it under project_channels, null
-// for a secret carrying none, so a census of the tagged secrets counts the rows where it is not
-// null.
 func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {

@@ -9,8 +9,6 @@ import (
 	"strings"
 )
 
-// ---------------------------------------------------------------- commands
-
 // modelCmd is one command the model runs, an index into cmdNames; noCmd is none. The indexes
 // follow the names' sorted order, which init checks, so a set of commands (modelCmds) lists its
 // members in their names' sorted order, the order in which toDone writes a set's entries, and two
@@ -72,7 +70,6 @@ var cmdNames = [numCmds]string{
 	cmdStreamsUpdate:         "streams update",
 }
 
-// cmdByName is each command by its name, for the package's readings, which name commands.
 var cmdByName = map[string]modelCmd{}
 
 func init() {
@@ -86,7 +83,6 @@ func init() {
 
 func (c modelCmd) String() string { return cmdNames[c] }
 
-// modelCmds is a set of commands, one bit per modelCmd.
 type modelCmds uint32
 
 func (s modelCmds) has(c modelCmd) bool          { return s&(1<<c) != 0 }
@@ -104,7 +100,6 @@ func (s modelCmds) all() iter.Seq[modelCmd] {
 	}
 }
 
-// String is the set's names in order, joined by "|".
 func (s modelCmds) String() string {
 	var names []string
 	for c := range s.all() {
@@ -112,8 +107,6 @@ func (s modelCmds) String() string {
 	}
 	return strings.Join(names, "|")
 }
-
-// ---------------------------------------------------------------- state
 
 // A state's numbers, its disk ids, gens, counts, steps and sets of targets, are int8: at the
 // model's bounds each stays below 100 (anotherDisk is the largest), so a state is about a hundred
@@ -225,8 +218,6 @@ func canon(s modelState) modelState {
 	return s
 }
 
-// ---------------------------------------------------------------- scenarios
-
 // modelScenario is one workflow as the operator drives it: the commands the operator sends in held,
 // its starting states, and its processes. hold set and hold abort from prepare are every
 // scenario's, and hold abort in held is every scenario's too, though only a table that names it
@@ -250,7 +241,6 @@ type modelOp struct {
 
 var targets = []string{"A", "B"}
 
-// proveLabels is each prove's label, by its set of targets.
 var proveLabels = func() []string {
 	out := make([]string, 1<<len(targets))
 	out[0] = "hold prove (plain)"
@@ -273,8 +263,6 @@ func (o modelOp) label() string {
 	return proveLabels[o.set]
 }
 
-// operatorCmd is the command the operator types: hold abort from prepare, and on a released row,
-// is hold abort.
 func operatorCmd(c modelCmd) modelCmd {
 	if c == cmdAbortPrepare || c == cmdAbortReleased || c == cmdAbortNoJournal {
 		return cmdAbort
@@ -395,11 +383,8 @@ func toDone(sc modelScenario, j modelJournal) Done {
 	return d
 }
 
-// itoa is a state's number as the record writes it.
 func itoa(n int8) string { return strconv.Itoa(int(n)) }
 
-// expected is a target's expected disk id: the latest prove's for a target it names, else the
-// step-1 map's (0 when it lacks it).
 func (j modelJournal) expected(tg int) int8 {
 	if j.ProvenSet&(1<<tg) != 0 {
 		return j.Proven[tg]
@@ -407,8 +392,6 @@ func (j modelJournal) expected(tg int) int8 {
 	return j.Step1[tg].ID
 }
 
-// disksMoved is the command's reading of the disks cur against the expected map, or v59's against
-// Proven's named targets alone.
 func disksMoved(r modelRules, j modelJournal, cur [2]modelDisk) bool {
 	if !j.Proved {
 		return false
@@ -424,8 +407,6 @@ func disksMoved(r modelRules, j modelJournal, cur [2]modelDisk) bool {
 	return false
 }
 
-// modelAsk is a request of Admit as the model's transitions make it: a modelRequest, with its
-// command by index.
 type modelAsk struct {
 	cmd                            modelCmd
 	disksMoved, rowReleased, plain bool
@@ -451,13 +432,10 @@ func a2(s modelState, c modelCmd) bool {
 	return true
 }
 
-// admitted is Admit's decision on a held row, and A2.
 func admitted(r modelRules, t modelTable, sc modelScenario, s modelState, o modelOp) bool {
 	return s.Row == 'H' && a2(s, o.cmd) && t.admits(sc, s.modelJournal, request(r, s, o))
 }
 
-// otherPendingAdmitted is v53's NEW-P check: another command's intent is pending, and the table
-// still admits it.
 func otherPendingAdmitted(r modelRules, t modelTable, sc modelScenario, s modelState, final modelCmd) bool {
 	for c := range s.Intent.all() {
 		if c == final || c == cmdRelease {

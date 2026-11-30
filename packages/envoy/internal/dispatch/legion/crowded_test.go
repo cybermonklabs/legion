@@ -145,7 +145,6 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute(t *
 	for seq, past := range []string{"testing", "merging", "reviewing"} {
 		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
 	}
-	// held is INFRA's share of the window while the first message past the cap has gone back once.
 	var held int
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
@@ -384,8 +383,6 @@ func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T)
 	}
 }
 
-// readsLockWaiters counts the statements of the rig's database that wait for a lock on
-// legion_reads.
 func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 	t.Helper()
 	var waiters int

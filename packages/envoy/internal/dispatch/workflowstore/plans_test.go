@@ -18,15 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The plan of an issue's run, a node of kind plan part of its issue, and the read of a project's
-// finished issues: each with its plan, the rating of each retro with its reason, its time and its
-// count of failed steps.
-
 // defaultSteps is the line of steps of an issue whose owner gave no plan.
 var defaultSteps = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
-// defaultPlan is the plan the daemon writes when the work of issue's generation starts and its
-// owner gave none: the source default and one task default holding the default steps.
 func defaultPlan(id, issue string, generation int64) PlanWrite {
 	return PlanWrite{
 		ID: id, Issue: issue, Generation: new(generation), Source: new(PlanSourceDefault),
@@ -42,7 +36,6 @@ func defaultPlanRead(id, issue string, generation int64) Plan {
 		Tasks: []PlanTask{{ID: "default", Steps: defaultSteps}}}
 }
 
-// putPlan writes one plan in a transaction of its own and commits it, as the route does.
 func putPlan(t *testing.T, pool *store.Pool, write PlanWrite, at time.Time) Plan {
 	t.Helper()
 	written, err := tryPutPlan(pool, write, at)
@@ -52,7 +45,6 @@ func putPlan(t *testing.T, pool *store.Pool, write PlanWrite, at time.Time) Plan
 	return written
 }
 
-// tryPutPlan runs one plan write in a transaction of its own (committed).
 func tryPutPlan(pool *store.Pool, write PlanWrite, at time.Time) (Plan, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Plan, error) { return PutPlan(ctx, tx, write, daemon, at) })
 }
@@ -83,8 +75,6 @@ func heldPlan(t *testing.T, pool *store.Pool, id string) Plan {
 	return plan
 }
 
-// A plan is one node of kind plan, part of its issue by one relation tuple, holding its source, its
-// run and its tasks, each attribute stated by one value tuple.
 func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -122,8 +112,6 @@ func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 	}
 }
 
-// PlanOfIssue reads the plan an issue holds under an id as the write answered it, and no plan for
-// an id no plan has, nor for the id of another issue's plan.
 func TestPlanOfIssueReadsThePlanItsIssueHolds(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -175,9 +163,6 @@ func TestAPlanWriteOfAHigherVersionReplacesItsFact(t *testing.T) {
 		return Plan{ID: id, Issue: "LEG-1", Project: "LEG", Generation: 1, Source: PlanSourceDefault,
 			Tasks: []PlanTask{{ID: "default", Steps: defaultSteps}}}
 	}
-	// planStep is one write of a case and the plan its node holds after it. replaced is whether the
-	// write replaced the fact, appending the four value tuples of the plan it wants; a write after
-	// the first that did not replace it appends nothing.
 	type planStep struct {
 		write    PlanWrite
 		want     Plan
@@ -273,12 +258,6 @@ func TestAPlanWriteOfAHigherVersionReplacesItsFact(t *testing.T) {
 	}
 }
 
-// A plan made with the source default holds its document and version empty, and holds no
-// document, so a later owner's write of the same id leaves no part of the default beside its own
-// fact: the owner's version, above the default's 0, replaces the source, the document, the version
-// and the tasks whole (TestAPlanWriteOfAHigherVersionReplacesItsFact), and the write, a later write
-// of the same default plan and the read of the project all answer the owner's plan as it was
-// written, with no default task and no default source left in it.
 func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closed := t0.Add(time.Hour)
@@ -298,8 +277,6 @@ func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	if owner := putPlan(t, pool, ownersPlan, minute(1)); planText(owner) != planText(want) {
 		t.Fatalf("a later owner's write answers\n%s\nwant the owner's plan whole\n%s", planText(owner), planText(want))
 	}
-	// A default write after the owner's plan is at a lower version: it changes nothing and
-	// appends no tuple.
 	before := wholeLog(t, pool)
 	if again := putPlan(t, pool, defaultPlan(id, "LEG-1", 1), minute(2)); planText(again) != planText(want) {
 		t.Fatalf("the default plan written again answers\n%s\nwant the owner's\n%s", planText(again), planText(want))
@@ -329,7 +306,6 @@ func planLog(t *testing.T, pool *store.Pool, id string) []loggedTuple {
 	return stated
 }
 
-// A value outside its form is refused ErrPlanInput, naming the field, and writes nothing.
 func TestAPlanWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for name, change := range map[string]func(*PlanWrite){
@@ -413,7 +389,6 @@ func TestAPlanStepTakesTheRolesAStepRecordTakes(t *testing.T) {
 	}
 }
 
-// An id the plan of one issue holds is refused ErrPlanOtherIssue to a write naming another issue.
 func TestAPlanIDOfAnotherIssueIsRefused(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -429,8 +404,6 @@ func TestAPlanIDOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
-// A plan is part of its issue as each step record is, and the read of the issue's steps lists the
-// records alone: the plan of each of its two runs is no step.
 func TestTheStepsOfAnIssueListNoPlan(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 1), minute(0))
@@ -448,8 +421,6 @@ func TestTheStepsOfAnIssueListNoPlan(t *testing.T) {
 	}
 }
 
-// seedIssues writes project and its issues straight into the tables, each with its status and, for
-// one that is closed, the moment it closed.
 func seedIssues(t *testing.T, pool *store.Pool, project string, issues ...seededIssue) {
 	t.Helper()
 	ctx := context.Background()
@@ -472,7 +443,6 @@ type seededIssue struct {
 	closed      *time.Time
 }
 
-// stepRun writes one run of one step of issue: its identity, and the start and end that are not nil.
 func stepRun(t *testing.T, pool *store.Pool, issue, kind, role string, place int, generation int64,
 	started, ended *time.Time, result string) string {
 	t.Helper()
@@ -491,7 +461,6 @@ func stepRun(t *testing.T, pool *store.Pool, issue, kind, role string, place int
 	return id
 }
 
-// ratedRetro writes the retro of issue's generation, from start to end, rated with its reason.
 func ratedRetro(t *testing.T, pool *store.Pool, issue string, generation int64, started, ended time.Time, rating int, reason string) string {
 	t.Helper()
 	id := stepRun(t, pool, issue, StepKindRetro, "implementer", 0, generation, &started, &ended, ResultPassed)
@@ -523,7 +492,6 @@ func issuePlanText(issue IssuePlan) string {
 		variantText(issue.Experiment))
 }
 
-// variantText is an experiment and its variant as experiment/variant, or none.
 func variantText(drawn *StepExperiment) string {
 	if drawn == nil {
 		return "none"
@@ -818,8 +786,6 @@ func TestAFinishedIssueNamesItsVariant(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))},
 		seededIssue{"LEG-2", "done", new(t0.Add(4 * time.Hour))}, seededIssue{"LEG-3", "done", new(t0.Add(3 * time.Hour))})
-	// run writes the start of the implementer's step of issue's generation, with the variant drawn
-	// where it names one.
 	run := func(issue string, generation int64, drawn *StepExperiment) {
 		t.Helper()
 		id := stepRun(t, pool, issue, StepKindStep, "implementer", 2, generation, new(minute(int(generation)*10)), nil, "")
@@ -905,8 +871,6 @@ func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	}
 }
 
-// since and until bound the close: an issue closed at since is listed and one closed at until is
-// not.
 func TestProjectPlansFiltersOnClosedAt(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	early, middle, late := t0.Add(time.Hour), t0.Add(2*time.Hour), t0.Add(3*time.Hour)

@@ -58,10 +58,6 @@ func TestTheGateBandLiesBelowTheEphemeralRangeItIsGiven(t *testing.T) {
 	})
 }
 
-// StartGate takes its port from just below this machine's ephemeral range, which it reads from
-// ephemeralRangePath. The test reads that file itself, as the rig does, and checks the ports of 20
-// gates against it: a StartGate that stopped reading the file and took a band of its own fails
-// here on every machine whose range does not start where that band ends.
 func TestEveryGatePortLiesJustBelowThisMachinesEphemeralRange(t *testing.T) {
 	t.Parallel()
 	low := fallbackEphemeralLow

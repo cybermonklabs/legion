@@ -96,10 +96,6 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	}
 }
 
-// writeCommentBatch reads its batch again under the owner lock (CommentsNamingNoNode) into a write
-// of its own, and leaves the caller's batch as it read it: a caller that reads its batch after the
-// write reads the rows it passed. Two comments are read, the first is removed, and the write gives
-// the second alone its node while the batch still lists both, first to last.
 func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

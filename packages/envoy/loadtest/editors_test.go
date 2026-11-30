@@ -36,8 +36,6 @@ func seededDocument(t *testing.T) *crdt.Doc {
 	return doc
 }
 
-// render reads doc's tree and renders it as Dispatch does, failing the test when either refuses
-// it: a tree outside the Proof schema.
 func render(t *testing.T, doc *crdt.Doc) string {
 	t.Helper()
 	tree, err := pmdoc.Read(doc.GetXmlFragment(proofFragment))
@@ -75,7 +73,6 @@ func TestEditParagraphStaysInsideTheProofSchema(t *testing.T) {
 			t.Fatalf("an edit left a paragraph that starts or ends with a space: %q", block)
 		}
 	}
-	// The same edits applied to a copy that only received the updates render the same.
 	replica := crdt.New()
 	if err := crdt.ApplyUpdateV1(replica, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		t.Fatalf("apply the edited document to a replica: %v", err)

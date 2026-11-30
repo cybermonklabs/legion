@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/list_clock_test.go
-// The deep review's round 2 on cybermonklabs/legion#4779 (R2-1): one project Dispatch does not
-// answer costs a list the rows that name it, and no other, inside the time Dispatch gives a list.
 package requests
 
 import (
@@ -16,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// stalledProject is the project the stand-in below does not answer for.
 const stalledProject = "SLOW"
 
 // stallFor is a projectaccess.Access that holds every access question about project for hold, or
@@ -74,7 +70,6 @@ func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 	reasons := []string{"TEAM-1: rotate the deploy key", "rotate the wiki key", stalledProject + "-1: rotate the slow key"}
 	for _, c := range []struct {
 		name string
-		// rows makes one row of the list for each of reasons, in order, and answers each one's id.
 		rows func(t *testing.T, m *Machine) []string
 		// listed is the ids the outsider's list answers.
 		listed func(t *testing.T, m *Machine) []string

@@ -31,8 +31,6 @@ const (
 )
 
 var (
-	// clusteredHubBaseTypes are what a hub registers without tailnet or a priority class: itself,
-	// its Kubernetes provider, the chart, the hub pods' NetworkPolicy and their PodMonitoring.
 	clusteredHubBaseTypes = []string{clusteredHubType, kubernetesProviderType, chartType, networkPolicyType, podMonitoringType}
 	// clusteredHubTailnetTypes are what tailnet adds: the tailnet hosts' auth key Secret, serve
 	// ConfigMap, ServiceAccount, Deployment and budget.
@@ -46,8 +44,6 @@ var (
 	clusteredHubTypes = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
 )
 
-// runClusteredHub constructs a clustered hub named example-clustered-hub from args under the
-// mocks, failing the test on an error.
 func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.Mocks {
 	t.Helper()
 	m, err := runClustered(t, "example-clustered-hub", args, nil)
@@ -55,14 +51,11 @@ func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.M
 	return m
 }
 
-// chartValues is the values the hub gives the chart, as the mocks recorded them.
 func chartValues(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.One(t, chartType).Inputs["values"]).(map[string]any)
 }
 
-// requireClusteredKubernetesChild asserts that r is a child of the hub on the provider the hub
-// built, and on no other.
 func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	t.Helper()
 	require.Equal(t, clusteredHubURN, r.RPC.GetParent(), "%s %s is the hub's child", r.Type, r.Name)
@@ -91,7 +84,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 		switch r.Type {
 		case clusteredHubType, kubernetesProviderType:
 		case chartType:
-			// The chart's children take the kubernetes entry of its providers.
 			requireClusteredKubernetesChild(t, r)
 			require.Len(t, r.RPC.GetProviders(), 1)
 			require.Contains(t, r.RPC.GetProviders()["kubernetes"], clusteredProviderRef)
@@ -180,8 +172,6 @@ func wantChartValues(authConf string) map[string]any {
 	}
 }
 
-// The chart's values, whole: wantChartValues says what each is for. auth.conf is the resolver's
-// rendering, the one TestClusteredNatsHubRendersTheVMHubsAuthorization holds to gcp:NatsHub's.
 func TestClusteredNatsHubChartValues(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
@@ -190,10 +180,6 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	require.NotEmpty(t, s.AuthConf)
 }
 
-// storageClassName names the claims' class, beside their size, and the sizes follow diskSizeGb,
-// maxFileStoreGb, natsCpu and natsMemory, GOMEMLIMIT following natsMemory (⌊0.8 × 4096⌋ MiB);
-// unset, the claim names no class (the cluster's default), as TestClusteredNatsHubChartValues
-// pins.
 func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	args := clusteredArgs()
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
@@ -269,7 +255,6 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	require.Equal(t, want, chartValues(t, m))
 }
 
-// withoutKeys is values with each of paths removed, a path being the keys from the top.
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {
 	for _, path := range paths {
 		parent := values
@@ -288,7 +273,6 @@ var (
 	storeMaxSizePath = []string{"config", "jetstream", "fileStore", "maxSize"}
 )
 
-// podAnnotations is the hub pods' annotations in the chart's values.
 func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
@@ -365,8 +349,6 @@ func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	}
 }
 
-// clusteredPolicyRules is the hub's NetworkPolicy's ingress rules, failing unless the policy is
-// an Ingress policy on the hub pods alone.
 func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	t.Helper()
 	r := m.Named(t, networkPolicyType, "envoy-nats")
@@ -379,7 +361,6 @@ func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	return spec["ingress"].([]any)
 }
 
-// namespaceRule is an ingress rule admitting each of namespaces to port.
 func namespaceRule(port float64, namespaces ...string) map[string]any {
 	from := make([]any, len(namespaces))
 	for i, namespace := range namespaces {
@@ -388,7 +369,6 @@ func namespaceRule(port float64, namespaces ...string) map[string]any {
 	return map[string]any{"from": from, "ports": []any{map[string]any{"port": port}}}
 }
 
-// podRule is an ingress rule admitting the pods of the policy's namespace wearing labels to port.
 func podRule(port float64, labels map[string]any) map[string]any {
 	return map[string]any{
 		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": labels}}},
@@ -440,10 +420,6 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
-// Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
-// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s and drops
-// each consumer series, which TestTheHubsScrapeKeepsNoConsumerSeriesOnEveryRender applies to what
-// the exporter serves.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 	m := runClusteredHub(t, clusteredArgs())
 	r := m.Named(t, podMonitoringType, "envoy-nats")

@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/reason_fan_out_test.go
-// The review of cybermonklabs/legion#4779: a stored reason naming the most projects a reason can
-// name is read inside the time Dispatch gives a list, its projects asked a few at a time and once
-// for the list, and a project Dispatch cannot answer for leaves off only the rows naming it.
 package requests
 
 import (
@@ -35,8 +31,6 @@ func densestReason(n int) string {
 	return strings.Join(keys, " ")
 }
 
-// fanOutLog is a projectaccess.Access that counts each access question it passes on, by project
-// and person, and the most it held at once, and fails every question about the project fail.
 type fanOutLog struct {
 	inner projectaccess.Access
 	fail  string
@@ -74,15 +68,6 @@ func (f *fanOutLog) States(ctx context.Context, projects []string) (map[string]p
 	return f.inner.States(ctx, projects)
 }
 
-// TestAListReadsAStoredReasonOfEightyProjectsWellInsideDispatchsWindow: two requests stored before
-// the cap, from two pods that name no person, so every reader's list holds them (everyonesPod),
-// each with a reason naming the same 80 projects, none of which Dispatch holds; beside them a
-// third request whose reason names no issue. Dispatch holds each answer 100 ms, and the client
-// holds none yet. An outsider's list asks the 80 questions MaySeeAtOnce at a time, and each once
-// for the list, though two rows name all 80, so it answers in well under half of Dispatch's 5 s:
-// one at a time they took 8 s. Where Dispatch cannot answer for one of the 80, the two rows naming
-// it are left off, asked about it once, and the third is listed: a project Dispatch could not be
-// asked about hides the rows it is named by, and no other.
 func TestAListReadsAStoredReasonOfEightyProjectsWellInsideDispatchsWindow(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took >= dispatchListWindow/2`).
 	reason := densestReason(80)

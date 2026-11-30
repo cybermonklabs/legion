@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// check is Check with a context that never ends, which the tests of the rules call: such a
-// context gives Check no error to answer.
 func check(c Context, in Input) []Finding {
 	findings, err := Check(context.Background(), c, in)
 	if err != nil {

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordedKeys is how many keys the importer's record of ended flights holds an entry for.
 func recordedKeys(process *Importer) int {
 	process.ended.mu.Lock()
 	defer process.ended.mu.Unlock()

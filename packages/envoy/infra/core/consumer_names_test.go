@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// CheckConsumerNames takes the three values a creator starts on, unset and the two modes, and
-// refuses every other by the caller's path, quoting it, as the creators' own rule refuses it at
-// start: case and surrounding whitespace count, and a list is no mode. A seed is refused first,
-// naming the path and never the value.
 func TestCheckConsumerNamesTakesTheTwoModesAndUnset(t *testing.T) {
 	for _, input := range []string{"consumerNames", "listener.consumerNames", "tailnet.listener.consumerNames"} {
 		for _, value := range []string{"", "fixed", "fresh"} {
@@ -31,8 +27,6 @@ func TestCheckConsumerNamesTakesTheTwoModesAndUnset(t *testing.T) {
 	}
 }
 
-// Check refuses a consumer-name setting the creators refuse, under core's own name for it, and
-// Env, which runs Check, renders nothing then.
 func TestListenerConfigCheckRefusesAConsumerNameSettingTheListenerRefuses(t *testing.T) {
 	config := core.ListenerConfig{MachineID: "m", Port: 9020, ConsumerNames: "Fresh"}
 	want := `consumerNames "Fresh" must be "fixed" or "fresh"`

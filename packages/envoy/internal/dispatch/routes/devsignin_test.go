@@ -80,7 +80,6 @@ func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// whoamiAs answers GET /auth/whoami for a browser carrying cookie.
 func whoamiAs(t *testing.T, handler http.Handler, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	request := devSignInRequest(t, devSignInOrigin+"/auth/whoami")
@@ -349,7 +348,6 @@ func TestDevSignInRouterRefusesAnotherHost(t *testing.T) {
 		t.Fatalf("bearer whoami with the dashboard Host: %d %s", response.Code, response.Body.String())
 	}
 
-	// A host name is compared without regard to case.
 	named := newDevSignInRouter(t, "http://localhost:8777", &memorySessionStore{generations: map[string]int64{}})
 	request := devSignInRequest(t, "http://localhost:8777/auth/_dev/signin?login=alice")
 	request.Host = "LocalHost:8777"
@@ -434,7 +432,6 @@ func TestBuildAppContextDevSignInRefusesAPublicOrigin(t *testing.T) {
 			t.Errorf("ServerURL %q: error %v, want a refusal naming DISPATCH_SERVER_URL", serverURL, err)
 		}
 	}
-	// The host DevSignInOrigin hands back is the one the router then requires as every Host.
 	for serverURL, host := range map[string]string{
 		"http://127.0.0.1:8777": "127.0.0.1:8777",
 		"http://LOCALHOST:8777": "LOCALHOST:8777",

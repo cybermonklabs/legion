@@ -34,8 +34,6 @@ import (
 // actionsRequestToken is the request token GitHub gave the job in these rows.
 const actionsRequestToken = "example-actions-request-token"
 
-// actionsFixture is testdata/github-actions-token.json, which packages/cipher-client's suite reads
-// too.
 type actionsFixture struct {
 	RequestURL struct {
 		QueryKeys []string `json:"query_keys"`
@@ -105,7 +103,6 @@ func signRunToken(fixture actionsFixture) (string, error) {
 	return signed.CompactSerialize()
 }
 
-// actionsRequest is one request the stub GitHub received, as it received it.
 type actionsRequest struct {
 	Method, Path, Authorization string
 	Query                       url.Values
@@ -143,7 +140,6 @@ func newStubGitHub(t *testing.T, fixture actionsFixture) *stubGitHub {
 			return
 		}
 		stub.answered = append(stub.answered, token)
-		// The fixture's own answer, its placeholder replaced by the token.
 		body := maps.Clone(fixture.Answer.Body)
 		for member, value := range body {
 			if value == "${jwt}" {
@@ -174,16 +170,10 @@ func (s *stubGitHub) seen() ([]actionsRequest, []string) {
 	return slices.Clone(s.requests), slices.Clone(s.answered)
 }
 
-// actionsIdentity is the identity of a job GitHub gave requestToken, whose request URL is
-// requestURL, for the fixture's audience.
 func actionsIdentity(fixture actionsFixture, requestURL, requestToken string) *GitHubActionsIdentity {
 	return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: fixture.Audience, HTTP: HTTPClient()}
 }
 
-// TestGitHubActionsIdentityAsksForItsAudienceWithTheRequestToken: the job asks GitHub once per
-// trade, at the URL GitHub gave it with that URL's own query kept and the audience added to it,
-// with the request token as its bearer, and the broker is shown the token GitHub answered as a
-// workflow run's.
 func TestGitHubActionsIdentityAsksForItsAudienceWithTheRequestToken(t *testing.T) {
 	fixture := readActionsFixture(t)
 	github := newStubGitHub(t, fixture)
@@ -263,10 +253,6 @@ func TestGitHubActionsIdentityAsksAgainForEveryToken(t *testing.T) {
 	}
 }
 
-// TestGitHubActionsIdentityRefusalNamesItsStatusAndNothingItWasSent: GitHub refuses a request
-// token with the answer a real run was given. The error names the request URL by its variable and
-// GitHub's status, and holds neither the request token nor any text of GitHub's answer; and the
-// broker is asked nothing. A request that got no answer names its class, and not the URL.
 func TestGitHubActionsIdentityRefusalNamesItsStatusAndNothingItWasSent(t *testing.T) {
 	fixture := readActionsFixture(t)
 	github := newStubGitHub(t, fixture)
@@ -372,7 +358,6 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 			}
 		})
 	}
-	// Control: plain http to this machine's loopback is asked.
 	github := newStubGitHub(t, fixture)
 	if _, _, err := actionsIdentity(fixture, github.requestURL, actionsRequestToken).Token(context.Background()); err != nil {
 		t.Fatalf("Token at %s: %v; want a loopback request URL asked", github.requestURL, err)

@@ -23,16 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
-// prefix is refused, each handed to the set under its whole name in the store with its reason
-// and its owner tag, while every other secret is still served: one person's malformed tag never
-// freezes anyone else's policy. The owner is the tag as the store holds it, and empty for the two
-// reasons that tag is itself the fault. A secret with no value and a tag or key fault is refused
-// for the fault, which a value alone would not fix. The pod's first load over the same store
-// writes the exact RefusedMessage line for each, marked first_load and in the order of the
-// secrets' names. The one secret it serves carries shape=document, so the table holds both
-// halves of that tag: a word the loader knows is carried into the Secret, and a word it does not
-// is refused.
 func TestLoadRefusesEachUnservableSecretByNameWithTheExactLine(t *testing.T) {
 	refusals := map[string]struct {
 		secret memory.Secret
@@ -225,10 +215,6 @@ func awaitQuiet[T any](t testing.TB, what string, read func() (T, bool)) T {
 	})
 }
 
-// TestVersionNamesThePolicyNotItsValues pins that the version is a function of the served policy
-// alone: a value change gives the same version, and any owner, tier or name change gives another.
-// That the listing's order gives none and a source's change gives another is the AWS store's
-// half, over ListSecrets (secretstore/aws, TestVersionNamesThePolicyNotItsListingOrder).
 func TestVersionNamesThePolicyNotItsValues(t *testing.T) {
 	load := func(ss ...memory.Secret) string {
 		t.Helper()
@@ -391,10 +377,6 @@ func TestGoldenDigestWithScopesAndAdmin(t *testing.T) {
 	}
 }
 
-// TestALeftoverShapeTagIsIgnored: a shape tag is no tag of this broker's. A secret a writer left
-// one on loads exactly as it would without it, whatever word the tag holds — a word the tag once
-// took and a word it never did alike — and the namespace's version is the version of the same
-// namespace with the tags removed, so no leftover tag moves a deployment's policy version.
 func TestALeftoverShapeTagIsIgnored(t *testing.T) {
 	load := func(leftover map[string]string) *policy.Set {
 		t.Helper()
@@ -440,11 +422,6 @@ func TestMergedSetVersionEqualsAFullLoads(t *testing.T) {
 	}
 }
 
-// TestLoadOneAnswersOneNameByLoadsRules pins LoadOne against Load for the same secret: served, or
-// refused with the reason and the owner Load hands to the set for it (the owner empty for a
-// reason that is the owner tag's own), or absent - none exists, or it is scheduled for deletion -
-// which is no refusal. Like Load it logs nothing: the lines are Current's. A name no secret can
-// carry is ErrNameInvalid.
 func TestLoadOneAnswersOneNameByLoadsRules(t *testing.T) {
 	deleting := policytest.Secret("DELETING", owner, policy.TierAgent, "v")
 	deleting.DeletedAt = new(time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC))
@@ -512,8 +489,6 @@ func TestLoadOneMakesNoCallForAnIDPastSecretsManagersNameLimit(t *testing.T) {
 	}
 }
 
-// samplesOf is every sample of metric the registry serves, one per line in the order the scrape
-// writes them.
 func samplesOf(t *testing.T, registry *metrics.Registry, metric string) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -689,8 +664,6 @@ func TestAdminCap(t *testing.T) {
 		devAccount   = "dev-person@example-agent-identities.iam.gserviceaccount.com"
 		accountValue = `{"service_account": "releases@example-project.iam.gserviceaccount.com"}`
 	)
-	// An admin secret as the rules want it (ListedSecret's max-grant is an hour), a secret that
-	// only lists its requesters, and a google-service-account one, each before a row's edit.
 	adminSecret := func(name, tier string, edit func(*memory.Secret)) memory.Secret {
 		s := policytest.ListedSecret(name, person, tier, person, "v")
 		s.Tags[policy.TagAdmin] = "true"
@@ -709,7 +682,6 @@ func TestAdminCap(t *testing.T) {
 		return s
 	}
 	unedited := func(*memory.Secret) {}
-	// The name a session asks for the fixture by, which the refusals are keyed under.
 	nameOf := func(s memory.Secret) string {
 		return policy.SlugToName(strings.TrimPrefix(s.Name, policytest.Prefix))
 	}

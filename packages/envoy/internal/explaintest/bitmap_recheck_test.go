@@ -22,10 +22,6 @@ import (
 // A capture whose recheck removes no row read no lossy page, and is captured again with more rows.
 const bitmapRecheckPlan = "testdata/bitmap_recheck.json"
 
-// Nodes reads the rows a bitmap heap scan's index recheck removed ("Rows Removed by Index
-// Recheck") as RowsRemovedByIndexRecheck: the fixture's scan of t, which tests its rows by its
-// Recheck Cond and by no Filter, removed rows by its recheck and none by a Filter, and the Bitmap
-// Index Scan under it, which rechecks nothing, removed none.
 func TestNodesReadTheRowsAnIndexRecheckRemoved(t *testing.T) {
 	raw, err := os.ReadFile(bitmapRecheckPlan)
 	if err != nil {

@@ -184,8 +184,6 @@ func liveListenerAnswer(t *testing.T, addr, path, host string) (int, string) {
 	return liveListenerAnswerAs(t, addr, path, host, "")
 }
 
-// liveListenerAnswerAs is liveListenerAnswer presenting token as a bearer, or no Authorization
-// header when token is empty.
 func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "http://"+addr+path, nil)

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// hubAbortRows are TestTheHoldJournal's rows of hub-restore's hold abort: before and after a done
-// prove, after a stopped census, after the proven disk is lost, and after a crash before the
-// release. TestTheHoldJournal runs them in its own order of rows. Each row runs on a schema of its
-// own.
 func hubAbortRows(t *testing.T) {
 	ctx := context.Background()
 	t.Run("hub-restore's hold abort: before a prove it completes, after one it is excluded, refused it stops", func(t *testing.T) {
@@ -187,9 +183,6 @@ func hubAbortRows(t *testing.T) {
 	})
 }
 
-// wayOutRows are TestTheHoldJournal's rows of the way out of a command that fails, the buckets
-// backup, the records floor and the end of the hold, which it runs last. Each row runs on a schema
-// of its own.
 func wayOutRows(t *testing.T) {
 	ctx := context.Background()
 	// A buckets command that fails for good after its intent must not wedge the hold: its stop
@@ -198,13 +191,11 @@ func wayOutRows(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-wayout", holdrecord.WorkflowBucketsRestore, nil)
-		// The first run is cut after its intent: its process is gone, the intent pending.
 		if _, err := c.Admit(ctx, "h-wayout", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		_, err := c.Admit(ctx, "h-wayout", cmd(holdrecord.CommandAbort), nil)
 		refused(t, "hold abort with the cut restore's intent pending", err, holdrecord.ErrBusy, "buckets restore")
-		// Its rerun fails for good after deleting the bucket, and its stop names what it left.
 		if _, err := c.Admit(ctx, "h-wayout", cmd("buckets restore"), nil); err != nil {
 			t.Fatalf("the restore's rerun: %v", err)
 		}
@@ -263,7 +254,6 @@ func wayOutRows(t *testing.T) {
 			}
 			_, err := c.Admit(ctx, s.holdID, cmd(holdrecord.CommandRelease), nil)
 			refused(t, s.holdID+": hold release after the stop", err, holdrecord.ErrOutOfOrder, "not complete")
-			// The way out is hold abort, which ends the hold.
 			if _, err := c.Admit(ctx, s.holdID, cmd(holdrecord.CommandAbort), nil); err != nil {
 				t.Fatalf("%s: hold abort after the stop: %v", s.holdID, err)
 			}
@@ -299,8 +289,6 @@ func wayOutRows(t *testing.T) {
 			t.Fatal("the recreate after the backups did not complete the record")
 		}
 		release(t, c, "h-backup-recreate")
-		// A second hold: the recreate before any backup is refused, and a backup that stops having
-		// changed nothing leaves a hold that hold release ends.
 		hold(t, c, "h-recreate-first", holdrecord.WorkflowBucketsRecreate, nil)
 		_, err := c.Admit(ctx, "h-recreate-first", cmd("buckets recreate"), nil)
 		refused(t, "the recreate before any backup", err, holdrecord.ErrOutOfOrder, commandBackup)
@@ -350,7 +338,6 @@ func wayOutRows(t *testing.T) {
 		recreateStops(t, c, "h-replay", "envoy_sessions deleted")
 		_, err := c.Admit(ctx, "h-replay", cmd(holdrecord.CommandRelease), nil)
 		refused(t, "hold release after the recreate's stop", err, holdrecord.ErrOutOfOrder, "not complete")
-		// A database writer puts back the earlier signed journal: hold set's entries alone.
 		if _, err := r.Pool.Exec(ctx, `update nats_hold_records set value = $1::jsonb, gen = $2, sig = $3 where hold_id = 'h-replay' and kind = 'done'`, older, olderGen, olderSig); err != nil {
 			t.Fatal(err)
 		}
@@ -406,7 +393,6 @@ func wayOutRows(t *testing.T) {
 			if _, err := c.Admit(ctx, holdID, cmd(x.command), nil); err != nil {
 				t.Fatal(err)
 			}
-			// The first run is cut after its intent: no entry follows it. Its rerun is admitted.
 			if _, err := c.Admit(ctx, holdID, cmd(x.command), nil); err != nil {
 				t.Fatalf("%s: the rerun after the cut run: %v", x.command, err)
 			}
@@ -433,8 +419,6 @@ func wayOutRows(t *testing.T) {
 		}
 	})
 
-	// Not only the buckets commands: every command whose own check can refuse after its intent
-	// stops, recording what it left, and hold abort then ends the hold.
 	t.Run("a streams update that fails for good stops, and hold abort ends the hold", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -499,8 +483,6 @@ func wayOutRows(t *testing.T) {
 		abortRefused("with hold set's done entry alone")
 		run(t, c, "h-nostop", cmd("create-bucket"), nil, nil)
 		abortRefused("after create-bucket's done entry")
-		// convert stops, replay gives K a start, and convert's rerun completes: convert's latest
-		// entry is then its done, so no command has stopped, and abort is refused again.
 		if _, err := c.Admit(ctx, "h-nostop", cmd("convert"), nil); err != nil {
 			t.Fatal(err)
 		}
@@ -525,20 +507,16 @@ func wayOutRows(t *testing.T) {
 		if err := c.AppendStop(ctx, "h-abortrerun", holdrecord.CommandSet, "a step of 2 to 6 failed"); err != nil {
 			t.Fatal(err)
 		}
-		// The first abort stops at its row move (the row was restored since its read)...
 		if _, err := c.Admit(ctx, "h-abortrerun", cmd(holdrecord.CommandAbort), nil); err != nil {
 			t.Fatalf("hold abort after hold set's stop: %v", err)
 		}
 		if err := c.AppendStop(ctx, "h-abortrerun", holdrecord.CommandAbort, "409 gen_mismatch at the row move"); err != nil {
 			t.Fatal(err)
 		}
-		// ...hold set runs again and finishes, so hold set's latest entry is a done...
 		run(t, c, "h-abortrerun", cmd(holdrecord.CommandSet), nil, nil)
-		// ...the second abort, admitted on its own stop, crashes after its intent...
 		if _, err := c.Admit(ctx, "h-abortrerun", cmd(holdrecord.CommandAbort), nil); err != nil {
 			t.Fatalf("hold abort after its own stop: %v", err)
 		}
-		// ...and its rerun, with no command's latest entry a stop, is admitted and ends the hold.
 		if _, err := c.Admit(ctx, "h-abortrerun", cmd(holdrecord.CommandAbort), nil); err != nil {
 			t.Fatalf("the crashed abort's rerun: %v", err)
 		}

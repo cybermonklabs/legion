@@ -47,7 +47,6 @@ const (
 	capturedCheckName  = "test"
 )
 
-// captured is one file of testdata, read whole.
 func captured(t *testing.T, name string) string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", name))
@@ -57,7 +56,6 @@ func captured(t *testing.T, name string) string {
 	return string(body)
 }
 
-// capturedObjects is one captured REST listing as the webhook's own bodies carry its objects.
 func capturedObjects(t *testing.T, name string) []object {
 	t.Helper()
 	var items []object
@@ -70,8 +68,6 @@ func capturedObjects(t *testing.T, name string) []object {
 	return items
 }
 
-// capturedPull is the one open pull request of the captured GraphQL page, as GitHub answered
-// it: the node the pass maps a head out of.
 func capturedPull(t *testing.T) *graphQLPull {
 	t.Helper()
 	var answer graphQLAnswer
@@ -84,8 +80,6 @@ func capturedPull(t *testing.T) *graphQLPull {
 	return answer.Data.Repository.PullRequests.Nodes[0]
 }
 
-// capturedHead is the pass's own mapping of the captured GraphQL page: the head GitHub answered
-// and the check objects it holds, through the code the pass runs.
 func capturedHead(t *testing.T) queryHead {
 	t.Helper()
 	head := headOf(capturedPull(t), false, nil)
@@ -95,8 +89,6 @@ func capturedHead(t *testing.T) queryHead {
 	return head
 }
 
-// observationsOf is each object of a listing as the observation the CI record is written from,
-// keyed by the check run id or the suite id it is recorded under.
 func observationsOf(t *testing.T, event string, items []object) map[string]contracts.CIObservation {
 	t.Helper()
 	mapped := map[string]contracts.CIObservation{}
@@ -150,8 +142,6 @@ func TestGitHubsQueryAndItsRESTListingsMapToOneSetOfObservations(t *testing.T) {
 		}
 	}
 
-	// The one run and the one suite k5 names, read out of the same answers by hand, so what
-	// the comparison above is about is named once in full.
 	queried := observationsOf(t, "check_run", head.runs)[fmt.Sprint(capturedRunID)]
 	if queried.CheckName != capturedCheckName || queried.Status != "completed" || queried.Conclusion != "success" {
 		t.Errorf("run %d maps from the query to %+v, want the completed, passing %q the webhook recorded",
@@ -178,8 +168,6 @@ func statusPagePull(t *testing.T) *graphQLPull {
 	return answer.Data.Repository.PullRequests.Nodes[0]
 }
 
-// statusObservationsOf is each status object as the observation the CI record is written from,
-// keyed by its context, leaving out every object the mapping maps to none.
 func statusObservationsOf(items []object) map[string]contracts.StatusObservation {
 	mapped := map[string]contracts.StatusObservation{}
 	for _, item := range items {
@@ -190,12 +178,6 @@ func statusObservationsOf(items []object) map[string]contracts.StatusObservation
 	return mapped
 }
 
-// One head's commit statuses in the shape of GitHub's query and in that of its REST listing, both
-// built from the fields GitHub documents for a StatusContext and for the combined status of a
-// reference (testdata/graphql-page-statuses.json, testdata/rest-commit-statuses.json), map to the
-// very same status observations, field for field, and to no more than the statuses in success,
-// failure or error: a pending status, and GraphQL's EXPECTED, map to none either way. A status
-// field GitHub refused costs the head its statuses alone: its check objects map as before.
 func TestGitHubsQueryAndItsRESTListingMapAHeadsStatusesToOneSetOfObservations(t *testing.T) {
 	t.Parallel()
 	head := headOf(statusPagePull(t), false, nil)
@@ -262,8 +244,6 @@ func TestAPassOverACapturedAnswerChangesNothingTheWebhooksRecorded(t *testing.T)
 	}
 	t.Cleanup(func() { _ = settlements.Unsubscribe() })
 
-	// The listener's own webhooks, carrying the very objects GitHub's REST listings answer
-	// with: every run of the head, and every suite of it that has completed.
 	delivery := 0
 	for _, item := range capturedObjects(t, "rest-check-runs.json") {
 		delivery++

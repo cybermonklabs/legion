@@ -61,9 +61,6 @@ func otherXKey(t *testing.T) string {
 	return key
 }
 
-// Both hubs render the callout inside the authorization block, after the users, with every keyed
-// user's key in auth_users in the users' order: the session user's last, since the hub renders it
-// last; the clustered hub's auth.conf is the VM hub's text for the same users.
 func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 	conf, err := gcp.NatsHubAuthConf(calloutNatsHub())
 	require.NoError(t, err)
@@ -76,9 +73,6 @@ func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 	require.Equal(t, conf, s.AuthConf, "the clustered hub renders the VM hub's authorization for the same users")
 }
 
-// Without authCallout each hub renders what it rendered before the callout existed: the
-// configuration and every other value hold no callout line (R9). The goldens the other tests pin
-// (cloud-config.golden, the chart values) are that text, unchanged.
 func TestAHubWithoutTheCalloutRendersNoCalloutLine(t *testing.T) {
 	conf, err := gcp.NatsHubAuthConf(exampleArgs())
 	require.NoError(t, err)
@@ -88,11 +82,6 @@ func TestAHubWithoutTheCalloutRendersNoCalloutLine(t *testing.T) {
 	require.NotContains(t, podAnnotations(values), "envoy-infra.sjawhar.dev/auth-callout")
 }
 
-// clusteredListenerPlacements are the places gcp:ClusteredNatsHub's session listener can be
-// declared, each an edit that adds it to a hub with no tailnet: tailnet.listener, which the tailnet
-// always runs, or the hub's own listener input. Applied to calloutClusteredHub, the tailnet edit
-// gives clusteredArgs behind the callout. A third placement is added here, once, for every test
-// that reads the list.
 func clusteredListenerPlacements() []struct {
 	name string
 	edit func(a *gcp.ClusteredNatsHubArgs)
@@ -158,7 +147,6 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 	}
 }
 
-// core's refusals of the callout reach the consumer as a core.InputError naming authCallout.
 func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 	for _, row := range []struct {
 		name string

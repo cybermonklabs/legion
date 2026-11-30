@@ -16,12 +16,9 @@ import (
 )
 
 const (
-	// buildPathsEnv names the file TestBuildChild appends each path it was handed to.
 	buildPathsEnv = "CMDTEST_BUILD_PATHS"
 	// buildSecondEnvEnv makes TestBuildChild's second build ask for another environment.
 	buildSecondEnvEnv = "CMDTEST_BUILD_SECOND_ENV"
-	// buildLockProbeEnv makes TestBuildChild first try to take the lock of its process's directory
-	// of builds (requireOwnDirLocked).
 	buildLockProbeEnv = "CMDTEST_BUILD_LOCK_PROBE"
 	// goLogEnv names the file the go stand-in (goStandIn) appends each build it is asked for to,
 	// goRealEnv the go it then runs, and goFailOnceEnv a file whose presence makes it fail the next
@@ -31,9 +28,6 @@ const (
 	goFailOnceEnv = "CMDTEST_GO_FAIL_ONCE"
 )
 
-// TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
-// each asking BuildCommand for hello, running it, and appending the path it was handed to
-// buildPathsEnv's file. It is skipped where buildChildEnv is unset.
 func TestBuildChild(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(buildChildEnv) == "" {
@@ -64,8 +58,6 @@ func TestBuildChild(t *testing.T) {
 	}
 }
 
-// requireOwnDirLocked fails t unless the directory of this process's builds is locked: a lock taken
-// through another open of it, as another process's sweep takes one, would block (EWOULDBLOCK).
 func requireOwnDirLocked(t *testing.T) {
 	t.Helper()
 	dir := builds
@@ -84,16 +76,12 @@ func requireOwnDirLocked(t *testing.T) {
 	t.Log("the process's directory of builds is locked")
 }
 
-// buildRun is what one run of a build row's process left: the paths its tests were handed, the
-// builds the go stand-in was asked for, the process's pid, exit code and output.
 type buildRun struct {
 	paths, builds []string
 	pid, exit     int
 	out           string
 }
 
-// runBuildChild runs this test binary's TestBuildChild as a process of its own, with mode as
-// buildChildEnv, the go stand-in first on PATH, and env added to its environment.
 func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	t.Helper()
 	real, err := exec.LookPath("go")
@@ -126,8 +114,6 @@ func runBuildChild(t *testing.T, mode string, env ...string) buildRun {
 	return run
 }
 
-// goStandIn is a go that appends each build it is asked for to goLogEnv's file, fails it once
-// where goFailOnceEnv's file is there, and otherwise runs goRealEnv's go.
 const goStandIn = `#!/bin/sh
 if [ "$1" = build ]; then
   echo "$*" >>"$` + goLogEnv + `"
@@ -140,7 +126,6 @@ fi
 exec "$` + goRealEnv + `" "$@"
 `
 
-// readLines is path's lines, none where it does not exist.
 func readLines(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -156,7 +141,6 @@ func readLines(t *testing.T, path string) []string {
 	return nil
 }
 
-// requireGone fails t where path is still there.
 func requireGone(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -164,9 +148,6 @@ func requireGone(t *testing.T, path string) {
 	}
 }
 
-// TestATestProcessUnderMainBuildsEachCommandOnce: under Main, two tests that ask for one build are
-// handed one binary, which go built once, in a subdirectory of the process's own directory
-// (cmdtest-<pid>-*), and that directory is gone once the process has ended.
 func TestATestProcessUnderMainBuildsEachCommandOnce(t *testing.T) {
 	t.Parallel()
 	run := runBuildChild(t, "main")
@@ -183,9 +164,6 @@ func TestATestProcessUnderMainBuildsEachCommandOnce(t *testing.T) {
 	requireGone(t, processDir)
 }
 
-// TestABuildWithoutMainFailsNamingMain: a test process whose TestMain does not run Main or Run has
-// no directory of builds, so a build fails the test that asked, naming cmdtest.Main, and runs no go
-// build.
 func TestABuildWithoutMainFailsNamingMain(t *testing.T) {
 	t.Parallel()
 	run := runBuildChild(t, "plain")
@@ -194,9 +172,6 @@ func TestABuildWithoutMainFailsNamingMain(t *testing.T) {
 	}
 }
 
-// TestAnotherEnvironmentIsAnotherBuildUnderMain: under Main, a test that asks for the build with
-// another environment is handed another binary, built again, in a directory of its own, so the
-// directory of each binary holds that binary alone.
 func TestAnotherEnvironmentIsAnotherBuildUnderMain(t *testing.T) {
 	t.Parallel()
 	run := runBuildChild(t, "main", buildSecondEnvEnv+"=1")
@@ -208,9 +183,6 @@ func TestAnotherEnvironmentIsAnotherBuildUnderMain(t *testing.T) {
 	}
 }
 
-// TestAFailedBuildFailsEveryTestThatAsksUnderMain: under Main, a build that fails fails the test
-// that asked with go's own output, and every later test that asks for the same build with that
-// output too, without building it again.
 func TestAFailedBuildFailsEveryTestThatAsksUnderMain(t *testing.T) {
 	t.Parallel()
 	failOnce := filepath.Join(t.TempDir(), "fail-once")
@@ -306,8 +278,6 @@ func TestAProcessHoldsTheLockOfItsDirectoryOfBuilds(t *testing.T) {
 	}
 }
 
-// holdLock holds a flock on dir for the rest of t, as a running process holds its directory of
-// builds' (makeProcessDir).
 func holdLock(t *testing.T, dir string) {
 	t.Helper()
 	f, err := os.Open(dir)

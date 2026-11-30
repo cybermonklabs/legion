@@ -157,9 +157,6 @@ func TestARefusedCreationWebhookIsFoundByTheVerifyReadAndTheHeadStaysOpen(t *tes
 	}
 }
 
-// A verify read that fails, or that reads the check runs and then fails on the check suites,
-// answers nothing: the record's VerifiedRev stays as it was, the request stays for a later read,
-// and the head is not published.
 func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -182,8 +179,6 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 			h.github.answerStatus(row.path, http.StatusBadGateway)
 			before := h.github.count()
 			h.verifyPass()
-			// The read reached the listing that failed, and every listing before it answered: the
-			// answer was cut there, not before GitHub was asked.
 			if asked := h.github.sincePath(before, row.path); len(asked) == 0 {
 				t.Fatalf("the verify pass never asked GitHub for %s", row.path)
 			}
@@ -199,9 +194,6 @@ func TestAVerifyReadThatFailsOrStopsPartWayWritesNoAnswer(t *testing.T) {
 	}
 }
 
-// A verify read GitHub answers complete and empty -- no check run, no check suite -- is an answer
-// all the same: it writes the request's revision as VerifiedRev, the head settles on what the
-// record holds, and the request is deleted.
 func TestAnEmptyCompleteVerifyReadAnswersTheRequest(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, reviewerAppID)
@@ -371,12 +363,6 @@ func TestAVerifyReadFailingPastTenMinutesBacksOffDoublingAndAnswersOnceGitHubDoe
 	}
 }
 
-// A failure no later read mends gives its episode up at once, and for good: here GitHub answers
-// the head's check runs 404. The first read logs one ERROR naming the head and deletes the
-// request; the episode's request, written again before every pass for 31 minutes, past each point
-// where a failure a later read may mend is read again, and after GitHub answers again, is deleted
-// unread each time. A new observation of the head starts a new episode, which is read afresh and
-// publishes.
 func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, reviewerAppID)
@@ -483,7 +469,6 @@ func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T)
 	}
 }
 
-// The failures that end an episode at once are the ones every later read meets again.
 func TestPermanentVerifyFailuresAreTheOnesNoLaterReadMends(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -621,7 +606,6 @@ func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	}
 }
 
-// countingLeases is a lease pool that counts the leases asked of it and grants none.
 type countingLeases struct {
 	mu    sync.Mutex
 	asked int

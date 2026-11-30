@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// everyForm holds each form of a text of The Spec that ExtractDocument reads, and a term-shaped
-// line outside Terms.
 const everyForm = "# Fixture\n" +
 	"\n" +
 	":::requirement{#ship-at-head}\n" +
@@ -106,9 +104,6 @@ func TestExtractCountsWhatItRead(t *testing.T) {
 	}
 }
 
-// TestExtractReadsLevelOneShape reads level one's 43 system, component and interface headings
-// and its table of components: the 40 that stand under a heading of their own and in the table
-// are one text each.
 func TestExtractReadsLevelOneShape(t *testing.T) {
 	markdown, err := os.ReadFile("testdata/level-one-components.md")
 	if err != nil {
@@ -134,10 +129,6 @@ func TestExtractReadsLevelOneShape(t *testing.T) {
 	}
 }
 
-// TestExtractNamesARepeatedID reads two typed blocks that name one id as every reader of the
-// document reads them: the first keeps the id, and the second has the id that the parser gives
-// it. A node and kind that two other forms give with another body, a component's purpose under
-// its heading and in the table, is two texts, the second named "<node> (2)".
 func TestExtractNamesARepeatedID(t *testing.T) {
 	markdown := ":::requirement{#a}\nLegion lands a change.\n:::\n\n:::requirement{#a}\nOne. Two. Three.\n:::\n"
 	got, err := ExtractDocument("spec.md", 1, markdown)
@@ -167,8 +158,6 @@ func TestExtractNamesARepeatedID(t *testing.T) {
 	}
 }
 
-// TestExtractSkipsCodeFences holds the extractor to the document's own texts: an example in a
-// code fence, as a how-to writes one, is no text of The Spec.
 func TestExtractSkipsCodeFences(t *testing.T) {
 	markdown := "```\n:::requirement{#example}\nOne. Two. Three.\n:::\n- **<statement>** `<id>` · under: `<parent id>` · check: `none`\n```\n\n~~~\nPurpose of x: One. Two.\n~~~\n"
 	got, err := ExtractDocument("the-spec.md", 2, markdown)
@@ -180,9 +169,6 @@ func TestExtractSkipsCodeFences(t *testing.T) {
 	}
 }
 
-// TestAHeadingClosesTermsByTheLevelPmdocReads holds the extractor to the level of a heading as
-// pmdoc reads it, whatever number type the tree holds it in: a heading of level 3 stays in a part
-// of Terms of level 2, and a heading of level 2 closes it.
 func TestAHeadingClosesTermsByTheLevelPmdocReads(t *testing.T) {
 	for _, test := range []struct {
 		level  any
@@ -200,11 +186,6 @@ func TestAHeadingClosesTermsByTheLevelPmdocReads(t *testing.T) {
 	}
 }
 
-// A line under a heading Terms that is no term line is never dropped in silence: the extractor
-// reads it as the term, or Check finds it. Each line here is in another form than the term line
-// "- **<term>**: <definition>": the colon in the bold, a space before the colon, no space after
-// it, two spaces after the marker, and a numbered item. The control: the term line is read as one
-// term.
 func TestALineUnderTermsThatIsNoTermLineIsNotDroppedInSilence(t *testing.T) {
 	for _, line := range []string{
 		"- **drift:** The slow change of the clock of one machine.",
@@ -235,11 +216,6 @@ func TestALineUnderTermsThatIsNoTermLineIsNotDroppedInSilence(t *testing.T) {
 	}
 }
 
-// Each paragraph or list item under a heading Terms that is no term line is a text of Kind line,
-// named by its text in quotes, as a person reads it, and Check gives it one finding of rule
-// term-line, whose detail shows the form of a term line. A heading below Terms is no such line, and
-// Terms ends at the next heading of its level or above. The control: the term lines are terms, and
-// give no finding.
 func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 	markdown := "# Spec\n\n## Terms\n\nEach term has one definition.\n\n" +
 		"- **drift:** The slow change of the clock of one machine.\n" +
@@ -278,10 +254,6 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 	}
 }
 
-// A heading that a reader reads as Terms is not dropped in silence. Under "## terms", "## TERMS",
-// "## **Terms**" and "## Terms:" the definitions would never join the list. Either fix passes this
-// test: read the heading as Terms, or make the heading a finding. The control: "## Terms" reads the
-// term.
 func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
 	body := "\n\n- **heartbeat**: A pulse of a pump.\n"
 	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body)
@@ -299,12 +271,6 @@ func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
 	}
 }
 
-// A heading whose text, as a person reads it, is Terms in another case or with a last colon is a
-// text of Kind heading, named by that text in quotes, and Check gives it one finding of rule
-// terms-heading, whose detail shows the one form. One form is the decision, so the blocks under it
-// are no Terms part: they are neither terms nor texts of Kind line, and a line in the form of a
-// term line there is a text of Kind term_line, which adds no term. The controls: the one form at
-// another level is a Terms heading, and another word, or Terms in a longer text, is no rule's.
 func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 	detail := `it is no Terms heading, and a Terms heading has the form "## Terms" at any level`
 	for _, c := range []struct{ heading, reads string }{
@@ -364,9 +330,6 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 	}
 }
 
-// A heading in code font is the heading that the page shows: "## `Terms`" opens the part of Terms,
-// whose term line is a term, and "## `TERMS`" is a terms-heading finding named by the words the
-// page shows. Its body keeps the code font, as the body of every text does.
 func TestATermsHeadingInCodeFontIsReadAsThePageShowsIt(t *testing.T) {
 	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## `Terms`\n\n- **heartbeat**: A pulse of a pump.\n")
 	if err != nil {
@@ -390,10 +353,6 @@ func TestATermsHeadingInCodeFontIsReadAsThePageShowsIt(t *testing.T) {
 	}
 }
 
-// Under a heading Terms each line is a term line, so a decision block there breaks the form at its
-// question line, and the finding's detail tells the writer where the block goes: above the
-// heading, with the chosen definition under it after the answer. The control: the same block above
-// the heading gives no finding, and the term line under the heading is the one term.
 func TestADecisionBlockUnderTermsIsAFindingThatNamesWhereItGoes(t *testing.T) {
 	block := ":::ask{#which urgency=\"med\" multiple=\"false\"}\nWhich definition does the spec keep?\n\n- Keep it: The spec keeps the definition.\n:::\n"
 	term := "- **lease**: The right of one session to one work unit for a time.\n"

@@ -1,6 +1,3 @@
-// session_release_test.go drives POST /v1/oauth/exchange/pod-sessions/release on the real broker
-// api_test.go mounts: a daemon releasing the session names it registered stops its pods' trades
-// under them, while each name stays bound to it, and touches no other daemon's registration.
 package api_test
 
 import (
@@ -17,16 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// releasePodSessions posts body to POST /v1/oauth/exchange/pod-sessions/release with bearer as the
-// calling service's own ServiceAccount token.
 func (ts *testServer) releasePodSessions(t *testing.T, bearer string, body any) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", map[string]string{"Authorization": "Bearer " + bearer}, body)
 }
 
-// releases reports, without stopping the test, unless the registrar whose login token bearer is,
-// releasing sessions, is answered 200 with exactly {"sessions": sessionCount, "released":
-// released}; what names the release.
 func (ts *testServer) releases(t *testing.T, what, bearer string, sessions []string, sessionCount, released int) {
 	t.Helper()
 	status, body := ts.releasePodSessions(t, bearer, map[string]any{"sessions": sessions})

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
 )
 
-// reanchorOutcome is what re-anchoring one mark did: the range its quote resolved to, the error
-// finding the quote returned, and the error writing the mark returned.
 type reanchorOutcome struct {
 	r       Range
 	findErr error
@@ -31,7 +29,6 @@ type reanchorStats struct {
 	placed, reanchored, missed int
 }
 
-// textblockAt is the textblock of doc whose content holds position.
 func textblockAt(doc *Node, position int) *Node {
 	var found *Node
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
@@ -44,7 +41,6 @@ func textblockAt(doc *Node, position int) *Node {
 	return found
 }
 
-// sameError reports whether two errors are both nil or carry one message.
 func sameError(left, right error) bool {
 	if left == nil || right == nil {
 		return left == right
@@ -153,8 +149,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 			near := anchor.near
 			outcome := &reusedOutcomes[index]
 			outcome.r, outcome.findErr = finder.Find(anchor.quote, nil, &near)
-			// A row whose quote no longer resolves keeps no mark, so the upload drops its miss; the
-			// finder still describes it exactly as FindQuote does.
 			if !reflect.DeepEqual(outcome.findErr, perCallOutcomes[index].findErr) {
 				t.Errorf("%s: mark %d: the finder's Find returned %T, FindQuote %T", name, index, outcome.findErr, perCallOutcomes[index].findErr)
 			}
@@ -375,8 +369,6 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 	t.Parallel()
 	comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}
 	nested := Attrs{"id": "c1", "nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}
-	// misaligned writes a paragraph "abc" ending in a hard break that holds text, which
-	// yTextRanges refuses, and returns the hard break.
 	misaligned := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment, *crdt.YXmlElement) {
 		t.Helper()
 		doc := crdt.New()

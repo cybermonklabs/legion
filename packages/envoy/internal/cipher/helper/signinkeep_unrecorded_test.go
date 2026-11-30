@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/signinkeep_unrecorded_test.go
 //go:build linux
 
 // A helper that finds no record of the boxes it enrolled under a person's sign-in cannot tell
@@ -21,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordedHolds is what file holds: the boxes, each with the thumbprint of the sign-in it stands
-// under, and the sign-ins held for want of a record.
 func recordedHolds(t *testing.T, file string) (boxes map[string]string, signIns []string) {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -39,8 +36,6 @@ func recordedHolds(t *testing.T, file string) (boxes map[string]string, signIns 
 	return kept.Boxes, kept.SignIns
 }
 
-// warnings are logged's WARN records about the record of the boxes (their file attribute names
-// it), each as its message and its person attribute where it has one.
 func warnings(logged *logtest.Recorder) (messages, people []string) {
 	for _, record := range logged.Records() {
 		if record.Level != slog.LevelWarn {

@@ -46,10 +46,6 @@ const (
 	fillLengthEndMargin    = 2 * time.Minute
 )
 
-// countsStart is what one start of the server logged, read from its own lines: when it listened
-// (the listening line's time) and its since_start_ms; the timeout the counts loop's first run
-// names in its start line, coverageFillTimeout for a fill and coverageRecountTimeout for a
-// recount; that run's elapsed_ms; and when it ended (its end line's time).
 type countsStart struct {
 	listened   time.Time
 	sinceStart int64

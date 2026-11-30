@@ -36,9 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests through the Dispatch harness's Main inside cmdtest.Run, which
-// makes the directory the dispatch-seed binary store_drives_test.go builds is written into and
-// removes it once the tests end.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return storetest.Main(m) })) }
 
 // sizingCensus runs the store census with its growth pass over database, as
@@ -139,8 +136,6 @@ func TestTwoSizingRunsOverAnUnchangedDatabaseAgree(t *testing.T) {
 	}
 }
 
-// A database owing nothing says so rather than printing a date no row holds, and the age is
-// zero against the clock it would be measured from.
 func TestTheSizingPrintsNoDateWhereNothingIsOwed(t *testing.T) {
 	database := storetest.Open(t)
 	printed := sizingCensus(t, database)
@@ -243,10 +238,6 @@ func TestASizingPastTheLimitNamesTheBoundedWriteRuleAndRefusesNothing(t *testing
 	}
 }
 
-// The three versions seedSizedHistory writes of each of its two documents: a callout holding two
-// paragraphs beside two paragraphs of the document's own; then the same document with the
-// callout's second paragraph moved out of it, the document's last paragraph dropped and a new one
-// added that cites CORE-1; then the dropped paragraph brought back at the document's end.
 const (
 	sizedVersion1 = ":::callout{#box kind=\"note\" title=\"\"}\nInside.\n\nMoving.\n:::\n\nStays.\n\nDropped.\n"
 	sizedVersion2 = ":::callout{#box kind=\"note\" title=\"\"}\nInside.\n:::\n\nMoving.\n\nStays.\n\nAdded for dispatch://CORE-1.\n"
@@ -282,8 +273,6 @@ func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBloc
 	return rendered, blocks
 }
 
-// renderedTexts is each block of markdown's render as the block index sums it, by the id
-// renderedBlocks gives it.
 func renderedTexts(t *testing.T, markdown string) map[string]string {
 	t.Helper()
 	rendered, blocks := renderedBlocks(t, markdown)
@@ -352,7 +341,6 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	for block, body := range first {
 		versions[0].texts = append(versions[0].texts, text{block, new(body)})
 	}
-	// The version that last wrote each block's text, which its document_blocks row records.
 	changed := map[string]int{}
 	for index, version := range versions {
 		number := index + 1
@@ -582,7 +570,6 @@ var (
 	tuplesADayLine   = regexp.MustCompile(`(?m)^census: sizing rows-a-day table=graph_tuples rows_a_day=(\S+)$`)
 )
 
-// sizedTerms reads every term the report printed, and fails on a term whose two lines disagree.
 func sizedTerms(t *testing.T, printed string) map[string]sizedTerm {
 	t.Helper()
 	number := func(text string) int64 {
@@ -791,9 +778,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Drive:  passes(backfillScopes),
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
-		// The block-index tick's sweep of a document a build before this one removed, stating
-		// nothing: the node it leaves standing behind no row, stated gone as this build's removal
-		// states it, which the term artifact_removed counts.
 		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -811,9 +795,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"}},
 	}, {
-		// The outbox's record of the batch that delivers the comment's comment.created to the role
-		// sizer: the delivered_to of that delivery, which bus_delivery counts, and the holder of the
-		// role, whose held_by and whose part_of the role the session term counts.
 		Name: busDeliveryDrive, Sites: []string{"outbox/publisher.go#recordBatch"},
 		Database: database, Drive: func(t *testing.T) { publishTheLog(t, database) },
 		Counts: map[StoredKind][]string{
@@ -981,9 +962,6 @@ func publishTheLog(t *testing.T, database *store.Store) {
 	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`)
 }
 
-// appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
-// the mention's settle appends one (api's completeCommentDelivery) once the listener took the
-// send: owned by the comment's document and notifying nobody.
 func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1220,10 +1198,6 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 }
 
-// The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
-// claim, a typed block the store declares and the file this binary embeds does not, holding two
-// paragraphs beside one of the document's own; then the same document with the claim's second
-// paragraph moved out of it.
 const (
 	claimVersion1 = ":::claim{#c1}\nInside.\n\nMoving.\n:::\n\nStays.\n"
 	claimVersion2 = ":::claim{#c1}\nInside.\n:::\n\nMoving.\n\nStays.\n"

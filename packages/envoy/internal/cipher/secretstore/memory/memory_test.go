@@ -11,8 +11,6 @@ import (
 
 const prefix = "example/agent-secrets/"
 
-// TestGetAnswersWhatPutHeld: Get answers the secret a Put holds at its name, with tags the caller
-// may change without changing the store's, and nothing for a name the store does not hold.
 func TestGetAnswersWhatPutHeld(t *testing.T) {
 	store := memory.New(memory.Secret{Name: prefix + "deel-api-key", Tags: map[string]string{"owner": "shared", "tier": "agent"}, Value: "v"})
 	got, ok := store.Get(prefix + "deel-api-key")
@@ -28,8 +26,6 @@ func TestGetAnswersWhatPutHeld(t *testing.T) {
 	}
 }
 
-// TestFailNextFailsOneCall: FailNext refuses the next call of its kind alone, with the error it is
-// given, and leaves the other kinds alone.
 func TestFailNextFailsOneCall(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -58,8 +54,6 @@ func TestFailNextFailsOneCall(t *testing.T) {
 	}
 }
 
-// TestFailHoldsUntilCleared: Fail refuses every later call of its kind until Fail(call, nil), and
-// Calls counts the refused calls with the answered ones.
 func TestFailHoldsUntilCleared(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("boom")

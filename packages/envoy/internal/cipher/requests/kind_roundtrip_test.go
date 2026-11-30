@@ -18,9 +18,6 @@ import (
 // a token of that same type from that same frozen source, never the stored value. To end a grant,
 // revoke it. The tests below pin the revert with no release between.
 
-// TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas: a type retag reverted
-// before any release leaves the grant live, and its next release goes through the minter of its
-// original type, returning that minter's token and never the stored value.
 func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *testing.T) {
 	t.Parallel()
 	for name, away := range map[string]string{"removed": "", "changed": policy.TypeGoogleLogin} {
@@ -82,9 +79,6 @@ func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *tes
 	}
 }
 
-// TestAMaxGrantLoweredAndRaisedWithNoReleaseBetweenLeavesTheGrantAsItWas: a max-grant lowered
-// below a live grant's lifetime and raised back before any release leaves that grant live, and its
-// next release mints its type's token, never the stored value.
 func TestAMaxGrantLoweredAndRaisedWithNoReleaseBetweenLeavesTheGrantAsItWas(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)

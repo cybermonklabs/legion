@@ -16,8 +16,6 @@ import (
 // than holding the whole binary to go test's -timeout.
 const scriptTimeout = 2 * time.Minute
 
-// scriptContext is the context a command of t runs in: t's own (t.Context()), so it ends with the
-// test, with a deadline of scriptTimeout, or untilTheTestDeadline's when that comes first.
 func scriptContext(t testing.TB) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(untilTheTestDeadline(t), scriptTimeout)

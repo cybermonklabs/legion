@@ -22,12 +22,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// testPrint runs print over the fixtures of testdata/compare: it writes the current approved
-// document of each node it is named, and of each check of a statement it is named, into the files
-// of a directory, byte for byte as the files of the fixture hold them. A print of each current
-// node passes the comparison, and the same files with one word more fail it on that statement
-// (v-two-specs: "A change copies the text that Dispatch prints for an approved statement and its
-// checks, and it passes the comparison. The same text with one word changed fails it").
 func testPrint(t *testing.T, binary string) {
 	t.Run("print writes a statement and its two checks as the files hold them", func(t *testing.T) {
 		t.Parallel()
@@ -135,11 +129,6 @@ func testPrint(t *testing.T, binary string) {
 	}
 }
 
-// R3: print writes each node into the files, and tree and compare accept the files of a print of
-// each current node (v-print-reads-back). The first control prints the statements only, with their
-// checks: the interface that a structure statement is about is not in the files, so print writes
-// nothing, and tree refuses the files that the run would leave with the same problem. The second
-// control changes one word of a statement in the files: compare refuses it, and tree still takes it.
 func TestPrintedFilesPassTheComparison(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -169,7 +158,6 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 	})
 	expect(t, runBinary(t, binary, "", "compare", "--dir", dir, "--approved", approved), result{stdout: passLine(dir, "3 of 3")})
 
-	// The first control: the statements only.
 	only := t.TempDir()
 	args := []string{"print", "--approved", approved, "--dir", only}
 	for _, id := range statements {
@@ -196,7 +184,6 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 		stderr: "spec-check: " + only + noList + "spec-check: " + filepath.Join(only, "acme-keeps-each-order.yaml") + ":30: " + missing + "\n",
 	})
 
-	// The second control: one word more in the text of a statement.
 	file := filepath.Join(dir, "acme-keeps-each-order.yaml")
 	replaceIn(t, file, "  - ACME keeps each stored order after the order service starts again.\n", "  - ACME keeps each stored paid order after the order service starts again.\n")
 	expect(t, runBinary(t, binary, "", "compare", "--dir", dir, "--approved", approved), result{
@@ -438,10 +425,6 @@ func TestPrintNamesTheWayOutOfAFileThatIsNotPrinted(t *testing.T) {
 	}
 }
 
-// A run of print changes all of its files or none: a directory named
-// components.yaml beside the file of a statement, and a run that changes the statement and adds
-// a component, which goes into components.yaml. print refuses before it writes anything, and the
-// directory is byte for byte as it was, so tree still takes it.
 func TestPrintWritesNothingWhenOneFileCannotBeWritten(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -459,7 +442,6 @@ func TestPrintWritesNothingWhenOneFileCannotBeWritten(t *testing.T) {
 	if err := os.Mkdir(components, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// entries is each entry of dir by name: a file's text, or "directory".
 	entries := func() map[string]string {
 		all := map[string]string{}
 		list, err := os.ReadDir(dir)
@@ -588,7 +570,6 @@ func TestPrintRunsOneAtATimeOnADirectory(t *testing.T) {
 	})
 }
 
-// readApprovedFile reads the approved spec at path.
 func readApprovedFile(t *testing.T, path string) specgraph.Approved {
 	t.Helper()
 	f, err := os.Open(path)
@@ -603,7 +584,6 @@ func readApprovedFile(t *testing.T, path string) specgraph.Approved {
 	return a
 }
 
-// readTexts is the text of each file directly in dir, by name.
 func readTexts(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	texts := map[string]string{}
@@ -613,8 +593,6 @@ func readTexts(t *testing.T, dir string) map[string]string {
 	return texts
 }
 
-// splitDocuments is each document of text, a spec file: the text from each line that is exactly
-// "---" to the next.
 func splitDocuments(text string) []string {
 	var documents []string
 	for line := range strings.Lines(text) {
@@ -626,7 +604,6 @@ func splitDocuments(text string) []string {
 	return documents
 }
 
-// printed is the spec file of nodes: the document that Print writes for each, in order.
 func printed(t *testing.T, nodes ...specgraph.Node) []byte {
 	t.Helper()
 	var b strings.Builder
@@ -640,9 +617,6 @@ func printed(t *testing.T, nodes ...specgraph.Node) []byte {
 	return []byte(b.String())
 }
 
-// yamlNodes is the data of each document of files, in name order, as yaml.v3 reads it and as JSON
-// writes it, by the id that it holds: the nodes of a directory as the YAML library counts them,
-// with no reader of specgraph. A file whose reading stops at a fault gives the documents before it.
 func yamlNodes(t *testing.T, files map[string][]byte) map[string][]string {
 	t.Helper()
 	nodes := map[string][]string{}
@@ -665,10 +639,6 @@ func yamlNodes(t *testing.T, files map[string][]byte) map[string][]string {
 	return nodes
 }
 
-// TestTheWayOutOfPrintNamesAWholeID holds that a line of spec-check does not cut an id of the way
-// out of print, a value that the line tells the reader to type: print refuses a run over a file
-// that holds a node that is not in its printed form and a node whose id is longer than the cut of
-// 100 bytes, and a run of print with exactly the --id words of that line exits 0.
 func TestTheWayOutOfPrintNamesAWholeID(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")

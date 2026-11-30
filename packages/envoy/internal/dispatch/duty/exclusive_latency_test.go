@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowWrites delays the write carrying the period read while slow is set.
 type slowWrites struct {
 	net.Conn
 	slow    *atomic.Bool

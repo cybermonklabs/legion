@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// subjectIssuer is the identity provider of every account below.
 const subjectIssuer = "https://accounts.google.com"
 
-// pendingLoginOf opens a machine login whose login_hint is person, and answers its record id and
-// code.
 func pendingLoginOf(t *testing.T, svc *Service, person string) (recordID, code string) {
 	t.Helper()
 	code, err := openLogin(t, svc, signMachineLogin(t, person, "example-host-devbox", ""))
@@ -39,7 +36,6 @@ func ageReplacements(t *testing.T, svc *Service, person string) {
 		person, (ApprovalInFlightWindow + time.Minute).Seconds())
 }
 
-// mintedFrom counts the launcher credentials minted from recordID.
 func mintedFrom(t *testing.T, svc *Service, recordID string) int {
 	t.Helper()
 	var n int
@@ -168,8 +164,6 @@ func TestARevokeAndAnApprovalByTheReplacedAccountNeverLeaveItALiveLogin(t *testi
 	for _, approver := range []struct {
 		name    string
 		account func(person string) store.IssuerSubject
-		// checked is the generation the approval carries, nil for none; revoked is the one the
-		// revoke carries.
 		checked *int64
 		revoked int64
 	}{

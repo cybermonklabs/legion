@@ -111,8 +111,6 @@ func TestAFinalSchemaOutsideTheStrictSubsetIsRefused(t *testing.T) {
 			`"properties":{"a1":{"$ref":"#/$defs/n"},"a2":{"$ref":"#/$defs/n/$defs/d"}},"required":["a1","a2"],"additionalProperties":false},` +
 			`"n":{"type":"object","properties":{},"additionalProperties":false,"$defs":{"d":{"type":"object",` +
 			`"properties":{"back":{"$ref":"#/$defs/a"}},"required":["back"],"additionalProperties":false}}}}}`,
-		// Every a holds an a2, which is a d, whose back is an a again. The walk comes to
-		// d through a2, not through the $defs of n, so it finds the cycle at back.
 		want: `agentloop: the request's final schema: properties.p.properties.a2.properties.back: a recursive schema, which comes back to "#/$defs/a"`,
 	}, {
 		name: "a recursive schema that comes back on a property",
@@ -120,9 +118,6 @@ func TestAFinalSchemaOutsideTheStrictSubsetIsRefused(t *testing.T) {
 			`"additionalProperties":false,"$defs":{"a":{"type":"object",` +
 			`"properties":{"x":{"type":"object","properties":{"y":{"$ref":"#/$defs/a"}},"required":["y"],"additionalProperties":false}},` +
 			`"required":["x"],"additionalProperties":false}}}`,
-		// Every x holds a y, which is an a, which holds an x again. The walk comes to x
-		// through the $ref of p, then to x a second time as a property of a, so the node
-		// at the path is the property x and not a $ref.
 		want: `agentloop: the request's final schema: properties.p.properties.y.properties.x: a recursive schema, which comes back to "#/$defs/a/properties/x"`,
 	}, {
 		name: "a $ref that names nothing",
@@ -174,8 +169,6 @@ func TestAFinalSchemaOutsideTheStrictSubsetIsRefused(t *testing.T) {
 	}
 }
 
-// strictRun is a Final schema inside the subset — a nested object, an array of objects, an enum
-// and a format — and the reply it asks for.
 const (
 	strictRunSchema = `{"type":"object","properties":{` +
 		`"kind":{"type":"string","enum":["answered","not_answered"]},` +
@@ -188,8 +181,6 @@ const (
 	strictRunAnswer = `{"kind":"answered","text":"plum","steps":[{"name":"read"}],"seen":{"at":"2026-11-07T00:00:00Z"}}`
 )
 
-// A Final schema inside the subset is a run like any other: the call is made, the schema rides to
-// the provider as it was written, and the reply comes back as the object.
 func TestAStrictFinalSchemaRuns(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 9, Output: 12}, anthropicText(strictRunAnswer)))
@@ -224,10 +215,6 @@ func TestAStrictFinalSchemaRuns(t *testing.T) {
 	}
 }
 
-// Every shape the subset allows is accepted, including the ones no caller in this repository
-// writes yet: a definition reached through a $ref, a definition reached through two, a
-// definition below the root beside one of the same name at the root, a definition that names the
-// node whose $defs holds it, an empty object, and the annotations that constrain nothing.
 func TestTheStrictSubsetAcceptsWhatBothProvidersEnforce(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -245,8 +232,6 @@ func TestTheStrictSubsetAcceptsWhatBothProvidersEnforce(t *testing.T) {
 			`"properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}`,
 	}, {
 		name: "a definition below the root that names the root's definition of the same name",
-		// The $ref names the root's y, a string, and not the y it sits in, so it is no
-		// recursive schema.
 		final: `{"type":"object","properties":{"a":{"type":"object","additionalProperties":false,` +
 			`"$defs":{"y":{"type":"object","properties":{"c":{"$ref":"#/$defs/y"}},"required":["c"],"additionalProperties":false}}}},` +
 			`"required":["a"],"additionalProperties":false,"$defs":{"y":{"type":"string"}}}`,

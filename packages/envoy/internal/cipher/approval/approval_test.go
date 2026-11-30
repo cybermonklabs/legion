@@ -110,8 +110,6 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 		t.Errorf("the page carries a script:\n%s", res.Body)
 	}
 
-	// Each secret request says what Approve gives it, with that request's own lifetime, and what
-	// Deny and the expiry do, in the request's own block.
 	for _, c := range []struct {
 		p         pending
 		sentences []string
@@ -169,8 +167,6 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 		if res := b.Get(t, "/approve/"+unknown); res.Status != http.StatusNotFound {
 			t.Errorf("a signed-in person's unknown record = %d, want 404", res.Status)
 		}
-		// With no session a well-formed id starts the same sign-in whether or not a record has it
-		// (TestASignedOutSignInIsTheSameForEveryRecordID), and a malformed one is refused 400.
 		stranger := r.browser(t)
 		if res := stranger.Get(t, "/approve/"+strings.ToUpper(first.recordID)); res.Status != http.StatusBadRequest {
 			t.Errorf("a stranger's malformed record id = %d, want 400", res.Status)
@@ -206,12 +202,6 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 	})
 }
 
-// TestTheApproverApprovesWithOnePost pins A2: the approver's session approves with one POST, the
-// requesting session then receives the value, and the page says the record is granted with no
-// button left; another person's session, an expired session, a logged-out session's replayed
-// cookie and no session each write nothing, the last three answering a page that links the
-// record's own; a shared secret's request is approved by any signed-in member of the domain and
-// hints at nobody.
 func TestTheApproverApprovesWithOnePost(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -339,8 +329,6 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 	})
 }
 
-// TestTheTokenBindsTheSessionAndThePrintedRecords pins A3: a page's token decides only the records
-// that page printed, only for the session it was printed to, and only until it expires.
 func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -388,8 +376,6 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 			t.Errorf("a token that expired a second ago = %d, want 403", res.Status)
 		}
 		r.requirePending(t, a.recordID)
-		// The same token computed for an unexpired page is accepted, so the refusal above was its
-		// expiry's.
 		if res := b.FromPage(t, "/approve", at(time.Now().Add(time.Minute))); res.Status != http.StatusSeeOther {
 			t.Fatalf("the token for an unexpired page = %d, want 303", res.Status)
 		}
@@ -406,8 +392,6 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 		b.SignIn(t, one.recordID, person(ada))
 		page := b.Page(t, one.recordID)
 		all, label := approveAll(t, page.Body)
-		// SECOND_SECRET's request from the first session is still pending and ada's, so it is
-		// printed too.
 		if label != "Approve all 3 shown" {
 			t.Fatalf("approve-all = %q, want \"Approve all 3 shown\":\n%s", label, pageText(t, page.Body))
 		}
@@ -425,10 +409,6 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 	})
 }
 
-// TestOnlyTheBrokersOriginDecides pins A4's server side: with a live session and a valid form, a
-// POST from a sibling origin, Origin: null, Sec-Fetch-Site same-site or cross-site, or no origin
-// information is refused and writes nothing; Sec-Fetch-Site same-origin with no Origin is
-// accepted. A logout from another origin ends no session.
 func TestOnlyTheBrokersOriginDecides(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -477,17 +457,12 @@ func TestOnlyTheBrokersOriginDecides(t *testing.T) {
 	}
 }
 
-// TestTheCallbackRefusesAndMakesNoSession pins A8: each way a callback can be wrong creates no
-// session; a good one sets both cookies __Host-, Secure, HttpOnly, Path=/, SameSite=Lax, with no
-// Domain.
 func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 	page := "/approve/" + p.recordID
 
-	// started is a browser with a sign-in started and completed at the provider as claims: its
-	// sign-in cookie and the callback URL the provider returned.
 	started := func(t *testing.T, claims map[string]any) (*ciphertest.Browser, string) {
 		b := r.browser(t)
 		return b, b.Authorize(t, b.StartSignIn(t, page), claims)
@@ -504,7 +479,6 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 			t.Fatalf("a refused callback left %d sessions, want none", n)
 		}
 	}
-	// withPending is callback sent with the sign-in cookie value given and no other.
 	withPending := func(t *testing.T, callback, value string) ciphertest.Response {
 		return r.getWith(t, callback, &http.Cookie{Name: "__Host-broker-signin", Value: value})
 	}
@@ -627,8 +601,6 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 	})
 }
 
-// TestMarkupRendersInert pins A9: a reason and identifiers an agent wrote, carrying markup, render
-// as text.
 func TestMarkupRendersInert(t *testing.T) {
 	r := newRig(t)
 	reason := `<script>alert("reason")</script><b>bold</b> & more`
@@ -652,10 +624,6 @@ func TestMarkupRendersInert(t *testing.T) {
 	}
 }
 
-// TestABatchDecidesEachRecordOnItsOwn pins D6's batch: approve-all over one valid record, one that
-// expired after the page rendered, and one whose requesting enrollment ended after it rendered
-// grants exactly the valid one, leaves each record exactly one terminal event, and the page says
-// what became of each from the records themselves.
 func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	r := newRig(t)
 	validEnrollment, validKey := r.benSession(t, "ben-valid")
@@ -671,8 +639,6 @@ func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	if label != "Approve all 3 shown" {
 		t.Fatalf("approve-all = %q, want \"Approve all 3 shown\"", label)
 	}
-	// After the page rendered: one request passes its expiry and the sweeper expires it, and then
-	// another's enrollment lapses before any sweep ends it.
 	if _, err := r.st.Pool.Exec(t.Context(), `update requests set pending_expires_at = now() - interval '1 second' where id = $1`, expiring.requestID); err != nil {
 		t.Fatal(err)
 	}

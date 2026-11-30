@@ -419,8 +419,6 @@ func seedIssueDocument(t *testing.T, database *store.Store, project, id, markdow
 	return document
 }
 
-// seedPreStoreBlock writes block blockID of document as a document_blocks row naming no node,
-// which is what the backfill reads.
 func seedPreStoreBlock(t *testing.T, database *store.Store, document preStoreDocument, blockID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -469,7 +467,6 @@ func followTheBackfill(t *testing.T, database *store.Store, batch string, holds 
 	return report
 }
 
-// reportedKind is one kind's line of a backfill report.
 func reportedKind(t *testing.T, report BackfillReport, kind string) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {

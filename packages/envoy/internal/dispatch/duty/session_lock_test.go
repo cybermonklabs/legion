@@ -62,7 +62,6 @@ func requireConnections(t *testing.T, leases *pgxpool.Pool, total, idle int32, w
 	})
 }
 
-// An unlock Postgres confirms gives the lock back and the connection back to its pool.
 func TestFreeSessionLockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

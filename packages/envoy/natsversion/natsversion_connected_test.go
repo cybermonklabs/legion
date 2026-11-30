@@ -128,7 +128,6 @@ func TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion(t *testing.T) 
 	}
 }
 
-// waitDisconnected waits until conn no longer reports itself connected.
 func waitDisconnected(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	testwait.Eventually(t, "the connection to stop reporting connected after its server stopped", func() bool {
@@ -136,8 +135,6 @@ func waitDisconnected(t *testing.T, conn *nats.Conn) {
 	})
 }
 
-// lookingConn is a connection that closes looked the first time its version is read and found
-// empty: ConnectedVersion has looked at it while it reconnects.
 type lookingConn struct {
 	*nats.Conn
 	once   sync.Once
@@ -152,8 +149,6 @@ func (c *lookingConn) ConnectedServerVersion() string {
 	return version
 }
 
-// reconnectBetweenReads is a connection whose reconnect completes just after its first version
-// read: that read answers "", and every later answer is a connected one.
 type reconnectBetweenReads struct {
 	mu      sync.Mutex
 	looks   int

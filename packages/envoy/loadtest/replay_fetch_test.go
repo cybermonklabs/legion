@@ -135,7 +135,6 @@ func TestCommentResolveReopenResolve(t *testing.T) {
 	}
 	evs = append(evs, mkEvent(t, 5, "PRJ-1", "comment.resolved", mins(-20), map[string]any{"kind": "user", "id": "u1"},
 		comment("c1", map[string]any{"resolved": true, "resolved_at": "r2", "resolved_by": map[string]any{"kind": "user", "id": "u1"}})))
-	// A reopen in the window does not count toward the state at at.
 	evs = append(evs, mkEvent(t, 6, "PRJ-1", "comment.reopened", mins(1), sess("s1"), comment("c1", nil)))
 	rec, err = buildState("PRJ", tAt, tUntil, []issueLog{{Key: "PRJ-1", Number: 1, Events: evs}}, false)
 	if err != nil {
@@ -161,7 +160,6 @@ func TestThreadsAndWindowRefs(t *testing.T) {
 		mkEvent(t, 5, "PRJ-1", "comment.anchor_refreshed", mins(-47), sess("s1"), comment("root", map[string]any{"anchor": refreshed})),
 		mkEvent(t, 6, "PRJ-1", "comment.created", mins(-46), sess("s1"), comment("other", nil)),
 		mkEvent(t, 7, "PRJ-1", "comment.created", mins(-45), sess("s1"), comment("third", nil)),
-		// Window: a reply into root's thread through "deep", and an edit of "third".
 		mkEvent(t, 8, "PRJ-1", "comment.created", mins(2), sess("s3"), comment("late", map[string]any{"reply_to": "deep"})),
 		mkEvent(t, 9, "PRJ-1", "comment.edited", mins(3), sess("s1"), comment("third", nil)),
 	}
@@ -271,8 +269,6 @@ func TestOpenAsks(t *testing.T) {
 		mkEvent(t, 6, "PRJ-1", "ask.follower_added", mins(-16), sess("s1"), map[string]any{"ask_id": "a3", "session_id": "s4"}),
 		mkEvent(t, 7, "PRJ-1", "ask.resolved", mins(-15), sess("s1"), ask("a3", "resolved", nil)),
 		mkEvent(t, 8, "PRJ-1", "ask.resolved", mins(1), sess("s1"), ask("a1", "resolved", nil)),
-		// A typed ask block resolved before at is kept with its resolution; one resolved in the
-		// window stands as it was at at.
 		mkEvent(t, 9, "PRJ-1", "ask.opened", mins(-14), sess("s1"), ask("a4", "open", map[string]any{"block_id": "b4"})),
 		mkEvent(t, 10, "PRJ-1", "ask.resolved", mins(-13), sess("s2"), ask("a4", "resolved", map[string]any{
 			"block_id": "b4", "block_artifact": map[string]any{"id": "d1", "slug": "s", "primary": true},

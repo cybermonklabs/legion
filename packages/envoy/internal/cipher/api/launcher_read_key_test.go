@@ -1,6 +1,3 @@
-// launcher_read_key_test.go holds the broker's answer to a launcher proof signed with a read
-// token's key: a read token is never bound to a key a live launcher credential is bound to, so a
-// proof that key signs authenticates as none of a person's credentials, whichever it names.
 package api_test
 
 import (
@@ -28,7 +25,6 @@ import (
 // for signInCredentialFleet, which is what keeps a sign-in's credential authenticating.
 const readKeyMachine = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// signedDPoPProof is an RFC 9449 proof of key for a POST to htu.
 func signedDPoPProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
@@ -51,7 +47,6 @@ func signedDPoPProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	return compact
 }
 
-// keyThumbprint is key's RFC 7638 thumbprint.
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)

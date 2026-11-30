@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/enroll_session_held_test.go
 //go:build linux
 
 // What enrollLoop does with 403 SESSION_HELD, the broker keeping this session's name for
@@ -67,9 +66,6 @@ func (h *holderSignIns) signIn(authority *cipherclient.Authority) {
 	h.authority = authority
 }
 
-// waitUpTo waits for cond through the shared wait (testwait.Until), failing with why when it never
-// holds, since what never came is what such a failure has to say. waitFor is waitUpTo with a why
-// that names no fact.
 func waitUpTo(t *testing.T, cond func() bool, why string) {
 	t.Helper()
 	testwait.Until(t, why, func() (bool, bool) {
@@ -154,8 +150,6 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 	default:
 	}
 
-	// And it backs off rather than spinning: the ladder is 1 s doubling, read from the wait
-	// the second failure arms rather than from a count of attempts in a window of real time.
 	fake.AwaitArmedAt(t, "the enroll retry's second wait, two seconds from now: the ladder doubles", fake.Now().Add(2*time.Second))
 
 	// The session keeps the refusal meanwhile: `sessions`, a register reply and every sign
@@ -176,7 +170,6 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 		t.Fatal(err)
 	}
 	signIns.signIn(&cipherclient.Authority{Key: graceKey, CredentialID: "credential-of-graces-sign-in", Operator: "grace@example.com"})
-	// The next attempt is grace's: it comes when the wait the last refusal armed fires.
 	fake.Advance(2 * time.Second)
 	waitUpTo(t, func() bool { return sess.snapshot().EnrollmentID != "" },
 		"the session never enrolled after the person holding its name signed in on this box")

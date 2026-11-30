@@ -97,14 +97,10 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	}
 }
 
-// catalogQuerier is what catalogColumns reads the catalog through: the pool, or the transaction
-// that holds a temporary view.
 type catalogQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// catalogColumns are the columns of the relation schema.relation, as information_schema names
-// them, in their order.
 func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation string) []column {
 	t.Helper()
 	rows, err := catalog.Query(context.Background(), `
@@ -142,8 +138,6 @@ func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
 	return catalogColumns(t, tx, schema, view)
 }
 
-// compareColumns names each way got is not want: a column it lacks, one of another type or
-// another collation, one the table does not have, and any other order.
 func compareColumns(want, got []column) []string {
 	var problems []string
 	answered := map[string]column{}
@@ -174,7 +168,6 @@ func compareColumns(want, got []column) []string {
 	return problems
 }
 
-// difference is what want holds that got lacks, and what got holds that want lacks.
 func difference(want, got []string) (missing, extra []string) {
 	for _, name := range want {
 		if !slices.Contains(got, name) {
@@ -325,9 +318,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w.insertIssue(issue)
 	w.issueEvent("issue.created", issue, issue.CreatedAt)
 
-	// comment writes a comment as it stands now and its events: created at made with body, then
-	// each edit, which keeps the body it replaced (only from the history's start: an edit before
-	// it kept none), then a delete when deletedAt is set.
 	type edit struct {
 		at   time.Time
 		body string
@@ -354,7 +344,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 			w.event(issueOwned(key), "comment.deleted", alice, commentPayload(current), *deletedAt)
 		}
 	}
-	// message is comment for an issue message (api/messages.go, api/message_corrections.go).
 	message := func(id, body string, edits []edit, deletedAt *time.Time) {
 		current := model.Message{ID: id, IssueKey: &key, Author: alice, Body: body, CreatedAt: made, Deliveries: []model.MessageDelivery{}}
 		w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
@@ -448,8 +437,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		check(t, messages, messageEdited, "a message edited before and after the cut", post{body: "second", editedAt: &edited})
 		check(t, messages, messageDeleted, "a message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 
-		// The search vector is the body's at the cut, so a search of the present body finds
-		// nothing there.
 		var second, third int
 		if err := w.database.Pool.QueryRow(atCut(t, cut), `
 			select count(*) filter (where search @@ plainto_tsquery('english', 'second')),
@@ -592,7 +579,6 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 		{"ship", false, bob, "2026-11-10T12:00:00Z"},
 		{"polish", true, alice, "2026-11-10T12:00:00Z"},
 	} {
-		// Each relation is written in its own transaction, as api's writeIssueAdvances writes it.
 		tx, err := w.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin: %v", err)

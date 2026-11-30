@@ -172,8 +172,6 @@ func TestASecondaryQueryLimitHoldsTheInstallationsRESTReads(t *testing.T) {
 				t.Errorf("the pass read %d heads under a secondary rate limit: %v", got, line)
 			}
 
-			// The other process's REST read under that installation is refused without a
-			// request: the limit the query met is the installation's.
 			token, err := other.GitHub.RepositoryToken(h.ctx, "acme", "widgets")
 			if err != nil {
 				t.Fatalf("the other process's token for %s: %v", rowRepository, err)

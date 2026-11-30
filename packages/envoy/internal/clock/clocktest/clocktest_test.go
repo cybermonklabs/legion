@@ -20,9 +20,6 @@ import (
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
-// childEnv tells the re-executed test binary to run the child its parent names
-// (TestAMoveWhoseFunctionNeverReturnsChild, TestAStartedMoveThatGivesUpChild), each of which skips
-// in an ordinary run.
 const childEnv = "CLOCKTEST_CHILD"
 
 // childTimeout is the -timeout TestAStartedMoveThatGivesUpFailsTheTestByName gives its child: the
@@ -82,9 +79,6 @@ func TestAdvanceFiresTimersInDeadlineOrder(t *testing.T) {
 	}
 }
 
-// A move waits for each AfterFunc's function to return before it returns: the function here holds
-// until the test lets it go, and the move is still in progress while it holds, however long the
-// machine takes, and returns once it is let go.
 func TestAMoveWaitsForTheFunctionItFired(t *testing.T) {
 	c := clocktest.New(epoch)
 	started, release := make(chan struct{}), make(chan struct{})
@@ -110,10 +104,6 @@ func TestAMoveWaitsForTheFunctionItFired(t *testing.T) {
 	}
 }
 
-// A move waits for each AfterFunc's function through the wait the tests share: under a short
-// -timeout a function that never returns ends the move 30 s before the deadline and before Go's
-// alarm, with a panic whose text, written to stderr at once as well, names the timer's deadline
-// and the move's target (TestAMoveWhoseFunctionNeverReturnsChild).
 func TestAMoveGivesUpNamingAFunctionThatNeverReturns(t *testing.T) {
 	// The child is waited for through Returns, and runs on testwait.Context, which ends it where
 	// that wait gives up, so this row cannot outlast its own binary's deadline.
@@ -138,14 +128,6 @@ func TestAMoveGivesUpNamingAFunctionThatNeverReturns(t *testing.T) {
 	}
 }
 
-// A move StartMove started runs off the test goroutine, so a timer's function that waits for the
-// test to act lets the test act while the move waits: StartMove returns while the function waits,
-// and join returns once the function has returned and the move with it, with what the function did
-// done and the fake at the move's target. A second join returns at once, as a cleanup's join after
-// the row's own does. The negative controls: a StartMove that made the move on the caller's
-// goroutine does not return while the function waits, and the wait for it fails; a join that
-// returned before the move had finds the function's work undone; a join that took a value the move
-// sent once waits for a second that never comes, and its second call fails.
 func TestAStartedMoveIsJoinedOnceItsTimersFunctionReturns(t *testing.T) {
 	c := clocktest.New(epoch)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -171,13 +153,6 @@ func TestAStartedMoveIsJoinedOnceItsTimersFunctionReturns(t *testing.T) {
 	join(t)
 }
 
-// A started move whose timer's function never returns fails the test that joins it, by name, on
-// the test goroutine, and the test binary goes on: join's wait is the move's one bound, and its
-// give-up names the move and the function the move waits for, by its timer's deadline and the
-// move's target (TestAStartedMoveThatGivesUpChild, under -timeout 35s, whose join gives up 5 s in).
-// The negative controls: a started move that waits for its function through the shared wait, as a
-// move on the test goroutine does, panics at that wait's give-up and ends the child; a join whose
-// reading does not name the function the move waits for fails the line the row reads.
 func TestAStartedMoveThatGivesUpFailsTheTestByName(t *testing.T) {
 	// As in TestAMoveGivesUpNamingAFunctionThatNeverReturns, the child is waited for through
 	// Returns and runs on testwait.Context, so this row cannot outlast its own binary's deadline.
@@ -249,8 +224,6 @@ func TestATimerDueAtItsArmFiresAsItIsArmed(t *testing.T) {
 	}
 }
 
-// AwaitArmed returns once the code has armed what the test waits for, with every pending
-// deadline in order: a Sleep in progress and a deadline context among them.
 func TestAwaitArmedReturnsThePendingDeadlines(t *testing.T) {
 	c := clocktest.New(epoch)
 	slept := make(chan error, 1)
@@ -276,9 +249,6 @@ func TestAwaitArmedReturnsThePendingDeadlines(t *testing.T) {
 	}
 }
 
-// AwaitArmedAt returns once a timer due at the one deadline it names is pending, whatever else is
-// pending beside it: here a timer due earlier, and the one it waits for, armed on a goroutine of
-// its own. It returns the deadlines pending at that reading, both of them, earliest first.
 func TestAwaitArmedAtWaitsForItsOneDeadline(t *testing.T) {
 	c := clocktest.New(epoch)
 	c.AfterFunc(time.Minute, func() {})
@@ -378,9 +348,6 @@ func TestASleepEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// A deadline context on the fake ends when the fake reaches its deadline, with
-// context.DeadlineExceeded as its error and its cause, and so does a context derived from it; its
-// Deadline reports none of the fake's, and a parent's real deadline is the one it reports.
 func TestADeadlineContextEndsAtTheFakesDeadline(t *testing.T) {
 	c := clocktest.New(epoch)
 	ctx, cancel := c.WithTimeout(context.Background(), time.Minute)
@@ -500,8 +467,6 @@ func TestHeldFollowsTheWallClockPlusWhatWasAdded(t *testing.T) {
 	}
 }
 
-// Stop disarms a timer and says whether it did; Reset arms it again and says whether it was armed,
-// and no receive after either reads a value the timer sent before it.
 func TestStopAndReset(t *testing.T) {
 	c := clocktest.New(epoch)
 	timer := c.NewTimer(time.Minute)
@@ -597,16 +562,10 @@ func TestStepWallMovesNowAndFiresNoTimer(t *testing.T) {
 	}
 }
 
-// contextEnding is how a context ended: its Err and its Cause, printed by name.
 type contextEnding struct{ err, cause error }
 
 func (e contextEnding) String() string { return fmt.Sprintf("Err %v, Cause %v", e.err, e.cause) }
 
-// WithTimeoutCause ends as context.WithTimeoutCause does, on the fake as on the real clock: at its
-// deadline with context.DeadlineExceeded as its error and the cause it was given, or
-// context.DeadlineExceeded as its cause too when that cause is nil; with context.Canceled as both
-// once its cancel runs first; and before it is returned when its wait is zero or less. The real
-// clock's deadlines here are a millisecond, each waited for on its own Done.
 func TestWithTimeoutCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	cause := errors.New("the allowance ended")
 	type ending = contextEnding

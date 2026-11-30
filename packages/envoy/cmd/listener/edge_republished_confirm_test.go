@@ -72,13 +72,6 @@ func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 	}
 }
 
-// R2: a role claim's refresh of the claimant's registration (roleSetHandler), made through the
-// claimant's own listener in no edge mode, must not write a RePublished record's projects back as a
-// writer's record. An in-house PUB session's key holds a RePublished record listing PRIV, then that
-// session claims a role through the shared listener. Control in the row: after the RePublish and
-// before the claim, the edge hides the session. After the claim the edge must still hide it: the
-// refresh confirms the stored record by the leader read on every listener, and writes the claim's
-// token's projects (none, for an in-house claim) when it is no writer's.
 func TestAnEdgeHidesASessionAClaimRefreshedFromARepublishedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -120,10 +113,6 @@ func TestAnEdgeHidesASessionAClaimRefreshedFromARepublishedRecord(t *testing.T) 
 	}
 }
 
-// R6: the edge shows no gone Legion agent of the token's own project, as the README and the
-// changelog say. Two agents under one PRIV issue: a live PRIV session and a gone one. The listing
-// answers the live agent alone. Before the gone check the gone agent's record is a writer's too, so
-// it was shown; the control is the live agent, which the listing must keep.
 func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -182,10 +171,6 @@ func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	}
 }
 
-// R9: the registry routes confirm each session they answer by the leader read, so a RePublished
-// record is answered 404, as the full view and the send route are. A live in-house PRIV session is
-// the control, which both routes must answer 200. Covers the registration view (?view=registration)
-// and the full view, whose confirmations the reviewer's mutation left with no failing test.
 func TestAnEdgeHidesARepublishedRecordOnTheRegistryRoutes(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -212,10 +197,6 @@ func TestAnEdgeHidesARepublishedRecordOnTheRegistryRoutes(t *testing.T) {
 	}
 }
 
-// R1-T: a claim's 409 names the holder only when the leader read confirms its record
-// (namesHolderConfirmed). An in-house PRIV session holds a role; the outside claimant's soft claim
-// loses to it. Over a RePublished holder record the 409 names no holder; control: a confirmed holder
-// is named.
 func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -247,9 +228,6 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	}
 }
 
-// R1-T: a role send's answer names the holder only when the leader read confirms its record
-// (roleSend.shownHolder). The send still forwards to the holder; over a RePublished holder record
-// the answer names no holder. Control: a confirmed holder is named.
 func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -282,10 +260,6 @@ func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	}
 }
 
-// R9: the Legion agent replacement path confirms the replacement's session by the leader read. An
-// older agent is replaced by a newer of the same role token; the listing names the newer as the
-// older's replaced_by only when the newer's session is confirmed. Over a RePublished record for the
-// newer, the older's replaced_by is null; control: a confirmed newer is named.
 func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -338,10 +312,6 @@ func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 	}
 }
 
-// R9: the full registry view's not-live branch confirms the session by the leader read. A
-// RePublished record whose updated_at is past the live window reads not-live; the view answers it as
-// a session no listener has heard of (unknownSession, no last_seen), not as a stopped session of the
-// token's project. Control: a live confirmed session answers 200.
 func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -373,12 +343,6 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	}
 }
 
-// R10: pruneEdgeInterests judges a session's GitHub topics by the token this replica admitted it on,
-// not by its stored record, and skips a session this replica admitted no registration of. A record
-// and interest row at the edge's own machine for a session the edge never admitted, following a
-// GitHub topic of a repository no served project's answer names: the prune leaves the topic, because
-// nothing here registered the session. A revert to the stored record's projects would read PRIV's
-// answer and remove the topic.
 func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})

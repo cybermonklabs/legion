@@ -1,8 +1,5 @@
-// packages/envoy/internal/cipher/helper/projects_test.go
 //go:build linux
 
-// A session's Dispatch projects: named at its first register, stated by every enrollment the
-// helper makes for it, kept on its record across a restart, and never changed by a later register.
 package helper
 
 import (
@@ -15,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// TestHelperKeepsASessionsProjectsAcrossARestart: a register naming projects enrols the session
-// stating them, sorted, and its record keeps them; a helper restarted while the session's process
-// lives re-pins it under the same projects, so its next enrollment states them again. A register
-// naming other projects for the session is refused, and a reboot that brings the named session
-// back under another list gives it a new identity rather than the old one's key and enrollment.
 func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -190,7 +182,6 @@ func TestHelperRefusesAProjectElementThatIsNotOneKey(t *testing.T) {
 	}
 }
 
-// mustTicks is this process's start ticks, for a record naming the test process as live.
 func mustTicks(t *testing.T) uint64 {
 	t.Helper()
 	ticks, err := StartTicks(os.Getpid())

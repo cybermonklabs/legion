@@ -40,7 +40,6 @@ func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage
 	}
 }
 
-// envelopeOf decodes the envelope a kept copy holds.
 func envelopeOf(t *testing.T, stored bus.StoredMessage) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
@@ -88,7 +87,6 @@ type expiryRow struct {
 	due      *time.Time
 }
 
-// expiryRows is every row the outbox recorded for eventID's copies on role, by attempt.
 func expiryRows(t *testing.T, database *store.Store, eventID int64, role string) []expiryRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -113,7 +111,6 @@ func expiryRows(t *testing.T, database *store.Store, eventID int64, role string)
 	return found
 }
 
-// undeliveredRecords is every role.undelivered event on issue key, oldest first.
 func undeliveredRecords(t *testing.T, database *store.Store, key string) []model.Event {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -143,11 +140,6 @@ func undeliveredRecords(t *testing.T, database *store.Store, key string) []model
 	return found
 }
 
-// An outbox copy whose hour ended with no session taking it is kept again, under the attempt the
-// listener reads back from its message id, and the session that claims the role before the next
-// keep is forwarded the copy: the expiry notice reopens the event's delivery to that role alone.
-// At legion main the keep settled the row and nothing reads the notice, so the lane holds the one
-// copy and the holder takes nothing.
 func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -201,7 +193,6 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	}
 }
 
-// msgIDOf is the message id of the first stored message, for a failure that names it.
 func msgIDOf(lane []bus.StoredMessage) string {
 	if len(lane) == 0 {
 		return ""
@@ -209,11 +200,6 @@ func msgIDOf(lane []bus.StoredMessage) string {
 	return lane[0].MsgID
 }
 
-// A role no session ever holds ends recorded undelivered after maxRoleKeeps keeps, and the outbox
-// stops: the third copy's expiry keeps nothing, and a role.undelivered event on the event's own
-// issue says so, written by the outbox as a system actor, which notifies nobody and so reaches no
-// role - publishing it keeps nothing on the role's kept lane. At legion main nothing reads the
-// notices, so the lane holds the scan's one copy and nothing is recorded.
 func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -247,8 +233,6 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 		t.Fatalf("the record's actor is %+v and notify %v, want a system actor that notifies nobody", actor, records[0].Notify)
 	}
 
-	// The record itself is published to the issue's topic and to no role: the scan after it keeps
-	// nothing more on the role's lane, and a further read of the notices reopens nothing.
 	outbox.scan(ctx, unfenced{})
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if at := publishedAt(t, rig.database, records[0].ID); at == nil {
@@ -305,15 +289,6 @@ func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
 	}
 }
 
-// R18's stop rows end with Dispatch's outbox reading the one notice and reopening the row once
-// (cmd/listener, TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites). Their two
-// walks store one copy's notice as a listener does, through bus.Client.PublishKeptCopyExpiry
-// under the copy's own message id (bus.KeptExpiryMsgID): the stopped walk, and the walk that took
-// its claim over. Here the notice is stored twice that way before the outbox reads it - the scan's
-// copy expires once (expiredOnce) and its notice is stored again - and once more after, as a walk
-// that took over late would store it. The stream holds one notice, and the outbox records one
-// expiry, at attempt 1, and keeps the event again once. With the reopen taken away (recordExpiry
-// records nothing), no row is recorded and the lane holds the scan's copy alone.
 func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -391,7 +366,6 @@ func lastMsgID(lane []bus.StoredMessage) string {
 	return lane[len(lane)-1].MsgID
 }
 
-// expiryCursor is the stream sequence of the last expiry notice the outbox recorded, 0 for none.
 func expiryCursor(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var cursor int64
@@ -402,7 +376,6 @@ func expiryCursor(t *testing.T, database *store.Store) int64 {
 	return cursor
 }
 
-// newestCopyOf is the copy of eventID that role's kept lane stored last.
 func newestCopyOf(t *testing.T, rig *roleRig, role string, eventID int64) bus.StoredMessage {
 	t.Helper()
 	var newest *bus.StoredMessage
@@ -433,8 +406,6 @@ func expireUpTo(t *testing.T, rig *roleRig, outbox *Outbox, hold fence, role str
 	return notice
 }
 
-// failingKeeps is a publisher whose window answers every keep on role's kept lane with err, and
-// passes every other send on.
 type failingKeeps struct {
 	*bus.Client
 	role string
@@ -457,8 +428,6 @@ func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.En
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-// expiredOnce routes an event to role, keeps its copy through outbox's scan and ends that copy's
-// hour, and answers the event: what a test of the expiry pass's first keep starts from.
 func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.Event {
 	t.Helper()
 	rig.silent(t, contracts.RoleTopicPrefix+role)
@@ -526,11 +495,6 @@ func TestTheOutboxsCountDecidesAnExpirysAttempt(t *testing.T) {
 	}
 }
 
-// A notice that names no copy this outbox kept for its role is passed over, and only the cursor
-// moves past it: one for a role the event was never routed to, whose kept lane holds a copy of the
-// event all the same, so the routing check alone refuses it, and one stored on another role's
-// expiry subject than its own role's. With the routing and subject checks taken away, both are
-// recorded and kept again.
 func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -578,11 +542,6 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	}
 }
 
-// A notice whose role is no role name (roles.Valid) is passed over, even when the event names that
-// role's topic among its destinations, so the routing check alone would take it, when that role's
-// kept lane holds a copy of the event, so the copy check alone would take it too, and when it was
-// stored on that role's own expiry subject: only the cursor moves past it. With the role check
-// taken away, the notice is recorded.
 func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)

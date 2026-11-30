@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// keyIDRows are TestTheHoldJournal's rows of a journal that verifies under a listed key whose
-// entries name log entries signed by a key the list no longer holds: the refusal names that log
-// entry, the key id that signed it and the step-4 repair, not a fork or a cut log, and listing the
-// key again, verify-only, stores the restore. A journal the new key wrote last over a hold that
-// began under the old key is that journal when the old key leaves the list before step 4.
 func keyIDRows(t *testing.T) {
 	ctx := context.Background()
 	newKey := func(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
@@ -28,7 +23,6 @@ func keyIDRows(t *testing.T) {
 		}
 		return public, private
 	}
-	// resignLog re-signs every log entry at or below upTo with key: entries that key signed.
 	resignLog := func(t *testing.T, r rig, key ed25519.PrivateKey, upTo uint64) {
 		t.Helper()
 		rows, err := r.Pool.Query(ctx, `select gen, phase, hold_id, signed_at from nats_hold_log where gen <= $1`, int64(upTo))
@@ -62,9 +56,6 @@ func keyIDRows(t *testing.T) {
 			}
 		}
 	}
-	// refusedNamingKey asserts the released restore is refused 409 below_floor naming holdID's
-	// journal entry, the log entry that does not verify, kid and the step-4 repair; then, with kid's
-	// key listed again verify-only, that the restore stores.
 	refusedNamingKey := func(t *testing.T, r rig, holdID string, key ed25519.PublicKey) {
 		t.Helper()
 		loseRow(t, r)
@@ -85,9 +76,6 @@ func keyIDRows(t *testing.T) {
 	}
 
 	t.Run("ENTRIES-RETIRED: a hold's log entries signed by a key no longer listed, its journal by the listed key: refused naming that key id", func(t *testing.T) {
-		// Claude's round-11 probe ENTRIES-RETIRED (P3-3, Legion M-5). Fails while the log index
-		// keeps only entries that verify, as at a0a2c7622f: the refusal reads the unverified
-		// entries as missing and blames another history or a cut log, naming no key id.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
@@ -103,10 +91,6 @@ func keyIDRows(t *testing.T) {
 	})
 
 	t.Run("the old key removed before step 4: a journal the new key wrote last over the old key's rows is refused naming the old key id", func(t *testing.T) {
-		// Legion M-5: h-live began under the old key; steps 1 and 2 listed the new key and signed
-		// with it alone, and hold release ended h-live with the new key, which wrote its journal
-		// last; then the old key was removed from the list before step 4 deleted what it signed.
-		// Fails as ENTRIES-RETIRED does.
 		r := newRig(t)
 		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
 		old, oldKey := newKey(t)

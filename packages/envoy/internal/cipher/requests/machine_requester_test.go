@@ -1,6 +1,3 @@
-// machine_requester_test.go drives the authority of a session a machine enrolled under the
-// launcher credential its Google identity token's exchange minted: its fleet's service, and no
-// person's.
 package requests
 
 import (
@@ -23,9 +20,6 @@ const (
 	fixtureMachineSubject = fixtureMachineAccount + "@example-project/example-zone-a/1000000000000000001#" + fixtureMachineKey
 )
 
-// newMachineEnrollment inserts a live session enrollment under a launcher credential with no
-// operator, service and the credential subject the exchange gives a machine: the row
-// enroll.Service.Create writes for a machine's own session.
 func newMachineEnrollment(t *testing.T, m *Machine, service, subject, runtimeID string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	id, key := insertEnrollment(t, m.Store, "session", runtimeID, nil, &service, &subject)

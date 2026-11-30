@@ -17,8 +17,6 @@ import (
 	"time"
 )
 
-// TestProjectedServiceAccountTokenIsTradedAndRenewed drives one client from its first trade
-// through one renewal, with nothing of the caller restarted in between.
 func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 	const (
 		firstProjected  = "projected.token.the.kubelet.wrote"

@@ -49,7 +49,6 @@ func TestS3StoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 		t.Fatalf("stored %d bytes, want %d identical bytes", len(stored), len(body))
 	}
 
-	// A second upload of the same bytes writes nothing.
 	before := len(fake.Requests())
 	if err := store.Put(ctx, sha, "image/png", body); err != nil {
 		t.Fatalf("second Put: %v", err)
@@ -120,7 +119,6 @@ func TestVerifyingReaderFailsABodyThatMakesNoProgress(t *testing.T) {
 	}
 }
 
-// stuck is an io.Reader that reads nothing and never ends.
 type stuck struct{}
 
 func (stuck) Read([]byte) (int, error) { return 0, nil }

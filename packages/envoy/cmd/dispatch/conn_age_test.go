@@ -35,8 +35,6 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// startConnAgeServer serves a 200 handler on the server main runs (newHTTPServer),
-// under clock's time.
 func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 	t.Helper()
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -311,18 +309,12 @@ func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	return nil
 }
 
-// The server main runs (newHTTPServer) keeps an idle connection open past the internal load
-// balancer's backend keepalive. The test reads the server's own setting and waits for no idle
-// period, so it takes no time and dials nothing.
 func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
 	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The check above fails at the server's old idle timeout of 120 seconds, at the balancer's own 600
-// seconds and at a nanosecond, and passes at 601 and 650 seconds, so its failure at a value at or
-// below 600 seconds is shown with no edit of the server.
 func TestTheIdleCheckFailsAtOrBelowSixHundredSeconds(t *testing.T) {
 	for _, row := range []struct {
 		idle   time.Duration

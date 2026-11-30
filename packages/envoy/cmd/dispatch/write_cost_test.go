@@ -29,7 +29,6 @@ import (
 // each nests eight deep, each holds 40 pointers for each 1,000 blocks, and each sits in an issue
 // of 2,000 earlier comments.
 const (
-	// writeCostProject holds every write of this measurement.
 	writeCostProject = "WCOST"
 	// writeCostEarlierComments is the pile of comments the issue already holds when a comment
 	// create is measured on it.
@@ -85,7 +84,6 @@ var writeCostRecorded = []string{
 	"8,001 blocks: 347 ms inside IndexDocumentReferences, of a request total of 939-1,130 ms (sjawhar/legion#2519, docs/reference_excerpts.go)",
 }
 
-// writeCostCorpus is what one arm holds and what this measurement addresses on it.
 type writeCostCorpus struct {
 	arm *costArm
 	// issue is the issue of 2,000 earlier comments; under and over the two measured documents,
@@ -101,8 +99,6 @@ type writeCostCorpus struct {
 	// underBlocks and overBlocks are the blocks each document was read back holding.
 	underBlocks, overBlocks int
 }
-
-// ───── the corpus ─────────────────────────────────────────────────────────
 
 // seedWriteCost writes one arm's whole corpus through that arm's own API: the project, the issue
 // and its 2,000 earlier comments, the document the pointers point at, the two measured documents
@@ -148,10 +144,6 @@ func seedWriteCost(t *testing.T, arm *costArm) *writeCostCorpus {
 
 func writeCostTickName(index int) string { return fmt.Sprintf("tick%d.md", index) }
 
-// requireWriteCostShapes holds each arm's corpus to the shape c-write-cost states: 1,999 blocks
-// and 8,001 blocks, each nesting eight deep with 40 pointers for each 1,000 blocks, in an issue
-// of 2,000 earlier comments. A corpus that is not that shape is not the measurement the check
-// asks for, so this ends the run rather than reporting figures taken over something else.
 func requireWriteCostShapes(t *testing.T, corpus *writeCostCorpus) {
 	t.Helper()
 	arm := corpus.arm
@@ -189,12 +181,9 @@ func requireWriteCostShapes(t *testing.T, corpus *writeCostCorpus) {
 		costPointerCount(writeCostOverBlocks), writeCostNesting, comments-1)
 }
 
-// costPointerCount is 40 pointers for each 1,000 blocks of a document, as the shape states.
 func costPointerCount(blocks int) int {
 	return blocks * writeCostPointersPerThousand / 1000
 }
-
-// ───── the paths ──────────────────────────────────────────────────────────
 
 // writeCostCommentCreate is one comment create on the issue of 2,000 earlier comments. On this
 // child's arm the write also makes the comment's node, its author's node and their tuples.
@@ -287,8 +276,6 @@ func writeCostTick(t *testing.T, corpus *writeCostCorpus, run int) time.Duration
 	}
 }
 
-// ───── the run ────────────────────────────────────────────────────────────
-
 // The ratios the request paths are held to: each path's deciding statistic at this child over
 // the same statistic at the commit before this child. The rewrite of all 1,999 blocks is held to
 // what each store row it writes may cost instead (writeCostRewriteRowBudget), and the tick to no
@@ -326,7 +313,6 @@ const (
 	writeCostEditRatio           = 1.75
 )
 
-// writeCostPath is one of the paths writeCostPaths lists, as the run measures it on either arm.
 type writeCostPath struct {
 	name string
 	// absolute is the bound this path carries beyond its ratio, zero for a path that carries
@@ -367,10 +353,6 @@ func writeCostPaths() []writeCostPath {
 		{name: "document version, 1,999 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, -1)
 		}},
-		// The 8,001-block version is held to two allowances at once, its ratio and the 100 ms
-		// rise (costBudget) it was held to before it carried a ratio, and the lower of the two
-		// decides (writeCostOverAllowance), so no bound on it got weaker than Verification version
-		// 150's. It carries the 1 s absolute bound beside them (writeCostAbsolute).
 		{name: writeCostOverPath, absolute: writeCostAbsolute, ratio: writeCostOverRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "over.md", writeCostOverBlocks, run, -1)
 		}},
@@ -519,10 +501,6 @@ const writeCostPrintedRows = 20
 // block appends thousands of rows where the changed block alone appends 5.
 const writeCostEditTuples = 5
 
-// writeCostEditRows is what one document's version is read to have written. rows holds, by
-// table, every row of the document that a later version may change or delete, keyed by what
-// keys it in its table; appended holds the rows a table that is only appended to gained since
-// the earlier read, whose marks are textVersion and tupleSeq.
 type writeCostEditRows struct {
 	tables, appendedTables []string
 	rows                   map[string]map[string]string
@@ -619,9 +597,6 @@ func readWriteCostEditRows(t *testing.T, arm *costArm, document string, before *
 	return read
 }
 
-// writeCostRowChanges writes the rows of one table that differ between two reads of one
-// document, each as it stood before and as it stands after, with how many changed, came and
-// went.
 func writeCostRowChanges(printed *strings.Builder, table string, before, after map[string]string) {
 	keys := []string{}
 	for key, row := range after {
@@ -653,8 +628,6 @@ func writeCostRowChanges(printed *strings.Builder, table string, before, after m
 	}
 }
 
-// writeCostStoreWrite times one store write of nodes nodes and relations relations through
-// graphstore.Write, in a transaction it rolls back, and answers what it wrote.
 func writeCostStoreWrite(t *testing.T, arm *costArm, nodes, relations int64) (time.Duration, int64, int64) {
 	t.Helper()
 	if nodes <= 0 {
@@ -711,8 +684,6 @@ func writeCostStoreWrite(t *testing.T, arm *costArm, nodes, relations int64) (ti
 	return taken, nodesAfter - nodesBefore, tuplesAfter - tuplesBefore
 }
 
-// costAbsoluteNote is the part of a path's summary line that names its absolute bound, empty for
-// a path that carries none.
 func costAbsoluteNote(absolute, here time.Duration) string {
 	if absolute == 0 {
 		return ""
@@ -755,8 +726,6 @@ func costStoreCounts(t *testing.T, arm *costArm) string {
 		arm.count(t, `select count(*) from graph_tuples`))
 }
 
-// ───── writing a corpus ───────────────────────────────────────────────────
-
 // createCostIssue creates one issue and answers its key. The spec is forced past the near-copy
 // gate: these issues are written for what hangs under them, and what they say is beside the
 // point.
@@ -797,13 +766,11 @@ func costUploadDocument(t *testing.T, arm *costArm, issue, name, content string)
 	return answer.Artifact.ID
 }
 
-// costBlock is one block of a document, as GET /api/v1/artifacts/{id}/blocks answers it.
 type costBlock struct {
 	ID   string `json:"id"`
 	Type string `json:"type"`
 }
 
-// costBlocksOf reads a document's blocks as that arm answers them.
 func costBlocksOf(t *testing.T, arm *costArm, artifact string) []costBlock {
 	t.Helper()
 	read := arm.server.call(t, http.MethodGet, "/api/v1/artifacts/"+artifact+"/blocks", "", http.StatusOK)
@@ -846,8 +813,6 @@ func costNestingDepth(t *testing.T, arm *costArm, artifact string) int {
 	return deepest
 }
 
-// costPointerTargets writes the document a corpus's pointers point at and answers want of their
-// addresses, each the address of one block of it.
 func costPointerTargets(t *testing.T, arm *costArm, issue, name string, want int) []string {
 	t.Helper()
 	var text strings.Builder
@@ -893,7 +858,6 @@ func costDocumentAddress(t *testing.T, arm *costArm, artifact string) string {
 	return "dispatch://" + *answer.IssueKey + "/artifact/" + answer.Slug
 }
 
-// costMentionComment writes one comment mentioning a target and answers its id.
 func costMentionComment(t *testing.T, arm *costArm, issue, body, target string) string {
 	t.Helper()
 	input, err := json.Marshal(map[string]any{
@@ -912,7 +876,6 @@ func costMentionComment(t *testing.T, arm *costArm, issue, body, target string) 
 	return comment.ID
 }
 
-// seedCostComments writes the earlier comments an issue holds before anything is measured on it.
 func seedCostComments(t *testing.T, arm *costArm, issue string, count int) {
 	t.Helper()
 	for index := range count {
@@ -925,8 +888,6 @@ func seedCostComments(t *testing.T, arm *costArm, issue string, count int) {
 		arm.server.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", string(body), http.StatusCreated)
 	}
 }
-
-// ───── the documents ──────────────────────────────────────────────────────
 
 // costDocumentText is one document of the shape these measurements state: a heading, a spine of
 // bullet lists nesting deep levels deep, a paragraph between the two, and a flat list filling it

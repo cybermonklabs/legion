@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher-helper/testmain_other_test.go
 //go:build !linux
 
 package main

@@ -51,10 +51,6 @@ func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	}
 }
 
-// TestALateOlderGenerationLeavesTheNewerKey: a role's new incarnation writes (P, S, kB, gen 2),
-// and its old incarnation's write (P, S, kA, gen 1), which the broker commits only afterwards,
-// changes nothing: the row stays bound to kB at generation 2 with the expiry the newer write
-// left, the late write is answered that row, and the exchange keeps admitting kB and refusing kA.
 func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -95,11 +91,6 @@ func TestAWriteOfTheSameGenerationIsApplied(t *testing.T) {
 	}
 }
 
-// TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced: each write answers whether it set the row
-// and the key it replaced with another. A first write replaces nothing; a renewal with the key
-// the row holds, a write naming no key and a write binding a row bound to the pod alone replace
-// nothing; a write naming another key replaces the row's; and a write of a lower generation is
-// not applied and replaces nothing.
 func TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -125,15 +116,11 @@ func TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced(t *testing.T) {
 	}
 }
 
-// writeAnswer is what one RegisterPodSession call answered.
 type writeAnswer struct {
 	stored oauthstore.PodSessionRegistration
 	err    error
 }
 
-// whileHeld runs other, another writer's statement given args, in a transaction of its own, calls
-// write while that transaction is open, waits until write waits on it, commits it, and answers
-// what write answered: what it did once the other writer had committed.
 func whileHeld(t *testing.T, pool *pgxpool.Pool, other string, args []any, write func() (oauthstore.PodSessionRegistration, error)) writeAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -164,11 +151,6 @@ func whileHeld(t *testing.T, pool *pgxpool.Pool, other string, args []any, write
 const insertedBy = `insert into oauth_pod_sessions (pod_uid, session, expires_at, jkt, generation, registrar)
 	values ($1, $2, now() + interval '1 day', $3, $4, $5)`
 
-// TestAWriteNamesTheKeyTheRowHeldWhenItWrote: the key a write says it replaced is the one the row
-// held when this write changed it, not one an earlier read of the row saw. A write that waits on
-// another writer's change of the row's key names the key that writer committed; a write that
-// finds no row and then waits on another writer's insert of it names the key that writer
-// inserted, rather than reporting a first write.
 func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -240,7 +222,6 @@ func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgx
 	return oauthstore.New(pool), pool
 }
 
-// rowOf is the key and generation the pod's registration for session holds.
 func rowOf(t *testing.T, pool *pgxpool.Pool, pod, session string) (jkt string, generation int64) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select coalesce(jkt, ''), generation from oauth_pod_sessions
@@ -250,8 +231,6 @@ func rowOf(t *testing.T, pool *pgxpool.Pool, pod, session string) (jkt string, g
 	return jkt, generation
 }
 
-// together runs two writes at once, released by one barrier, each on a pool connection of its
-// own, and answers what each answered.
 func together(first, second func() (oauthstore.PodSessionRegistration, error)) (writeAnswer, writeAnswer) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -280,8 +259,6 @@ type tally struct {
 	firstRule, firstReplaced         string
 }
 
-// add records round, with what was wrong with its generation rule and with its replaced key, each
-// "" when nothing was.
 func (r *tally) add(round int, rule, replaced string) {
 	r.rounds++
 	if rule != "" {
@@ -298,7 +275,6 @@ func (r *tally) add(round int, rule, replaced string) {
 	}
 }
 
-// report logs both counts and fails t naming each way any round went wrong.
 func (r *tally) report(t *testing.T) {
 	t.Helper()
 	t.Logf("%d rounds: the generation rule wrong in %d, the replaced key wrong in %d", r.rounds, r.wrongRule, r.wrongReplaced)
@@ -453,8 +429,6 @@ func TestARegistrationInsideAnotherTransactionIsRefused(t *testing.T) {
 	}
 }
 
-// registrationsOf is every registration of session, each as its pod and the registrar that wrote
-// it, in pod order.
 func registrationsOf(t *testing.T, pool *pgxpool.Pool, session string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select pod_uid || ' of ' || coalesce(registrar, 'no registrar') from oauth_pod_sessions
@@ -684,8 +658,6 @@ func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 	}
 }
 
-// bindingOf is the registrar session is bound to and the moment it was bound, or "" and the zero
-// time for a name bound to none.
 func bindingOf(t *testing.T, pool *pgxpool.Pool, session string) (registrar string, since time.Time) {
 	t.Helper()
 	err := pool.QueryRow(context.Background(), `select registrar, registered_at from pod_session_registrars where session_name = $1`, session).Scan(&registrar, &since)
@@ -698,8 +670,6 @@ func bindingOf(t *testing.T, pool *pgxpool.Pool, session string) (registrar stri
 	return registrar, since
 }
 
-// registrationRow is the pod's registration for session as the table holds it: its registrar,
-// its key, its generation, whether it is released and whether it is live.
 func registrationRow(t *testing.T, pool *pgxpool.Pool, pod, session string) string {
 	t.Helper()
 	var registrar, jkt string

@@ -179,7 +179,6 @@ func (s *loopStub) count(route string) int {
 	return s.calls[route]
 }
 
-// keysOf is every idempotency key the stub was sent on route, in order.
 func (s *loopStub) keysOf(route string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -222,7 +221,6 @@ func (s *loopMemIDs) put(_ context.Context, kind, path, local string) error {
 	return nil
 }
 
-// all is the whole id map the run built, which buildLoopSeed joins a plan to.
 func (s *loopMemIDs) all() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -248,8 +246,6 @@ func (s *loopMemIDs) reload() {
 	}
 }
 
-// loopTestPlanOf plans the rows given, as planLoopSeed does, and gives the live proposals the
-// review pages pages names: a plan of a handful of proposals, which a stub can be written whole.
 func loopTestPlanOf(t *testing.T, seed uint64, rows []loopRow, pages map[int]int) *loopPlan {
 	t.Helper()
 	p := &loopPlan{Source: "loopseed_write_test.go", SourceSHA256: strings.Repeat("ab", 32), Seed: seed}
@@ -290,11 +286,6 @@ func loopTestWriter(t *testing.T, p *loopPlan, stub *loopStub, ids loopIDMap) *l
 	return newLoopWriter(p, newAPI(stub.srv.URL, "token", 8), ids, "LOOP", log.New(io.Discard, "", 0))
 }
 
-// --- the keys --------------------------------------------------------------------------------
-
-// TestLoopSeedWriteKeyShape: every key a run mints is a whole idempotency key Dispatch accepts
-// (contracts.IdempotencyKeyPattern, IdempotencyKeyMax), names the plan that minted it, and is one
-// object's own.
 func TestLoopSeedWriteKeyShape(t *testing.T) {
 	p := loopTestPlanOf(t, 7, loopTestRows(), map[int]int{0: 3})
 	planID := loopPlanID(p)
@@ -318,12 +309,9 @@ func TestLoopSeedWriteKeyShape(t *testing.T) {
 		}
 		seen[key] = true
 	}
-	// The one key shape that must not collide with another kind's: a resolve's path and its
-	// thread's differ only in the kind they name.
 	if loopResolvePath(3, 2, 41) == loopThreadPath(3, 2, 41) {
 		t.Error("a thread and its resolve share a path, so one key would stand for both")
 	}
-	// The real plan's longest key, which is a reply's at its largest indexes, fits as well.
 	if err := loopKeyFits(loopPlanned(t), loopPlanID(loopPlanned(t))); err != nil {
 		t.Errorf("the embedded source file's plan mints a key Dispatch would refuse: %v", err)
 	}
@@ -355,7 +343,6 @@ func TestLoopSeedWriteKeyStable(t *testing.T) {
 	if err := w.run(context.Background(), 2); err != nil {
 		t.Fatal(err)
 	}
-	// The second run writes the one object the first was refused, and nothing else.
 	if got := len(second.keysOf("POST /api/v1/issues/{key}/comments")); got != 1 {
 		t.Fatalf("the second run sent %d comments, want the one refused thread", got)
 	}
@@ -363,7 +350,6 @@ func TestLoopSeedWriteKeyStable(t *testing.T) {
 	if got := second.keysOf("POST /api/v1/issues/{key}/comments")[0]; got != want {
 		t.Errorf("the retried thread's key is %q, want the first run's %q", got, want)
 	}
-	// Its replies are written under it, so the thread's whole record is there after the resume.
 	if got := w.meta().Written; len(got) == 0 {
 		t.Fatal("the second run recorded no write")
 	}
@@ -387,12 +373,6 @@ func TestWorkerPoolHoldsOneConnectionPerWorker(t *testing.T) {
 	}
 }
 
-// --- the whole small plan --------------------------------------------------------------------
-
-// TestLoopSeedWriteWholePlan: a run sends every record the plan counted - the project, an issue
-// per proposal, each part document, each thread anchored on its own quote row in that document
-// with its replies, a resolve for every thread that did not stay live, and each live proposal's
-// review pages and index - and nothing else.
 func TestLoopSeedWriteWholePlan(t *testing.T) {
 	p := loopTestPlanOf(t, 3, loopTestRows(), map[int]int{0: 4})
 	stub := newLoopStub(t)
@@ -430,7 +410,6 @@ func TestLoopSeedWriteWholePlan(t *testing.T) {
 	if len(meta.Refusals) != 0 || len(meta.Skipped) != 0 {
 		t.Errorf("a run nothing refused recorded %v and skipped %v", meta.Refusals, meta.Skipped)
 	}
-	// The bytes the stub was sent are the bytes the plan counted.
 	if stub.bodyBytes != p.Totals.ThreadBytes {
 		t.Errorf("the comment bodies hold %d bytes, want the plan's %d", stub.bodyBytes, p.Totals.ThreadBytes)
 	}
@@ -450,8 +429,6 @@ func TestLoopSeedWriteWholePlan(t *testing.T) {
 	if got, want := written[loopKindIndex].Bytes, p.ReviewIndexes[0].Bytes; got != want {
 		t.Errorf("the review index holds %d bytes, want the plan's %d", got, want)
 	}
-	// Every thread anchors on a line of the document of the part it belongs to, and every reply
-	// names its root.
 	roots := map[string]bool{}
 	for _, write := range stub.writes {
 		if write.route != "POST /api/v1/issues/{key}/comments" {
@@ -481,8 +458,6 @@ func TestLoopSeedWriteWholePlan(t *testing.T) {
 		t.Errorf("%d distinct thread roots, want %d", len(roots), p.Totals.Threads)
 	}
 }
-
-// --- the review page's text --------------------------------------------------------------------
 
 // TestLoopPageTextIsOneGenerator: a review page's text is a pure function of the page, the size
 // the plan drew for it and its generation, so two draws of one generation are one text and two
@@ -560,10 +535,6 @@ func TestLoopVerdictFindsThePageTheSeedWriterWrote(t *testing.T) {
 	}
 }
 
-// --- the refusals ------------------------------------------------------------------------------
-
-// TestLoopSeedWriteRefusals: a 413 and a 400 CAP_EXCEEDED are counted by route and error code, the
-// objects they leave unwritable are counted as skipped, and the run finishes and writes the rest.
 func TestLoopSeedWriteRefusals(t *testing.T) {
 	p := loopTestPlanOf(t, 5, loopTestRows(), map[int]int{0: 2})
 	planID := loopPlanID(p)
@@ -596,8 +567,6 @@ func TestLoopSeedWriteRefusals(t *testing.T) {
 			t.Errorf("refusal %d is %+v, want %+v", i, r, want[i])
 		}
 	}
-	// The refused part document leaves its threads, their replies and their resolves unwritable;
-	// the refused thread leaves its own replies and, since it did not stay live, its resolve.
 	pr := &p.Proposals[1]
 	refusedThread := p.partThreads(0, 0)[0]
 	wantSkipped := map[string]int{
@@ -614,7 +583,6 @@ func TestLoopSeedWriteRefusals(t *testing.T) {
 			t.Errorf("skipped %d %s, want %d (all: %v)", meta.Skipped[kind], kind, n, meta.Skipped)
 		}
 	}
-	// Everything else was written: the other proposals' parts and threads.
 	written := map[string]loopWritten{}
 	for _, k := range meta.Written {
 		written[k.Kind] = k
@@ -630,8 +598,6 @@ func TestLoopSeedWriteRefusals(t *testing.T) {
 	}
 }
 
-// TestLoopSeedWriteRefusedIssue: an issue nothing could create leaves its whole proposal
-// unwritable, counted by kind, and the run still writes every other proposal.
 func TestLoopSeedWriteRefusedIssue(t *testing.T) {
 	p := loopTestPlanOf(t, 9, loopTestRows(), map[int]int{0: 3})
 	issue := loopKey(loopPlanID(p), loopIssuePath(0))
@@ -803,7 +769,6 @@ func TestLoopSeedWriteLandedWrites(t *testing.T) {
 	if th == nil {
 		t.Fatal("the plan holds no thread with a reply; this test needs one")
 	}
-	// A replayed 2xx reading ANSWER_NOT_KEPT for these, a 409 KEY_COMMITTED for the rest.
 	notKept := map[string]bool{
 		loopKey(planID, loopIssuePath(0)):                       true,
 		loopKey(planID, loopThreadPath(0, th.Part, th.Index)):   true,
@@ -826,7 +791,6 @@ func TestLoopSeedWriteLandedWrites(t *testing.T) {
 			stub.serve(w, r)
 			return
 		}
-		// The write lands, and the answer the run is given holds nothing of what it made.
 		made := httptest.NewRecorder()
 		stub.serve(made, r)
 		if notKept[key] {
@@ -856,7 +820,6 @@ func TestLoopSeedWriteLandedWrites(t *testing.T) {
 	if objects != len(paths) {
 		t.Errorf("the run counts %d objects written, want the plan's %d", objects, len(paths))
 	}
-	// Each path is recorded under the object its own write made: a resolve under its thread's.
 	recorded := ids.all()
 	for _, path := range paths {
 		local, ok := recorded[path]
@@ -874,10 +837,6 @@ func TestLoopSeedWriteLandedWrites(t *testing.T) {
 	}
 }
 
-// --- the resume --------------------------------------------------------------------------------
-
-// TestLoopSeedWriteResumes: a second run of the same plan against the same id map sends no
-// request at all and reports what it skipped.
 func TestLoopSeedWriteResumes(t *testing.T) {
 	p := loopTestPlanOf(t, 11, loopTestRows(), map[int]int{0: 2})
 	ids := newLoopMemIDs()
@@ -988,10 +947,6 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 	return pool, dsn
 }
 
-// TestLoopSeedWriteLiveResume: the whole resume, over a real public.loadtest_loop_ids. The first run
-// creates the plan's objects and records each in the table; a second run, whose id map is read
-// from that table and not from the first run's memory, sends no request and reports that it
-// created nothing.
 func TestLoopSeedWriteLiveResume(t *testing.T) {
 	pool := loopTestDB(t)
 	ctx := context.Background()
@@ -1049,7 +1004,6 @@ func TestLoopSeedWriteLiveResume(t *testing.T) {
 	t.Logf("first run created %d objects (%v); resumed run created nothing and skipped %d",
 		objects, meta.Resumed, meta2.ResumedObjects)
 
-	// A plan of another seed is another seed: its rows are its own, and it resumes nothing.
 	other := loopTestPlanOf(t, 14, loopTestRows(), map[int]int{0: 3})
 	otherIDs, err := loadLoopIDStore(ctx, pool, loopPlanID(other))
 	if err != nil {
@@ -1128,11 +1082,6 @@ func (s *loopCutIDs) put(ctx context.Context, kind, path, local string) error {
 	return nil
 }
 
-// TestLoopSeedWriteLiveResumesAPartWrittenProposal: the resume is per object, over a real id map.
-// The first run is interrupted inside a proposal - the map holds its issue, its first part
-// document and some of that part's threads, and nothing of the rest of the plan - and the second
-// run writes exactly the objects the map lacks: the rest of that proposal included, each once,
-// and the whole plan between the two runs.
 func TestLoopSeedWriteLiveResumesAPartWrittenProposal(t *testing.T) {
 	pool := loopTestDB(t)
 	ctx := context.Background()
@@ -1183,8 +1132,6 @@ func TestLoopSeedWriteLiveResumesAPartWrittenProposal(t *testing.T) {
 		t.Errorf("the resumed run wrote %d objects, want the %d the map lacked", wrote, want)
 	}
 
-	// Exactly the plan's objects were written, each by one of the two runs and each once: the
-	// key of a write names its object's path, so the two runs' keys are the proof.
 	sent := map[string]int{}
 	for _, w := range first.writes {
 		sent[w.key]++
@@ -1212,11 +1159,6 @@ func TestLoopSeedWriteLiveResumesAPartWrittenProposal(t *testing.T) {
 	}
 }
 
-// TestLoopSeedWriteResumesAnySubset: the resume is per object and not per proposal, per part or
-// per thread. The map holds a subset that cuts across every kind - a proposal whose issue it
-// holds without some of its documents, a part document without some of its threads, a thread
-// root without its replies or without its resolve - and the run writes exactly what the map
-// lacks, each object once, and sends nothing for an object the map holds.
 func TestLoopSeedWriteResumesAnySubset(t *testing.T) {
 	// Two proposals live in the driver, so the review pages and the review indexes are kinds the
 	// subset can hold one of and lack another.
@@ -1248,9 +1190,6 @@ func TestLoopSeedWriteResumesAnySubset(t *testing.T) {
 		lackedKinds[kind]++
 	}
 	ids.reload()
-	// The subset is mixed: every kind the plan holds more than one of is both held and lacking,
-	// so no kind's resume is left untested. The project is the one object of its
-	// kind, and the map holds it.
 	if !held[loopKindProject] {
 		t.Fatal("the subset lacks the project, which the stride must hold for this test")
 	}

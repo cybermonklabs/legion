@@ -245,16 +245,6 @@ func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
 	}
 }
 
-// TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9: SessionContentClause asks
-// session_content_visible about every row its own SQL does not answer. For a read over fifty
-// sessions, by an open viewer and by one that is not open, of a deployment that holds a private
-// project, it calls the function once a session (functionCalls, auto_explain's plans of nested
-// statements). With no private project an open viewer's read calls it not at all and passes every
-// session: SessionContentClause's own `open and not private` arm answers it (R9), as it answers
-// every party of every conversation PartyClause reads.
-//
-// Control: that arm taken out of SessionContentClause's own SQL, and the read with no private
-// project makes fifty calls, which the test names.
 func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

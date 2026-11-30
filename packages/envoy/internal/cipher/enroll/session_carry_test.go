@@ -89,7 +89,6 @@ func readCarryState(t *testing.T, svc *Service, id uuid.UUID) carryState {
 	return s
 }
 
-// lapse puts an enrollment's lease in the past, the state EndLapsed selects.
 func lapseLease(t *testing.T, svc *Service, id uuid.UUID) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `update enrollments set lease_expires_at = now() - interval '1 minute' where id=$1`, id); err != nil {
@@ -118,7 +117,6 @@ func clearCarryPrincipal(t *testing.T, svc *Service, id uuid.UUID) {
 	}
 }
 
-// auditRows counts the audit rows of kind written for an enrollment.
 func auditRows(t *testing.T, svc *Service, id uuid.UUID, kind string) int {
 	t.Helper()
 	var rows int
@@ -271,9 +269,6 @@ func TestTheCarrySweepRevokesWhatADormantEnrollmentHeldOnceItsWindowPasses(t *te
 	}
 }
 
-// TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce pins the floor of
-// BROKER_SESSION_CARRY_SECONDS: 0 is no carry at all, so the next sweep ends every dormant
-// enrollment it finds and the broker behaves as it did before the carry.
 func TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -402,11 +397,6 @@ func TestRevokingAMachineLoginTakesBackWhatItsDormantEnrollmentHeld(t *testing.T
 	}
 }
 
-// TestAnEndThatCarriesNothingEndsTheEnrollmentAsItAlwaysDid: dormancy is for a named session
-// holding something, and nothing else. An enrollment that names a session and holds nothing, and
-// one that holds a grant and names no session — a launcher that stated none — are both ended
-// outright, grants revoked and requests cancelled, with no dormant_since for the carry sweep to
-// find.
 func TestAnEndThatCarriesNothingEndsTheEnrollmentAsItAlwaysDid(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

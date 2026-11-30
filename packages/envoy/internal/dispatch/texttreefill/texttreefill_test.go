@@ -203,7 +203,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 		t.Fatalf("the first batch took %d texts and said last=%v, want 2 and false", first.texts, first.last)
 	}
 
-	// The process that comes back reads the cursor, not the clock.
 	done, err := fillVersion(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("fill after the restart: %v", err)
@@ -287,7 +286,6 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	}
 }
 
-// versionCounts is how many rows text_trees holds at each display parser version.
 func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -350,7 +348,6 @@ func TestTheRetentionKeepsTheTwoNewestVersionsAndTheirCursors(t *testing.T) {
 		t.Errorf("the cursor of version %d survived the retention", now-2)
 	}
 
-	// Nothing is deleted twice, and a second pass of the retention finds nothing to do.
 	if trees, cursors, err = retain(ctx, fill, now); err != nil {
 		t.Fatalf("run the retention again: %v", err)
 	}
@@ -572,9 +569,6 @@ func markdownOfSize(random *rand.Rand, size int) string {
 	return text.String()
 }
 
-// tableSize is what text_trees holds and what it costs: its rows, the bytes of tree in them
-// before Postgres compresses any of it, everything the table owns on disk with its TOAST and its
-// index, and the table's own heap.
 func tableSize(t *testing.T, database *store.Store) (rows int, trees, total, relation int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

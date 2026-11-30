@@ -16,7 +16,6 @@ import (
 // allows and still more than its tag does.
 const judgedSeconds = 300
 
-// judgedModel is the model a forged judge actor here names.
 const judgedModel = "claude-opus-4-6"
 
 // newJudgeServer is newTestServer with DEEL_API_KEY behind the airlock, its proxy tag naming a kind
@@ -100,7 +99,6 @@ func TestAForgedJudgedRecordReleasesNothing(t *testing.T) {
 			lifetime: judgedSeconds, secrets: []string{"DEEL_API_KEY", "WORKER_TOKEN"}, released: true,
 		},
 		{
-			// The tag gave the judge five minutes when the request was written, and two now.
 			name: "a lifetime past the seconds the key's tag gives the judge now", reason: judgeableReason,
 			lifetime: judgedSeconds, secrets: []string{"DEEL_API_KEY"}, chainSeconds: 120,
 		},

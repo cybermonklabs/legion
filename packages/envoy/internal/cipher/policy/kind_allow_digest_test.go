@@ -31,7 +31,6 @@ func TestAKindsAllowIsInTheFingerprintOfEachNameBehindIt(t *testing.T) {
 		headers = `"Authorization"`
 		rows    = `, "allow": [{"method": "GET", "pathPrefix": "/v1/a/"}, {"method": "POST", "pathPrefix": "/v1/a/"}]`
 	)
-	// served is the live set under kinds, failing t unless it serves each of want and OTHER_KEY.
 	served := func(t *testing.T, kinds string, want ...string) *policy.Set {
 		t.Helper()
 		store := memory.New(

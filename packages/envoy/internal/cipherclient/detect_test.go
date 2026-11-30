@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipherclient/detect_test.go
-//
-// DetectMachineIdentity finds the identity a machine can trade at the broker with no setting of
-// its own, for the Google exchange audience the broker's settings name: an external_account
-// credential file with a service account to act as, or the Compute Engine metadata server, in
-// that order. Each row runs the real readers against local stand-ins: a credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names, and a metadata server GCE_METADATA_HOST points at.
-
 package cipherclient
 
 import (
@@ -37,11 +29,8 @@ import (
 // external_account identity token must carry.
 const testAudience = "agent-secrets-vm"
 
-// detectMetadata is a Compute Engine metadata server that names robot@ as the instance's
-// service account and counts every request, so a row asserts it was never asked.
 type detectMetadata struct{ requests atomic.Int64 }
 
-// startDetectMetadata serves a detectMetadata and points GCE_METADATA_HOST at it for the rest of t.
 func startDetectMetadata(t *testing.T) *detectMetadata {
 	t.Helper()
 	m := &detectMetadata{}
@@ -86,10 +75,6 @@ func externalAccountFile(t *testing.T, sts, impersonation string) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 }
 
-// impersonationStandIn is a service_account_impersonation_url, IAM Credentials'
-// generateAccessToken, that answers a call carrying the federated access token
-// not-a-secret-federated-access-token with the account's own access token,
-// not-a-secret-robot-access-token, refuses any other with HTTP 401, and counts the calls.
 func impersonationStandIn(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
@@ -126,9 +111,6 @@ func federationIAM(t *testing.T) (string, func() (string, map[string]any)) {
 	return iamGranting(t, "not-a-secret-federated-access-token")
 }
 
-// iamGranting is an IAM Credentials stand-in whose generateIdToken mints robot-identity-token for
-// a call that carries bearer, and refuses any other with HTTP 403 PERMISSION_DENIED. Each call's
-// path and body are kept.
 func iamGranting(t *testing.T, bearer string) (string, func() (string, map[string]any)) {
 	t.Helper()
 	var mu sync.Mutex
@@ -153,7 +135,6 @@ func iamGranting(t *testing.T, bearer string) (string, func() (string, map[strin
 	}
 }
 
-// renameKey moves the value of the key from to the key to in the JSON object in the file at path.
 func renameKey(t *testing.T, path, from, to string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -175,8 +156,6 @@ func renameKey(t *testing.T, path, from, to string) {
 	}
 }
 
-// federatedExchange is a security token service that answers every exchange with the federated
-// access token not-a-secret-federated-access-token, and the form of the last exchange it was sent.
 func federatedExchange(t *testing.T) (string, func() url.Values) {
 	t.Helper()
 	var mu sync.Mutex
@@ -198,8 +177,6 @@ func federatedExchange(t *testing.T) (string, func() url.Values) {
 	}
 }
 
-// checkExchange fails t unless exchange carried subject as the subject token of type subjectType,
-// for the cloud-platform scope the federated token is asked for.
 func checkExchange(t *testing.T, exchange url.Values, subject, subjectType string) {
 	t.Helper()
 	for field, want := range map[string]string{"subject_token": subject, "subject_token_type": subjectType, "scope": poolScope} {
@@ -218,9 +195,6 @@ const (
 	x509SubjectTokenType = "urn:ietf:params:oauth:token-type:mtls"
 )
 
-// x509Files are the files of an X.509 workload identity federation credential, by path, and the
-// subject token the security token service must be sent for it: the certificate's DER, base64,
-// in a JSON array.
 type x509Files struct {
 	credential, config, cert, key string
 	subjectToken                  string
@@ -285,7 +259,6 @@ func writeX509Credential(t *testing.T, dir, sts, impersonation string) x509Files
 	return files
 }
 
-// reasons is each skipped source's reason, in order.
 func reasons(skipped []Skipped) []string {
 	out := make([]string, len(skipped))
 	for i, s := range skipped {

@@ -24,9 +24,6 @@ import (
 // has a mark, nonzero or zero, that the schema holds; and no input that says nothing at one place of
 // a spec file moves a state toward true.
 
-// fullNodes is one node of each kind, with each member of its document set: a statement with a
-// parent, a statement that it serves and a node that it is about; a program check with its test
-// and a time limit; a component with a parent; an interface; and a term.
 var fullNodes = []Node{
 	Statement{ID: "a-claim-survives-a-restart", Kind: KindBehavior, Parent: "legion-keeps-each-claim", Serves: []string{"legion-keeps-the-work"},
 		About: []string{"legion"}, Text: "Legion keeps each claim after it starts again."},
@@ -39,8 +36,6 @@ var fullNodes = []Node{
 	Term{ID: "work-unit", Name: "work unit", Definition: "A work unit is work."},
 }
 
-// nodeFileTypes is the type that the reader reads the data of a document into, by the name of its
-// definition in the schema (schema/spec-node.schema.json).
 var nodeFileTypes = map[string]reflect.Type{
 	"requirement": reflect.TypeFor[requirementFile](),
 	"check":       reflect.TypeFor[checkFile](),
@@ -49,16 +44,12 @@ var nodeFileTypes = map[string]reflect.Type{
 	"term":        reflect.TypeFor[termFile](),
 }
 
-// yamlPlace is one place of a YAML document: its JSON pointer, the path of indexes into Content
-// from the document node to its value, and whether it is a member of a mapping, which can be left
-// out.
 type yamlPlace struct {
 	pointer string
 	path    []int
 	member  bool
 }
 
-// specDocuments is each document of a spec file as yaml.v3 reads it.
 func specDocuments(t *testing.T, data []byte) []*yaml.Node {
 	t.Helper()
 	var docs []*yaml.Node
@@ -75,8 +66,6 @@ func specDocuments(t *testing.T, data []byte) []*yaml.Node {
 	}
 }
 
-// writeDocuments is docs as the printer writes its documents: "---", then each one written by a
-// yaml.v3 Encoder with SetIndent(2) (encodeYAML).
 func writeDocuments(t *testing.T, docs []*yaml.Node) []byte {
 	t.Helper()
 	var b strings.Builder
@@ -90,8 +79,6 @@ func writeDocuments(t *testing.T, docs []*yaml.Node) []byte {
 	return []byte(b.String())
 }
 
-// yamlPlaces is each place of the document doc: the document's value itself, each member of each
-// mapping and each element of each list, in the order of the document.
 func yamlPlaces(doc *yaml.Node) []yamlPlace {
 	places := []yamlPlace{{pointer: "", path: []int{0}}}
 	var walk func(n *yaml.Node, at yamlPlace)
@@ -115,7 +102,6 @@ func yamlPlaces(doc *yaml.Node) []yamlPlace {
 	return places
 }
 
-// copyNode is a deep copy of n.
 func copyNode(n *yaml.Node) *yaml.Node {
 	c := *n
 	c.Content = make([]*yaml.Node, len(n.Content))
@@ -125,8 +111,6 @@ func copyNode(n *yaml.Node) *yaml.Node {
 	return &c
 }
 
-// holderAt is the node of c, a copy of a document, that holds the value at place, and the index of
-// that value in its Content.
 func holderAt(c *yaml.Node, place yamlPlace) (*yaml.Node, int) {
 	parent := c
 	for _, i := range place.path[:len(place.path)-1] {
@@ -135,8 +119,6 @@ func holderAt(c *yaml.Node, place yamlPlace) (*yaml.Node, int) {
 	return parent, place.path[len(place.path)-1]
 }
 
-// changedAt is a copy of doc with the value at place null, or, with leftOut, the member at place
-// taken out of its mapping.
 func changedAt(doc *yaml.Node, place yamlPlace, leftOut bool) *yaml.Node {
 	c := copyNode(doc)
 	parent, last := holderAt(c, place)
@@ -148,7 +130,6 @@ func changedAt(doc *yaml.Node, place yamlPlace, leftOut bool) *yaml.Node {
 	return c
 }
 
-// nullDetail is the reader's detail for a null at the place pointer of a document.
 func nullDetail(pointer string) string {
 	if pointer == "" {
 		return "bad-yaml: the document is null"
@@ -198,8 +179,6 @@ func TestTheReaderRefusesANullAtEachPlaceOfADocument(t *testing.T) {
 	t.Logf("%d places", checked)
 }
 
-// emptyAt is a copy of doc with the value at place empty, of its own kind: "" for a text, [] for
-// a list and {} for a mapping.
 func emptyAt(doc *yaml.Node, place yamlPlace) *yaml.Node {
 	c := copyNode(doc)
 	parent, last := holderAt(c, place)
@@ -253,7 +232,6 @@ func TestTheReaderRefusesAnEmptyValueAtEachPlaceOfADocument(t *testing.T) {
 	t.Logf("%d places", checked)
 }
 
-// nameAt is a copy of doc with the value at place, a text, written as name.
 func nameAt(doc *yaml.Node, place yamlPlace, name string) *yaml.Node {
 	c := copyNode(doc)
 	parent, last := holderAt(c, place)
@@ -377,8 +355,6 @@ func TestAnApprovedDocumentNamesEachNodeByAnID(t *testing.T) {
 	t.Logf("%d values at an id place refused; %d at another place read as the node", refused, read)
 }
 
-// schemaDefinitions is each definition of the schema, by its name, and the members that the root
-// of the schema requires of each node.
 func schemaDefinitions(t *testing.T) (map[string]map[string]any, []any) {
 	t.Helper()
 	var schema struct {
@@ -391,7 +367,6 @@ func schemaDefinitions(t *testing.T) (map[string]map[string]any, []any) {
 	return schema.Defs, schema.Required
 }
 
-// names is each string of list, a JSON list, as a set.
 func names(list any) map[string]bool {
 	set := map[string]bool{}
 	items, _ := list.([]any)
@@ -457,8 +432,6 @@ func TestEachMemberOfANodeHasAMarkThatTheSchemaHolds(t *testing.T) {
 	}
 }
 
-// markAt is the mark of the member at the place pointer of a document of the node type typ, a key
-// of the document or of its test part.
 func markAt(t *testing.T, typ reflect.Type, pointer string) memberMark {
 	t.Helper()
 	steps := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
@@ -484,11 +457,6 @@ func markAt(t *testing.T, typ reflect.Type, pointer string) memberMark {
 	return memberMark{}
 }
 
-// Each member of each node of fullNodes, left out of its document, reads by its mark: one marked
-// nonzero is refused; one marked zero leaves the document that the printer writes for the node
-// with the member at its zero value, which the reader reads with no problem, unless the schema
-// requires the member of that node by a condition of its definition (its then), such as the test
-// part of a program check, and then the reader refuses it as missing.
 func TestAMemberLeftOutOfADocumentIsReadByItsMark(t *testing.T) {
 	t.Parallel()
 	defs, _ := schemaDefinitions(t)
@@ -543,17 +511,11 @@ func TestAMemberLeftOutOfADocumentIsReadByItsMark(t *testing.T) {
 	}
 }
 
-// documentInput is one input of the sweep at one place of a list of YAML documents: what it
-// changed, and the documents with it as the printer writes them.
 type documentInput struct {
 	what string
 	text []byte
 }
 
-// documentInputs is each input at one place of docs: each document as null and null at each place
-// of each document, an empty value at each place (emptyAt), each text written as each name of no
-// letter and no digit that the sweep of the JSON files writes (namesOfNothing; its "" is the empty
-// value), and with leftOut each member of each mapping left out.
 func documentInputs(t *testing.T, docs []*yaml.Node, leftOut bool) []documentInput {
 	t.Helper()
 	var inputs []documentInput
@@ -581,8 +543,6 @@ func documentInputs(t *testing.T, docs []*yaml.Node, leftOut bool) []documentInp
 	return inputs
 }
 
-// approvedDocuments is the document of each version of each node of the approved spec of a
-// scenario, data, by the place of the node and of the version in the file.
 func approvedDocuments(t *testing.T, data []byte) map[[2]int]string {
 	t.Helper()
 	var file struct {
@@ -637,7 +597,6 @@ func yamlInputStates(fsys fstest.MapFS) (map[string]string, error) {
 	return states, nil
 }
 
-// yamlStatesTowardTrue names each check, statement or own statement that became true or met.
 func yamlStatesTowardTrue(before, after map[string]string) []string {
 	var moved []string
 	for key, state := range after {

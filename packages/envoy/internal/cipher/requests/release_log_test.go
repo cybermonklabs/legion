@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// captureRecords points the default logger at a recorder until t ends, so a test reads the
-// records the broker logs as its handler receives them, attributes and all.
 func captureRecords(t *testing.T) *logtest.Recorder {
 	t.Helper()
 	capture := &logtest.Recorder{}
@@ -43,9 +41,6 @@ func releasedRecords(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	return records
 }
 
-// loggedText is every record capture holds, its message and each attribute's value as Go prints
-// it, one record a line: what a check that no byte of a value was logged searches, whatever line
-// held it.
 func loggedText(capture *logtest.Recorder) string {
 	var text strings.Builder
 	for _, r := range capture.Records() {
@@ -59,14 +54,12 @@ func loggedText(capture *logtest.Recorder) string {
 	return text.String()
 }
 
-// with is fields added to base, in a new map.
 func with(base, fields map[string]any) map[string]any {
 	merged := maps.Clone(base)
 	maps.Copy(merged, fields)
 	return merged
 }
 
-// asJSON is args as a grant.used row's detail decodes them.
 func asJSON(args []string) []any {
 	out := make([]any, len(args))
 	for i, arg := range args {
@@ -75,8 +68,6 @@ func asJSON(args []string) []any {
 	return out
 }
 
-// loggedCommandOf is the command the last grant.used row of grantID records, as the strings it
-// holds.
 func loggedCommandOf(t *testing.T, m *Machine, grantID string) []string {
 	t.Helper()
 	details := grantUsedDetails(t, m, grantID)
@@ -94,10 +85,6 @@ func loggedCommandOf(t *testing.T, m *Machine, grantID string) []string {
 	return command
 }
 
-// TestAReleaseLogsTheGrantsReasonAndItsCommand: a session's release records, in its grant.used
-// row and in one log record, the reason its request gave and the command the session said the
-// release starts. The proxy's release of the same grant records the reason too, and marks itself
-// as the airlock's in place of a command, since it starts none.
 func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
@@ -192,8 +179,6 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 	const storedValue = "v7c1e9a2-stored-0123456789abcdef"
 	const mintedToken = "ghs_m4t9k0123456789abcdefghij"
 
-	// hidden fails t when the grant's rows or the log hold the first eight bytes of probe: the
-	// value, or the part of it that is the secret.
 	hidden := func(t *testing.T, m *Machine, grantID, logged, probe string) {
 		t.Helper()
 		rows, err := json.Marshal(grantUsedDetails(t, m, grantID))
@@ -334,7 +319,6 @@ func TestAReleaseCommandIsClipped(t *testing.T) {
 	}
 }
 
-// repeated is n copies of arg.
 func repeated(n int, arg string) []string {
 	out := make([]string, n)
 	for i := range out {

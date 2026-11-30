@@ -17,8 +17,6 @@ import (
 // that held one value of 262,144 bytes whole would be 256 times as long.
 const lineBound = 1024
 
-// longValue is a value of the input of size bytes: start, then "y", then end. With ASCII letters,
-// digits and single hyphens it has the shape of an id.
 func longValue(size int, start, end string) string {
 	return start + strings.Repeat("y", size-len(start)-len(end)) + end
 }
@@ -257,8 +255,6 @@ func TestEachLineCutsALongValueOfTheInput(t *testing.T) {
 	})
 }
 
-// ruleFormat is the one format of specgraph.ProblemKinds that starts with start and holds each of
-// parts; the test fails when not exactly one does.
 func ruleFormat(t *testing.T, start string, parts ...string) string {
 	t.Helper()
 	var found []string

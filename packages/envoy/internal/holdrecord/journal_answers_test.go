@@ -21,7 +21,6 @@ const (
 	overflow = "1844674407370955161600123456789"
 )
 
-// answer answers a request itself with status and body, as a broker or a proxy before it might.
 func answer(status int, body string) func(http.ResponseWriter, *http.Request) bool {
 	return func(w http.ResponseWriter, _ *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
@@ -106,8 +105,6 @@ func answerRows(t *testing.T) {
 	})
 
 	t.Run("a signed journal whose hold_gen overflows does not decode, and no error quotes the number", func(t *testing.T) {
-		// The record is the operator's own, signed and stored through the routes: it verifies, and
-		// only its decoding refuses it.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-overflow", holdrecord.WorkflowCutover, nil)
@@ -158,7 +155,6 @@ func answerRows(t *testing.T) {
 	})
 }
 
-// roundTripFunc is an http.RoundTripper made of a function.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

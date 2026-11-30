@@ -14,14 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// codedRefusal is a refusal's body as a client reads it.
 type codedRefusal struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 	Hint  string `json:"hint"`
 }
 
-// requireCodedRefusal fails unless response is status with a JSON body naming code and a message.
 func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) codedRefusal {
 	t.Helper()
 	var body codedRefusal
@@ -31,14 +29,12 @@ func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseR
 	return body
 }
 
-// failingSignIns is a people store whose sign-ins cannot be recorded.
 type failingSignIns struct{ *memoryPeopleStore }
 
 func (failingSignIns) SignIn(context.Context, string, string) error {
 	return errors.New("the people store is down")
 }
 
-// failingSessions is a session store that cannot ensure or revoke a generation.
 type failingSessions struct{ *memorySessionStore }
 
 func (failingSessions) EnsureSession(context.Context, string) (int64, error) {

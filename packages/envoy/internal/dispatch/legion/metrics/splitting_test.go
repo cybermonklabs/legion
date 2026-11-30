@@ -1,5 +1,3 @@
-// splitting_test.go holds the tests of metric 4, splitting and follow-ups: each filing's class and
-// its filer's phase, the weeks the filings fall in, and children per root.
 package metrics
 
 import (
@@ -10,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// TestEachClassOfFiledIssue is metric 4: a child filed before the filer's first implementer event,
-// one filed after it, an issue filed outside the filer's tree, and one the controller filed, each
-// counted in its own week against the issues that finished.
 func TestEachClassOfFiledIssue(t *testing.T) {
 	root := newIssue("INFRA-1").
 		worked("architect", hour(0)).
@@ -70,17 +65,11 @@ func TestEachClassOfFiledIssue(t *testing.T) {
 		t.Fatalf("finished roots %d with %g children each, want one root with its two children",
 			roots.FinishedRoots, perRoot)
 	}
-	// No root without children finished, so its median is no value (-1 here) rather than a 0.
 	if with, without := medianOf(roots.HoursWithChildren), medianOf(roots.HoursWithoutChildren); with != 20 || without != -1 {
 		t.Fatalf("the medians are %g with children and %g without, want 20 and no value", with, without)
 	}
 }
 
-// TestAFilingUnderAnotherTreeIsOutOfTheFilersTree: "Out of the tree: any other issue an architect
-// or phase worker filed", where "The new issue is in the filer's tree when both walks reach the
-// same top issue" (the spec's metric 4 and "The tree of a filed issue"). The implementer below
-// files an issue under the root of another tree: the filing has a parent, and that parent's walk
-// reaches another top issue than the filer's.
 func TestAFilingUnderAnotherTreeIsOutOfTheFilersTree(t *testing.T) {
 	filer := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(20))
 	otherRoot := newIssue("INFRA-5").worked("architect", hour(0))
@@ -112,7 +101,6 @@ func TestEachCutNarrowsTheFilingsByTheIssueFiled(t *testing.T) {
 		worked("implementer", hour(5)).
 		closedAt(hour(100))
 	inTree := newIssue("INFRA-2").under("INFRA-1")
-	// Filed under no parent at all: an issue of its own tree, and so a root.
 	followUp := newIssue("INFRA-7")
 	finishedChild := newIssue("INFRA-3").under("INFRA-1").worked("implementer", hour(50)).closedAt(hour(101))
 	population := fixture(hour(-24), hour(120), root, inTree, followUp, finishedChild)
@@ -173,10 +161,6 @@ func TestEachCutNarrowsTheFilingsByTheIssueFiled(t *testing.T) {
 	}
 }
 
-// TestEachWeeksFinishedCountFollowsTheScope: metric 4 counts each week's filings "against issues
-// finished per week", and "the weekly counts follow the toggle" (the spec's metric 4). A root and
-// its child finish in one week, which counts both under all, the root under roots and the child
-// under children.
 func TestEachWeeksFinishedCountFollowsTheScope(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(10))
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1)).closedAt(hour(8))
@@ -222,10 +206,6 @@ func TestAWeekRunsFromMondayToMondayInUTC(t *testing.T) {
 	}
 }
 
-// TestChildrenPerRootCountsEveryIssueOfTheTreeUnderItsRoot: children per root is "the mean over
-// the finished roots (every issue of the tree under its root, not only direct children ...)" (the
-// spec's metric 4). The root below has a child, and the child an issue of its own: two issues of
-// the tree under one root.
 func TestChildrenPerRootCountsEveryIssueOfTheTreeUnderItsRoot(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(10))
 	// The child carries Legion phase work, so the walk from the grandchild climbs through it.
@@ -238,11 +218,6 @@ func TestChildrenPerRootCountsEveryIssueOfTheTreeUnderItsRoot(t *testing.T) {
 	}
 }
 
-// TestTheSplittingTableNamesAFilerByThePhaseWordsOfTables: "Every table names a phase by the bar
-// it falls on: design, planning, implementing, testing, reviewing, accepting, retro, merging (for
-// `merging` and `awaiting_merge`). So splitting and follow-ups names a filer in `awaiting_merge`
-// as merging" (the spec's "Phase words in tables"). Retro is on the implementer's bar and
-// keeps its own word, and both phases of the merger's bar are named merging.
 func TestTheSplittingTableNamesAFilerByThePhaseWordsOfTables(t *testing.T) {
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(20)).
 		observeString(legion.FieldPhase, hour(0), "implementing").

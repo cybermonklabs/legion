@@ -42,10 +42,6 @@ func TestGrantsForApproverNamesWhoApproved(t *testing.T) {
 	}
 }
 
-// TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant pins the slot through request creation,
-// the record read and the approver's grant list: a slotless pod enrollment's record is stored with
-// the three-field enrollment line and a slotted one's with its slot as a fourth field, both decide
-// and release through the whole chain, and each read names the slot it came from.
 func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -199,10 +195,6 @@ func TestPendingForApproverAvoidsSequentialScans(t *testing.T) {
 	}
 }
 
-// TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer pins LEGION-587: an agent_secret
-// record's session names the enrollment's own session_id (stated at enroll time) and the
-// request's own override (stated in its body at Create) independently, through both reads that
-// answer one (ReadRecord and PendingForApprover).
 func TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -227,12 +219,6 @@ func TestReadRecordAndPendingNameBothSessionIDsWhenTheyDiffer(t *testing.T) {
 	}
 }
 
-// TestPendingForApproverLeavesOutARecordThatDoesNotVerify pins INFRA-3950's first part: a
-// pending record signed for another audience — the broker's BROKER_PUBLIC_URL before it changed,
-// or a second broker's on the same database — is left out of the approver's list and logged once
-// with its id and the reason, and the other records are listed and can be decided. Before, the
-// list returned that record's "aud does not match" and the approval page and GET /v1/pending
-// answered 503 for every request of that approver until the record expired.
 func TestPendingForApproverLeavesOutARecordThatDoesNotVerify(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
@@ -352,9 +338,6 @@ func TestPendingForApproverWarnsOnceAboutALeftOutRecordPastItsExpiry(t *testing.
 	}
 }
 
-// TestReadRecordKeepsTheEnrollmentSessionIDAfterRevocation pins that an id outlives its
-// enrollment's revocation: enrollments.session_id is never cleared when revoked_at is set, so a
-// decided record's own read still names the session that enrolled.
 func TestReadRecordKeepsTheEnrollmentSessionIDAfterRevocation(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -380,8 +363,6 @@ func TestReadRecordKeepsTheEnrollmentSessionIDAfterRevocation(t *testing.T) {
 	}
 }
 
-// TestReadRecordNamesNoSessionForAMachineLogin pins that a launcher_credential record - which has
-// no request row and no requesting enrollment at all - always answers both session ids empty.
 func TestReadRecordNamesNoSessionForAMachineLogin(t *testing.T) {
 	t.Parallel()
 	m, _, key, _ := newFixture(t)

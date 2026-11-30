@@ -35,15 +35,6 @@ func TestOnlyTheRenewCredentialListsEnrollmentNotLive(t *testing.T) {
 	}
 }
 
-// TestOnlyTheHoldStepsClassesListTheHoldsRefusals reads the broker's own API package, as the docs
-// build does. launcherAuth and sessionAuth ask the hold gate in their own step after
-// authentication (the routeHandler's hold), and their classes list that step's refusals, 403
-// MEMBERSHIP_HELD and 503 HOLD_UNCHECKABLE, and sessionAuth's the PROOF_INVALID of an enrollment
-// gone since its proof verified; the classes that ask the hold nothing, launcherEndAuth,
-// sessionEndAuth and renewAuth, list neither hold code.
-//
-// The fault: refgen reading authenticate's case alone, as it did; the hold step's refusals reach
-// no class, and the first two rows fail.
 func TestOnlyTheHoldStepsClassesListTheHoldsRefusals(t *testing.T) {
 	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
 	if err != nil {

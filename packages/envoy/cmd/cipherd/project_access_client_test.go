@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// heldRounds is a stand-in Dispatch that holds every answer until a whole round of
-// requests.MaySeeAtOnce questions has arrived, so each round is that many questions at once, and
-// counts the connections opened to it. Each answer is a public project's.
 type heldRounds struct {
 	server  *httptest.Server
 	opened  atomic.Int32
@@ -51,8 +48,6 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	return h
 }
 
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived, and answers how many connections the round opened.
 func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()

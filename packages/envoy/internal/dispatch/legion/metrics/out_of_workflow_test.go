@@ -26,8 +26,6 @@ func mergedThenReopened(key string) *Issue {
 		observeString(legion.FieldPhase, hour(9), "done")
 }
 
-// reopened is an issue as its event log records it: implementing from hour 0, testing at hour 2,
-// closed at hour 3, reopened to the status given at hour 5, and closed for good at hour 7.
 func reopened(key, reopenedTo string) *Issue {
 	return newIssue(key).worked("implementer", hour(0)).closedAt(hour(7)).
 		statusAt(hour(0), "in_progress").
@@ -37,8 +35,6 @@ func reopened(key, reopenedTo string) *Issue {
 		statusAt(hour(7), "done")
 }
 
-// triaged is an issue as its event log records it: implementing from hour 0, moved to `triage` at
-// hour 2, back to `todo` at hour 4, and closed at hour 6.
 func triaged(key string) *Issue {
 	return newIssue(key).worked("implementer", hour(0)).closedAt(hour(6)).
 		statusAt(hour(0), "in_progress").
@@ -177,19 +173,12 @@ func TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar(t *testing.T) {
 	}
 }
 
-// TestBothTimelinesAnswerAnIssueOutOfTheWorkflowTheSameWay: an issue Dispatch observed from its
-// first hour takes its phases from the observations, and the same issue with no observation takes
-// them from its event log. Where the daemon reports `done` exactly where the event log's statuses
-// say the issue was out of the workflow, and the phase each names after it agrees, the two
-// timelines are the same and so is every fact of the issue (factsOf): the event log's
-// stretch is laid on its timeline as the `done` the daemon reports for it.
 func TestBothTimelinesAnswerAnIssueOutOfTheWorkflowTheSameWay(t *testing.T) {
 	cases := []struct {
 		name               string
 		eventLog, observed *Issue
 	}{
 		{
-			// The `todo` names no phase, and the daemon takes the issue in again at testing.
 			name:     "closed, then reopened to todo",
 			eventLog: reopened("INFRA-1", "todo"),
 			observed: reopened("INFRA-1", "todo").

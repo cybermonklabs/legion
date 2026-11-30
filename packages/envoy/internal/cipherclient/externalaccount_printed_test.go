@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/externalaccount_printed_test.go
-//
-// What an external_account identity prints of its audience and its account, in every trade's log
-// line and error that names it: the audience (the broker's Google exchange audience, text a
-// broker's settings answer wrote) only where it is a plain http(s) URL internal/redact prints, and
-// the account only where it is a service account's email or unique id, the account the
-// credentials file GOOGLE_APPLICATION_CREDENTIALS names otherwise.
 package cipherclient
 
 import (
@@ -26,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 )
 
-// TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName: an
-// external_account identity whose audience carries a credential, and whose account is no service
-// account's, names neither in Describe, nor in the error of a mint the security token service or
-// IAM Credentials refuses. Control: a plain audience and a service account's email print whole.
 func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName(t *testing.T) {
 	const secret = "hunter2pw-externalaccount-3f81a0"
 	refusing := func(t *testing.T) string {
@@ -102,12 +91,6 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 	}
 }
 
-// TestAnExternalAccountMintsFailureSaysWhatFailed: an external_account credential whose exchange
-// fails says which step failed in words of this client's own: a subject token file its
-// credential_source names that cannot be read, or an X.509 credential's trust chain, certificate
-// configuration, certificate or private key, prints the file call's reason, never its path; a
-// refusal of the token service names that service and the registered code its answer carried,
-// never the rest of the body. Control: the registered code prints, so the check sees the answer.
 func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 	const secret = "hunter2pw-externalmint-62c0"
 	sts := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -115,9 +98,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"echo: ` + secret + `"}`))
 	})
-	// x509Missing is the credential_source of an X.509 credential whose files are in a directory
-	// named secret, less the one missing names; chain names a trust chain file, which is never
-	// written, where it is set.
 	x509Missing := func(t *testing.T, missing func(x509Files) string, chain string) map[string]any {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), secret)
@@ -136,8 +116,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return map[string]any{"certificate": certificate}
 	}
-	// x509Configured is the credential_source of an X.509 credential whose files are in a
-	// directory named secret, and whose certificate configuration holds config.
 	x509Configured := func(t *testing.T, config string) map[string]any {
 		t.Helper()
 		source := x509Missing(t, nil, "")
@@ -147,8 +125,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return source
 	}
-	// x509Edited is the credential_source of an X.509 credential whose files are in a directory
-	// named secret, after edit changed them; it names the trust chain file edit answers, if any.
 	x509Edited := func(t *testing.T, edit func(t *testing.T, f x509Files) (chain string)) map[string]any {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), secret)
@@ -162,8 +138,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return map[string]any{"certificate": certificate}
 	}
-	// write puts content in the file at path; chainOf writes a trust chain of content beside the
-	// certificate f names, and answers its path.
 	write := func(t *testing.T, path, content string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -274,10 +248,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 	}
 }
 
-// TestARefusalAtIAMCredentialsImpersonationNamesIt: the exchange's federated token of a credential
-// with a subject token file is spent at its service_account_impersonation_url, IAM Credentials'
-// generateAccessToken, and a refusal there names IAM Credentials, its status and its registered
-// code, and never the rest of its body, as it did before Google's library read the file.
 func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	const secret = "hunter2pw-impersonation-4be7"
 	sts, _ := federatedExchange(t)
@@ -336,8 +306,6 @@ func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 	}
 }
 
-// externalAccountJSON is an external_account credential whose security token service is sts and
-// whose subject token comes from source, with no service account to act as.
 func externalAccountJSON(t *testing.T, sts string, source map[string]any) []byte {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -353,8 +321,6 @@ func externalAccountJSON(t *testing.T, sts string, source map[string]any) []byte
 	return data
 }
 
-// subjectTokenFile is a file, in a directory of its own, holding token: the subject token of a
-// credential_source of the file kind.
 func subjectTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "subject")

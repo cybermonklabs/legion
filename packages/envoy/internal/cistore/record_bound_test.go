@@ -78,7 +78,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 			if !stored.Overflowed || len(stored.Checks) != recorded {
 				t.Fatalf("record overflowed=%v with %d checks, want overflowed with the %d it recorded", stored.Overflowed, len(stored.Checks), recorded)
 			}
-			// Every check the store accepted still settles in one publish.
 			accepted := stored
 			accepted.Overflowed = false
 			settlement, err := settlementSize(accepted)
@@ -98,7 +97,6 @@ func TestACommitRecordRefusesACheckPastItsBoundsAndNeverSettles(t *testing.T) {
 	}
 }
 
-// failingPub fails every publication with err and counts them.
 type failingPub struct {
 	err      error
 	mu       sync.Mutex

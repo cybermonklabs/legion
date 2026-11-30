@@ -44,8 +44,6 @@ func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 			values ('CORE-1', 'CORE', 1, 'Spec', '{"kind":"session","id":"s"}', 'U')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 			values ('` + spec + `', 'CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"session","id":"s"}')`,
-		// The record copy holds the reworded ask's block as its row asked it before the boot; the
-		// notes hold the block of the ask answered again after its rewording.
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
 			('` + record + `', 'CORE-1', 'CORE', 'record', 'record.md', 'doc', '{"kind":"session","id":"s"}'),
 			('` + notes + `', 'CORE-1', 'CORE', 'notes', 'notes.md', 'doc', '{"kind":"session","id":"s"}')`,
@@ -66,8 +64,6 @@ Ship on Tuesday?
 			t.Fatalf("seed the issue: %v", err)
 		}
 	}
-	// ask stores one block ask of the spec as a release before LEGION-651 left it: its question,
-	// options and urgency as wording says, in state with answer.
 	ask := func(id, wording, urgency, state string, answer any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `

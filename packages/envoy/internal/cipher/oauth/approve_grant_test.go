@@ -1,6 +1,3 @@
-// approve_grant_test.go drives the token exchange's approve grant: a person's sign-in traded for the
-// approve capability's proxy placeholder, never for a token that can approve. The fixture is
-// person_signin_test.go's.
 package oauth_test
 
 import (
@@ -21,11 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
-// testProxyRoot is the one root approveSettings' proxy is trusted by.
 const testProxyRoot = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"
 
-// approveSettings is a broker serving the approve capability: its proxy, the roots it is trusted
-// by, the one host its dpop block binds, and the digest every grant is made under.
 func approveSettings() *oauth.ApproveSettings {
 	return &oauth.ApproveSettings{
 		EntryDigest: strings.Repeat("ab", 32),
@@ -33,7 +27,6 @@ func approveSettings() *oauth.ApproveSettings {
 	}
 }
 
-// placeholderForm is the sign-in trade asking for the proxy placeholder.
 func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string][]string {
 	t.Helper()
 	form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), session)
@@ -41,14 +34,6 @@ func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string
 	return form
 }
 
-// TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken: a person's sign-in that asks for the
-// proxy placeholder is answered the placeholder of a fresh approve grant - no access token, the
-// placeholder type, N_A, at most 900 seconds, the grant's id and the proxy release naming the
-// capability's one host - and the placeholder is no token introspection reads as live. The grant
-// it wrote is live by that placeholder, holds the scope approve alone, the person, the session and
-// the capability's entry digest, and the token the broker mints for it introspects as an
-// approve-only token: the project scope person and the scope approve, bound to the pod's key. Once
-// the sign-in's credential is revoked, the grant is no longer live.
 func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	key := newKey(t)
@@ -170,11 +155,6 @@ func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 	}
 }
 
-// TestOnlyASignInIsTradedForTheApprovePlaceholder: the placeholder is refused invalid_request, with
-// nothing written, to a broker that serves no approve capability and to every trade that is no
-// person's sign-in: a dev box's machine token trade asking for it, and a machine whose fleet entry
-// names a person, whose trade acts for that person and holds a launcher credential but carries no
-// sign-in of theirs.
 func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	plain := newSignInFixture(t)
 	status, body := plain.exchange(t, plain.placeholderForm(t, "ada-box-2"), newKey(t))
@@ -279,11 +259,6 @@ func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnApproveGrantEndsAtItsEndOrWithItsSignIn: the approve_grants table of migration 0046 as its
-// two reads answer it. A grant is live by its placeholder's hash and by its id while it lasts. Past
-// its end it is live by neither, and so is a grant whose sign-in's credential has passed its own
-// expiry; an id that is no uuid is no grant. The row holds the placeholder's SHA-256 and never the
-// placeholder, and the delete of the sign-in's credential removes the grant made from it.
 func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	ctx := context.Background()
@@ -356,10 +331,6 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderTradeThatTakesASessionNameLogsIt: a placeholder trade claims its session name as
-// every exchange does (claimSession), so a claim that takes the name from the account paired with
-// its own writes the warning the exchange writes for the same take, once the claim has committed,
-// naming the session, whom it took the name from and who has it now.
 func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session, holder = "ada-box-paired", "account:system:serviceaccount:legion:earlier"
@@ -379,10 +350,6 @@ func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds: a placeholder trade claims its session
-// name as every exchange does (claimSession), for the person, until oauthstore.SessionRetention
-// past the grant's end, which is the expiry the grant sets on the trade's session. While the claim
-// lasts, an identity paired with no other is refused the name.
 func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session = "ada-box-held"

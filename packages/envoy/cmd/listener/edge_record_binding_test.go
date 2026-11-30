@@ -36,7 +36,6 @@ const (
 	forgePubEvent  = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 )
 
-// listedSessions is the ids GET /v1/sessions answers token.
 func (r *edgeRig) listedSessions(t *testing.T, token string) []string {
 	t.Helper()
 	recorder := r.call(t, http.MethodGet, token, "/v1/sessions", "")
@@ -52,8 +51,6 @@ func (r *edgeRig) listedSessions(t *testing.T, token string) []string {
 	return ids
 }
 
-// requireMissingSend fails the test unless a send from sender under token to target is answered
-// as a send to a missing session is: 404, naming no last registration.
 func (r *edgeRig) requireMissingSend(t *testing.T, token, sender, target, when string) {
 	t.Helper()
 	recorder := r.call(t, http.MethodPost, token, "/v1/messages/send",
@@ -65,8 +62,6 @@ func (r *edgeRig) requireMissingSend(t *testing.T, token, sender, target, when s
 	}
 }
 
-// requireHidden fails the test unless the session under token neither lists nor reads any of
-// others, and its send to each is answered as to a missing session.
 func (r *edgeRig) requireHidden(t *testing.T, token, sender, when string, others ...string) {
 	t.Helper()
 	listed := r.listedSessions(t, token)
@@ -185,7 +180,6 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 			t.Fatalf("write %s's interest row: %v", victim, err)
 		}
 		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, victim, bus.InterestBucket, victim)
-		// A Refresh applies what it read to the registry's copy, as the watcher would.
 		if entry, err := rig.deps.sessions.Refresh(context.Background(), victim); err == nil {
 			t.Errorf("Refresh(%s) reads the copy of its interest row as %+v, want no record", victim, entry)
 		}
@@ -230,7 +224,6 @@ func (r *edgeRig) placeFollowing(t *testing.T, sessionID string, projects []stri
 	}
 }
 
-// requireOwnAnswer fails the test unless a registration's answer names sessionID and no PUB topic.
 func requireOwnAnswer(t *testing.T, recorder *httptest.ResponseRecorder, sessionID, when string) {
 	t.Helper()
 	requireStatus(t, recorder, http.StatusOK, when)

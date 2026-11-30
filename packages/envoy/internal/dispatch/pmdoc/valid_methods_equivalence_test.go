@@ -32,7 +32,6 @@ func corpusTrees(t testing.TB) []namedTree {
 	return trees
 }
 
-// blockIDsIn is every block id the tree carries, in document order.
 func blockIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
@@ -46,7 +45,6 @@ func blockIDsIn(tree *Node) []string {
 	return ids
 }
 
-// tableIDsIn is the id of every table in the tree, in document order.
 func tableIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
@@ -60,7 +58,6 @@ func tableIDsIn(tree *Node) []string {
 	return ids
 }
 
-// headingTitlesIn is the text of every document-level heading, as FindHeading matches it.
 func headingTitlesIn(tree *Node) []string {
 	var titles []string
 	for _, child := range tree.Children {
@@ -98,9 +95,6 @@ func errorDiff(wantErr, gotErr error) string {
 	return ""
 }
 
-// sameTreeAnswer reports how two answers of an operation that returns a tree differ, or "" when
-// they do not: the errors by their text and the trees by reflect.DeepEqual, printing the markdown
-// each renders as when they differ.
 func sameTreeAnswer(wantTree, gotTree *Node, wantErr, gotErr error) string {
 	if diff := errorDiff(wantErr, gotErr); diff != "" {
 		return diff
@@ -111,8 +105,6 @@ func sameTreeAnswer(wantTree, gotTree *Node, wantErr, gotErr error) string {
 	return ""
 }
 
-// renderedOrNil is the tree's markdown, or what stands in its place when there is no tree or it
-// cannot be rendered: a failure message, never a panic.
 func renderedOrNil(tree *Node) string {
 	if tree == nil {
 		return "<nil>"
@@ -179,8 +171,6 @@ func TestValidDocumentFindHeadingAnswersFindHeading(t *testing.T) {
 	t.Logf("%d documents, %d heading searches compared", len(documents), compared)
 }
 
-// A row delete over a validated tree answers what DeleteTableRow answers for the same tree: every
-// table of every corpus document, at the index the edit path takes and at the edges of the range.
 func TestValidDocumentDeleteTableRowAnswersDeleteTableRow(t *testing.T) {
 	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
@@ -202,7 +192,6 @@ func TestValidDocumentDeleteTableRowAnswersDeleteTableRow(t *testing.T) {
 	t.Logf("%d documents, %d tables, %d row deletes compared", len(documents), tables, compared)
 }
 
-// A column delete over a validated tree answers what DeleteTableColumn answers for the same tree.
 func TestValidDocumentDeleteTableColumnAnswersDeleteTableColumn(t *testing.T) {
 	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
@@ -224,8 +213,6 @@ func TestValidDocumentDeleteTableColumnAnswersDeleteTableColumn(t *testing.T) {
 	t.Logf("%d documents, %d tables, %d column deletes compared", len(documents), tables, compared)
 }
 
-// The marks a row delete would remove, read over a validated tree, are the marks TableRowMarks
-// reads for the same tree, and a refused index is refused with the same words.
 func TestValidDocumentTableRowMarksAnswersTableRowMarks(t *testing.T) {
 	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
@@ -251,8 +238,6 @@ func TestValidDocumentTableRowMarksAnswersTableRowMarks(t *testing.T) {
 	t.Logf("%d documents, %d tables, %d row mark reads compared", len(documents), tables, compared)
 }
 
-// The marks a column delete would remove, read over a validated tree, are the marks
-// TableColumnMarks reads for the same tree.
 func TestValidDocumentTableColumnMarksAnswersTableColumnMarks(t *testing.T) {
 	t.Parallel()
 	documents, compared, tables := corpusTrees(t), 0, 0
@@ -278,8 +263,6 @@ func TestValidDocumentTableColumnMarksAnswersTableColumnMarks(t *testing.T) {
 	t.Logf("%d documents, %d tables, %d column mark reads compared", len(documents), tables, compared)
 }
 
-// The zero ValidDocument refuses each of the six with the words its plain-tree function gives a
-// nil tree, and reaches no nil dereference.
 func TestTheZeroValidDocumentRefusesTheBlockAndTableOperations(t *testing.T) {
 	t.Parallel()
 	zero := ValidDocument{}

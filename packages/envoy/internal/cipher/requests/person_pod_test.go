@@ -29,7 +29,6 @@ type personPod struct {
 	person, service, account string
 }
 
-// samisPod is fixtureOperator's mapped account, and alicesPod is otherPerson's.
 var (
 	samisPod  = personPod{person: fixtureOperator, service: "person-sami", account: "system:serviceaccount:people:sami"}
 	alicesPod = personPod{person: otherPerson, service: "person-alice", account: "system:serviceaccount:people:alice"}
@@ -46,11 +45,6 @@ const (
 	personPodListedHuman = "LISTED_HUMAN_KEY"
 )
 
-// enroll inserts the rows that a mapped pod's token login and enrollment write, as
-// insertEnrollment does for its own rows. The launcher credential has p.person as its operator,
-// p.service as its service, p.account as its subject and podUID as its pod. The live pod
-// enrollment under it has p.person as its operator and p.account as its subject. enroll answers
-// the enrollment's id and its signing key.
 func (p personPod) enroll(t *testing.T, st *store.Store, podUID string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,9 +70,6 @@ func (p personPod) enroll(t *testing.T, st *store.Store, podUID string) (string,
 	return id, key
 }
 
-// newPersonPodFixture is newFixture with samisPod and alicesPod mapped in m.PodOperators and the
-// secrets above added to the policy. It enrols one pod of samisPod's account and answers the
-// Machine, that pod's enrollment id and its signing key.
 func newPersonPodFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, _, _, _ := newFixture(t)
@@ -91,8 +82,6 @@ func newPersonPodFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	return m, pod, key
 }
 
-// approveAsPerson applies fixtureOperator's approval to req, a pending request, and answers the
-// grant.
 func approveAsPerson(t *testing.T, m *Machine, req Request) string {
 	t.Helper()
 	if req.State != "pending" || req.RecordID == nil {
@@ -105,7 +94,6 @@ func approveAsPerson(t *testing.T, m *Machine, req Request) string {
 	return decision.GrantID
 }
 
-// listsGrant reports whether GrantsForApprover(person) lists grantID.
 func listsGrant(t *testing.T, m *Machine, person, grantID string) bool {
 	t.Helper()
 	grants, err := m.GrantsForApprover(context.Background(), person)
@@ -115,11 +103,6 @@ func listsGrant(t *testing.T, m *Machine, person, grantID string) bool {
 	return slices.ContainsFunc(grants, func(g ApproverGrant) bool { return g.GrantID == grantID })
 }
 
-// TestPersonPodIsDecidedAsItsPerson: a pod whose account the setting maps to a person asks as that
-// person asks from the person's dev box (dispatch://INFRA-4511/spec#b-r3). The person's
-// agent-tier secret is granted with no approval. The person's human-tier secret waits for the
-// person. Another person's agent-tier secret waits for its owner. A shared agent-tier secret is
-// granted. A service's secret is denied. The request.created audit row names the person.
 func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -159,9 +142,6 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 	}
 }
 
-// TestPersonPodIsOnTheListThatNamesItsPerson: a secret whose requesters tag names the person is
-// granted to the person's mapped pod. Another person's mapped pod and a Legion worker pod are
-// not on the list, so each is denied requester-not-listed.
 func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -329,11 +309,6 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 	}
 }
 
-// TestPersonPodGrantsAreThePersonsToSee: the person's grant list (GrantsForApprover, which GET
-// /v1/grants serves) lists the mapped pod's grants to the person and to no other person. The
-// grant log (store.ReadGrantLog) names the person on each decision of the pod. Both read the
-// enrollment row. So a request the pod makes after the setting drops the account still names the
-// person in the grant log, although its request.created audit row names no person.
 func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -17,16 +17,12 @@ const msNs = int64(1e6)
 
 func TestJoinDelivery(t *testing.T) {
 	writes := []writeRec{
-		// A plain comment answered 201. Each committed write was sent 10 ms before it arrived.
 		{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Sent: 990 * msNs, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201},
-		// An edit that hit the client timeout, but committed.
 		{Marker: 2, Kind: kindEdit, Issue: "LGA-2", InWindow: true, Sent: 1990 * msNs, Arrival: 2000 * msNs, Response: 32000 * msNs, TransportErr: "context deadline exceeded"},
 		// An anchored comment whose transaction also appended a document snapshot (id 30), and
 		// carried its marker on two comment.created rows (31, 32): 31 is the primary event.
 		{Marker: 3, Kind: kindAnchored, Issue: "LGA-1", InWindow: true, Sent: 2990 * msNs, Arrival: 3000 * msNs, Response: 3400 * msNs, Status: 201},
-		// Before the window: neither offered nor timed.
 		{Marker: 4, Kind: kindComment, Issue: "LGA-1", InWindow: false, Arrival: 10 * msNs, Response: 20 * msNs, Status: 201},
-		// A reply refused with 500 that committed nothing.
 		{Marker: 5, Kind: kindReply, Issue: "LGA-2", InWindow: true, Arrival: 5000 * msNs, Response: 5100 * msNs, Status: 500},
 	}
 	commits := []commitRow{
@@ -124,33 +120,22 @@ func TestReadCommitsNamesTheTableWhenItCannotRead(t *testing.T) {
 	if !strings.Contains(err.Error(), "public.loadtest_event_commits") {
 		t.Fatalf("error %q does not name public.loadtest_event_commits", err)
 	}
-	// With no write in the window there is no row to read, and nothing depends on one.
 	if rows, err := readCommits(ctx, unreachablePG, 1, nil); err != nil || rows != nil {
 		t.Fatalf("readCommits with no markers = %v, %v; want nothing read and no error", rows, err)
 	}
 }
 
-// unitWindow is one unit session's life, as a session that started a second into the step and
-// stopped nine seconds in recorded it: its subscribe went out at 1,000 ms and was acknowledged at
-// 1,100 ms, its unsubscribe at 9,000 ms and 9,100 ms.
 func unitWindow() sessionWindow {
 	return sessionWindow{Class: deliveryClassUnit, ID: "ses-lg-unit-00001", Issues: []string{"LOOP-1"},
 		SubSent: 1000 * msNs, SubAck: 1100 * msNs, UnsubSent: 9000 * msNs, UnsubAck: 9100 * msNs}
 }
 
-// loopWrite is one committed comment on issue, with the commit time the case places in a
-// session's life, and the receipts of its event by the sessions that took it.
 func loopWrite(marker, event int64, issue string, commitNs int64) ([]writeRec, []commitRow) {
 	return []writeRec{{Marker: marker, Kind: kindComment, Issue: issue, InWindow: true,
 			Sent: commitNs - 20*msNs, Arrival: commitNs - 10*msNs, Response: commitNs + 10*msNs, Status: 201}},
 		[]commitRow{{EventID: event, Type: primaryEventType[kindComment], Marker: marker, CommitNs: commitNs}}
 }
 
-// TestJoinDeliveryExpectationRule: a loop session is owed a write that committed after the
-// listener acknowledged its subscribe and more than the receipt deadline before it acknowledged
-// its unsubscribe. Every other place in its life is its own column: before the subscribe went out
-// and after the unsubscribe landed it was owed nothing, and inside either edge the write is a
-// boundary, which is neither expected nor lost.
 func TestJoinDeliveryExpectationRule(t *testing.T) {
 	const deadline = time.Second
 	for _, c := range []struct {
@@ -180,8 +165,6 @@ func TestJoinDeliveryExpectationRule(t *testing.T) {
 			if unit := got.ByClass[deliveryClassUnit]; unit != c.want {
 				t.Fatalf("unit class %+v, want %+v", unit, c.want)
 			}
-			// The step's own totals follow the rule: what the sessions were owed is expected, and
-			// what never arrived is missing.
 			if got.ExpectedIssueTopicReceipts != c.want.Expected || got.Missing != c.want.Lost {
 				t.Fatalf("expected %d missing %d, want %d and %d",
 					got.ExpectedIssueTopicReceipts, got.Missing, c.want.Expected, c.want.Lost)
@@ -190,8 +173,6 @@ func TestJoinDeliveryExpectationRule(t *testing.T) {
 	}
 }
 
-// TestJoinDeliveryCountsASecondReceiptAsADuplicate: one session taking one event twice is one
-// receipt and one duplicate, and the delivery latency is the first receipt's alone.
 func TestJoinDeliveryCountsASecondReceiptAsADuplicate(t *testing.T) {
 	w := unitWindow()
 	writes, commits := loopWrite(1, 50, "LOOP-1", 5000*msNs)
@@ -215,8 +196,6 @@ func TestJoinDeliveryCountsASecondReceiptAsADuplicate(t *testing.T) {
 	}
 }
 
-// TestJoinDeliveryCountsTheClassesApart: a write both a unit session and the driver session
-// follow is expected twice, once in each class, and each class's loss is its own.
 func TestJoinDeliveryCountsTheClassesApart(t *testing.T) {
 	unit := unitWindow()
 	driver := sessionWindow{Class: deliveryClassDriver, ID: "ses-lg-driver", Issues: []string{"LOOP-1", "LOOP-2"},
@@ -245,8 +224,6 @@ func TestJoinDeliveryCountsTheClassesApart(t *testing.T) {
 	}
 }
 
-// TestJoinDeliveryWithoutSessionsCarriesNoClass: a step that ran the flat population alone counts
-// what it always has, and summary.json carries no by_class at all.
 func TestJoinDeliveryWithoutSessionsCarriesNoClass(t *testing.T) {
 	writes, commits := loopWrite(1, 50, "LGA-1", 5000*msNs)
 	got := joinDelivery(writes, commits, []receipt{{EventID: 50, Recv: 5100 * msNs}}, map[string]int{"LGA-1": 2}, 10)
@@ -265,9 +242,6 @@ func TestJoinDeliveryWithoutSessionsCarriesNoClass(t *testing.T) {
 	}
 }
 
-// lostPairsOfAStep runs the join over the accounting's own inputs, writes what it found into a
-// step directory of its own, and answers that directory and the lost-pairs.json read back from
-// it, nil for a step that wrote none.
 func lostPairsOfAStep(t *testing.T, j deliveryJoin) (string, *lostPairsFile) {
 	t.Helper()
 	_, lost := j.join()
@@ -287,18 +261,10 @@ func lostPairsOfAStep(t *testing.T, j deliveryJoin) (string, *lostPairsFile) {
 	return dir, &got
 }
 
-// TestStepNamesEveryLostPair: a step whose unit session was owed a notification it never got
-// writes lost-pairs.json and names that one pair: the event, its kind and the write's marker,
-// the issue topic it was owed on, the session and its class, when the write committed, the four
-// times of the session's own subscribe and unsubscribe (so a reader sees it was no boundary
-// pair), the write's status, that the event did reach another session as a relay frame, and what
-// this session did take. The step that lost nothing writes no such file at all.
 func TestStepNamesEveryLostPair(t *testing.T) {
 	unit := unitWindow()
 	driver := sessionWindow{Class: deliveryClassDriver, ID: "ses-lg-driver", Issues: []string{"LOOP-1"},
 		SubSent: 10 * msNs, SubAck: 20 * msNs}
-	// Two writes on the topic both sessions followed. The driver took both; the unit took the
-	// second alone, so the first is its lost pair.
 	writes, commits := loopWrite(1, 50, "LOOP-1", 5000*msNs)
 	other, otherCommits := loopWrite(2, 60, "LOOP-1", 6000*msNs)
 	receipts := []receipt{
@@ -325,8 +291,6 @@ func TestStepNamesEveryLostPair(t *testing.T) {
 	if got.Pairs[0] != want {
 		t.Fatalf("the lost pair is\n%+v\nwant\n%+v", got.Pairs[0], want)
 	}
-	// The negative control: the same step with that receipt taken by the unit too loses nothing,
-	// and the step directory holds no such file.
 	j.receipts = append(receipts, receipt{EventID: 50, Recv: 5200 * msNs, Published: 5050 * msNs, Session: unit.ID})
 	dir, none := lostPairsOfAStep(t, j)
 	if none != nil {
@@ -334,16 +298,12 @@ func TestStepNamesEveryLostPair(t *testing.T) {
 	}
 }
 
-// TestLostPairsStopAtTheBound: a step that lost more pairs than the bound writes lostPairLimit of
-// them, the earliest by commit time, and says how many there were and that it stopped.
 func TestLostPairsStopAtTheBound(t *testing.T) {
 	unit := unitWindow()
 	const over = lostPairLimit + 1
 	var writes []writeRec
 	var commits []commitRow
 	for i := range int64(over) {
-		// Each write commits a millisecond after the one before, well inside the session's life,
-		// and no receipt ever arrives: every one of them is a lost pair.
 		w, c := loopWrite(i+1, 1000+i, "LOOP-1", (2000+i)*msNs)
 		writes, commits = append(writes, w...), append(commits, c...)
 	}

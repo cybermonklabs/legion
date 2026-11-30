@@ -124,7 +124,6 @@ func walkBlockRows(t *testing.T, pool *store.Pool, statement, mode string, batch
 	}
 }
 
-// firstDifference describes where two walks first part.
 func firstDifference(want, got []string) string {
 	for i := range min(len(want), len(got)) {
 		if want[i] != got[i] {
@@ -134,8 +133,6 @@ func firstDifference(want, got []string) string {
 	return fmt.Sprintf("  %d rows against %d", len(got), len(want))
 }
 
-// seedMaterializedWalk writes the seed TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot
-// reads (the constants above say what it holds) and analyzes the tables its statement plans over.
 func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()

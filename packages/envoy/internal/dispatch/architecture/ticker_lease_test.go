@@ -54,7 +54,6 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 		t.Fatal("the other caller never held the lease, so the pass was free to import")
 	}
 
-	// The lease is the pass's, not the process's: the next pass takes it and imports.
 	syncAllLeased(ctx, importer, leases, time.Now())
 	if trees, _ := fake.reads(); trees == 0 {
 		t.Fatal("the pass read no tree with the lease free")

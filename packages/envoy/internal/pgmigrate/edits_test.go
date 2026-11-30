@@ -6,8 +6,6 @@ import (
 	"testing/fstest"
 )
 
-// loadSet is the set Load gives of files, each name a file of the migrations directory and each
-// value its text.
 func loadSet(t *testing.T, files map[string]string) []Migration {
 	t.Helper()
 	set := fstest.MapFS{}
@@ -21,8 +19,6 @@ func loadSet(t *testing.T, files map[string]string) []Migration {
 	return migrations
 }
 
-// checkEdits runs CheckEdits on base and head and requires the refusal count, the unchanged and
-// the accepted count, and that the report says each of refused.
 func checkEdits(t *testing.T, base, head map[string]string, unchanged, declared int, refused ...string) {
 	t.Helper()
 	check := CheckEdits("dispatch", loadSet(t, base), loadSet(t, head))
@@ -44,10 +40,6 @@ func checkEdits(t *testing.T, base, head map[string]string, unchanged, declared 
 	}
 }
 
-// CheckEdits compares each file a base holds with the head's file of its version. The control is
-// a head whose files are the base's own, which compares every file and refuses none. A
-// comment-only edit, a rename and a deleted file are each refused alone, naming both identities
-// and the line to put first; the same edit or rename with that line is accepted.
 func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testing.T) {
 	t.Parallel()
 	const first, second = "create table first (id integer)", "create table second (id integer)"

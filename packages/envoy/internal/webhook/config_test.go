@@ -267,9 +267,6 @@ func TestLoadWebhookConfigRepositoryRenames(t *testing.T) {
 	}
 }
 
-// ENVOY_WEBHOOK_BODY_BUDGET sizes the listener's one webhook body budget: unset or blank is the
-// default, a positive whole number of bytes is that budget, and anything else refuses the start
-// with an error naming the variable and the value, with or without a webhook route enabled.
 func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name, value string

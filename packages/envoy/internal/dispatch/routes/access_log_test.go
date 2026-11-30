@@ -65,8 +65,6 @@ func TestAnUnknownAPIPathWritesOneAccessLogLine(t *testing.T) {
 	}
 }
 
-// A route's line names the Host the request was sent to, its case and its port as the client
-// wrote them, beside the caller.
 func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
 	// captureAccessLog).
@@ -90,9 +88,6 @@ func TestARoutesLineNamesTheHostItWasSentTo(t *testing.T) {
 	}
 }
 
-// A sign-in that succeeds names the person it signed in on its callback's line, the Host of the
-// address the sign-in came back to and the browser's user agent; no other line of the sign-in
-// names the person.
 func TestASignInCallbackNamesThePersonItSignedIn(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
 	// captureAccessLog).

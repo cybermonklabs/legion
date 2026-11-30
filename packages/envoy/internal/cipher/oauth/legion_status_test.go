@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// The entries TestTheBrokerGivesLegionStatusToTheDaemonAlone lists beside the fixture's own
-// account, daemon, read and sign-in entries. Each one mints a token whose session name looks like a
-// Legion daemon's or a Legion role's, and none of them is a daemon's entry.
 const (
 	// legionStatusScope is the OAuth scope that lets a token write a Legion issue's status. The
 	// test spells the word out, so it holds the word on the wire and not a constant beside it.

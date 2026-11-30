@@ -30,8 +30,6 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 	second := strings.Replace(first, "unit", "part", 1)
 	approved := writeApproved(t, map[string]string{"first-term": second})
 	a := readApprovedFile(t, approved)
-	// setUp is a spec directory of one spec file, a file that is no spec file, a subdirectory with a
-	// file in it and a symbolic link.
 	setUp := func(t *testing.T) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "spec")
@@ -52,7 +50,6 @@ func TestPrintOnAFileSystemThatRefusesARenameWithNoReplace(t *testing.T) {
 		code := printApproved(io.Discard, &stderr, fsys, approved, a, []string{"first-term"}, dir, printBounds{limit: 1 << 20, wait: 0})
 		return code, stderr.String()
 	}
-	// others is each entry of dir that is no spec file, with its text or its target.
 	others := func(t *testing.T, dir string) map[string]string {
 		t.Helper()
 		got := map[string]string{}
@@ -208,7 +205,6 @@ func TestTheFallbackMoveReplacesNoEntryOfAnotherProgram(t *testing.T) {
 	}
 }
 
-// fileExists reports whether path names an entry.
 func fileExists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil

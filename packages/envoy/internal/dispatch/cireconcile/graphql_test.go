@@ -61,14 +61,10 @@ type queryAfter struct {
 	page int
 }
 
-// pageCursor is the end cursor the stand-in answers one page with: the last head of that page,
-// which is where the page after it begins, and that page's ordinal beside it.
 func pageCursor(at queryAfter) string {
 	return strconv.FormatInt(at.head, 10) + "@" + strconv.Itoa(at.page)
 }
 
-// readCursor is one of those read back, and false for any other text, which is a cursor this
-// stand-in never gave.
 func readCursor(cursor string) (queryAfter, bool) {
 	head, page, split := strings.Cut(cursor, "@")
 	if !split {
@@ -85,8 +81,6 @@ func readCursor(cursor string) (queryAfter, bool) {
 	return queryAfter{head: number, page: ordinal}, true
 }
 
-// lastHead is the head one answered page's end cursor keys by: the last head of the page, or,
-// for a page that answered none, the head the cursor it was asked with named.
 func lastHead(page []fakePull, after int64) int64 {
 	if len(page) == 0 {
 		return after
@@ -94,8 +88,6 @@ func lastHead(page []fakePull, after int64) int64 {
 	return page[len(page)-1].number
 }
 
-// graphQLLimit is one rate-limited answer the stand-in gives the next query, as one of the
-// shapes GitHub answers a spent GraphQL budget with.
 type graphQLLimit int
 
 const (
@@ -254,8 +246,6 @@ func (f *fakeGitHub) answerQuery(w http.ResponseWriter, r *http.Request) {
 		node := map[string]any{"number": pull.number}
 		commit := map[string]any{"oid": pull.sha}
 		if f.checksRefused(repository, pull.sha) {
-			// GitHub refusing one head's Checks: the field is null and an errors entry names
-			// its path, the rest of the page standing.
 			commit["checkSuites"] = nil
 			errors = append(errors, map[string]any{
 				"type":    "FORBIDDEN",
@@ -269,8 +259,6 @@ func (f *fakeGitHub) answerQuery(w http.ResponseWriter, r *http.Request) {
 			if f.statusesReadable(r, repository, pull.sha) {
 				commit["status"] = f.statusNode(repository, pull.sha)
 			} else {
-				// GitHub refusing one head's status: the field is null and an errors entry names
-				// its path, the rest of the head and of the page standing.
 				commit["status"] = nil
 				errors = append(errors, map[string]any{
 					"type":    "FORBIDDEN",
@@ -482,8 +470,6 @@ func appText(item object) string { return idText(nested(item, "app")["id"]) }
 
 func suiteKey(id, app string) string { return id + "/" + app }
 
-// nested is one object field of an object, and an empty object when it holds none, so a caller
-// may read through it without a check of its own.
 func nested(item object, key string) object {
 	if held, ok := item[key].(object); ok {
 		return held
@@ -504,8 +490,6 @@ func enum(value any) any {
 	return strings.ToUpper(text)
 }
 
-// nullable is a timestamp as GraphQL answers it: the text, or null where the webhook's own
-// field is absent or empty.
 func nullable(value any) any {
 	text, _ := value.(string)
 	if text == "" {
@@ -544,8 +528,6 @@ type nulledHead struct {
 	path []any
 }
 
-// headNulled is the refusal the stand-in answers one head with, and false for every head it
-// answers whole.
 func (f *fakeGitHub) headNulled(repository, sha string) (nulledHead, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -565,8 +547,6 @@ func (f *fakeGitHub) nullNode(repository, sha string) {
 	}
 }
 
-// nullHeadCommit makes every query answer one head's commit null, the node itself standing: the
-// answer names the pull request and no commit of it to read the checks of.
 func (f *fakeGitHub) nullHeadCommit(repository, sha string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -620,15 +600,12 @@ func (f *fakeGitHub) everyQueryTakes(wait time.Duration) {
 	f.queryTakes = wait
 }
 
-// queriesAsked is every query the stand-in was asked, oldest first.
 func (f *fakeGitHub) queriesAsked() []fakeQuery {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]fakeQuery(nil), f.queries...)
 }
 
-// forgetQueries empties the query log, so what a test asserts on afterwards is what the passes
-// after it asked and nothing else.
 func (f *fakeGitHub) forgetQueries() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -675,9 +652,6 @@ func (f *fakeGitHub) answerQueryWith(repository, body string) {
 	}
 }
 
-// A query GitHub answers with a status other than 200 is an error that words the answer as the
-// client's own errors do (githubapp.StatusText): the status and GitHub's body, and the status
-// alone, with no `: ` after it, when GitHub answered no body.
 func TestAQueryGitHubAnsweredWithNoBodyEndsItsErrorAtTheStatus(t *testing.T) {
 	t.Parallel()
 	for _, answer := range []string{"", `{"message":"Server Error"}`} {

@@ -30,7 +30,6 @@ func TestSummarizeUngranted(t *testing.T) {
 		Groups: []ungrantedGroup{
 			{
 				LockType: "advisory", Target: "commit_order_lock", Mode: "ExclusiveLock",
-				// Waiters per sample: 0, 2, 1, 3.
 				WaitersP50: 1, WaitersMax: 3, ShareWithWaiter: 0.75,
 				TopPairs: []waitPair{
 					{WaiterQuery: "insert into events", BlockerQuery: "COMMIT", Count: 3},
@@ -38,7 +37,6 @@ func TestSummarizeUngranted(t *testing.T) {
 					{WaiterQuery: "select pg_advisory_xact_lock", BlockerQuery: "COMMIT", Count: 1},
 				},
 			},
-			// One sample each: the tie orders by lock type.
 			{
 				LockType: "object", Target: "notify_commit_lock", Mode: "AccessExclusiveLock",
 				WaitersP50: 0, WaitersMax: 1, ShareWithWaiter: 0.25,
@@ -82,8 +80,6 @@ func TestLockSamplerCountsAFailedConnect(t *testing.T) {
 	}
 }
 
-// TestResolveRelationsFallsBackToDatabaseAndOID: a relation in another database that
-// resolveRelations cannot name keeps a visible target, <database>:<oid>, never an empty one.
 func TestResolveRelationsFallsBackToDatabaseAndOID(t *testing.T) {
 	ls := &lockSampler{samples: []ungrantedSample{{waits: []lockWait{
 		{locktype: "relation", mode: "AccessShareLock", relDB: "otherdb", relOID: 16384},

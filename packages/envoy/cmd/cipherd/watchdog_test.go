@@ -16,8 +16,6 @@ import (
 // when both are ready, so it passes this many asks with probability 2^-500: never.
 const secondSignalRepetitions = 500
 
-// twoSignals answers a channel already holding the two signals the decision takes, as again
-// holds them once an operator has sent SIGTERM twice.
 func twoSignals() chan os.Signal {
 	again := make(chan os.Signal, 2)
 	again <- syscall.SIGTERM
@@ -44,8 +42,6 @@ func TestASecondSignalAtAServingBrokerAlwaysDrains(t *testing.T) {
 	}
 }
 
-// The control: a second signal before serveStarted closes belongs to the watchdog's exit, since
-// there is no server to drain.
 func TestASecondSignalBeforeServingExits(t *testing.T) {
 	t.Parallel()
 	if secondSignalFindsServing(twoSignals(), make(chan struct{})) {

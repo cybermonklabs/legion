@@ -137,14 +137,10 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
 }
 
-// bootEnvironment is an environment resolveBootConfig accepts, with overrides applied; an override
-// of "" leaves the variable empty. It is a production cookie server: signInEnvironment's.
 func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
-// listenerBearers serves GET /api/v1/agents with Dispatch resolved from overrides against a listener
-// stand-in that answers 401 to every bearer but taken, and returns every Authorization it received.
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
 	t.Helper()
 	authorizations := make(chan string, 8)
@@ -189,7 +185,6 @@ func refusedWith(t *testing.T, overrides map[string]string, naming string) {
 	}
 }
 
-// writeFile writes contents under a test directory and returns its path.
 func writeFile(t *testing.T, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -202,8 +197,6 @@ func writeFile(t *testing.T, name, contents string) string {
 	return path
 }
 
-// envoyJSONHome is a home directory whose user envoy.json names a dashboard origin and NATS
-// servers, for the settings that override it.
 func envoyJSONHome(t *testing.T) string {
 	t.Helper()
 	path := writeFile(t, filepath.Join(".config", "legion", "envoy.json"),
@@ -211,9 +204,6 @@ func envoyJSONHome(t *testing.T) string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(path)))
 }
 
-// routerFor is the router main serves for boot, built through appContextOptions as main builds it.
-// built is what main makes from the rest of the configuration, holding what a case's requests reach
-// (the GitHub App, the store, the dashboard origin) and nil elsewhere.
 func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) http.Handler {
 	t.Helper()
 	built.Lifetime = t.Context()
@@ -270,8 +260,6 @@ type testPeople struct {
 	pool *store.Pool
 }
 
-// peopleStore is a people store over a fresh test database, for a case whose requests record people,
-// sealing refresh tokens under the signing key appContextFor gives the router, as main does.
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
@@ -290,7 +278,6 @@ func (currentSessions) CurrentSessionGeneration(context.Context, string) (int64,
 
 func (currentSessions) RevokeSessions(context.Context, string) error { return nil }
 
-// signedIn adds to request the session cookie a sign-in as login sets.
 func signedIn(t *testing.T, request *http.Request, login string) *http.Request {
 	t.Helper()
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, 0, testSigningKey, true))
@@ -301,8 +288,6 @@ func signedIn(t *testing.T, request *http.Request, login string) *http.Request {
 	return request
 }
 
-// devSignIn answers GET /auth/_dev/signin?login=<login> as a browser on this machine sends it to
-// the dashboard origin, from the router main serves for boot.
 func devSignIn(t *testing.T, boot bootConfig, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, devSignInOrigin+"/auth/_dev/signin?login="+url.QueryEscape(login), nil)
@@ -312,9 +297,6 @@ func devSignIn(t *testing.T, boot bootConfig, login string) *httptest.ResponseRe
 	return response
 }
 
-// signInPool is a sign-in pool on this machine with Dispatch's app client, clientID and
-// clientSecret, the one DISPATCH_SIGNIN_ISSUER names in a case, registering the callback the
-// router signInRouter builds names for the Host startSignIn's request carries, dispatch.test.
 func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 	t.Helper()
 	pool := oidctest.New(t)
@@ -334,8 +316,6 @@ func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.H
 	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
 }
 
-// startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
-// endpoint, with the state cookie.
 func startSignIn(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -371,8 +351,6 @@ func googleSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer, h
 	})
 }
 
-// codeFlowSignIn runs a whole sign-in through handler against issuer as the person claims names:
-// start, the issuer's sign-in, and the callback, whose answer it returns.
 func codeFlowSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer, claims map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	issuer.SignInAs(claims)
@@ -387,7 +365,6 @@ func codeFlowSignIn(t *testing.T, handler http.Handler, issuer *oidctest.Issuer,
 	return response
 }
 
-// whoamiAfter answers GET /auth/whoami from handler carrying the session cookie signIn set.
 func whoamiAfter(handler http.Handler, signIn *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 	for _, cookie := range signIn.Result().Cookies() {
@@ -413,12 +390,10 @@ func ageConfirmation(t *testing.T, people testPeople, email string) {
 	}
 }
 
-// sessionCookieSet reports whether response set Dispatch's session cookie.
 func sessionCookieSet(response *httptest.ResponseRecorder) bool {
 	return slices.ContainsFunc(response.Result().Cookies(), func(cookie *http.Cookie) bool { return cookie.Name == "dsession" && cookie.Value != "" })
 }
 
-// errorCode is the code of a JSON error response.
 func errorCode(response *httptest.ResponseRecorder) string {
 	var body struct {
 		Code string `json:"code"`
@@ -427,9 +402,6 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// natsConnect connects to url with the environment values holds, read through the settings table
-// alone (bus.WithEnvironment), and closes the client when the connect succeeds: a case reads only
-// its error.
 func natsConnect(values map[string]string, url string) error {
 	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
 	if err == nil {
@@ -443,9 +415,6 @@ func natsConnect(values map[string]string, url string) error {
 // TestTheNATSSOCKS5ProxyCarriesTheConnect hands it to a proxy that refuses the connect.
 const localNATS = "nats://127.0.0.1:1"
 
-// Every setting reaches its reader through the table, as it resolved before the table existed:
-// each case hands its variable to the reader main hands it to, through the settings read alone,
-// never the process environment, so a reader that reads around the table fails its case.
 func TestEverySettingReachesItsReader(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
 	// environment variables for the whole process.
@@ -464,10 +433,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		t.Helper()
 		return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 	}
-	// brokerReceived is the call the secrets broker DISPATCH_AGENT_SECRETS_URL names receives, as
-	// "<method> <request URI> <Authorization>", when a signed-in human lists the credential
-	// requests awaiting them, with token in the file DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE
-	// names.
 	brokerReceived := func(t *testing.T, token string) string {
 		t.Helper()
 		received := make(chan string, 1)
@@ -522,9 +487,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("DISPATCH_AGENT_TOKEN=%q: err = %v, want a refusal naming %q and no value", setting, err, naming)
 				}
 			}
-			// One value is the shared token as it always was, the whitespace around it trimmed:
-			// the router takes that bearer as the shared token, and looks any other up as a
-			// personal token, which the store does not hold.
 			t.Run("one value", func(t *testing.T) {
 				handler := routerFor(t, resolveWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " table-token "}), routes.AppContextOptions{Store: storetest.Open(t)})
 				if response := whoamiAs(handler, "table-token", ""); !answersSharedToken(response) {
@@ -548,8 +510,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if iap, err := resolveBootConfig(envGetter(iapIdentityEnvironment(nil))); err != nil || iap.IAPAudience != testIAPAudience {
 				t.Errorf("iap: IAPAudience = %q, %v", iap.IAPAudience, err)
 			}
-			// The identity main builds for the router: a header server names the person the
-			// header names, lowercased, and records them.
 			t.Run("router", func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 				request.Header.Set("X-Dispatch-User", "Alice@Example.com")
@@ -559,9 +519,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("DISPATCH_IDENTITY=header:X-Dispatch-User: GET /auth/whoami answered %d %s, want alice@example.com", response.Code, response.Body.String())
 				}
 			})
-			// An IAP server names the person of a verified assertion IAP signed for its audience,
-			// lowercased, admits only an account of DISPATCH_SIGNIN_DOMAIN, records the member,
-			// and never takes IAP's unsigned email header for a person.
 			t.Run("iap router", func(t *testing.T) {
 				keys, signing := iapKeySet(t)
 				people := peopleStore(t)
@@ -590,8 +547,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("IAPAudience = %q, %v", iap.IAPAudience, err)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_IAP_AUDIENCE": testIAPAudience}, "DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap")
-			// The audience the router's identity holds each assertion to: one IAP signed for
-			// another backend service is refused, the same assertion for this one admitted.
 			t.Run("router", func(t *testing.T) {
 				keys, signing := iapKeySet(t)
 				handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
@@ -610,9 +565,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("SignInIssuer = %q", boot.SignInIssuer)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": ""}, "DISPATCH_SIGNIN_ISSUER missing")
-			// The pool main builds the code flow for: /auth/start sends the browser to its
-			// authorization endpoint. A pool whose discovery fails does not stop the router being
-			// built: /auth/start answers 503 SIGNIN_UNAVAILABLE until the pool answers.
 			t.Run("router", func(t *testing.T) {
 				if location := startSignIn(t, signInRouter(t, boot, peopleStore(t))).Header().Get("Location"); !strings.HasPrefix(location, pool.URL()+"/") {
 					t.Errorf("DISPATCH_SIGNIN_ISSUER=%s: GET /auth/start redirected to %q, want the pool's authorization endpoint", pool.URL(), location)
@@ -632,7 +584,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("SignInClientID = %q", boot.SignInClientID)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_SIGNIN_CLIENT_ID": ""}, "DISPATCH_SIGNIN_CLIENT_ID missing")
-			// The client the router's sign-in names to the pool.
 			t.Run("router", func(t *testing.T) {
 				location, err := url.Parse(startSignIn(t, signInRouter(t, boot, peopleStore(t))).Header().Get("Location"))
 				if err != nil || location.Query().Get("client_id") != "table-client" {
@@ -647,7 +598,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("SignInClientSecret = %q", boot.SignInClientSecret)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_SIGNIN_CLIENT_SECRET": ""}, "DISPATCH_SIGNIN_CLIENT_SECRET missing")
-			// The secret the router's code exchange authenticates with: the pool refuses any other.
 			t.Run("router", func(t *testing.T) {
 				if response := poolSignIn(t, signInRouter(t, boot, peopleStore(t)), pool, "dispatch-members"); response.Code != http.StatusFound || !sessionCookieSet(response) {
 					t.Errorf("DISPATCH_SIGNIN_CLIENT_SECRET=table-secret: the callback answered %d %s, want a signed-in redirect", response.Code, response.Body.String())
@@ -665,10 +615,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("SignInGroup = %q", boot.SignInGroup)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_SIGNIN_GROUP": ""}, "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing")
-			// The group the router's sign-in admits: a member signs in, anyone else is refused. Past
-			// the hour, the membership check main attaches to cookie identity renews the member's
-			// sign-in with the pool against the same group, and signs out a person the pool no
-			// longer puts in it.
 			t.Run("router", func(t *testing.T) {
 				people := peopleStore(t)
 				handler := signInRouter(t, boot, people)
@@ -797,8 +743,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			}
 			refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, "DISPATCH_PORT=0")
-			// A descriptor that is not a listening socket is refused, and nothing is bound in its
-			// place.
 			notASocket, err := os.Open(os.DevNull)
 			if err != nil {
 				t.Fatal(err)
@@ -837,10 +781,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		},
 		"DISPATCH_SERVED_ORIGINS": servedOriginsReachTheirReaders,
 		"DISPATCH_FORMER_ORIGINS": formerOriginsReachTheirReaders,
-		// Boot parses each entry, trimmed, as a CIDR, and the router is handed them as boot parsed
-		// them, under which it resolves every request's caller address
-		// (TestAConfiguredPeerIsReadSecondFromTheRight drives that end to end, and
-		// TestTheTrustedProxyRangesSettingRefusals each refusal).
 		"DISPATCH_TRUSTED_PROXY_RANGES": func(t *testing.T) {
 			boot := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": " 192.0.2.0/24 , 2001:db8:100::/48 "})
 			const want = "[192.0.2.0/24 2001:db8:100::/48]"
@@ -895,9 +835,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
-			// With the reach opted in, the refusal is the address check's: a URL is not host:port.
-			// The connect through a proxy the setting names is TestTheNATSSOCKS5ProxyCarriesTheConnect,
-			// whose ten seconds of the bus's tries run beside the package's other tests.
 			if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 				t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 			}
@@ -975,8 +912,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, value := range []string{"0", "-5", "x"} {
 				refusedWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": value}, fmt.Sprintf("invalid ENVOY_STREAM_MAX_BYTES %q", value))
 			}
-			// Its reader: the stream main's publisher creates (dispatchStreamOptions) holds the
-			// limit and refuses new messages once full.
 			_, url := testnats.Start(t)
 			client := startDispatchStream(t, []string{url}, map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"})
 			info, err := client.JS().StreamInfo(bus.Stream)
@@ -1080,8 +1015,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			refusedWith(t, map[string]string{"ENVOY_SESSION_GONE_HORIZON": "-1m"}, "ENVOY_SESSION_GONE_HORIZON")
 		},
 		"ENVOY_TOKEN": func(t *testing.T) {
-			// The bearer the Envoy listener receives when a signed-in human's GET /api/v1/agents
-			// reads its sessions.
 			sent := func(overrides map[string]string) string {
 				t.Helper()
 				authorization := make(chan string, 1)
@@ -1127,9 +1060,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": func(t *testing.T) {
-			// The bearer the Envoy listener receives is the identity token the metadata server
-			// minted for the audience, trimmed; set with ENVOY_ACCOUNT_TOKEN_FILE, startup is
-			// refused, naming both.
 			const minted = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.c2ln"
 			audiences := make(chan string, 1)
 			metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1286,8 +1216,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 							t.Errorf("err = %v, want it to name %q", err, want)
 						}
 					}
-					// No part of the value or of the key reaches the message: neither whole,
-					// nor any of their lines.
 					for _, text := range []string{tc.value, pkcs1, pkcs8, encoded} {
 						for _, part := range append([]string{text}, strings.Split(text, "\n")...) {
 							if part = strings.TrimSpace(part); part != "" && strings.Contains(err.Error(), part) {
@@ -1374,8 +1302,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": " http://127.0.0.1:9022 "}); boot.GitHubAPIBase != "http://127.0.0.1:9022" {
 				t.Errorf("GitHubAPIBase = %q", boot.GitHubAPIBase)
 			}
-			// The origin the router's App calls go to: a sync of a project's architecture source
-			// first looks up the App's installation on the repository there.
 			t.Run("router", func(t *testing.T) {
 				database := storetest.Open(t)
 				if _, err := database.Pool.Exec(context.Background(), `
@@ -1450,8 +1376,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_SIGNING_KEY": "table-key"})); err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNING_KEY") {
 				t.Errorf("dev sign-in with a key: err = %v, want a refusal naming DISPATCH_SIGNING_KEY", err)
 			}
-			// The people store main builds (openPeople) seals under the keys main signs cookies with:
-			// with a new key put first, it still opens a refresh token sealed under the key before.
 			t.Run("people store", func(t *testing.T) {
 				database := storetest.Open(t)
 				if err := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed"); err != nil {
@@ -1534,7 +1458,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				if response := whoami(handler, member); response.Code != http.StatusOK || pool.Refreshes() != 1 {
 					t.Errorf("past the hour: whoami answered %d %s after %d refreshes, want 200 after one refresh with the opened token", response.Code, response.Body.String(), pool.Refreshes())
 				}
-				// The refresh just confirmed the membership; the rotated store opens none of it all the same.
 				rotated := signInRouter(t, boot, store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rotated-signing-key"), nil))
 				if response := whoami(rotated, member); response.Code != http.StatusUnauthorized || errorCode(response) != "NO_IDENTITY" || pool.Refreshes() != 1 {
 					t.Errorf("a refresh token sealed under another key: whoami answered %d %s after %d refreshes, want 401 NO_IDENTITY with the pool not asked", response.Code, response.Body.String(), pool.Refreshes())
@@ -1550,7 +1473,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			})
 		},
 		"DISPATCH_INSECURE_COOKIE": func(t *testing.T) {
-			// The flag as the router's cookies carry it: the state cookie GET /auth/start sets.
 			pool := signInPool(t, "dispatch-client", "client-secret")
 			for value, insecure := range map[string]bool{"": false, "1": true, "false": true} {
 				response := startSignIn(t, signInRouter(t, resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_INSECURE_COOKIE": value}), peopleStore(t)))
@@ -1608,11 +1530,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != missing {
 				t.Errorf("AgentSecretsTokenFile = %q, want the path a boot does not read", boot.AgentSecretsTokenFile)
 			}
-			// Without a broker URL nothing is required and no client is built.
 			if boot := resolveWith(t, map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": missing}); boot.AgentSecretsTokenFile != "" {
 				t.Errorf("no broker: AgentSecretsTokenFile = %q", boot.AgentSecretsTokenFile)
 			}
-			// The bearer the broker receives on the router's relay: the file's trimmed contents.
 			t.Run("router", func(t *testing.T) {
 				if got := brokerReceived(t, " account-token\n"); !strings.HasSuffix(got, " Bearer account-token") {
 					t.Errorf("the broker received %q, want Authorization Bearer account-token", got)
@@ -1629,7 +1549,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + ",," + inCluster}, "DISPATCH_PROOF_ORIGINS entry 2 of 3 is empty")
 			refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + "/"}, `DISPATCH_PROOF_ORIGINS entry 1 of 1 is "`+public+`/"`)
-			// What the verifier main builds takes from it is TestDispatchReadsItsProofOrigins'.
 		},
 		"DISPATCH_EMBEDDER": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.Embedder.Place != embed.PlaceBedrock {
@@ -1639,7 +1558,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("bedrock: Embedder.Place = %q", boot.Embedder.Place)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_EMBEDDER": "cohere"}, `DISPATCH_EMBEDDER="cohere" (expected bedrock or azure)`)
-			// The place newEmbedder builds: Azure's client, named by the endpoint's host.
 			if embedder := azureEmbedderFor(t, nil); !strings.HasPrefix(embedder.Identity(), "azure:") {
 				t.Errorf("DISPATCH_EMBEDDER=azure built %s, want an Azure identity", embedder.Identity())
 			}
@@ -1684,9 +1602,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": "", "DISPATCH_AZURE_EMBED_KEY_FILE": file})); boot.Embedder.AzureKey != "file-key" {
 				t.Errorf("file alone: AzureKey = %q, want the file's", boot.Embedder.AzureKey)
 			}
-			// An unreadable or blank file refuses, naming both variables and why, never the path,
-			// rather than falling back to the bare key. A made-up seed pasted where the path goes
-			// is named nowhere in the refusal.
 			missing := filepath.Join(t.TempDir(), "missing")
 			refusedWith(t, azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": missing}),
 				"DISPATCH_AZURE_EMBED_KEY_FILE names a file that cannot be read (it does not exist), and DISPATCH_AZURE_EMBED_KEY is not read in its place")
@@ -1709,8 +1624,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))); boot.Embedder.AzureTenantID != "tenant" {
 				t.Errorf("AzureTenantID = %q", boot.Embedder.AzureTenantID)
 			}
-			// The sign-in is shared: a Bedrock embedder beside an Azure answerer resolves, and the
-			// three rows are read by the answerer.
 			boot := resolveWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_TENANT_ID": " tenant "}))
 			if boot.Embedder.Place != embed.PlaceBedrock || boot.Embedder.AzureTenantID != "" || boot.Answerer.TenantID != "tenant" {
 				t.Errorf("bedrock embedder beside an azure answerer: Embedder.Place = %q, Embedder.AzureTenantID = %q, Answerer.TenantID = %q",
@@ -1734,7 +1647,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			refusedWith(t, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client"}, "DISPATCH_AZURE_CLIENT_ID set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure")
 		},
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": func(t *testing.T) {
-			// A path, read at each exchange, not at boot: a file that is not there yet boots.
 			missing := filepath.Join(t.TempDir(), "token")
 			if boot := resolveWith(t, azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": " " + missing + " "}))); boot.Embedder.AzureTokenFile != missing {
 				t.Errorf("AzureTokenFile = %q, want %q", boot.Embedder.AzureTokenFile, missing)
@@ -1810,7 +1722,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": "https://chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT set, but DISPATCH_ANSWERER is azure")
 		},
 		"DISPATCH_CHAT_TOKEN_FILE": func(t *testing.T) {
-			// A path, read on each call, not at boot: a file that is not there yet boots.
 			missing := filepath.Join(t.TempDir(), "chat-token")
 			if boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKEN_FILE": " " + missing + " "})); boot.Answerer.TokenFile != missing {
 				t.Errorf("TokenFile = %q, want %q", boot.Answerer.TokenFile, missing)
@@ -1831,8 +1742,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_API_V1_END": func(t *testing.T) {
-			// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
-			// ignored; unset or empty, /api/v1 has no end.
 			want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
 			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
 			if _, offset := boot.APIV1End.Zone(); !boot.APIV1End.Equal(want) || offset != 9*60*60 {
@@ -1848,8 +1757,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
 				refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
 			}
-			// The router main serves holds the /api/v1 paths to it: with the end a day ahead an
-			// unknown path's 404 carries Sunset naming it, and with it a day back the path is 410.
 			unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
 				boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
 				response := httptest.NewRecorder()
@@ -1872,13 +1779,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if store, err := openFileStore(context.Background(), resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": ""})); err != nil || store != nil {
 				t.Errorf("openFileStore with no bucket = %v, %v, want nil, nil", store, err)
 			}
-			// gs:// is read by files.Open, the one place the server and backfill-files choose their
-			// store: a value that names no Cloud Storage bucket refuses the boot, with no store.
 			if store, err := openFileStore(context.Background(), resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": "gs://Example_Files"})); err == nil || store != nil || !strings.Contains(err.Error(), "not a Cloud Storage bucket name") {
 				t.Errorf("openFileStore with gs://Example_Files = %v, %v, want nil and a refusal of the bucket name", store, err)
 			}
-			// backfill-files reads it too, trimmed, and refuses to run without it before it opens the
-			// database.
 			var stdout, stderr bytes.Buffer
 			if code := runSubcommand(context.Background(), []string{"backfill-files"}, envGetter(map[string]string{"DISPATCH_FILE_STORE_BUCKET": " "}), &stdout, &stderr); code != 1 || !strings.Contains(stdout.String()+stderr.String(), "DISPATCH_FILE_STORE_BUCKET") {
 				t.Errorf("backfill-files with no bucket: exit %d, output %q, want a refusal naming DISPATCH_FILE_STORE_BUCKET", code, stdout.String()+stderr.String())
@@ -1889,8 +1792,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("DISPATCH_DEV_SIGNIN=1: DevSignIn %t, %v", boot.DevSignIn, err)
 			}
 			refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN": "yes"}, "DISPATCH_DEV_SIGNIN")
-			// The route the flag mounts: a sign-in as any email sets its session cookie, and
-			// without the flag the route is not there.
 			t.Run("router", func(t *testing.T) {
 				for value, want := range map[string]int{"1": http.StatusFound, "": http.StatusNotFound} {
 					boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN": value}))
@@ -1930,7 +1831,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 				return cookie.Value
 			}
-			// Two processes of one harness: a session minted on A authenticates on B.
 			a, b := devKey(t, "harness-secret"), devKey(t, "harness-secret")
 			if session, ok := auth.VerifySession(cookieOf(t, "alice@example.com", a), b); !ok || session.Login != "alice@example.com" {
 				t.Errorf("a cookie process A minted verified on process B as %#v, %t; want alice@example.com", session, ok)
@@ -1947,7 +1847,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if _, ok := auth.VerifySession(cookieOf(t, "alice@example.com", production), a); ok {
 				t.Error("a dev-sign-in process accepted a cookie signed with the shared value itself")
 			}
-			// Another harness's value is another key, and with none each process keeps its own.
 			if slices.Equal(devKey(t, "another-harness").Fingerprints(), a.Fingerprints()) {
 				t.Error("two shared values derived one key")
 			}
@@ -1956,7 +1855,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_DEV_EMBEDDER": func(t *testing.T) {
-			// Its reader: the embedder newEmbedder builds, which calls nothing and names itself.
 			boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
 			if err != nil {
 				t.Fatalf("DISPATCH_DEV_EMBEDDER=1 under dev sign-in: %v", err)
@@ -2371,8 +2269,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("DISPATCH_TEST_ROSTER_UNCACHED=true: ListenerRosterUncached true, want only 1 to set it")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_ROSTER_UNCACHED": "1"}, "DISPATCH_TEST_HOOKS=1 required")
-			// Its reader: two agents lists within the copy's five seconds ask the listener twice
-			// with the copy off, once with it on.
 			t.Run("router", func(t *testing.T) {
 				for value, want := range map[string]int32{"1": 2, "": 1} {
 					var calls atomic.Int32
@@ -2427,9 +2323,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.SpecRoots != "" {
 				t.Errorf("unset: SpecRoots = %q, want no root named", boot.SpecRoots)
 			}
-			// Its readers: main builds the form of The Spec from it (api.NewSpecForm) before the boot's
-			// restoration, and each backfill command builds one for the service it writes through
-			// (gatedDocumentService), so a value that is no issue key refuses each of them.
 			documents := docs.New(docs.Deps{Events: events.NewBroker()})
 			t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 			refused := map[string]string{"DISPATCH_SPEC_ROOTS": "acme-1"}
@@ -2487,8 +2380,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("%v: the boot's fix answered the rule on=%t and %v, want the rule off and no error", overrides, rule.On(), err)
 				}
 			}
-			// On, the fix runs over the database, which holds no issue, and answers the rule on once
-			// its record is there.
 			boot := resolveWith(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"})
 			if !boot.ParentStatusRule {
 				t.Error("DISPATCH_PARENT_STATUS_RULE=on: ParentStatusRule false, want the rule on")
@@ -2636,11 +2527,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	}
 }
 
-// The document service reads dashboard links at the origins the API reads them at: from one boot,
-// with a served and a former address, the origins documentDeps gives the service are the ones
-// api.NewDeps builds (Deps.Origins) from what main hands the router (appContextOptions), whatever
-// the server URL ends in, and both read `/issues/ABC-1` under a server URL ending in `//`, one `/`
-// or none as an issue, and so at the served and the former address.
 func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{ServedOrigins: []string{"https://b.example.test"}, FormerOrigins: []string{"https://old.example.test"}}
@@ -2669,10 +2555,6 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-// documentCapReachesTheService hands name, one of the document service's caps, to the service
-// main builds (newDocumentService) through the settings read alone, and reads back the cap it
-// sets (capOf of docs.Service.RoomCapsForTest): unset, the service's own default of 1,000; set,
-// its value; and a value that is not a positive integer refuses startup naming it.
 func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
 	t.Helper()
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
@@ -2692,8 +2574,6 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 	}
 }
 
-// whoamiAs is GET /api/v1/whoami from handler with token as the bearer, from behind a load
-// balancer that saw the caller at the end of forwardedFor when it is not empty.
 func whoamiAs(handler http.Handler, token, forwardedFor string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -2705,8 +2585,6 @@ func whoamiAs(handler http.Handler, token, forwardedFor string) *httptest.Respon
 	return response
 }
 
-// answersSharedToken reports whether a whoami response names the shared token: an agent with no
-// owner.
 func answersSharedToken(response *httptest.ResponseRecorder) bool {
 	var caller struct {
 		Kind  string  `json:"kind"`

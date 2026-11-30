@@ -52,9 +52,6 @@ func TestARefusedIdentityStopsTheRenewalLoopWithAPlainError(t *testing.T) {
 	}
 }
 
-// TestABrokerThatIsDownIsWaitedOut: the first trade lands, the broker then answers nothing an
-// answer can be read out of, and the loop keeps asking until it is up again — with the caller
-// handed the token it already holds while that token is live, and no token at all once it is not.
 func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 	down := true
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -76,8 +73,6 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 
-	// The held token is due for renewal and still live, so the caller keeps writing while the
-	// broker is down.
 	inHand := client.held.Load()
 	inHand.Expiry, inHand.renewsAt = time.Now().Add(30*time.Second), time.Now()
 	held, err := client.Token(ctx)
@@ -109,7 +104,6 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 // cure it — the failure a dev stack reproduces in seconds and a deployment meets behind one
 // address.
 func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
-	// The first trade lands; the three after it find the bucket empty; then it has refilled.
 	const refusals = 3
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n > 0 && n <= refusals {
@@ -127,8 +121,6 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 
-	// A 429 while the token in hand is due for renewal and still live is no reason to stop
-	// writing with it.
 	inHand := client.held.Load()
 	inHand.Expiry, inHand.renewsAt = time.Now().Add(30*time.Second), time.Now()
 	held, err := client.Token(ctx)
@@ -327,7 +319,6 @@ func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// arrivals is the loop's clock as each token reached onToken.
 	var arrivals []time.Time
 	err = client.Run(ctx, func(_ context.Context, token *Token) error {
 		arrivals = append(arrivals, clock.now)
@@ -389,7 +380,6 @@ func TestTokenReusesAShortTokenUntilHalfwayThroughItsLife(t *testing.T) {
 	}
 }
 
-// readRenewalCorpus is testdata/renewal.json, refused where it is not version 1 with rows.
 func readRenewalCorpus(t *testing.T) renewalCorpus {
 	t.Helper()
 	data, err := os.ReadFile(renewalCorpusPath)
@@ -406,7 +396,6 @@ func readRenewalCorpus(t *testing.T) renewalCorpus {
 	return corpus
 }
 
-// corpusSeconds is one of the corpus's times, written in seconds, as a duration.
 func corpusSeconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // TestADPoPRefusalKeepsTheRenewalLoopTrading: a proof the broker refuses for its own clock, or

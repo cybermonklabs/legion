@@ -96,8 +96,6 @@ func TestSecretTypeAndMaxGrantFromAGitHubApp(t *testing.T) {
 	})
 }
 
-// TestSecretTypeAndMaxGrantThroughEveryType retags one secret through every type, each value
-// stored before the retag that decodes it, as TestSecretTypeAndMaxGrantFromAGitHubApp does.
 func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -124,7 +122,6 @@ func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 			t.Fatalf("list: exit %d stdout %q stderr %q; want type and max-grant", code, stdout, stderr)
 		}
 		for _, secretType := range policy.Types {
-			// The type's value as a new version, added as a writer other than this client adds one.
 			store.setValue(t, "LOGIN_KEY", policytest.TypeValue(secretType))
 			args := []string{"retag", "LOGIN_KEY", "--type", secretType}
 			if policy.TypeNeedsGitHubOwners(secretType) {
@@ -206,22 +203,14 @@ func TestSecretTypeFlagsRejectInvalidValues(t *testing.T) {
 			{want: "lowercase sign-in email", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--requesters", "Ada@Example.com", "--max-grant", "1h"}},
 			{want: policy.ReasonRequestersNotOwner, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", "builder"}},
 			{want: policy.ReasonRequestersNotOwner, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h"}},
-			// none removes the type tag, so what the write leaves is a stored secret, which is what
-			// the refusal says.
 			{want: "a stored secret holds none", absent: "a " + tagNone + " secret", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", tagNone, "--scopes", "bigquery"}},
-			// One list, two tiers. At agent tier the service is what TagRules refuses, so the client
-			// names the tier and not the person; at human tier the service is allowed and the person
-			// who is not the owner is what refuses, so the client names them and not the tier.
 			{want: "only at " + policy.TierHuman + " tier", absent: "once, not", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", other + " builder"}},
 			{want: "name ada@example.com once, not", absent: "only at " + policy.TierHuman + " tier", args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierHuman, "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", other + " builder"}},
 			// The same list, pinned on the advice: a human-tier secret of this type may keep the
 			// registered services its list names, so the write offered puts the owner beside
 			// builder rather than dropping it.
 			{want: `--requesters "ada@example.com builder"`, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierHuman, "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", other + " builder"}},
-			// A secret owned by shared can carry this type under no list and no tier, so that is
-			// what the refusal names, and not the service beside it.
 			{want: "is neither a person nor a group", absent: "only at " + policy.TierHuman + " tier", args: []string{"create", "NEW_KEY", "--owner", "shared", "--tier", "agent", "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", "builder"}},
-			// A human-tier list of services alone: the owner goes beside them, never in their place.
 			{want: `--requesters "ada@example.com builder"`, args: []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", policy.TierHuman, "--type", policy.TypeGoogleServiceAccount, "--max-grant", "1h", "--requesters", "builder"}},
 		} {
 			_, stderr, code := runSecretOn(t, store.stores(), tc.args...)
@@ -238,12 +227,6 @@ func TestSecretTypeFlagsRejectInvalidValues(t *testing.T) {
 	})
 }
 
-// TestSecretCreateRefusesBadAdminAndScopes: --admin takes the one word the broker reads as an
-// administrator's secret, and none removes the tag on retag alone, so neither another value nor
-// none is written on create; --scopes takes the broker's own scope names (policy.ParseScopes),
-// so a comma, a whole https://www.googleapis.com/auth/ URL and an upper-case name are each
-// refused as that flag. Every one of them is refused before the sign-in is read, so a create
-// that names one writes nothing at all.
 func TestSecretCreateRefusesBadAdminAndScopes(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -272,9 +255,6 @@ func TestSecretCreateRefusesBadAdminAndScopes(t *testing.T) {
 	})
 }
 
-// TestANoneBesideALoginIsRefusedOnCreateAndRetag: none removes github-owners only alone on retag,
-// so a list that names it beside a login, in any case, is refused before anything is read or
-// written, on create and on retag, rather than written as a login named none.
 func TestANoneBesideALoginIsRefusedOnCreateAndRetag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -299,10 +279,6 @@ func TestANoneBesideALoginIsRefusedOnCreateAndRetag(t *testing.T) {
 	})
 }
 
-// TestARetagOfASecretWhoseStoredOwnersAreMalformedNamesTheMalformedTag: a github-app secret whose
-// github-owners tag was written with a comma outside the CLI is refused by the broker as
-// github-owners-malformed, and a retag that leaves the tag as it is says so, not that owners are
-// missing, and writes nothing; naming the owners fixes it.
 func TestARetagOfASecretWhoseStoredOwnersAreMalformedNamesTheMalformedTag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -328,14 +304,9 @@ func TestARetagOfASecretWhoseStoredOwnersAreMalformedNamesTheMalformedTag(t *tes
 	})
 }
 
-// TestARetagThatLeavesAGitHubAppSecretWithoutOwnersWritesNothing: the github-owners rule
-// (policy.GitHubOwnersFor) holds on retag as on create, against the type and owners the secret
-// will hold once the write lands, on each store, so a retag never writes a github-app secret the
-// broker then refuses as github-owners-missing.
 func TestARetagThatLeavesAGitHubAppSecretWithoutOwnersWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
-		// PLAIN_KEY holds an App's value, which the retag to github-app below decodes.
 		putSecret(t, store, policytest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, policytest.TypeValue(policy.TypeGitHubApp)))
 		putSecret(t, store, typeTaggedSecret("APP_KEY"))
 		before := map[string]map[string]string{"PLAIN_KEY": store.tags(t, "PLAIN_KEY"), "APP_KEY": store.tags(t, "APP_KEY")}
@@ -431,8 +402,6 @@ func TestARetagThatLeavesASecretUnservableToItsRequestersWritesNothing(t *testin
 	})
 }
 
-// groupOwner is the owner tag of a secret a Google group owns, as the broker reads it
-// (policy.ValidGroupOwner): group: and the group's lowercase email.
 const groupOwner = "group:approvers@example.com"
 
 // TestSecretCreateWritesTheGroupForm: --owner and --requesters take a group as group: and its
@@ -489,11 +458,6 @@ func TestRetagRefusesAGroupOwnedServiceAccountSecretWithAPersonRequester(t *test
 	})
 }
 
-// TestOwnerGroupWithAnUppercaseAddressIsAUsageError: a group owner is group: and the group's
-// lowercase email, refused rather than lowercased, as a requesters entry naming the group is, so
-// --owner holding an upper-case letter in either part is refused on create and on retag with a
-// usage error naming the lowercase form and no part of the value, before anything is read or
-// written.
 func TestOwnerGroupWithAnUppercaseAddressIsAUsageError(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -563,10 +527,6 @@ func TestAGitHubOwnersListIsWrittenSpaceSeparatedAndACommaIsRefused(t *testing.T
 	})
 }
 
-// TestACreateThatNamesNoneAsItsGitHubOwnersWritesNothing: on create, `--github-owners none` (in
-// any case) names no GitHub account. It is not the removal it is on retag, and the github-app
-// secret it would write has no github-owners tag. Such a create is refused with a usage error
-// before anything is written, on each store, as a create without --github-owners is.
 func TestACreateThatNamesNoneAsItsGitHubOwnersWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -583,8 +543,6 @@ func TestACreateThatNamesNoneAsItsGitHubOwnersWritesNothing(t *testing.T) {
 	})
 }
 
-// countingTagWrites is a awstest.Local that counts DescribeSecret, TagResource and UntagResource
-// calls and can refuse UntagResource as IAM refuses it.
 type countingTagWrites struct {
 	*awstest.Local
 	describes, tags, untags int
@@ -609,14 +567,12 @@ func (c *countingTagWrites) UntagResource(ctx context.Context, in *secretsmanage
 	return c.Local.UntagResource(ctx, in, o...)
 }
 
-// typeTaggedSecret is a github-app secret name holding an App's value, with a max grant of an hour.
 func typeTaggedSecret(name string) memory.Secret {
 	secret := policytest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	secret.Tags[policy.TagMaxGrant] = "1h"
 	return secret
 }
 
-// awsSecret is s, a policytest fixture, as Secrets Manager holds it, on the agent-secrets key.
 func awsSecret(s memory.Secret) awstest.LocalSecret {
 	return awstest.LocalSecret{Name: s.Name, KmsKeyID: awstest.KeyARN, Tags: s.Tags, Value: s.Value}
 }
@@ -697,9 +653,6 @@ func TestSecretRefusedRemovalOnASharedSecretSaysOnlyWhatTheCloudSaid(t *testing.
 	}
 }
 
-// TestSecretRetagSetsAndRemovesMaxGrant: retag --max-grant sets the tag on each store and keeps
-// type, a retag that both removes and sets tags is refused before anything is written, and
-// --max-grant none removes the tag and keeps type.
 func TestSecretRetagSetsAndRemovesMaxGrant(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -781,9 +734,6 @@ func TestTagRefusalRefusesAReasonNoArmNames(t *testing.T) {
 	}
 }
 
-// TestTagRefusalNamesTheFederationTypesRules: a federation secret written at agent tier is refused
-// naming --tier human and the reason, not by the fallback; and one with no max-grant is refused
-// naming its own type, not google-service-account's.
 func TestTagRefusalNamesTheFederationTypesRules(t *testing.T) {
 	t.Parallel()
 	agent := policy.TagSet{Type: policy.TypeAnthropicFederation, Owner: "ada@example.com", Tier: policy.TierAgent, Requesters: "ada@example.com", MaxGrant: time.Hour}
@@ -800,8 +750,6 @@ func TestTagRefusalNamesTheFederationTypesRules(t *testing.T) {
 	}
 }
 
-// appKeyPEM is the private key policytest.TypeValue's github-app value holds, in PEM: the one
-// GitHub App key these tests store.
 func appKeyPEM(t *testing.T) string {
 	t.Helper()
 	var fields map[string]string
@@ -811,7 +759,6 @@ func appKeyPEM(t *testing.T) string {
 	return fields["private_key"]
 }
 
-// appValue is a github-app value holding fields and nothing else.
 func appValue(t *testing.T, fields map[string]string) string {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
@@ -821,7 +768,6 @@ func appValue(t *testing.T, fields map[string]string) string {
 	return string(encoded)
 }
 
-// unparsableAppKey is a PEM block of the private key's type whose bytes are no key at all.
 func unparsableAppKey() string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("no key")}))
 }
@@ -830,12 +776,8 @@ func unparsableAppKey() string {
 // refusal may print it.
 const leak = "s3cr3t"
 
-// refusedTypeValue is a value its type's minter refuses, and name says what is wrong with it.
 type refusedTypeValue struct{ secretType, name, value string }
 
-// refusedTypeValues are, for each of the four types, values its minter refuses: for github-app a
-// value that is not a JSON object, no app_id, an app_id that is not digits, no private_key, a key
-// that does not parse and one that cannot sign.
 func refusedTypeValues(t *testing.T) []refusedTypeValue {
 	t.Helper()
 	key := appKeyPEM(t)
@@ -999,7 +941,6 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 			t.Fatalf("retags that change no type read %d values; want none", n)
 		}
 
-		// The value reads, and the decoder refuses it.
 		before, asked := store.tags(t, "PLAIN_KEY"), rereads()
 		_, stderr, code := runSecretOn(t, store.stores(), toApp...)
 		if code != exitUsageError || !strings.Contains(stderr, says) {
@@ -1012,7 +953,6 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 			t.Fatalf("the retag that changes the type read %d values; want 1", n)
 		}
 
-		// Any other read error.
 		store.refuseValueReads(false)
 		before, asked = store.tags(t, "PLAIN_KEY"), rereads()
 		_, stderr, code = runSecretOn(t, store.stores(), toApp...)
@@ -1023,7 +963,6 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 			t.Fatalf("a retag whose value read fails left tags %v (were %v) and asked for %d rereads", got, before, rereads()-asked)
 		}
 
-		// Access denied, and only that.
 		store.refuseValueReads(true)
 		stdout, stderr, code := runSecretOn(t, store.stores(), toApp...)
 		if code != 0 || !strings.Contains(stdout, "broker: serving PLAIN_KEY") {

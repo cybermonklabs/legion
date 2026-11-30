@@ -94,10 +94,6 @@ func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
 	}
 }
 
-// TestProxyTrustDirKeyIsTheKeyItsRootHolds: a run reads the key its root holds, each run in a
-// process of its own, so two runs of one trust share one directory and the key stays as it was. A
-// root with no key gets one this user alone can read, which names the same trust otherwise than
-// another root's key does: the name follows the key, not the trust alone.
 func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	release := testRelease("AIRLOCK_ME", nil, nil)
 	planted := bytes.Repeat([]byte{0x5a}, proxyTrustKeyLen)

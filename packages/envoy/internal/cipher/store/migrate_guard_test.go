@@ -24,32 +24,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The broker's set is numbered 1 to N with none missing; pgmigratetest.CheckNumberedOneToN says
-// why.
 func TestMigrationSetIsNumberedOneToN(t *testing.T) {
 	if err := pgmigratetest.CheckNumberedOneToN(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// Every file in the broker's migrations directory reaches the runner;
-// pgmigratetest.CheckEmbedsEveryFile says why that needs a test.
 func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 	if err := pgmigratetest.CheckEmbedsEveryFile(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The census's textual reading of which tables a migration touches is held to the broker's set
-// too: every name it finds is a table the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// And to what every broker migration locks, applied in order to an empty schema
-// (pgmigratetest.CheckTouchedTablesAgainstLocks).
 func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -373,10 +365,6 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 	})
 }
 
-// holdMigrationLock takes the broker's migration lock, the advisory lock lockAndPin takes, in a
-// transaction it begins on a connection of its own to config's database, and answers that
-// transaction and its backend's pid. The caller ends the transaction; the connection is closed
-// when t ends.
 func holdMigrationLock(t *testing.T, config *pgx.ConnConfig) (pgx.Tx, uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -396,10 +384,7 @@ func holdMigrationLock(t *testing.T, config *pgx.ConnConfig) (pgx.Tx, uint32) {
 	return held, conn.PgConn().PID()
 }
 
-// schemaMigration is a broker migration of a fresh schema of a test database, running in a
-// goroutine of its own (migrateAFreshSchema).
 type schemaMigration struct {
-	// databaseURL is the database it migrates in, which reading watches from.
 	databaseURL string
 	// schema is the schema it migrates, and the application_name of its connections, by which
 	// pg_stat_activity tells them from every other test's.
@@ -408,11 +393,6 @@ type schemaMigration struct {
 	done chan error
 }
 
-// migrateAFreshSchema creates a fresh schema in databaseURL's database, opens a store whose
-// search_path is that schema, and starts its Migrate in a goroutine. The store is closed when t
-// ends; the close waits for the migration to return. The store's URL is databaseURL with its
-// search_path and application_name pairs set (testdb.DatabaseURL), every other pair kept byte for
-// byte.
 func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	t.Helper()
 	schema := "broker_fresh_migration_" + randomSuffix(t)
@@ -434,9 +414,6 @@ func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	return migration
 }
 
-// migrationReading is one look at a schemaMigration: whether it had returned, and what it
-// returned, or else which of its backends wait on a lock behind the holder, as pg_stat_activity
-// shows them ("" for none).
 type migrationReading struct {
 	Returned bool
 	Err      error
@@ -543,8 +520,6 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 	}
 	const read = "select current_setting('statement_timeout'), current_setting('search_path')"
 
-	// A new connection reads the values that the reset gives, which every pooled connection must
-	// read after migrate.
 	fresh, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect a new connection: %v", err)
@@ -655,7 +630,6 @@ func adminExec(t *testing.T, databaseURL, statement string) {
 	}
 }
 
-// existingTables reports which of names exist on the store's search path.
 func existingTables(t *testing.T, s *Store, names ...string) []string {
 	t.Helper()
 	rows, err := s.Pool.Query(context.Background(),

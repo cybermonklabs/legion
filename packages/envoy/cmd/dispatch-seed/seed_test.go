@@ -135,7 +135,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 // reason.
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
-	// taken is, for each window kind, every owner key of the plan and whether the rule takes it.
 	taken := map[string]map[string]bool{}
 	for _, windowed := range windowedKinds {
 		count := windowed.count(run.plan)
@@ -308,8 +307,6 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 	t.Run("a database that is not Dispatch's", func(t *testing.T) {
 		ctx := context.Background()
 		database := storetest.Open(t)
-		// Somebody else's database: no Dispatch schema, no schema_migrations, and a projects
-		// table of its own carrying rows.
 		for _, statement := range []string{
 			`drop schema public cascade`,
 			`create schema public`,
@@ -390,8 +387,6 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	return database.Pool.Config().ConnString()
 }
 
-// migrationVersionsOf is every version schema_migrations records, in order, and nil when the
-// database carries no such table.
 func migrationVersionsOf(t *testing.T, database *store.Store) []int {
 	t.Helper()
 	ctx := context.Background()
@@ -663,13 +658,6 @@ func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertAnswersReadFindsTheDeliveries holds the seed's deliveries to the agents' answers read
-// (sessionanswers.List), over the window's start by its one rule (answerswindow.StartQuery).
-// Each of the five types the read lists has a person's event delivered to a session; the read
-// lists at least one item for each of the three sessions the report names, and the three
-// together list every kind of item; and the old session holds at least OldDeliveries of those
-// events before the window, which the read must not read. The report's subjects are logged, as
-// the command prints them.
 func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -1190,9 +1178,6 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertRareWordFindsItsDocuments is the draft's A3, run as SQL rather than through a server: a
-// search for the printed rare word finds exactly the documents whose latest version matches
-// plainto_tsquery for it, and no older version brings one in.
 func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	word := run.subject.RareWord

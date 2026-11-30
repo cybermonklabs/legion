@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound is this change's R2 at the bound for
-// the backfill. A pre-store comment owned by a document whose ref_key is past the store's address
-// bound is left whole out of the store: the backfill writes no node and no tuple for it and leaves
-// its row's node columns null, so the old comments arm of graph_edges answers its owned_by edge.
-// On the old code the owned_by tuple failed the batch with "index row size ... exceeds btree ...
-// 2704". The backfill leaves no node and no tuple end past the bound anywhere in the store either.
 func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -38,7 +32,6 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 		t.Fatalf("the document's ref_key fits the store bound, so this proves nothing")
 	}
 
-	// A comment written before the store existed names no node (node_kind null).
 	var commentID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (artifact_id, author, body)
@@ -53,8 +46,6 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 	}
 	requireNoAddressPastTheBound(t, database)
 
-	// The comment is left whole out of the store: no node, its row names none, and the old comments
-	// arm of graph_edges answers its owned_by edge once.
 	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, commentID); err != nil || held {
 		t.Fatalf("the store holds the comment's node %t (err %v), want none", held, err)
 	}

@@ -94,7 +94,6 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 	return landed, err, broker.Requests(), clock.waits, logged.Records()
 }
 
-// unregisteredLines is the records that say the broker has no registration for the session yet.
 func unregisteredLines(records []slog.Record) []slog.Record {
 	var lines []slog.Record
 	for _, record := range records {
@@ -112,13 +111,8 @@ func unregisteredLines(records []slog.Record) []slog.Record {
 	return lines
 }
 
-// unregisteredLogLine is what the loop logs while the broker has no registration for its session.
 const unregisteredLogLine = "the secrets broker has no registration for this pod's session yet; trading again until it lands"
 
-// TestAPodTradesOnceItsSessionIsRegistered: the broker refuses the pod's session seven times as
-// unregistered, across more than five minutes of the loop's own clock, and then answers it. The
-// loop trades again after each refusal, 15 s doubling to its 5-minute cap, hands its caller the
-// token the eighth trade lands, and logs the wait once, naming the session.
 func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 	const refusals = 7
 	landed, err, trades, waits, records := waitForRegistration(t, refusals)
@@ -158,8 +152,6 @@ func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 // logs one too (packages/cipher-client/src/token-client.ts).
 const registeredLogLine = "the secrets broker answered this pod's session once it was registered"
 
-// TestTheEndOfAWaitForARegistrationIsLoggedOnce: the wait is said once when it starts and once
-// when the token lands, naming the session and how long it waited, and nothing else is said of it.
 func TestTheEndOfAWaitForARegistrationIsLoggedOnce(t *testing.T) {
 	const refusals = 3
 	landed, err, _, _, records := waitForRegistration(t, refusals)
@@ -187,10 +179,6 @@ func TestTheEndOfAWaitForARegistrationIsLoggedOnce(t *testing.T) {
 	}
 }
 
-// TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour: a registration that stays missing for over
-// an hour is logged when it is first refused, again at the first refusal 30 minutes after that,
-// and again 30 minutes after that — three lines across seventeen refusals and 3765 s, rather than
-// one per trade or one for ever.
 func TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour(t *testing.T) {
 	const refusals = 17
 	landed, err, _, waits, records := waitForRegistration(t, refusals)

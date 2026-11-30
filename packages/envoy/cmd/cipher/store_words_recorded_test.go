@@ -40,10 +40,8 @@ import (
 
 var recordStoreWords = flag.Bool("record", false, "write testdata/recorded-on-main/ instead of comparing; run only on main, as store_words_recorded_test.go's head comment says")
 
-// recordedOnMain is the directory of this file's records.
 const recordedOnMain = "testdata/recorded-on-main"
 
-// writeRecord writes data to the record name under recordedOnMain.
 func writeRecord(t *testing.T, name string, data []byte) {
 	t.Helper()
 	path := filepath.Join(recordedOnMain, name)
@@ -56,8 +54,6 @@ func writeRecord(t *testing.T, name string, data []byte) {
 	t.Logf("wrote %d bytes to %s", len(data), path)
 }
 
-// readRecord answers the record name under recordedOnMain, failing t when it cannot be read or
-// holds nothing, which would compare nothing.
 func readRecord(t *testing.T, name string) []byte {
 	t.Helper()
 	path := filepath.Join(recordedOnMain, name)
@@ -71,10 +67,6 @@ func readRecord(t *testing.T, name string) []byte {
 	return data
 }
 
-// firstDifference says where got first differs from want, the record, so a failure names what
-// moved before it prints both texts whole: the line, from 1, the byte of that line where they part,
-// and each side's line from 20 bytes before that byte to 40 after it, or "absent" for a line one
-// side does not have.
 func firstDifference(got, want string) string {
 	gotLines, wantLines := strings.Split(got, "\n"), strings.Split(want, "\n")
 	for i := 0; i < len(gotLines) || i < len(wantLines); i++ {
@@ -113,8 +105,6 @@ func firstDifference(got, want string) string {
 	return "no line differs"
 }
 
-// TestProfileRefusalRecordedOnMain: a secret form given --profile exits 2 and prints, byte for
-// byte, the refusal main printed, which names the variables each store's own tools read.
 func TestProfileRefusalRecordedOnMain(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_words_recorded_test.go:120); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (clientConfig set at store_words_recorded_test.go:121).
 	t.Setenv("HOME", t.TempDir())
@@ -135,9 +125,6 @@ func TestProfileRefusalRecordedOnMain(t *testing.T) {
 	}
 }
 
-// usageStoreRows is the store rows of usage()'s environment table: the lines from the one that
-// starts "  AWS_PROFILE " through the last line before the blank line above "exit codes:", each
-// ending in a newline.
 func usageStoreRows(t *testing.T) string {
 	t.Helper()
 	lines := strings.Split(usage(), "\n")
@@ -164,8 +151,6 @@ func usageStoreRows(t *testing.T) string {
 	return strings.Join(lines[start:end], "\n") + "\n"
 }
 
-// TestUsageStoreRowsRecordedOnMain: the usage's environment table prints the store rows main
-// printed, byte for byte.
 func TestUsageStoreRowsRecordedOnMain(t *testing.T) {
 	t.Parallel()
 	rows := usageStoreRows(t)
@@ -178,8 +163,6 @@ func TestUsageStoreRowsRecordedOnMain(t *testing.T) {
 	}
 }
 
-// sourceWords is one settings body's source as a record holds it: the body, whether the address
-// that answered it prints its fields (Settings.words), and the source's String and storeName.
 type sourceWords struct {
 	Row       string          `json:"row"`
 	Settings  json.RawMessage `json:"settings"`
@@ -188,9 +171,6 @@ type sourceWords struct {
 	StoreName string          `json:"store_name"`
 }
 
-// sourceWordsBodies are the GET /v1/settings bodies whose source the record holds: each AWS case of
-// account and region, a broker from before the store field, GCP with and without a project, and a
-// store this release does not know.
 var sourceWordsBodies = []struct{ row, body string }{
 	{"aws with account and region", `{"store":"aws-secrets-manager","secrets_prefix":"example/agent-secrets/","kms_key_arn":"arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab","aws_account_id":"111122223333","aws_region":"us-east-1","secret_type_tag":true}`},
 	{"aws with account alone", `{"store":"aws-secrets-manager","secrets_prefix":"example/agent-secrets/","aws_account_id":"111122223333","secret_type_tag":true}`},
@@ -202,9 +182,6 @@ var sourceWordsBodies = []struct{ row, body string }{
 	{"a store this release does not know", `{"store":"example-store","secrets_prefix":"example/agent-secrets/","secret_type_tag":true}`},
 }
 
-// TestSourceWordsRecordedOnMain: for each settings body, as a clean address answered it and as
-// one that prints no field of its answer (a URL that carries a credential), the source a session's
-// lines print (String) and the store the secret forms name (storeName) are main's.
 func TestSourceWordsRecordedOnMain(t *testing.T) {
 	t.Parallel()
 	addresses := map[bool]cipheraddr.Address{
@@ -283,7 +260,6 @@ func TestSourceWordsRecordedOnMain(t *testing.T) {
 	}
 }
 
-// sameJSON reports whether a and b are one JSON text but for the space between tokens.
 func sameJSON(a, b json.RawMessage) bool {
 	var ca, cb bytes.Buffer
 	return json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil && bytes.Equal(ca.Bytes(), cb.Bytes())

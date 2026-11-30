@@ -31,7 +31,6 @@ func TestTheCacheCountsWhatItHoldsAndNeverPassesItsLimit(t *testing.T) {
 	}
 }
 
-// The value evicted is the one used least recently, and a read counts as a use.
 func TestTheCacheEvictsTheValueUsedLeastRecently(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("first", make([]byte, 32))
@@ -54,7 +53,6 @@ func TestTheCacheEvictsTheValueUsedLeastRecently(t *testing.T) {
 	}
 }
 
-// A value larger than the whole cache is never kept, and nothing already held is dropped for it.
 func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("kept", make([]byte, 32))
@@ -67,7 +65,6 @@ func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 	}
 }
 
-// A key already held is marked used again rather than counted twice.
 func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("same", make([]byte, 32))
@@ -115,8 +112,6 @@ func TestTheCacheChargesAnEntryTheSizeItIsGiven(t *testing.T) {
 	}
 }
 
-// An entry charged more than the whole cache is never kept, however short its value, and nothing
-// already held is dropped for it.
 func TestTheCacheKeepsNoEntryChargedMoreThanItself(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("kept", make([]byte, 32))
@@ -129,8 +124,6 @@ func TestTheCacheKeepsNoEntryChargedMoreThanItself(t *testing.T) {
 	}
 }
 
-// A charge under the value's own bytes is read as those bytes: the limit bounds the values the
-// cache holds whatever a caller counts.
 func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.PutSize("understated", make([]byte, 32), 1)

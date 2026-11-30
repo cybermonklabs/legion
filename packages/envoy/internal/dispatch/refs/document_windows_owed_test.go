@@ -63,7 +63,6 @@ type documentWindowState struct {
 	markerOnly bool
 }
 
-// documentWindowStates is every state the window arm has to tell apart.
 var documentWindowStates = []documentWindowState{{
 	name:    "windowed, and the marker cleared",
 	block:   true,
@@ -118,8 +117,6 @@ var documentWindowStates = []documentWindowState{{
 	markerOnly: true,
 }}
 
-// documentWindowStatesTheShapeBeforeAnswers is every state of documentWindowStates the shape
-// before the marker (documentsOwedWindowsFromState) answers as the marker read does.
 func documentWindowStatesTheShapeBeforeAnswers() []documentWindowState {
 	var states []documentWindowState
 	for _, state := range documentWindowStates {
@@ -238,8 +235,6 @@ func (f owedDocumentFixture) describe(listed []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Every document whose windows do not stand for its blocks is listed, and every one whose
-// windows do stand is not.
 func TestDocumentsOwedWindowsListsTheDocumentsWhoseWindowsDoNotStand(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStates)
@@ -372,8 +367,6 @@ func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 		t.Fatalf("the empty document holds the windows %v, want none", windows)
 	}
 
-	// A document a version empties holds windows of text it no longer has, and the arm's
-	// write over it is what deletes them (writeWindows' `dropped`).
 	emptied, _ := createReferenceArtifact(t, tx, "", "WIND", "emptied-md")
 	markdown, blocks := documentOf([]part{{"b1", "paragraph", "The paragraph version 2 removes."}})
 	indexVersionAndWindow(t, tx, emptied, 1, markdown, blocks, "version 1")
@@ -396,8 +389,6 @@ func TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed(t *testing.T) {
 	}
 }
 
-// requireDocumentListed fails unless DocumentsOwedWindows lists the document exactly when
-// listed says.
 func requireDocumentListed(t *testing.T, tx pgx.Tx, artifactID string, listed bool, after string) {
 	t.Helper()
 	owed, err := DocumentsOwedWindows(context.Background(), tx, "", 100)
@@ -410,7 +401,6 @@ func requireDocumentListed(t *testing.T, tx pgx.Tx, artifactID string, listed bo
 	}
 }
 
-// requireDocumentOwedWindows fails unless the document's marker stands as owed says.
 func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed bool, after string) {
 	t.Helper()
 	var marked bool

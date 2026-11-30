@@ -33,9 +33,6 @@ func TestTheStartClockAgreesWithTheUptimeClock(t *testing.T) {
 	}
 }
 
-// parseStartMark reads starttime as field 22 of the stat line counted from after its last ')', so
-// a command's name that holds one moves nothing, and the uptime from its line's first field, and
-// fails a stat line cut short of starttime, one with no ')', and an uptime that is no number.
 func TestParseStartMarkReadsTheTwoReadings(t *testing.T) {
 	stat := "4242 (a) (b) S" + strings.Repeat(" 0", 18) + " 12345 77 88"
 	want := startMark{Started: 123450 * time.Millisecond, Reached: 130500 * time.Millisecond}

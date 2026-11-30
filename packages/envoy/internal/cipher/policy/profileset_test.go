@@ -18,13 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// The sources of the profile tests: secrets in the store, each owned by appOwner.
 const (
 	appOwner = "ada@example.com"
 	// appSourceName is an agent-tier GitHub App of the accounts acme and ada
 	// (policytest.FixtureGitHubOwners), with no requesters tag, so every session and pod may ask.
 	appSourceName = "LEGION_IMPLEMENT_APP"
-	// daemonService is the one service the profile tests' deployment registers.
 	daemonService = "legion-daemon"
 	// listedRequesters is the requesters tag of listedApp, as ParseRequesters answers it.
 	listedRequesters = "ada@example.com legion-daemon"
@@ -38,25 +36,18 @@ const readProfile = `{"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP",
   "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
   "proxy": "github"}`
 
-// acmeRead is a github block that fits every github-app source here: reads on acme.
 const acmeRead = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
 
-// apiProxy is a proxy string naming the test kind every source's type takes a way of
-// (policytest.Kinds' example).
 const apiProxy = `"proxy": "example"`
 
-// appSource is appSourceName holding a value the decoder reads.
 func appSource() memory.Secret {
 	return policytest.TypeSecret(appSourceName, appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 }
 
-// humanApp is HUMAN_APP, a human-tier GitHub App of acme and ada.
 func humanApp() memory.Secret {
 	return policytest.TypeSecret("HUMAN_APP", appOwner, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 }
 
-// listedApp is LISTED_APP, an agent-tier GitHub App that only its owner and the daemon service
-// may ask for, for an hour at most.
 func listedApp() memory.Secret {
 	app := policytest.TypeSecret("LISTED_APP", appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	app.Tags[policy.TagRequesters] = listedRequesters
@@ -64,17 +55,12 @@ func listedApp() memory.Secret {
 	return app
 }
 
-// robotKey is ROBOT_KEY, a google-service-account secret whose token carries bigquery and
-// cloud-platform.
 func robotKey() memory.Secret {
 	robot := policytest.TypeSecret("ROBOT_KEY", appOwner, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	robot.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	return robot
 }
 
-// everySource is one source of each kind a profile names: the three Apps, a stored value, a second
-// stored value whose name a profile may take, a google-login and an azure-login secret, and a
-// google-service-account one.
 func everySource() []memory.Secret {
 	return []memory.Secret{
 		appSource(), humanApp(), listedApp(), robotKey(),
@@ -85,19 +71,14 @@ func everySource() []memory.Secret {
 	}
 }
 
-// profiled is the live policy of a store holding stored, under the profiles file holding
-// profiles and the test kinds (policytest.KindsFile), with daemonService registered.
 func profiled(t *testing.T, stored []memory.Secret, profiles ...string) (*policy.Current, *memory.Store) {
 	t.Helper()
 	store := memory.New(stored...)
 	return policytest.ProfiledCurrent(t, store, policytest.KindsFile(profiles...), daemonService), store
 }
 
-// profileKey is the key a profile's refusal has in Set.Refused.
 func profileKey(name string) string { return "profile:" + name }
 
-// refusedProfile fails t unless set refuses the profile name, and serves nothing by that name,
-// for reason; it answers the refusal.
 func refusedProfile(t *testing.T, set *policy.Set, name, reason string) policy.Refusal {
 	t.Helper()
 	if secret, served := set.Secrets[name]; served {
@@ -110,7 +91,6 @@ func refusedProfile(t *testing.T, set *policy.Set, name, reason string) policy.R
 	return refusal
 }
 
-// servedProfile fails t unless set serves name as the profile of its name, and answers it.
 func servedProfile(t *testing.T, set *policy.Set, name string) policy.Secret {
 	t.Helper()
 	secret, served := set.Secrets[name]
@@ -120,10 +100,6 @@ func servedProfile(t *testing.T, set *policy.Set, name string) policy.Secret {
 	return secret
 }
 
-// TestAPassingProfileIsServedByItsName: a profile that passes against its source is served by its
-// own name, as a secret made of its source: the source's value (Source), owner and type, the
-// profile's own scope (its accounts, as GitHubOwners), its entry's digest, the profile itself, and
-// its source's value version, by which a mint the decoder refuses refuses that source.
 func TestAPassingProfileIsServedByItsName(t *testing.T) {
 	cur, store := profiled(t, []memory.Secret{appSource()}, readProfile)
 	base, err := policytest.Loader(store, daemonService).Load(t.Context())
@@ -158,9 +134,6 @@ func TestAPassingProfileIsServedByItsName(t *testing.T) {
 	}
 }
 
-// TestAFailedProfileIsRefusedAloneAndTheOthersServe holds one row for each way a profile fails
-// against its source (R2): the profile is not served, the policy's refusals name it with the row's
-// reason, and GITHUB_READ, the passing profile in the same file, is still served.
 func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 	for _, row := range []struct {
 		name, profile, reason string
@@ -223,7 +196,6 @@ func TestAProfileWhoseSourceIsItsOwnNameAndAbsentIsRefusedAsAbsent(t *testing.T)
 // and pod, so any list narrows it; a listed source takes a subset of its list; and a profile with
 // no list takes the source's.
 func TestAProfileLooserThanItsSourceIsRefused(t *testing.T) {
-	// outcome is how a file holding readProfile and profile answers profile's name.
 	outcome := func(t *testing.T, profile string) *policy.Set {
 		t.Helper()
 		cur, _ := profiled(t, everySource(), readProfile, profile)
@@ -284,8 +256,6 @@ func TestAFailedProfilesNameReleasesNoStoredValue(t *testing.T) {
 	}
 }
 
-// TestAProfileNamedForAnotherStoredSecretRefusesBoth: a profile whose name a stored secret other
-// than its source holds is refused, and so is that stored secret, until one of the two goes.
 func TestAProfileNamedForAnotherStoredSecretRefusesBoth(t *testing.T) {
 	cur, store := profiled(t, everySource(), readProfile, `{"name": "TAKEN_KEY", "source": "LEGION_IMPLEMENT_APP", `+acmeRead+`}`)
 	set := cur.Get()
@@ -311,9 +281,6 @@ func TestAProfileNamedForAnotherStoredSecretRefusesBoth(t *testing.T) {
 	}
 }
 
-// TestAProfileOfAnAdminSourceIsAdmin: a profile of an admin source is admin, and held to the admin
-// tag's rules on its own tags: one that keeps the source's human tier is served as admin, and an
-// agent-tier one is refused admin-tier.
 func TestAProfileOfAnAdminSourceIsAdmin(t *testing.T) {
 	admin := policytest.ListedSecret("ADMIN_PAT", appOwner, policy.TierHuman, appOwner, "pat-v1")
 	admin.Tags[policy.TagAdmin] = policy.AdminTrue
@@ -327,8 +294,6 @@ func TestAProfileOfAnAdminSourceIsAdmin(t *testing.T) {
 	refusedProfile(t, set, "ADMIN_AGENT", policy.ReasonAdminTier)
 }
 
-// TestWithholdingASourceWithholdsItsProfiles: a session whose operator withheld a source asks for
-// each profile of it as for a human-tier secret, and a withhold of another name changes nothing.
 func TestWithholdingASourceWithholdsItsProfiles(t *testing.T) {
 	cur, _ := profiled(t, everySource(), readProfile)
 	set := cur.Get()
@@ -348,12 +313,6 @@ func TestWithholdingASourceWithholdsItsProfiles(t *testing.T) {
 	}
 }
 
-// TestAWithholdDecidesBySource: a withheld name withholds every name whose source is its source,
-// in both directions. A name's source is the source of the profile the set serves or refuses by
-// that name, and the name itself for any other: a stored secret served by its own name, a source
-// asked for by its own name, or a name the policy has never heard of. So a read profile withholds
-// its write sibling and the profile that holds its source's name, a refused profile withholds and
-// is withheld as its file names it, and a stored secret no profile uses withholds itself alone.
 func TestAWithholdDecidesBySource(t *testing.T) {
 	cur, _ := profiled(t, everySource(), readProfile,
 		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["acme"], "permissions": {"contents": "write", "metadata": "read"}}}`,
@@ -441,8 +400,6 @@ func TestASourceIsServedOnlyThroughItsProfiles(t *testing.T) {
 		`{"name": "LISTED_LONG", "source": "LISTED_APP", "maxGrant": "2h", `+acmeRead+`}`,
 		`{"name": "PLAIN_READ", "source": "PLAIN_KEY", `+apiProxy+`}`)
 	set := cur.Get()
-	// GITHUB_WIDE names an account its source's github-owners does not, and LISTED_LONG a
-	// maxGrant above its source's max-grant: each row below is about a profile the set refuses.
 	refusedProfile(t, set, "GITHUB_WIDE", policy.ReasonProfileBlockMismatch)
 	refusedProfile(t, set, "LISTED_LONG", policy.ReasonProfileLooser)
 	for _, row := range []struct {
@@ -501,9 +458,6 @@ func TestAProfileOfTheSourcesOwnNameServesThatName(t *testing.T) {
 	servedProfile(t, set, "GITHUB_READ")
 }
 
-// TestAGitHubAppWithNoProfileIsRefusedByName: a github-app secret no profile names is refused by
-// its name, with a refusal that says it has no profile, in a deployment with a profiles file and
-// in one with none; a stored value no profile names is served as always.
 func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
 	app := policytest.TypeSecret("APP_KEY", appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	plain := policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")
@@ -531,9 +485,6 @@ func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
 	}
 }
 
-// TestAProfileOfAValueRefusedSourceNamesTheSourcesReason: a source whose value the decoder refuses
-// is refused value-malformed, as a source is today, and each profile of it is refused with a
-// detail that names that reason.
 func TestAProfileOfAValueRefusedSourceNamesTheSourcesReason(t *testing.T) {
 	broken := appSource()
 	broken.Value = "not an App's value"
@@ -551,7 +502,6 @@ func TestAProfileOfAValueRefusedSourceNamesTheSourcesReason(t *testing.T) {
 	}
 }
 
-// describedIDs records the secret id of every Describe call made through it.
 type describedIDs struct {
 	secretstore.Store
 	mu  sync.Mutex
@@ -573,8 +523,6 @@ func (d *describedIDs) take() []string {
 	return ids
 }
 
-// TestRereadingAProfileNameRereadsItsSource: a reread of a profile's name reads its source, which
-// is the only secret a store holds for it, and answers for the profile as the policy then serves it.
 func TestRereadingAProfileNameRereadsItsSource(t *testing.T) {
 	store := memory.New(appSource())
 	described := &describedIDs{Store: store}
@@ -604,9 +552,6 @@ func TestRereadingAProfileNameRereadsItsSource(t *testing.T) {
 	}
 }
 
-// TestTheFirstPublishWritesTheProfilesLine: the pod's first publish writes one profiles-applied
-// line, with the counts of the profiles it served and refused and the digest of the file it read,
-// beside a refusal line for each refused profile; no later publish writes it again.
 func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	file := policytest.KindsFile(readProfile, `{"name": "GHOST_READ", "source": "NO_SUCH_APP", `+acmeRead+`, `+apiProxy+`}`)
@@ -635,13 +580,8 @@ func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 	}
 }
 
-// TestEveryPublishedSetHoldsTheProfiles drives each way the live policy is published - a reload, a
-// reread, a value read that readValues records and a mint's RefuseValue - and after each the live
-// set serves GITHUB_READ, or refuses it with its source's reason.
 func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	cur, store := profiled(t, everySource(), readProfile)
-	// holds checks the live set after step: GITHUB_READ served when reason is "", else refused with
-	// a detail naming reason, its source's.
 	holds := func(step, reason string) {
 		t.Helper()
 		set := cur.Get()
@@ -680,8 +620,6 @@ func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	}
 	holds("a mint's RefuseValue", policy.ReasonValueMalformed)
 
-	// A new value of the source, which the reload lists and its value read then decodes: the
-	// refusal RefuseValue made ends at the read, which readValues publishes.
 	source := appSource()
 	source.Value += " "
 	store.Put(source)

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/settle_http2_test.go
 //go:build linux
 
 package helper
@@ -38,9 +37,6 @@ func (t neverEndingBody) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(clone)
 }
 
-// pointBrokerAtHTTP2 starts an HTTP/2 httptest server running handler, points r's Broker at it
-// with the never-ending-body transport, and returns a channel carrying the protocol the server
-// spoke, so a row can prove the request reached it over HTTP/2.0.
 func pointBrokerAtHTTP2(t *testing.T, r *rig, handler http.HandlerFunc) <-chan string {
 	t.Helper()
 	proto := make(chan string, 1)
@@ -87,8 +83,6 @@ func TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown(t *testing.T) {
 	r.login(t) // log in against the ordinary fake first, then point the Broker at the stand-in
 
 	proto := pointBrokerAtHTTP2(t, r, func(w http.ResponseWriter, req *http.Request) {
-		// Read the body — which never ends — until the client's bound cancels the request and
-		// resets the stream; never answer.
 		_, _ = io.Copy(io.Discard, req.Body)
 	})
 
@@ -117,7 +111,6 @@ func TestAnEnrollWhoseAnswerBeginsBeforeItsBodyIsWrittenIsUnknown(t *testing.T) 
 	r.login(t)
 
 	proto := pointBrokerAtHTTP2(t, r, func(w http.ResponseWriter, req *http.Request) {
-		// Answer at once, without reading the body, with a body that will not decode.
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("{"))
 	})

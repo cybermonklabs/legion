@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/rig_test.go
-
 package ciphertest
 
 import (
@@ -25,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// TestNewRigConnectsAndServesHealthz is the rig's own smoke test: NewRig migrates a real schema
-// and mounts a real broker that answers its public healthz route.
 func TestNewRigConnectsAndServesHealthz(t *testing.T) {
 	rig := NewRig(t)
 	status, body := rig.Req(t, http.MethodGet, "/healthz", nil, nil)
@@ -87,16 +83,11 @@ func TestTheRigGrantsTheDaemonItsFixedSession(t *testing.T) {
 	}
 }
 
-// exchangeAnswer is what this file reads of a trade's answer.
 type exchangeAnswer struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int64  `json:"expires_in"`
 }
 
-// tradeAs is one trade at the Rig's token endpoint as a pod of account makes it: its subject
-// token, naming no session, proved with a fresh key through cipherclient's DPoP signer. It
-// answers the trade's answer and what the broker's introspection reads the minted token back as
-// (Rig.Introspect), and fails t on any refusal.
 func tradeAs(t *testing.T, rig *Rig, account string) (exchangeAnswer, oauthwire.Introspection) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -118,7 +109,6 @@ func tradeAs(t *testing.T, rig *Rig, account string) (exchangeAnswer, oauthwire.
 	return answer, rig.Introspect(t, answer.AccessToken)
 }
 
-// postForm posts form to target through client, answering the status and the body.
 func postForm(t *testing.T, client *http.Client, target string, form url.Values) (int, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
@@ -138,11 +128,6 @@ func postForm(t *testing.T, client *http.Client, target string, form url.Values)
 	return response.StatusCode, body
 }
 
-// TestTheRigsRegistryServesThePolicysMetrics: Rig.Registry holds the policy's metrics as the
-// broker's metrics port serves them. The rig's first load is one read="list" and refuses nothing;
-// a reread of a secret the store holds without a value is one read="describe" and one
-// broker_unservable_secrets series for it, a reread of a name the store does not hold adds none,
-// and the reread after its value is put takes the series away.
 func TestTheRigsRegistryServesThePolicysMetrics(t *testing.T) {
 	rig := NewRig(t)
 	scrape := func(metric string) string {
@@ -220,8 +205,6 @@ func TestDecideApprovesAndDeniesOnTheBrokersPage(t *testing.T) {
 	}
 }
 
-// pendingRequest asks for TEST_SECRET as the session and answers the pending request and its
-// record.
 func pendingRequest(t *testing.T, rig *Rig, enrollmentID string, key *ecdsa.PrivateKey) (requestID, recordID string) {
 	t.Helper()
 	compact, err := record.Sign(key, rig.URL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "TEST_SECRET", Actions: []string{"inject"}}}, "checking Rig.Decide decides on the broker's page", "", nil, time.Now())
@@ -240,7 +223,6 @@ func pendingRequest(t *testing.T, rig *Rig, enrollmentID string, key *ecdsa.Priv
 	return created.RequestID, *created.RecordID
 }
 
-// signed sends a request as the session, with its proof.
 func signed(t *testing.T, rig *Rig, key *ecdsa.PrivateKey, enrollmentID, method, path string, body any) (int, []byte) {
 	t.Helper()
 	p, err := proof.Sign(key, enrollmentID, method, rig.URL+path, time.Now())

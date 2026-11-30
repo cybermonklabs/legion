@@ -43,8 +43,6 @@ func rollProfiles(t *testing.T, m *Machine, file string) {
 	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
 }
 
-// proxied is the profiles file of policytest.Kinds holding, for each of names, a profile of that
-// stored secret's own name behind kind, which its proxy string names.
 func proxied(kind string, names ...string) string {
 	profiles := make([]string, len(names))
 	for i, name := range names {
@@ -53,10 +51,6 @@ func proxied(kind string, names ...string) string {
 	return policytest.KindsFile(profiles...)
 }
 
-// proxyTag sets the proxy tag (policy.TagProxy) of the secret m's store holds as name to kind, or
-// takes the tag off for "", as its owner's `cipher secret retag --proxy KIND|none` does, and has
-// m's policy read the namespace again, so from here on the policy serves the name behind that kind
-// of its profiles file, or behind none.
 func proxyTag(t *testing.T, m *Machine, name, kind string) {
 	t.Helper()
 	secret, held := fixtureStore(m).Get(policytest.ID(name))
@@ -106,9 +100,6 @@ func recordedDigests(t *testing.T, m *Machine, requestID string) map[string]stri
 	return recorded
 }
 
-// TestARequestRecordsEachNamesProfileDigest: a request freezes the fingerprint of every name it
-// names, the profile's for one served as a profile and the empty string for a stored secret
-// served by its own name behind no kind, which is what the release compares against.
 func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 	t.Parallel()
 	file := proxied("example", "AUTO_TOKEN")
@@ -126,10 +117,6 @@ func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 	}
 }
 
-// TestAChangedProfileEndsTheGrantsItAffects: a grant whose released name's profile changed ends
-// for good at its next release, naming the secret in its grant.revoked audit row, and putting the
-// profile back does not bring it back. A grant of a name whose profile did not change goes on
-// releasing, even though the change moved the policy version both grants were decided under.
 func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 	t.Parallel()
 	before := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
@@ -209,7 +196,6 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 		t.Fatalf("the grant the approval made was revoked by %q; want it live", by)
 	}
 
-	// A profile that moves after the decision ends the grant it was decided under.
 	rollProfiles(t, m, three)
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
 		t.Fatalf("Values after the entry changed = %v, %v; want ErrGrantNotLive and no value", release.Values, err)

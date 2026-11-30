@@ -26,8 +26,6 @@ import (
 	"testing"
 )
 
-// x509ChildCredential and x509ChildIAM carry, to the child, the credential file it mints with and
-// the IAM Credentials stand-in it mints at. The first set makes the test binary the child.
 const (
 	x509ChildCredential = "CIPHERCLIENT_X509_CHILD_CREDENTIAL"
 	x509ChildIAM        = "CIPHERCLIENT_X509_CHILD_IAM"
@@ -120,8 +118,6 @@ func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 	}
 }
 
-// mintAsX509Child is the child's half: one mint with the credential at path, whose token or error
-// it prints on stdout for the parent to read.
 func mintAsX509Child(t *testing.T, path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -137,8 +133,6 @@ func mintAsX509Child(t *testing.T, path string) {
 	fmt.Println("minted", token)
 }
 
-// rewriteCertificateSource replaces the certificate block of the credential file at path with
-// certificate.
 func rewriteCertificateSource(t *testing.T, path string, certificate map[string]any) {
 	t.Helper()
 	data, err := os.ReadFile(path)

@@ -31,7 +31,6 @@ type limitServer struct {
 	answer func(*http.Request) (resource string, reset time.Time)
 }
 
-// graphql is what the stand-in's GET /rate_limit answers as resources.graphql.
 var graphql = struct {
 	Used, Limit int
 	Reset       time.Time
@@ -63,14 +62,10 @@ func newLimitServer(t *testing.T, answer func(*http.Request) (string, time.Time)
 	return limits, server
 }
 
-// answering answers every request with resource and reset.
 func answering(resource string, reset time.Time) func(*http.Request) (string, time.Time) {
 	return func(*http.Request) (string, time.Time) { return resource, reset }
 }
 
-// byPath answers a request to a path holding "graphql" as the graphql counter, one holding
-// "search" as the search counter, which no count takes, and every other request as core, each
-// with reset.
 func byPath(reset time.Time) func(*http.Request) (string, time.Time) {
 	return func(r *http.Request) (string, time.Time) {
 		if strings.Contains(r.URL.Path, "graphql") {
@@ -83,14 +78,11 @@ func byPath(reset time.Time) func(*http.Request) (string, time.Time) {
 	}
 }
 
-// call sends GET url through client with authorization as its Authorization header, under
-// caller when it is not empty, and reads the answer whole.
 func call(t *testing.T, client *http.Client, url, authorization, caller string) http.Header {
 	t.Helper()
 	return send(t, client, url, http.Header{"Authorization": {authorization}}, caller)
 }
 
-// send is call with every header of header, for a request that carries more than a credential.
 func send(t *testing.T, client *http.Client, url string, header http.Header, caller string) http.Header {
 	t.Helper()
 	ctx := context.Background()
@@ -153,8 +145,6 @@ func TestTransportCountsByInstallationCounterAndCaller(t *testing.T) {
 	wantCounts(t, "installation 303's graphql", graphql, map[string]int{})
 }
 
-// testCountsStartAgainAtANewReset is one installation's hour through a second's drift either way,
-// the next hour, a late answer from the hour before, and an hour that ends with no call after it.
 func testCountsStartAgainAtANewReset(t *testing.T) {
 	first := time.Now().Add(30 * time.Minute).Truncate(time.Second)
 	second := first.Add(time.Hour)
@@ -201,11 +191,6 @@ const (
 	measuredDrift = 1795202521 - measuredReset
 )
 
-// Both sides of resetDrift's edge, for one installation and counter: a reset named later by
-// GitHub's measured drift of a second, by 4 min 59 s or by exactly 5 minutes keeps the counts as
-// the same hour, and one 5 min 1 s later starts them again. An answer naming a reset 4 min 59 s
-// or exactly 5 minutes earlier than the one held is counted in the held hour, and one 5 min 1 s
-// earlier is a late answer from the hour before, which is not counted.
 func TestCountsStartAgainAtANewReset(t *testing.T) {
 	t.Run("an hour's drift and the next hour", testCountsStartAgainAtANewReset)
 	first := time.Unix(measuredReset, 0).UTC()
@@ -334,9 +319,6 @@ func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 	}
 }
 
-// Each installation's core and GraphQL windows start again at their own reset alone: the core
-// window of one installation rolling into its next hour leaves that installation's GraphQL window
-// and the other installation's core window counting where they were.
 func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	coreReset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
 	graphQLReset := coreReset.Add(25 * time.Minute)
@@ -376,8 +358,6 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	wantCounts(t, "installation 202's GraphQL", graphql, map[string]int{"ci_reconcile": 1})
 }
 
-// Calls counted from many goroutines at once, as a process's loops and requests make them, add up
-// exactly: every call of every installation and kind, none lost and none counted twice.
 func TestCallsCountedAtOnceAddUpExactly(t *testing.T) {
 	_, server := newLimitServer(t, byPath(time.Now().Add(time.Hour)))
 	counter := NewCounter()
@@ -420,12 +400,6 @@ func TestCallsCountedAtOnceAddUpExactly(t *testing.T) {
 	}
 }
 
-// Next's contract: its caller passes only the resets it has not yet read in their last minute
-// (InLastMinute at the read that named each). A reset in the future and within LastMinute of now
-// is due at once; otherwise the earliest reset less BeforeReset, when that comes first, is due
-// with beforeReset true; otherwise the next reading is an Interval out. A reset the caller already
-// read in its last minute is not passed, so it asks for nothing, whatever a later header names it
-// as: the last row is the caller's whose every reset was read there, drift and all.
 func TestNextReadsInTheLastMinuteBeforeAReset(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	soon := now.Add(5 * time.Minute)
@@ -565,8 +539,6 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 	delete(read, "time")
 	assertRecord(t, read, want)
 
-	// A failed reading of a listed installation names its permissions too, as an empty object
-	// where the list named none.
 	delete(failed, "time")
 	assertRecord(t, failed, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
@@ -578,7 +550,6 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		"error":        "mint a token for installation 202: GitHub answered 403",
 	})
 
-	// A line that names no installation, a failed list's, has no permissions to name.
 	delete(unlisted, "time")
 	assertRecord(t, unlisted, map[string]any{
 		"msg": "github_rate_reading", "level": "INFO",
@@ -652,8 +623,6 @@ func TestGraphQLBucketRefusesAnAbsentOrNegativeUsedCount(t *testing.T) {
 	}
 }
 
-// refusingServer answers every request with status, header and body, as GitHub answers a request
-// it refuses.
 func refusingServer(t *testing.T, status int, header http.Header, body string) string {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -733,8 +702,6 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 	}
 }
 
-// A later secondary limit that asks for less never shortens one already noted: the end noted is
-// the latest any answer asked for.
 func TestASecondaryLimitNotedIsNeverShortened(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	long := refusingServer(t, http.StatusForbidden, http.Header{"Retry-After": {"300"}, "X-Ratelimit-Remaining": {"4000"}}, `{}`)

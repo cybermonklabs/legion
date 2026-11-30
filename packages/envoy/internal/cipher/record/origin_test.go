@@ -107,8 +107,6 @@ func TestAStoredRequestObjectIsReadByTheOriginOfItsAddressForItsKind(t *testing.
 			}
 		})
 	}
-	// A new request is still held to its address exactly: VerifyRequestObject is the check
-	// Create and LoginDevice make, and it takes no other spelling.
 	if _, err := VerifyRequestObject(sign(own+":443", secretDetail()), own, time.Minute, now); !errors.Is(err, ErrAudienceMismatch) {
 		t.Fatalf("VerifyRequestObject(aud %s:443) for %s = %v, want ErrAudienceMismatch", own, own, err)
 	}

@@ -30,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// refusingWith is the address of an STS that refuses every call with code and message, both of
-// which whoever answers there chooses.
 func refusingWith(t *testing.T, code, message string) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/xml")
@@ -224,7 +222,6 @@ func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
-			// The refusal lists the profiles the files hold, as the GCP refusals list theirs.
 			wantNamedNotPrinted(t, "stderr", stderr, []string{"load your AWS sign-in: " + variable + " names a profile the shared config and credentials files do not hold (not printed); they hold: work"}, []string{secret}...)
 		})
 		t.Run("control: "+variable+" naming a profile the files hold", func(t *testing.T) {
@@ -281,9 +278,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
 		t.Setenv("AWS_PROFILE", "role")
 	}
-	// expiredSSOSession is an sso_session profile, AWS_PROFILE=sso, whose cached token has expired
-	// and whose refresh IAM Identity Center refuses with InvalidGrantException at
-	// AWS_ENDPOINT_URL_SSO_OIDC, writing a made-up secret in its description.
 	expiredSSOSession := func(t *testing.T) {
 		oidc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -417,7 +411,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 	}
 }
 
-// failingList is a Secrets Manager whose ListSecrets fails with err, as the SDK's call returns it.
 type failingList struct {
 	*awstest.Local
 	err error

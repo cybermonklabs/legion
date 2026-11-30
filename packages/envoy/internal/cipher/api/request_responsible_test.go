@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestAnotherPersonDoesNotSeeACaseOneRequestButMayApproveIt: a session acting for alice asks for
-// SHARED_KEY. Dispatch's list for bob omits it and its list for alice holds it; bob signs in to
-// the approval page, opens the record and approves; the request is granted, and its decision
-// names bob.
 func TestAnotherPersonDoesNotSeeACaseOneRequestButMayApproveIt(t *testing.T) {
 	t.Parallel()
 	const alice, bob = "alice@example.com", "bob@example.com"

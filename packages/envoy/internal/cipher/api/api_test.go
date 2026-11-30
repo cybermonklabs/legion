@@ -97,16 +97,12 @@ type testServer struct {
 	handler http.Handler
 }
 
-// podAudience is the audience the test server's pod verifier checks and podToken mints for.
 const podAudience = "legion-broker-pod"
 
 // registrationAudience is the test server's BROKER_POD_REGISTRATION_AUDIENCE: the second audience
 // POST /v1/oauth/exchange/pod-sessions accepts a pod token at, of the same issuer as podAudience.
 const registrationAudience = "legion-broker-pod-registration"
 
-// daemonAccount and otherDaemonAccount are the ServiceAccounts the test server's
-// BROKER_SERVICE_LOGINS lets log in as legion-daemon with their tokens, as two Legion daemons' own
-// accounts do.
 const (
 	daemonAccount      = "system:serviceaccount:legion-system:legion-daemon-test"
 	otherDaemonAccount = "system:serviceaccount:legion-system:legion-daemon-other"
@@ -124,8 +120,6 @@ func newTestServer(t *testing.T) *testServer {
 	return newTestServerWith(t, func(*api.Deps) {})
 }
 
-// newTestServerWith is newTestServer with adjust applied to the api.Deps it registers, for a test
-// that needs one dependency wired otherwise, such as a tighter rate limit.
 func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 	t.Helper()
 	return newProfiledTestServer(t, "", adjust)
@@ -272,8 +266,6 @@ func (ts *testServer) newSessionEnrollment(t *testing.T, runtimeID, operator str
 // inside it is still reported against the caller's line, as that helper's own t.Helper makes it.
 var newSigningKey = ciphertest.NewSigningKey
 
-// --- HTTP helpers ---
-
 // req issues method against path with an optional body (marshaled to JSON) and headers, returning
 // the decoded status and body bytes. It never follows the caller into asserting a status: every
 // test does that itself so a mismatch names the actual body.
@@ -374,8 +366,6 @@ func decode[T any](t *testing.T, body []byte) T {
 	return v
 }
 
-// --- wire-shape mirrors of the shared broker contract, for decoding response bodies ---
-
 type wireError struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
@@ -394,8 +384,6 @@ type wireDecided struct {
 	CredentialID *string   `json:"credential_id"`
 }
 
-// wireSession is a record's or a pending entry's "session" field (LEGION-587): the request's own
-// override and its requesting enrollment's id, read independently.
 type wireSession struct {
 	Request    *string `json:"request"`
 	Enrollment *string `json:"enrollment"`
@@ -461,7 +449,6 @@ type wirePendingEntry struct {
 	Reason string `json:"reason"`
 }
 
-// wirePageRefusal is a refusal naming the record's approval page.
 type wirePageRefusal struct {
 	Code       string `json:"code"`
 	Error      string `json:"error"`
@@ -479,8 +466,6 @@ type wireApproverGrant struct {
 	ExpiresAt  *time.Time         `json:"expires_at"`
 	CreatedAt  time.Time          `json:"created_at"`
 }
-
-// --- signing helpers ---
 
 func signAgentSecretRequest(t *testing.T, key *ecdsa.PrivateKey, audience, reason string, names ...string) string {
 	t.Helper()
@@ -520,8 +505,6 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 	}
 	return compact
 }
-
-// --- tests ---
 
 // TestHealthzIsPublic also pins what a broker with no Deps.Draining answers, the nil every test
 // and every in-process rig leaves it: a process that never stops is never draining, so the ping
@@ -587,10 +570,6 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 	}
 }
 
-// TestARouteDispatchCallsRefusesAnyOtherCredential pins accountAuth's own contract: no bearer, a
-// bearer that is not a ServiceAccount token, and a sound token of an account BROKER_API_ACCOUNTS
-// does not name are each refused — never silently open. An expired token and one that lives
-// longer than an hour from its issue are refused too, each by its own code.
 func TestARouteDispatchCallsRefusesAnyOtherCredential(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -616,15 +595,11 @@ func TestARouteDispatchCallsRefusesAnyOtherCredential(t *testing.T) {
 			}
 		})
 	}
-	// The listed account's own token reaches the route.
 	if status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil); status != http.StatusOK {
 		t.Fatalf("GET /v1/pending as the listed caller = %d: %s", status, body)
 	}
 }
 
-// TestEnrollmentRouteWithOldBearerHeaderIsLauncherInvalid pins that the v8 bearer credential no
-// longer authenticates the enrollment routes at all: only a launcher proof (Proof header, "lid"
-// claim) does now.
 func TestEnrollmentRouteWithOldBearerHeaderIsLauncherInvalid(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -640,9 +615,6 @@ func TestEnrollmentRouteWithOldBearerHeaderIsLauncherInvalid(t *testing.T) {
 	}
 }
 
-// deviceLogin asks POST /v1/oauth/device_authorization for a machine login signed by key, naming
-// loginHint, host and service, with dpop_jkt key's thumbprint, as the helper does. It answers the
-// status and the decoded body: the device code and user code, or OAuth's error.
 func (ts *testServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, loginHint, host, service string) (int, map[string]any) {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&key.PublicKey)
@@ -665,8 +637,6 @@ func (ts *testServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, loginHint
 	return resp.StatusCode, body
 }
 
-// openMachineLogin opens a person's machine login for key on host through the device grant and
-// answers its user code, the confirmation code the person types into Dispatch.
 func (ts *testServer) openMachineLogin(t *testing.T, key *ecdsa.PrivateKey, loginHint, host string) string {
 	t.Helper()
 	status, body := ts.deviceLogin(t, key, loginHint, host, "")
@@ -677,10 +647,6 @@ func (ts *testServer) openMachineLogin(t *testing.T, key *ecdsa.PrivateKey, logi
 	return code
 }
 
-// mintLauncherCredential drives a full typed-code machine login through the HTTP API — the device
-// authorization, Dispatch's lookup by code and the approver's approval — and returns the resulting
-// launcher credential's id and the machine's own signing key, for tests that just need a live
-// launcher credential to sign proofs with.
 func (ts *testServer) mintLauncherCredential(t *testing.T, loginHint, host string) (credentialID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	key = newSigningKey(t)
@@ -720,9 +686,6 @@ func TestSessionProofRejectedOnLauncherAuthRoute(t *testing.T) {
 	}
 }
 
-// TestLauncherProofRejectedOnSessionAuthRoute pins the mirror guard on authProof: a VALID
-// launcher proof (an "lid" claim, signed by a live launcher credential's own key) is refused with
-// 401 PROOF_INVALID — it must never be treated as a session proof merely because it verifies.
 func TestLauncherProofRejectedOnSessionAuthRoute(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -770,7 +733,6 @@ func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *te
 		t.Fatalf("machine record lifetime_seconds = %v, want the credential's week", looked.LifetimeSeconds)
 	}
 
-	// The code selects the login, but only its approver (the login_hint) decides it.
 	status, body = ts.ui(t, http.MethodPost, "/v1/credential-requests/"+looked.RecordID+"/approve",
 		map[string]any{"approver": "mallory", "code": login.Code})
 	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_APPROVER" {
@@ -828,11 +790,6 @@ func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *te
 	}
 }
 
-// TestTheHandBuiltMachineLoginRoutesAreGone pins the removal of the login helpers before the
-// device grant used: POST /v1/launcher-credentials answers the router's 405 (Dispatch's GET on the
-// same path remains) and GET /v1/launcher-credentials/{pending} its 404, neither opening a record,
-// while the routes Dispatch and the Legion daemon call under the same prefix still answer as they
-// did.
 func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -859,8 +816,6 @@ func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
 	}
 }
 
-// TestMachineLoginLookupUnknownCodeIsNoSuchCode pins the 404 NO_SUCH_CODE contract for a code that
-// names no pending machine login.
 func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -874,8 +829,6 @@ func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
 	}
 }
 
-// TestApproveMachineRecordWithoutCodeIsCodeRequired pins the 400 CODE_REQUIRED contract: a machine
-// record cannot be decided without the confirmation code, even by its own approver.
 func TestApproveMachineRecordWithoutCodeIsCodeRequired(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -895,12 +848,6 @@ func TestApproveMachineRecordWithoutCodeIsCodeRequired(t *testing.T) {
 	}
 }
 
-// TestAgentSecretRequestLifecycle drives an approval-needing agent_secret request end to end:
-// creation (session proof, naming an explicit session_id override) answering the record's page,
-// the UI's pending list linking that page, the record the page prints (with an enrollment, its
-// session, and no code required), approval by the record's approver on the broker's own page, the
-// session's own status/values reads, the UI's grant list, and human revocation, refused for any
-// login but the approver's.
 func TestAgentSecretRequestLifecycle(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1068,8 +1015,6 @@ func TestAgentSecretRequestLifecycle(t *testing.T) {
 	}
 }
 
-// TestCreateRequestWithProofTypJWSIs400 pins that a proof (not a request object) in the "request"
-// field is refused: the two are disjoint JWS typ values by design.
 func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1086,9 +1031,6 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 	}
 }
 
-// TestCreateRequestWithUnknownSecretNameIs400UnknownSecret pins, over real HTTP, that a request
-// naming a secret the policy does not serve is 400 UNKNOWN_SECRET at record time, not folded into
-// an ordinary deny decision.
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1105,11 +1047,6 @@ func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	}
 }
 
-// TestCreateRequestForASourceOrARefusedProfileIs403 pins, over real HTTP, the two refusals the
-// profiles file gives a name the policy does not serve, each 403 and neither UNKNOWN_SECRET: a
-// source asked for by its own name while a profile of another name uses it is
-// SERVED_ONLY_AS_PROFILES, naming that profile; and a profile that fails against its source, or a
-// github-app secret no profile names, is PROFILE_REFUSED, giving the reason and its detail.
 func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(
@@ -1241,9 +1178,6 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 	}
 }
 
-// TestCreateRequestNeedingTwoApproversIs400MixedApprovers pins, over real HTTP, that a request for
-// testApprover's human-tier secret beside a shared human-tier one, whose approver is anyone, is
-// refused 400 MIXED_APPROVERS rather than recorded as one decision.
 func TestCreateRequestNeedingTwoApproversIs400MixedApprovers(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1281,12 +1215,6 @@ func TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending(t *test
 	}
 }
 
-// TestCreateRequestWithInvalidSessionIDIs400SessionIDInput pins, over real HTTP, that a
-// session_id override that is too long is refused 400 SESSION_ID_INPUT at record time
-// (LEGION-587's hardening). requests.TestCreateRefusesAnInvalidSessionID (machine_test.go)
-// already exercises Machine.Create's validSessionID bound directly (too-long, whitespace,
-// control-character, and the exact-128 boundary); this pins the same bound at the HTTP handler
-// boundary, the way UNKNOWN_SECRET and MIXED_APPROVERS are already covered above.
 func TestCreateRequestWithInvalidSessionIDIs400SessionIDInput(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1303,16 +1231,6 @@ func TestCreateRequestWithInvalidSessionIDIs400SessionIDInput(t *testing.T) {
 	}
 }
 
-// TestAListedCallerDecidingASecretRequestGetsDecideOnBrokerPage pins that the two decide routes
-// refuse a secret request to the listed caller that relays a person's decisions: approve and deny
-// of an agent_secret record — naming the record's own approver, another login or none, with a
-// code or a body that is not one — each answer 403 DECIDE_ON_BROKER_PAGE carrying the record's
-// page as approve_url and in the message, and write nothing: the record stays pending, with no
-// event, no grant and no audit row. An id no record has is 404 NOT_FOUND to that caller. (A
-// caller the broker does not authenticate is refused before any record is read, alike for every
-// id: TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordID.) The same
-// routes still decide a machine login with its code, and the secret request is decided on the
-// broker's page, after which the routes still refuse it.
 func TestAListedCallerDecidingASecretRequestGetsDecideOnBrokerPage(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1418,10 +1336,6 @@ func TestDecidingASecretRequestOnABrokerWithNoPageNamesTheSwitch(t *testing.T) {
 	}
 }
 
-// TestEveryAnswerNamingAPendingSecretRequestLinksItsPage pins approve_url: GET /v1/pending carries
-// it on each agent_secret row and on no machine login's; POST /v1/requests and GET
-// /v1/requests/{id} carry it while the request is pending with a record, and neither does for a
-// request granted at once, one denied at once, or one no longer pending.
 func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	t.Parallel()
 	// SERVICE_KEY is a service's own secret, which a person's session is denied at once.
@@ -1545,12 +1459,6 @@ func TestTheRecordReadRouteIsGone(t *testing.T) {
 	}
 }
 
-// TestRecordCancelledWithNoEventLeavesThePendingList pins GET /v1/pending and the record the
-// approval page prints against the record of a request cancelled with no terminal event on the
-// record, which an enrollment that ended before the broker wrote that event left behind: the list
-// leaves it out and the record says cancelled, at the time its request was, while a pending
-// request's record and a pending machine login are both still listed and a denied machine login
-// is not.
 func TestRecordCancelledWithNoEventLeavesThePendingList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1608,8 +1516,6 @@ func TestRecordCancelledWithNoEventLeavesThePendingList(t *testing.T) {
 	}
 }
 
-// TestCancelRequestThenCancelAgainIsTerminal covers POST /v1/requests/{id}/cancel's happy path and
-// its own terminal guard.
 func TestCancelRequestThenCancelAgainIsTerminal(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1638,8 +1544,6 @@ func TestCancelRequestThenCancelAgainIsTerminal(t *testing.T) {
 	}
 }
 
-// TestRevokeGrantBySession covers session-authenticated POST /v1/grants/{id}/revoke — a session
-// ending its own grant, distinct from the UI's human revoke-by-approver route.
 func TestRevokeGrantBySession(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1665,8 +1569,6 @@ func TestRevokeGrantBySession(t *testing.T) {
 	}
 }
 
-// TestRenewAndReadSelf covers the two remaining session routes: renewing the caller's own lease
-// and reading its own enrollment plus live grants.
 func TestRenewAndReadSelf(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1703,8 +1605,6 @@ func TestRenewAndReadSelf(t *testing.T) {
 	}
 }
 
-// TestPathValidation pins that a record id must be a lowercase-hex sha256 hash (never a UUID) and
-// a grant id must be a UUID, each refused before any store read.
 func TestPathValidation(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1729,11 +1629,6 @@ func TestPathValidation(t *testing.T) {
 	}
 }
 
-// TestEachPersonsMachineLoginSpendsTheirOwnBucket pins the per-login bucket's key space: a
-// person's device login spends that person's bucket, even one whose login_hint is a word or a
-// service's name, and a service's device-code login is refused 400 before it spends any bucket.
-// With one login per bucket, each person's first login is accepted and only a second login naming
-// the same person is refused.
 func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -1763,9 +1658,6 @@ func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
 	}
 }
 
-// TestAPersonsMachineLoginNamingNoOneIsRefused pins that a person's machine login must name the
-// person who decides it: one with no login_hint, or one naming the sentinel, is refused 400
-// invalid_request REQUEST_INVALID before any record opens.
 func TestAPersonsMachineLoginNamingNoOneIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

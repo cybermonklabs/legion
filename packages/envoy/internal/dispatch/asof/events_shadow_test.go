@@ -48,8 +48,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 
 	count(t, "a read with no cut", database.Pool.QueryRow(ctx, countEvents), 2)
 	count(t, "a row read at the cut", database.Pool.QueryRow(atCut, countEvents), 1)
-	// Each form that Bind merges the shadows into is SQL that PostgreSQL runs, and its own
-	// members read the shadow.
 	for _, statement := range []string{
 		"-- a comment stays first\nwith seen as (select id from events) select count(*) from seen",
 		"with recursive seen(id) as (select id from events) select count(*) from seen",
@@ -97,8 +95,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 			t.Fatalf("roll back to the savepoint: %v", err)
 		}
 
-		// The transaction still marks its caller as holding a connection, as one opened with
-		// no cut does.
 		var one int
 		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
 			t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
@@ -117,9 +113,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		}
 	})
 
-	// A cursor at the cut runs in a read-only transaction of its own. It marks its caller as
-	// holding a connection while it is open, as a cursor with no cut does, and its close ends the
-	// transaction and gives the connection back.
 	t.Run("a cursor at the cut holds its connection until it closes", func(t *testing.T) {
 		tracked := store.WithTransactionTracking(atCut)
 		rows, err := database.Pool.Query(tracked, countEvents)
@@ -139,8 +132,6 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		}
 	})
 
-	// A batch at the cut runs in a read-only transaction of its own on one connection. Its close
-	// runs the callback of each statement not read yet and gives the connection back.
 	t.Run("a batch at the cut runs its callbacks and gives its connection back when it closes", func(t *testing.T) {
 		batch := &pgx.Batch{}
 		var counted int
@@ -370,7 +361,6 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	}
 }
 
-// refusedAtCut reports whether err is the store's refusal of method under a cut.
 func refusedAtCut(err error, method string) bool {
 	var refused *store.RefusedAtCutError
 	return errors.As(err, &refused) && refused.Method == method

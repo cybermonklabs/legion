@@ -132,9 +132,6 @@ func TestRateLimitedEmbedderRecoversFromTheCeilingWithinBoundedCalls(t *testing.
 	}
 }
 
-// TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle: a storm of throttles halves the
-// rate on each until the interval reaches retry.MaxDelay, then holds it there however long the
-// storm lasts.
 func TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle(t *testing.T) {
 	limiter := NewRateLimitedEmbedder(&countingEmbedder{})
 	throttle := embedtest.FakeThrottleError{Code: "ThrottlingException"}
@@ -201,8 +198,6 @@ func TestRateLimitedEmbedderLeavesThePaceAfterACallThatRanOutOfTime(t *testing.T
 	}
 }
 
-// TestRateLimitedEmbedderBackOffHalvesTheRate: BackOff doubles the interval as a throttle does,
-// capped at the ceiling.
 func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
 	limiter := NewRateLimitedEmbedder(&countingEmbedder{})
 	limiter.BackOff()

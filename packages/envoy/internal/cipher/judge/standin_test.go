@@ -56,14 +56,11 @@ func testPolicy(t *testing.T) *policy.Current {
 	return judgedPolicy(t, testGuidance)
 }
 
-// judgedPolicy is testPolicy with guidance as testSecret's guidance tag.
 func judgedPolicy(t *testing.T, guidance string) *policy.Current {
 	t.Helper()
 	return guidedPolicy(t, guidance, shortGuidance)
 }
 
-// guidedPolicy is testPolicy with first as testSecret's guidance tag and second as
-// shortJudgeSecret's. Both keys are testApprover's own.
 func guidedPolicy(t *testing.T, first, second string) *policy.Current {
 	t.Helper()
 	return policytest.Current(t, memory.New(
@@ -116,11 +113,8 @@ func answeredAsk() map[string]any {
 	}
 }
 
-// dispatchCall is one request the Dispatch stand-in got.
 type dispatchCall struct{ method, path, authorization string }
 
-// dispatchStandIn answers the issue read, the spec read and the ask read, and records every
-// request it got so a test can see which routes the judge called and what it presented.
 type dispatchStandIn struct {
 	server *httptest.Server
 
@@ -147,8 +141,6 @@ type dispatchStandIn struct {
 	phaseReads int
 }
 
-// newDispatch is a Dispatch holding one open issue with a spec document, and the ask on it that
-// testApprover answered.
 func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	t.Helper()
 	d := &dispatchStandIn{
@@ -163,8 +155,6 @@ func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	return d
 }
 
-// askField sets one field of the ask this stand-in answers with, and askAnswerField one field of
-// that ask's answer, so a test says only how its own case differs from an answered ask.
 func (d *dispatchStandIn) askField(name string, value any) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -224,8 +214,6 @@ func (d *dispatchStandIn) got() []dispatchCall {
 	return append([]dispatchCall(nil), d.calls...)
 }
 
-// askReads is how many ask reads this stand-in got, which is what a test of a shared secret —
-// whose approver is nobody — reads to see that the judge asked Dispatch about no ask at all.
 func (d *dispatchStandIn) askReads() int {
 	reads := 0
 	for _, call := range d.got() {
@@ -236,9 +224,6 @@ func (d *dispatchStandIn) askReads() int {
 	return reads
 }
 
-// modelStandIn is a model endpoint speaking Chat Completions: it answers each call with the same
-// reply and records every request body, so a test can read the data object the judge sent, and
-// every Authorization, so a test can read which bearer the judge presented.
 type modelStandIn struct {
 	server *httptest.Server
 
@@ -264,7 +249,6 @@ type modelStandIn struct {
 	obey bool
 }
 
-// chatTokens are the counts the stand-in's usage chunk reports.
 type chatTokens struct{ prompt, completion, cached, reasoning int }
 
 func newModel(t *testing.T, reply string) *modelStandIn {
@@ -275,7 +259,6 @@ func newModel(t *testing.T, reply string) *modelStandIn {
 	return m
 }
 
-// verdictReply is the JSON object a model answers the judge's schema with.
 func verdictReply(verdict, reason string) string {
 	body, err := json.Marshal(map[string]any{"verdict": verdict, "reason": reason})
 	if err != nil {
@@ -365,14 +348,12 @@ func (m *modelStandIn) asked() int {
 	return len(m.bodies)
 }
 
-// presented is the Authorization of every call the model got, in order.
 func (m *modelStandIn) presented() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.authorizations...)
 }
 
-// data is the Data object the judge sent with its first call, read back out of the user message.
 func (m *modelStandIn) data(t *testing.T) Data {
 	t.Helper()
 	every := m.everyData(t)
@@ -382,7 +363,6 @@ func (m *modelStandIn) data(t *testing.T) Data {
 	return every[0]
 }
 
-// everyData is the Data object of every call the model got, in the order the calls arrived.
 func (m *modelStandIn) everyData(t *testing.T) []Data {
 	t.Helper()
 	m.mu.Lock()
@@ -398,14 +378,12 @@ func (m *modelStandIn) everyData(t *testing.T) []Data {
 	return every
 }
 
-// callBodies is the raw body of every call the model got, in order.
 func (m *modelStandIn) callBodies() [][]byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([][]byte(nil), m.bodies...)
 }
 
-// callData reads the Data object back out of one Chat Completions request body's user message.
 func callData(body []byte) (Data, error) {
 	var call struct {
 		Messages []struct {
@@ -433,8 +411,6 @@ func callData(body []byte) (Data, error) {
 	return Data{}, errors.New("the model call carries no user message")
 }
 
-// contentText is a chat message's text, whether the provider shape carried it as one string or
-// as a list of parts.
 func contentText(t *testing.T, content json.RawMessage) string {
 	t.Helper()
 	text, err := messageText(content)
@@ -444,7 +420,6 @@ func contentText(t *testing.T, content json.RawMessage) string {
 	return text
 }
 
-// messageText is contentText for a caller with no t: the text, or why there is none.
 func messageText(content json.RawMessage) (string, error) {
 	var text string
 	if json.Unmarshal(content, &text) == nil {
@@ -459,8 +434,6 @@ func messageText(content json.RawMessage) (string, error) {
 	return parts[0].Text, nil
 }
 
-// fakeRequests is the request machine as the judge sees it: it answers the policy question a
-// test sets and keeps every detail object the judge wrote.
 type fakeRequests struct {
 	mu sync.Mutex
 	// decision, withheld, admin and policyErr are what JudgePolicy answers, and
@@ -539,7 +512,6 @@ func (f *fakeRequests) written(judged map[string]any, verdict string) map[string
 	return row
 }
 
-// givenVerdicts is every verdict the run gave a write of this machine.
 func (f *fakeRequests) givenVerdicts() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -635,8 +607,6 @@ func (f *fakeRequests) holdPhase(ctx context.Context) (context.Context, context.
 	return heldPhase{Context: held, deadline: deadline}, func() { unhook(); cancel() }
 }
 
-// heldPhase is the phase holdPhase answers: its Context ends only by its cancel, and Deadline
-// answers the deadline requests.JudgeDispatch gave the phase.
 type heldPhase struct {
 	context.Context
 	deadline time.Time
@@ -644,23 +614,16 @@ type heldPhase struct {
 
 func (p heldPhase) Deadline() (time.Time, bool) { return p.deadline, true }
 
-// dispatchTimes are the times recorded for a run's Dispatch phase: the wall clock just before and
-// just after holdPhase made it, the deadline requests.JudgeDispatch gave it (end), and the
-// deadline on the context of the phase's first read, its first JudgePolicy call (seen). Each is
-// zero until it is recorded.
 type dispatchTimes struct {
 	before, after, end, seen time.Time
 }
 
-// phaseTimes is what was recorded of the run's Dispatch phase so far.
 func (f *fakeRequests) phaseTimes() dispatchTimes {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.phase
 }
 
-// projectsAsked is every name JudgeProject was asked about, in order, and reasonsAsked every
-// reason it was given.
 func (f *fakeRequests) projectsAsked() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -785,28 +748,23 @@ func (f *fakeRequests) refused() (denied []map[string]any, refusals []string) {
 	return append([]map[string]any(nil), f.denied...), append([]string(nil), f.refusals...)
 }
 
-// rows is what the judge wrote: the details it approved with and the details it logged alone.
 func (f *fakeRequests) rows() (applied, logged []map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]map[string]any(nil), f.applied...), append([]map[string]any(nil), f.logged...)
 }
 
-// boundedCall is one call of a method that reads Dispatch in the real machine, and whether it was
-// made under requests.JudgeDispatch.
 type boundedCall struct {
 	method  string
 	bounded bool
 }
 
-// boundedCalls is every such call, in order.
 func (f *fakeRequests) boundedCalls() []boundedCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]boundedCall(nil), f.bounded...)
 }
 
-// tokenFile writes a projected token for the Dispatch stand-in to read back.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch-token")
@@ -847,9 +805,6 @@ func theOneRow(t *testing.T, f *fakeRequests) map[string]any {
 	return logged[0]
 }
 
-// theOneRefusal is the single refusal a run wrote through DenyJudged — the judge's final no — as
-// the verdict it carried and the reason it gave the agent, and fails when the run wrote anything
-// else.
 func theOneRefusal(t *testing.T, f *fakeRequests) (map[string]any, string) {
 	t.Helper()
 	applied, logged := f.rows()

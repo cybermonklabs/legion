@@ -77,7 +77,6 @@ func TestCheckAgainst(t *testing.T) {
 			if err == nil {
 				t.Fatalf("CheckAgainst(%+v, %+v) on %s accepted; want refused naming %q", tc.host, tc.port, tc.socket, tc.refused)
 			}
-			// Every refusal names the setting, the socket's variable and the socket's address.
 			for _, want := range append(tc.refused, "TEST_LISTEN_FD=3", tc.socket.addr.String()) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not name %q", err, want)

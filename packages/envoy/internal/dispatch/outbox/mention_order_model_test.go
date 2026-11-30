@@ -65,7 +65,6 @@ import (
 // The rule is the one piece the model restates rather than calls, since it is SQL: the
 // conformance test TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows.
 
-// The subjects of the model's one owner, T-1, as bits of a set.
 const (
 	moTopic uint8 = 1 << iota
 	moS1
@@ -99,8 +98,6 @@ func moBits(subjects []string) uint8 {
 	return bits
 }
 
-// moOwedBits reads owedKeys' answer back into subject bits: the topic family is spelled
-// model.OwedTopicFamily, a session's subject as itself.
 func moOwedBits(keys []string) uint8 {
 	var bits uint8
 	for _, key := range keys {
@@ -123,7 +120,6 @@ func moSet(bits uint8) string {
 	return "[" + strings.Join(names, " ") + "]"
 }
 
-// moSession is a route's or a claim's value as a subject bit: nobody, s1 or s2.
 func moSession(value uint8) uint8 {
 	switch value {
 	case 1:
@@ -219,7 +215,6 @@ type moOut struct {
 	owed    uint8
 }
 
-// moPending is a batch a process has sent and not recorded yet.
 type moPending struct {
 	active  bool
 	readSeq int8
@@ -261,8 +256,6 @@ type moVariant struct {
 
 func moOwesS1(e *moEvent) bool { return e.owed&(moTopic|moS1) != 0 }
 
-// moRuleOwedKeysAlone is the rule that reads earlier events' owed_keys alone: an earlier event,
-// unpublished, whose owed_keys are null or name the topic family or s1.
 func moRuleOwedKeysAlone(s *moState) int {
 	for k := range int(s.c) {
 		if e := &s.ev[k]; !e.published && (e.owedNull || moOwesS1(e)) {
@@ -272,8 +265,6 @@ func moRuleOwedKeysAlone(s *moState) int {
 	return -1
 }
 
-// moRuleLaterNull is the hand-over's plan: the same, and any other event of the owner, later ones
-// among them, whose owed_keys are null.
 func moRuleLaterNull(s *moState) int {
 	for k := range int(s.n) {
 		if e := &s.ev[k]; k != int(s.c) && !e.published && (e.owedNull || (k < int(s.c) && moOwesS1(e))) {
@@ -352,8 +343,6 @@ type moModel struct {
 	verbose bool
 }
 
-// moStep is one step of a run: what it did, and the events it sent to a subject s1 takes, in
-// the order sent.
 type moStep struct {
 	label string
 	took  []int
@@ -377,7 +366,6 @@ func (m *moModel) dests(s *moState, kind moKind) uint8 {
 	return d
 }
 
-// reach is the subjects s1 takes: its own, and the topic family when it follows it.
 func (m *moModel) reach() uint8 {
 	if m.sc.follows {
 		return moS1 | moTopic
@@ -385,8 +373,6 @@ func (m *moModel) reach() uint8 {
 	return moS1
 }
 
-// batchEvents reads the owner's unpublished events as readBatchSQL and resolveDestinations do,
-// with the routing as it stands now.
 func (m *moModel) batchEvents(s *moState) []*batchEvent {
 	var events []*batchEvent
 	for k := range int(s.n) {
@@ -711,7 +697,6 @@ func (m *moModel) moveHold(s moState) (moStep, moState, bool) {
 	return moStep{label: label}, next, true
 }
 
-// successors is every step the model can take from s. A state whose copy went has none.
 func (m *moModel) successors(s moState, emit func(moStep, moState)) {
 	if s.copied {
 		return
@@ -751,9 +736,6 @@ func (m *moModel) start() moState {
 // write, before the comment and after it.
 func moFull() bool { return os.Getenv("ENVOY_MENTION_ORDER_MODEL") == "full" }
 
-// moScenarios is every program of the model: an earlier notifying event, the comment, and up to
-// two writes before and after it, from route s2 or nobody, with s1 following the topic family or
-// not; or, without moFull, the part of them named there.
 func moScenarios() []moScenario {
 	writes := []moOp{
 		{kind: moQuiet, write: moRoute, to: 1},

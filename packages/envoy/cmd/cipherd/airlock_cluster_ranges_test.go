@@ -1,8 +1,3 @@
-// cmd/cipherd/airlock_cluster_ranges_test.go
-// BROKER_AIRLOCK_CLUSTER_RANGES against the REAL compiled broker. config's own rows prove how the
-// setting is read and when it is required; these prove that the boot runs that check before it
-// binds anything, and that the ranges reach the proxy port main builds, so a tunnel into them is
-// refused by a broker started the way a deployment starts one.
 package main
 
 import (
@@ -113,8 +108,6 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 		{"name": "`+testSecretsPrefix+`airlock-token",
 		 "tags": {"owner": "`+service+`", "tier": "agent", "`+policy.TagProxy+`": "`+boundKind+`"}, "value": "the-real-airlock-token"}
 	]}`)
-	// The airlock's settings are airlockEnv's, so a setting added there reaches this broker too;
-	// the control below reads the authority it trusts from the same list.
 	airlock := airlockEnv(t)
 	certFile := envSetting(t, airlock, "BROKER_AIRLOCK_CA_CERT_FILE")
 	broker := startBroker(t, brokerOptions{Env: append(airlock,
@@ -153,8 +146,6 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 		t.Fatalf("CONNECT %s through the broker's proxy = %d %q; want 403 naming BROKER_AIRLOCK_CLUSTER_RANGES", insideRange, status, body)
 	}
 
-	// The control, as a released command's client makes it: the broker's airlock authority is
-	// the one thing it trusts.
 	anchor := x509.NewCertPool()
 	certificate, err := os.ReadFile(certFile)
 	if err != nil {
@@ -173,8 +164,6 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 	}
 }
 
-// TestMainOutsideAClusterStartsWithoutTheRanges: with KUBERNETES_SERVICE_HOST unset - a dev box,
-// a local run - the setting is optional, and a broker with the airlock on and no ranges starts.
 func TestMainOutsideAClusterStartsWithoutTheRanges(t *testing.T) {
 	t.Parallel()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -194,8 +183,6 @@ func TestMainOutsideAClusterStartsWithoutTheRanges(t *testing.T) {
 	requireHealthy(t, broker.Addr)
 }
 
-// envSetting is the value env, a broker environment as startBroker takes one, gives key, and
-// fails t when env sets it nowhere.
 func envSetting(t *testing.T, env []string, key string) string {
 	t.Helper()
 	for _, setting := range env {

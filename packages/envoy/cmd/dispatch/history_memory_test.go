@@ -42,7 +42,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	for _, history := range []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
-		// holds reports what the compacted document should still hold beyond its text.
 		holds func(t *testing.T, marks map[string]any)
 		// live is a history whose stored bytes are the live document's, so a cold read is held to
 		// no bound here.
@@ -172,7 +171,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	}
 }
 
-// comment posts a comment on the issue as alice, and requires it stored.
 func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) response {
 	t.Helper()
 	encoded, err := json.Marshal(body)

@@ -44,8 +44,6 @@ import (
 // calls a restricted member.
 const guestMember = "guest@outside.example"
 
-// approverKinds is what the stand-in Dispatch of these tests answers for each person: guestMember
-// restricted, everyone else of the fixtures full.
 func approverKinds() map[string]string {
 	return map[string]string{
 		guestMember:     projectaccess.MemberRestricted,
@@ -73,7 +71,6 @@ func (r approverRows) asks() {
 	r.m.Projects = projectaccess.New(r.dispatch.URL, r.dispatch.Account, nil)
 }
 
-// requireRecordApprover fails t unless record recordID waits on approver.
 func requireRecordApprover(t *testing.T, m *Machine, recordID, approver string) {
 	t.Helper()
 	var got string
@@ -82,7 +79,6 @@ func requireRecordApprover(t *testing.T, m *Machine, recordID, approver string) 
 	}
 }
 
-// requireGrantApprover fails t unless grant grantID records approver as its approver.
 func requireGrantApprover(t *testing.T, m *Machine, grantID, approver string) {
 	t.Helper()
 	var got string
@@ -91,9 +87,6 @@ func requireGrantApprover(t *testing.T, m *Machine, grantID, approver string) {
 	}
 }
 
-// requireMemberKindUnchecked fails t unless grant grantID has exactly one grant.revoked audit row,
-// and that row carries member_kind_unchecked: true where unchecked (the grant's named approver
-// ended it while Dispatch did not answer what kind of member they are), and no such key otherwise.
 func requireMemberKindUnchecked(t *testing.T, m *Machine, grantID string, unchecked bool) {
 	t.Helper()
 	var rows int
@@ -111,7 +104,6 @@ func requireMemberKindUnchecked(t *testing.T, m *Machine, grantID string, unchec
 	}
 }
 
-// pendingRecord fails t unless req is pending on a record, and answers that record.
 func pendingRecord(t *testing.T, what string, req Request) string {
 	t.Helper()
 	if req.State != "pending" || req.RecordID == nil {
@@ -120,9 +112,6 @@ func pendingRecord(t *testing.T, what string, req Request) string {
 	return *req.RecordID
 }
 
-// groupApproverRows is the group arm: requests for TEAM_KEY, which approversGroup owns, from
-// groupAsker's sessions, the group listing guestMember and secondMember beside groupMember, and
-// the grant of one of them groupMember approved.
 func groupApproverRows(t *testing.T) approverRows {
 	t.Helper()
 	f := newGroupFixture(t)
@@ -211,7 +200,6 @@ func anyoneApproverRows(t *testing.T) approverRows {
 	return rows
 }
 
-// dismissals counts the dismissal rows of record recordID.
 func dismissals(t *testing.T, m *Machine, recordID string) int {
 	t.Helper()
 	var n int
@@ -221,14 +209,6 @@ func dismissals(t *testing.T, m *Machine, recordID string) int {
 	return n
 }
 
-// TestARestrictedMemberIsNoApprover drives each approver route as a restricted member who is a
-// secret's approver by each arm — a member of the Google group that owns it, its owner, and
-// anyone, for a shared secret — and as a full member in the same place, the control: the full
-// member's lists hold the arm's pending and expired requests and its grant, and the full member
-// dismisses the expired request and ends the grant; the restricted member's lists hold none of
-// them, and their dismissal and their revoke are refused record.ErrNotApprover and ErrNotApprover,
-// each in words that say why (requireRestrictedRefusal), writing no dismissal and leaving the grant
-// live.
 func TestARestrictedMemberIsNoApprover(t *testing.T) {
 	t.Parallel()
 	people := []struct {
@@ -507,14 +487,6 @@ func insertServiceLogin(t *testing.T, m *Machine, host, service, code string, ex
 	return insertLoginRecord(t, m, record.AnyoneApprover, "", record.AuthorizationDetail{Type: record.KindLauncherCredential, Identifier: host, Service: service}, code, expires)
 }
 
-// TestARestrictedMemberIsNoApproverOfAServicesLegacyLogin: a service's machine login a broker from
-// before token logins opened waits on record.AnyoneApprover, so on every signed-in person's list,
-// here one still pending and one whose deadline passed. A person Dispatch calls a restricted member
-// is no approver of it: their list holds neither, and their dismissal of the expired one is
-// refused record.ErrNotApprover in words of its own, writing nothing. While Dispatch cannot say
-// what kind of member a person is, their list holds neither, and their dismissal is refused
-// *projectaccess.MemberKindUncheckable naming them. The control: a full member's list holds both,
-// and the full member dismisses the expired one.
 func TestARestrictedMemberIsNoApproverOfAServicesLegacyLogin(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -656,8 +628,6 @@ func TestALegacyServiceLoginNamingAPersonIsNoLoginOfTheirOwn(t *testing.T) {
 	})
 }
 
-// guestPod is guestMember's own account, which BROKER_POD_OPERATORS maps to them while its pod
-// takes its grants, as samisPod is fixtureOperator's.
 var guestPod = personPod{person: guestMember, service: "person-guest", account: "system:serviceaccount:people:guest"}
 
 // TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants: a person Dispatch calls a
@@ -729,8 +699,6 @@ func TestARestrictedMembersGrantListHoldsOnlyTheirOwnSessionsGrants(t *testing.T
 	}
 }
 
-// hangingUp is the base URL of a server that closes every connection it accepts before it answers
-// anything: a Dispatch the broker reaches, but whose transport fails before any answer arrives.
 func hangingUp(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -762,17 +730,12 @@ func untrustedCertificate(t *testing.T) string {
 	return server.URL
 }
 
-// resolvedAs is an HTTP client whose every dial fails as the dialer fails on a name it could not
-// resolve, with failure: a Dispatch whose name the broker cannot look up.
 func resolvedAs(failure *net.DNSError) *http.Client {
 	return &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: failure}
 	}}}
 }
 
-// servicePodGroupRows is the group arm's grant on a session that acts for no person: TEAM_KEY,
-// which approversGroup owns, asked for by a pod of fixtureService and approved by groupMember, the
-// group listing secondMember and guestMember beside them. Only its grant is filled in.
 func servicePodGroupRows(t *testing.T) approverRows {
 	t.Helper()
 	f := newGroupFixture(t)
@@ -789,9 +752,6 @@ func servicePodGroupRows(t *testing.T) approverRows {
 	return rows
 }
 
-// personSessionAnyoneRows is the anyone arm's grant on a person's session: SHARED_KEY, shared and
-// human tier, asked for by a session of fixtureOperator's and approved by the model judge in
-// anyone's stead. Only its grant is filled in.
 func personSessionAnyoneRows(t *testing.T) approverRows {
 	t.Helper()
 	m, session, key := newJudgeFixture(t)
@@ -881,9 +841,6 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			wentAhead(t, rows, secondMember)
 		})
 	}
-	// unread, cannotRead and the two words after them are how a MemberKindUncheckable ends: the
-	// broker could not ask Dispatch, Dispatch answered what the broker cannot read, Dispatch refused
-	// the broker's own account, and Dispatch answered a member kind this broker does not know.
 	const (
 		unread     = "the broker could not ask Dispatch"
 		cannotRead = "Dispatch answered what the broker cannot read"
@@ -1206,8 +1163,6 @@ func (s *stalledKind) MemberKind(ctx context.Context, _ string) (string, error) 
 	return "", ctx.Err()
 }
 
-// requireBounded fails t unless what asked s at least one member-kind read, and every read it
-// asked had a deadline short of dispatchRelayWait.
 func (s *stalledKind) requireBounded(t *testing.T, what string) {
 	t.Helper()
 	s.mu.Lock()

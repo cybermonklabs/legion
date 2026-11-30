@@ -39,7 +39,6 @@ import (
 var writeKindsGuardGolden = flag.Bool("write-kinds-guard-golden", false, "write testdata/kinds-guard-merge-base.json; run only at the merge base, as kindsguard_base_test.go's head comment says")
 
 const (
-	// kindsGuardGolden is what the merge base answers for each of kindsGuardCases.
 	kindsGuardGolden = "testdata/kinds-guard-merge-base.json"
 	// The tag keys and the guard entry as this broker and `agent-secrets` write them, spelled out
 	// because the merge base has no names for them. kinds_guard_test.go holds each to this
@@ -49,8 +48,6 @@ const (
 	baseKindsGuard       = "rollback-guard:kinds"
 )
 
-// kindsGuardCase is one secret of the check: its name, the secret as the store holds it, whether
-// it carries the guard, and list, the requesters list it carries beside the guard ("" for none).
 type kindsGuardCase struct {
 	name    string
 	secret  memory.Secret
@@ -118,7 +115,6 @@ func kindsGuardCases() []kindsGuardCase {
 	return cases
 }
 
-// kindsGuardStore is a store holding every case.
 func kindsGuardStore() *memory.Store {
 	store := memory.New()
 	for _, c := range kindsGuardCases() {
@@ -127,8 +123,6 @@ func kindsGuardStore() *memory.Store {
 	return store
 }
 
-// kindsGuardAnswers is what loader's Load answers for each case: served or refused, with the
-// reason, and for a served one what Evaluate answers guardOutsider.
 func kindsGuardAnswers(t *testing.T, loader policy.Loader) map[string]rollbackAnswer {
 	t.Helper()
 	set, err := loader.Load(context.Background())

@@ -290,7 +290,6 @@ func TestLocalNumbersAValueAnewWhenItsBytesChange(t *testing.T) {
 	}
 }
 
-// second is the error of a call answering (output, error).
 func second[T any](_ T, err error) error { return err }
 
 func tag(key, value string) types.Tag {

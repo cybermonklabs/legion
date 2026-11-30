@@ -12,8 +12,6 @@ import (
 // PoolConns already, and a row that left it to pgx could not fail there.
 const largeDefault = PoolConns + 3
 
-// sizeRows are DSNs that name a pool size and DSNs that do not, in the URL and keyword forms.
-// named says whether the row's own literal DSN names pool_max_conns.
 var sizeRows = []struct {
 	name, dsn string
 	named     bool

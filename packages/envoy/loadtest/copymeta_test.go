@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// TestCopyMetaRefusesAFileThatIsNotAJSONObject: loadgen run refuses, before any connection, a
-// -copy-meta file that is not one JSON object, naming the file.
 func TestCopyMetaRefusesAFileThatIsNotAJSONObject(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LOADTEST_ROOT", dir)
@@ -26,8 +24,6 @@ func TestCopyMetaRefusesAFileThatIsNotAJSONObject(t *testing.T) {
 		if _, err := readCopyMeta(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "not a JSON object") {
 			t.Errorf("-copy-meta holding %q: error %v, want a refusal naming %s", content, err, path)
 		}
-		// The same refusal from loadgen run, whose endpoints are all given, so it reaches the flag
-		// without stack.json and opens no connection.
 		out := filepath.Join(dir, "step")
 		err := runLoad([]string{"-allow-foreign", "-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:1", "-nats", "nats://127.0.0.1:1",
 			"-nats-mon", "http://127.0.0.1:1", "-pprof", "http://127.0.0.1:1", "-pg", "postgres://postgres@127.0.0.1:1/dispatch",
@@ -44,8 +40,6 @@ func TestCopyMetaRefusesAFileThatIsNotAJSONObject(t *testing.T) {
 	}
 }
 
-// TestCopyMetaIsRecordedVerbatimUnderCopy: meta.json records the object under copy, and without
-// -copy-meta it has no copy key.
 func TestCopyMetaIsRecordedVerbatimUnderCopy(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LOADTEST_ROOT", dir)

@@ -118,8 +118,6 @@ func TestEnvelopeMarshalsNoReplyAsTheJSONLiteralFalse(t *testing.T) {
 	}
 }
 
-// An envelope holding a token no vocabulary names never reaches a reader: the marshaller refuses
-// it by naming what a sender may write, rather than putting the token on the wire.
 func TestEnvelopeMarshalRefusesAnUnknownExpectsReply(t *testing.T) {
 	t.Parallel()
 	envelope := validSignalQualityEnvelope()

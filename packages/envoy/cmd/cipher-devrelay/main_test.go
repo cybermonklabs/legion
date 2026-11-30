@@ -54,10 +54,6 @@ const (
 	testValue        = "dev-secret-value"
 )
 
-// newDevrelayTestServer is a live broker HTTP server (real handlers, real Postgres) holding one
-// human-tier secret the box's operator owns and so approves, as scripts/dev-broker.sh does, with
-// its approval page signing people in at a local issuer. It answers its URL, the ServiceAccount
-// token devrelay calls it with, and that issuer.
 func newDevrelayTestServer(t *testing.T) (brokerURL, callerToken string, issuer *oidctest.Issuer) {
 	t.Helper()
 	st := storetest.Open(t)
@@ -108,8 +104,6 @@ func newDevrelayTestServer(t *testing.T) (brokerURL, callerToken string, issuer 
 	return srv.URL, issuer.Mint(t, issuerKey, callerClaims), issuer
 }
 
-// req issues method against base+path with an optional JSON body and headers, returning the
-// status and raw body bytes.
 func req(t *testing.T, method, url string, headers map[string]string, body any) (int, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -179,8 +173,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// TestATokenFileItCannotUseSendsNothing pins that a missing or empty account token file is an
-// error naming the file, before any request: the broker is never sent an empty bearer to refuse.
 func TestATokenFileItCannotUseSendsNothing(t *testing.T) {
 	var reached atomic.Bool
 	broker := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
@@ -202,10 +194,6 @@ func TestATokenFileItCannotUseSendsNothing(t *testing.T) {
 	}
 }
 
-// TestABrokerItCannotReachNamesNoCredentialTheURLCarries: devrelay's refusal for a broker that
-// never answers, or a --broker URL that does not parse, names a URL redact.URL will not print as
-// redact.NotPrinted with the failure's class alone, and a clean URL as net/http wrote it. The
-// call it cannot make is machine-approve's first one, the lookup of the typed code.
 func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 	token := tokenFile(t, "caller-token")
 	np := `"` + redact.NotPrinted + `": `
@@ -295,9 +283,6 @@ func TestUsageNamesNoCredentialTheEnvironmentURLCarries(t *testing.T) {
 	}
 }
 
-// TestMachineApproveIsTheOnlySubcommand pins devrelay's one form: usage names machine-approve and
-// says where a secret request is decided instead, and the approve and deny subcommands it had
-// before that page are refused as unknown, with the usage text and exit 2.
 func TestMachineApproveIsTheOnlySubcommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--help"}, &stdout, &stderr); code != 0 {
@@ -326,15 +311,9 @@ Environment defaults: AGENT_SECRETS_URL, AGENT_SECRETS_ACCOUNT_TOKEN_FILE, AGENT
 	}
 }
 
-// TestDevStackEnrollsRequestsApprovesAndReleases runs the dev stack's whole story end to end: a
-// machine logs in and devrelay approves its typed code by the operator's login, the resulting
-// launcher credential enrolls a box, the box asks for an approval-required secret, the operator
-// signs in to the broker's own page and approves that record there (no relay can decide it), and
-// the grant releases the memory store's value.
 func TestDevStackEnrollsRequestsApprovesAndReleases(t *testing.T) {
 	brokerURL, callerToken, issuer := newDevrelayTestServer(t)
 
-	// --- enroll: a machine login approved by devrelay, then a box enrollment on its credential ---
 	machineKey := newKey(t)
 	loginRequest, err := record.Sign(machineKey, brokerURL, []record.AuthorizationDetail{
 		{Type: "launcher_credential", Identifier: "devrelay-test-host"},
@@ -387,7 +366,6 @@ func TestDevStackEnrollsRequestsApprovesAndReleases(t *testing.T) {
 		t.Fatalf("decode enrollment: %v (body: %s)", err, body)
 	}
 
-	// --- request: the box asks for the approval-required secret ---
 	compact, err := record.Sign(sessionKey, brokerURL, []record.AuthorizationDetail{
 		{Type: "agent_secret", Identifier: "AGENT_SECRETS_PROOF_APPROVAL", Actions: []string{"inject"}},
 	}, "devrelay main_test", "", nil, time.Now())
@@ -416,7 +394,6 @@ func TestDevStackEnrollsRequestsApprovesAndReleases(t *testing.T) {
 		t.Fatalf("create response approve_url = %q, want the record's page %s", created.ApproveURL, page)
 	}
 
-	// --- approve: the operator signs in to the broker's page and approves the record there ---
 	ciphertest.Decide(t, brokerURL, issuer, testApprover, *created.RecordID, true)
 	statusProof, err := proof.Sign(sessionKey, enrolled.EnrollmentID, http.MethodGet, brokerURL+"/v1/requests/"+created.RequestID, time.Now())
 	if err != nil {
@@ -431,7 +408,6 @@ func TestDevStackEnrollsRequestsApprovesAndReleases(t *testing.T) {
 		t.Fatalf("GET /v1/requests/{id} after the page's approval = %d %s (%v), want state=granted with a grant_id", status, body, err)
 	}
 
-	// --- release: the grant's value is the memory store's ---
 	valuesProof, err := proof.Sign(sessionKey, enrolled.EnrollmentID, http.MethodPost, brokerURL+"/v1/grants/"+*approved.GrantID+"/values", time.Now())
 	if err != nil {
 		t.Fatal(err)

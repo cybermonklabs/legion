@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// The second project's default repository of the tests below, whose second page of open pull
-// requests GitHub refuses the query for.
 const (
 	refusedRow          = "acme/tools"
 	refusedRepository   = "Acme/Tools"
@@ -22,8 +20,6 @@ func inSuite(run object, suite int64) object {
 	return run
 }
 
-// suitesOfHead is count completed check suites of one head, ids from first upwards: a head with
-// more of them than one query reads is a head the pass must read over REST.
 func suitesOfHead(sha string, first int64, count int) []object {
 	made := make([]object, 0, count)
 	for i := range count {
@@ -34,8 +30,6 @@ func suitesOfHead(sha string, first int64, count int) []object {
 	return made
 }
 
-// runsOfSuite is count completed check runs of one suite, named run-001 upwards: a suite with
-// more of them than one query reads is a head the pass must read over REST.
 func runsOfSuite(repository, sha string, suite int64, count int) []object {
 	made := make([]object, 0, count)
 	for i := range count {
@@ -88,15 +82,12 @@ func newBatched(t *testing.T) *batched {
 	h.github.setCheckRuns(gitHubRepository, b.refused.sha,
 		atHead(gitHubRepository, b.refused.sha, checkRun(41, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:02:00Z")),
 	)
-	// The sixteen ordinary heads, each with one completed run.
 	for _, pull := range heads(pullsPerQuery)[4:] {
 		h.github.setCheckRuns(gitHubRepository, pull.sha,
 			atHead(gitHubRepository, pull.sha, checkRun(100+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:03:00Z")),
 		)
 	}
 
-	// The second repository: twenty-five open pull requests, which is two pages, and GitHub
-	// refuses the query for the second of them.
 	h.github.setPullRequests(refusedRepository, heads(25)...)
 	for _, pull := range heads(25) {
 		h.github.setCheckRuns(refusedRepository, pull.sha,
@@ -107,11 +98,6 @@ func newBatched(t *testing.T) *batched {
 	return b
 }
 
-// A pass reads every open head of every covered repository in batched queries, and records every
-// run and every suite of every one of them: from the query where the query could answer the
-// head whole, and from the paged REST reads of before this change where it could not. The pass
-// line counts the queries it asked, the points they cost and the heads it had to read over
-// REST. It is the pass k17 describes.
 func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *testing.T) {
 	t.Parallel()
 	b := newBatched(t)
@@ -119,8 +105,6 @@ func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *t
 
 	h.pass()
 
-	// The head with more check suites than one query reads: every one of its 31 suites is in
-	// the record, the 31st included, which only the REST read of that head can hold.
 	state := h.recordOf(b.manySuites, b.manySuites.number)
 	if state == nil {
 		t.Fatal("the head with 31 check suites has no record")
@@ -132,8 +116,6 @@ func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *t
 		t.Errorf("the record does not hold the %dst suite, the one past what a query reads: %v", suitesPerQuery+1, state.Suites)
 	}
 
-	// The head with more check runs in one suite than a query reads: every one of its 61 runs
-	// is in the record, the 61st included.
 	state = h.recordOf(b.manyRuns, b.manyRuns.number)
 	if state == nil {
 		t.Fatal("the head with 61 check runs has no record")
@@ -145,8 +127,6 @@ func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *t
 		t.Errorf("the record does not hold run-%03d, the run past what a query reads: %v", runsPerQuery+1, state.Checks)
 	}
 
-	// The head whose `flaky` check passed and was started again: the record holds the re-run,
-	// queued, over the attempt that passed, so the head waits for the re-run to end.
 	state = h.recordOf(b.reRun, b.reRun.number)
 	if state == nil {
 		t.Fatal("the head with a re-run check has no record")
@@ -159,8 +139,6 @@ func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *t
 		t.Errorf("the record holds flaky as %+v, want the re-run, run 32, queued", flaky)
 	}
 
-	// The head whose Checks fields GitHub refused the query: read over REST, and its run
-	// recorded.
 	state = h.recordOf(b.refused, b.refused.number)
 	if state == nil {
 		t.Fatal("the head whose Checks fields GitHub refused has no record")
@@ -169,7 +147,6 @@ func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *t
 		t.Errorf("the record of the refused head holds %v, want the run GitHub's REST listing answers", state.Checks)
 	}
 
-	// The sixteen ordinary heads of that repository, every one answered by the one query.
 	for _, pull := range heads(pullsPerQuery)[4:] {
 		state := h.recordOf(pull, pull.number)
 		if state == nil {
@@ -180,9 +157,6 @@ func TestAPassRecordsEveryRunOfEveryHeadFromQueriesAndTheRESTItCannotAnswer(t *t
 		}
 	}
 
-	// The repository whose second page GitHub refused: the pass read its open pull requests
-	// over REST and every head of that page the same way, so every run of all twenty-five is
-	// recorded.
 	for _, pull := range heads(25) {
 		state := h.stateAt(refusedRepository, pull.number, pull.sha)
 		if state == nil {

@@ -29,7 +29,6 @@ var rereadBudgets = []struct {
 	{"gcp", gcp.RereadBudget, 9 * time.Second, 18 * time.Second},
 }
 
-// newRereadRate is a rate on budget, with the buffer its log lines are written to.
 func newRereadRate(budget ratelimit.Limit) (*api.RereadRate, *bytes.Buffer) {
 	var logged bytes.Buffer
 	return api.NewRereadRate(budget, slog.New(slog.NewTextHandler(&logged, nil))), &logged
@@ -67,11 +66,6 @@ func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
 	}
 }
 
-// TestTheMountedRereadLimitsAreTheBudgetAtTwoPods pins that deriving the rates left the two
-// constants every other test and every fixed-limit deployment reads exactly where they were: one
-// reread a second on the default store and one every four seconds on Secret Manager, each a
-// burst of ten. They are now the fleet budget at api.MinReplicas, and a budget edited without
-// meaning to change them goes red here.
 func TestTheMountedRereadLimitsAreTheBudgetAtTwoPods(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -167,8 +161,6 @@ func TestABucketSpentBeforeASetReplicasKeepsItsRereads(t *testing.T) {
 	if perAddress.AllowAt(address, start) {
 		t.Fatalf("the bucket served more than the %d rereads it held: the rate change refilled it", api.DefaultRereadBurst-spent)
 	}
-	// 4.5 s is the three-pod rate; at the two-pod rate of one every 2 s the reread two seconds
-	// on would be served.
 	if !perAddress.AllowAt(address, start.Add(4500*time.Millisecond)) {
 		t.Fatal("the bucket gave no reread back after the three-pod rate of 4.5s")
 	}
@@ -177,10 +169,6 @@ func TestABucketSpentBeforeASetReplicasKeepsItsRereads(t *testing.T) {
 	}
 }
 
-// TestARereadRefusalCarriesTheRateOfTheReplicaCountNow drives the whole broker: a flood of
-// rereads against a real server whose Deps carry a rate, at two pods and at three. Retry-After
-// is what a caller sees, and it is read off the bucket that refused, so this is the row that
-// says Register mounted the derived buckets rather than a constant.
 func TestARereadRefusalCarriesTheRateOfTheReplicaCountNow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -248,8 +236,6 @@ func TestSetReplicasLogsEachRateOnceAndWarnsAboveFour(t *testing.T) {
 	}
 }
 
-// lines takes every log line written so far and empties the buffer, and records them, so a run
-// with -v quotes the broker's own rendering of each.
 func lines(t *testing.T, logged *bytes.Buffer) []string {
 	t.Helper()
 	written := strings.TrimSuffix(logged.String(), "\n")

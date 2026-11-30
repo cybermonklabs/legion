@@ -196,8 +196,6 @@ func TestALateRevokeBelowTheAppliedGenerationChangesNothing(t *testing.T) {
 	const person = "late@example.com"
 	a := store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person}
 	b := store.IssuerSubject{Issuer: raceIssuer, Subject: "209" + person}
-	// revoke revokes replaced in favour of holder at person, carrying generation, failing the test
-	// on an error.
 	revoke := func(person string, replaced, holder store.IssuerSubject, generation int64) SubjectRevoked {
 		t.Helper()
 		revoked, err := svc.RevokePersonSubject(ctx, person, raceIssuer, replaced.Subject, holder.Subject, generation)

@@ -30,7 +30,6 @@ func seededNames(t *testing.T, prefix string) (seed string, names map[string]str
 	}
 }
 
-// requireNoSeed requires err to be the seeded-name refusal and to hold no part of seed.
 func requireNoSeed(t *testing.T, err error, seed string) {
 	t.Helper()
 	require.ErrorIs(t, err, ErrRefused)
@@ -93,8 +92,6 @@ func TestCheckAndVerifyRefuseASeedInTheName(t *testing.T) {
 	}
 }
 
-// Each method of each store, and each mode over each store, refuses a seed in the name before any
-// request, so no store error or line, each of which names its secret, carries it.
 func TestBothStoresRefuseASeedInTheName(t *testing.T) {
 	for _, store := range []struct {
 		name, prefix string

@@ -61,8 +61,6 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	}
 }
 
-// The manifest names every node and mark of the Proof schema, and this package's node and mark
-// sets are the manifest's.
 func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 	t.Parallel()
 	wantNodes := []string{
@@ -108,12 +106,6 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 	}
 }
 
-// A newer build creates an element this build reads but may not create yet. This build reads a
-// document holding it, from the live tree or from stored markdown, and edits around it. No write
-// of this build creates one: markdown written in whole or in part, a retype, or a tree written
-// over a document that does not hold the element. Each refusal tells the writer what to do. A tree
-// written over an empty document as content a stored version already holds (a rebuild's seed)
-// creates nothing, so it is written.
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
 	const instruction = "Remove it from your markdown, or write it again after the next release"
@@ -214,10 +206,6 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	}
 }
 
-// DocumentSince is the highest since among the declared elements a document holds: the schema
-// version a client needs to represent all of it. A document of version 1 elements is 1, one that
-// also holds an element the staged manifest reads from its own version is that version, and no
-// document is 0. An element the manifest does not declare has no since, and counts for nothing.
 func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", true)
 	if err != nil {
@@ -249,8 +237,6 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	}
 }
 
-// manifestAsOf is the embedded manifest as the build of an earlier release read it
-// (ManifestAsOfForTest), failing t where it cannot be built.
 func manifestAsOf(t *testing.T, version int) []byte {
 	t.Helper()
 	encoded, err := ManifestAsOfForTest(version)
@@ -696,8 +682,6 @@ func storeManifestAhead(t *testing.T, change func(value *BlockSchema, ahead int)
 	return value
 }
 
-// changeManifestAttribute applies change to the schema of the attribute named attribute of
-// typed block block, and fails the test where value declares no such attribute.
 func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute string, change func(*BlockAttributeSchema)) {
 	t.Helper()
 	for typeIndex := range value.Types {

@@ -31,8 +31,6 @@ func (longTimeout) Error() string   { return "i/o timeout: " + strings.Repeat("t
 func (longTimeout) Timeout() bool   { return true }
 func (longTimeout) Temporary() bool { return true }
 
-// decodeErr is the error json.Unmarshal answers for answer decoded into into. That error must be
-// an E itself, not an error that wraps an E.
 func decodeErr[E error](t *testing.T, answer string, into any) E {
 	t.Helper()
 	err := json.Unmarshal([]byte(answer), into)
@@ -449,8 +447,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 		},
 	} {
 		typ := reflect.TypeOf(newErr())
-		// long is each field of the type that the test gives 100,000 bytes: every exported string
-		// field and every exported field of type error.
 		var long []reflect.StructField
 		for _, field := range reflect.VisibleFields(typ.Elem()) {
 			if field.IsExported() && (field.Type.Kind() == reflect.String || field.Type == errorType) {
@@ -460,8 +456,6 @@ func TestShownErrIsNeverLongerThanShownErrMost(t *testing.T) {
 		if len(long) == 0 {
 			t.Fatalf("the %s has no exported string or error field; the test needs one", typ)
 		}
-		// sets is each set of fields that one error gets 100,000 bytes in: all of them, then each
-		// alone.
 		sets := [][]reflect.StructField{long}
 		for _, field := range long {
 			sets = append(sets, []reflect.StructField{field})

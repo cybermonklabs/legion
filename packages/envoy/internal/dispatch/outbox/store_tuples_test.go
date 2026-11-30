@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// claimTuple is one tuple of a role's claim as this test compares them, in the order the log
-// holds them.
 type claimTuple struct {
 	Kind, ToKind, ToID string
 	Asserted           bool
@@ -164,7 +162,6 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 	t.Logf("%d node(s) read for visibility and state, the publisher's %d among them", len(held), len(written))
 }
 
-// claimTuples is every held_by tuple of one role, in the order the log holds them.
 func claimTuples(t *testing.T, database *store.Store, role string) []claimTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -205,7 +202,6 @@ func currentHolder(t *testing.T, database *store.Store, role string) string {
 	return tuples[0].ToID
 }
 
-// requireTuple fails unless the store holds that one tuple, asserted as stated.
 func requireTuple(t *testing.T, database *store.Store, fromKind, fromID, kind, toKind, toID string, asserted bool) {
 	t.Helper()
 	var rows int

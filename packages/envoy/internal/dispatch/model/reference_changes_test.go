@@ -41,8 +41,6 @@ func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 	}
 }
 
-// The ask backlink count is one wire key three producers spell: the Ask struct tag, the issue
-// detail's ask rows and the map-shaped ask.* payloads an event read stamps it onto.
 func TestAskCarriesTheBacklinkCountKey(t *testing.T) {
 	count := 3
 	encoded, err := json.Marshal(Ask{ID: "ask-1", ReferencedByCount: &count})

@@ -215,7 +215,6 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 			require.Equal(t, contracts.LegacyAgentSubject(offline), missed.Topic)
 			require.Equal(t, "example missed message", missed.PayloadSummary)
 
-			// A session may not publish to another session's inbox directly; only the listener does.
 			other := contracts.LegacyAgentSubject("s2")
 			require.NoError(t, conn.Publish(other, nil))
 			requireViolation(t, conn, errs, `Publish to "`+other+`"`)
@@ -423,7 +422,6 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 			require.NoError(t, conn.Publish(streamRead, nil))
 			requireViolation(t, conn, errs, `Publish to "`+streamRead+`"`)
 
-			// Those refusals are all the server refused.
 			refused := [][]string{
 				{"Subscription", bus.NotificationTopicPrefix + ">"},
 				{"Subscription", contracts.AgentTopicPrefix + "*"},
@@ -438,9 +436,6 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 	}
 }
 
-// startSplitServer runs image with two users: the listener's, holding ListenerPermissions for
-// liveMachineID with a seed, and the session user, holding SessionPermissions with no seed, as the
-// server's no_auth_user. It returns the listener's seed, the server and its client URL.
 func startSplitServer(t *testing.T, image string) (string, natsServer, string) {
 	t.Helper()
 	return startSplitGrantServer(t, image, core.ListenerPermissions(liveMachineID))
@@ -514,7 +509,6 @@ func startListenerConfig(t *testing.T, binary, uri, seed string, held *cmdtest.H
 	return cmdtest.Start(t, "the listener", cmd)
 }
 
-// healthz returns the status and body /healthz answers on port.
 func healthz(port int) (int, string, error) {
 	client := http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
@@ -589,9 +583,6 @@ func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscriptio
 	return item
 }
 
-// postListenerHost posts body to one of the listener's routes over loopback under the request Host
-// host, and returns the status and the body it answered, requiring nothing: it is for the checks
-// that read the answer itself, the listener's host guard's and a route's own refusal alike.
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
@@ -607,8 +598,6 @@ func postListenerHost(t *testing.T, port int, path, body, host string) (int, str
 	return resp.StatusCode, string(answer)
 }
 
-// getListener reads one of the listener's routes over loopback and returns the status and the body
-// it answered, requiring nothing: it is for the checks that read the answer itself.
 func getListener(t *testing.T, port int, path string) (int, string) {
 	t.Helper()
 	client := http.Client{Timeout: 10 * time.Second}
@@ -643,7 +632,6 @@ func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscripti
 	}
 }
 
-// serverLog returns everything the server has logged so far.
 func serverLog(t *testing.T, server natsServer) string {
 	t.Helper()
 	logs, err := server.Logs(context.Background())
@@ -710,7 +698,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
 			seed, server, uri := startSplitServer(t, image.Ref)
-			// The listener's user, as its bus clients read it from their environment.
 			environment := bus.WithEnvironment(func(name string) (string, bool) {
 				switch name {
 				case "NATS_NKEY_SEED":
@@ -794,7 +781,6 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			default:
 			}
 
-			// The session user may not create a consumer.
 			sessionConn, sessionErrs := connect(t, uri, "")
 			const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s2"
 			require.NoError(t, sessionConn.Publish(create, []byte(`{}`)))

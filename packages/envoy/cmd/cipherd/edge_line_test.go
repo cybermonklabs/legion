@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The edge's start line names BROKER_EDGE_URL and BROKER_EDGE_MACHINE_LOGIN_URL through redact.URL:
-// a made-up user name and password, and a made-up token in the query, print in neither. A URL with
-// no credential is named as written.
 func TestTheEdgeStartLineNamesNoCredentialOfItsURLs(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const user, secret = "madeUpEdgeUser0123", "madeUpEdgeSecret0123"

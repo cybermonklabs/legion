@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/machine_linux_test.go
 //go:build linux
 
 // The machine and grant commands act under this machine's login: the CLI asks the helper for a
@@ -32,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tableRows splits a table the CLI printed into its header's columns and each row's fields.
 func tableRows(t *testing.T, stdout string) (header []string, rows [][]string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
@@ -225,12 +223,9 @@ func TestMachineAndGrantCommandsRefusedInsideASession(t *testing.T) {
 	}
 }
 
-// TestMachineAndGrantCommandsOnAMachineNotLoggedIn: from the operator's own shell on a machine
-// whose helper holds no machine login, every machine and grant command says to log it in.
 func TestMachineAndGrantCommandsOnAMachineNotLoggedIn(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	// broker is a port this test holds that refuses each dial.
 	broker := "http://" + testport.Refused(t)
 	_, sock := serveRealHelper(t, broker, "ada@example.com")
 	for _, args := range [][]string{{"machine", "list"}, {"machine", "revoke", uuid.NewString()}, {"grant", "list"}, {"grant", "revoke", uuid.NewString()}} {
@@ -242,7 +237,6 @@ func TestMachineAndGrantCommandsOnAMachineNotLoggedIn(t *testing.T) {
 	}
 }
 
-// grantSessionResult is what the in-session helper reports for one command it ran.
 type grantSessionResult struct {
 	Code   int    `json:"code"`
 	Stdout string `json:"stdout"`
@@ -281,8 +275,6 @@ func TestGrantSessionHelper(t *testing.T) {
 	}
 }
 
-// grantSession is a live registered machine session a test runs CLI commands inside, one at a
-// time, reading each command's outcome.
 type grantSession struct {
 	t           *testing.T
 	stdin       io.WriteCloser
@@ -337,8 +329,6 @@ func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 	return &grantSession{t: t, stdin: stdin, resultsPath: results}
 }
 
-// run runs one CLI command inside the session and returns its outcome, waiting for the helper to
-// append the result line for it.
 func (s *grantSession) run(args ...string) grantSessionResult {
 	s.t.Helper()
 	line, err := json.Marshal(args)
@@ -381,9 +371,6 @@ func (s *grantSession) requestAutoSecret() string {
 	return *granted.GrantID
 }
 
-// TestGrantRevokeInsideASessionEndsItsOwnGrant is this change's case: a session ends a
-// grant it was given, with `grant revoke`, from inside the session — where before it answered
-// IN_SESSION and the grant lived to its expiry.
 func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

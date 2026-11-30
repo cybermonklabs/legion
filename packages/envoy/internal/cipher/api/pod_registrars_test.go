@@ -1,6 +1,3 @@
-// pod_registrars_test.go drives BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE at POST
-// /v1/oauth/exchange/pod-sessions on the real broker api_test.go mounts: which logins the route
-// admits for which pods, and that the registration audience is accepted there and nowhere else.
 package api_test
 
 import (
@@ -25,14 +22,10 @@ import (
 // names.
 const sessionAccount = "system:serviceaccount:example-ns:example-session"
 
-// notListed is the text of the route's POD_REGISTRAR_NOT_LISTED refusal of registrar registering a
-// pod of pod.
 func notListed(registrar, pod string) string {
 	return registrar + " is not listed to register pods of " + pod + " (BROKER_POD_REGISTRARS)"
 }
 
-// refusedNotListed fails the test unless status and body are 403 POD_REGISTRAR_NOT_LISTED
-// reading notListed(registrar, pod), what naming the registration it refuses.
 func refusedNotListed(t *testing.T, what string, status int, body []byte, registrar, pod string) {
 	t.Helper()
 	want := notListed(registrar, pod)
@@ -41,9 +34,6 @@ func refusedNotListed(t *testing.T, what string, status int, body []byte, regist
 	}
 }
 
-// audienceToken is a projected ServiceAccount token of the test server's issuer for account and
-// audience, bound to podUID ("" for none), issued a few seconds ago and expiring lifetime from now
-// (negative for one already expired): accountToken at an audience of the test's choosing.
 func (ts *testServer) audienceToken(t *testing.T, account, podUID, audience string, lifetime time.Duration) string {
 	t.Helper()
 	claims := ts.podIssuer.Claims(account, audience)
@@ -82,12 +72,6 @@ func TestASessionAccountLoginCannotRegister(t *testing.T) {
 	}
 }
 
-// TestARegistrarRegistersOnlyItsListedAccountsPods: an entry pairs a registrar with one pod
-// account and admits that pairing alone. The daemon listed for the worker's account, presenting a
-// pod token of another account, is 403 POD_REGISTRAR_NOT_LISTED naming the daemon and that
-// account; the same login with a pod token of the worker's account is admitted, so the refusal is
-// the pairing and not the login; and with the setting unset that admitted registration is 403
-// POD_REGISTRAR_NOT_LISTED, since no list admits nothing.
 func TestARegistrarRegistersOnlyItsListedAccountsPods(t *testing.T) {
 	t.Parallel()
 	listing := func(registrars api.PodRegistrars) func(*api.Deps) {
@@ -118,16 +102,12 @@ func TestARegistrarRegistersOnlyItsListedAccountsPods(t *testing.T) {
 	}
 }
 
-// exchanged is the token exchange's answer as a test reads it: its status, OAuth's error code and
-// its description, and whether it issued an access token, which no failure message prints.
 type exchanged struct {
 	status            int
 	code, description string
 	issued            bool
 }
 
-// exchangePodToken trades subjectToken for session at POST /v1/oauth/token as a pod's RFC 8693
-// exchange does, with a DPoP proof of a key of its own, and answers what the exchange answered.
 func (ts *testServer) exchangePodToken(t *testing.T, subjectToken, session string) exchanged {
 	t.Helper()
 	return ts.exchangeProvedBy(t, newSigningKey(t), subjectToken, session)
@@ -162,7 +142,6 @@ func (ts *testServer) rolesPodToken(t *testing.T, pod string) string {
 	return ts.accountToken(t, ciphertest.ExchangeRolesAccount, pod, time.Hour)
 }
 
-// rolesTradeToken is rolesPodToken at the exchange's audience, the subject token pod trades.
 func (ts *testServer) rolesTradeToken(t *testing.T, pod string) string {
 	t.Helper()
 	return ts.audienceToken(t, ciphertest.ExchangeRolesAccount, pod, ciphertest.ExchangeAudience, time.Hour)

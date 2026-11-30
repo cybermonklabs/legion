@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// legionTestPG is the pod's test-server script, from this package's directory.
 const legionTestPG = "../../../../daemon/docker/legion-testpg"
 
 // postgresSuperuserReserve is Postgres's default superuser_reserved_connections, which
@@ -21,7 +20,6 @@ const legionTestPG = "../../../../daemon/docker/legion-testpg"
 const postgresSuperuserReserve = 3
 
 var (
-	// maxConnectionsLine is the one assignment of legion-testpg's max_connections variable.
 	maxConnectionsLine = regexp.MustCompile(`(?m)^max_connections=(\S*)$`)
 	// setsSuperuserReserve is a setting of superuser_reserved_connections, as `-c name=value` or
 	// `alter system set name = value` would write it.

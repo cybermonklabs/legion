@@ -28,14 +28,10 @@ func requireRefusal(t *testing.T, name, body, want string) error {
 	return err
 }
 
-// paragraphBody is count paragraphs of width characters each, the shape a body splits into one
-// block a paragraph.
 func paragraphBody(count, width int) string {
 	return strings.TrimSuffix(strings.Repeat(strings.Repeat("a", width)+"\n\n", count), "\n\n")
 }
 
-// renderedUnits is how long the canonical rendering of body is, in UTF-16 units: what a bound on
-// the rendering rather than on the text as written would measure.
 func renderedUnits(t *testing.T, body string) int {
 	t.Helper()
 	doc, err := pmdoc.Parse(body)
@@ -61,7 +57,6 @@ func paddedTable(rows int) string {
 	return body.String()
 }
 
-// escapedListItems is how many items escapedList spreads its text over.
 const escapedListItems = 45
 
 // escapedList is a bullet list whose every item holds one "*", which pmdoc.Render writes as "\*":
@@ -70,8 +65,6 @@ const escapedListItems = 45
 func escapedList(units int) string {
 	const marker = "- "
 	const star = "*"
-	// Each item is the marker, its run of x's and the star; the items are joined by one newline
-	// each, and the first item carries what does not divide evenly among them.
 	xs := units - escapedListItems*(len(marker)+len(star)) - (escapedListItems - 1)
 	items := make([]string, escapedListItems)
 	for index := range items {

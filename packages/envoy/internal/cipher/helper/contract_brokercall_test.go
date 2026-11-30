@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_brokercall_test.go
 //go:build linux
 
 package helper
@@ -43,8 +42,6 @@ type holdingTransport struct {
 	held   atomic.Int64
 }
 
-// matches reports whether req is one whose answer this transport holds: a path that ends in "/"
-// matches every path under it, any other path only itself.
 func (h *holdingTransport) matches(req *http.Request) bool {
 	if req.Method != h.method {
 		return false
@@ -76,8 +73,6 @@ func (h *holdingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 }
 
-// heldContractRig is a logged-in contract rig whose helper sends its broker calls through held
-// and runs its server's timers on held's clock.
 func heldContractRig(t *testing.T, held *holdingTransport) *contractRig {
 	t.Helper()
 	cr := startContractHelper(t, ciphertest.NewRig(t), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), &http.Client{Transport: held},
@@ -93,7 +88,6 @@ type brokerEnrollment struct {
 	Live bool
 }
 
-// enrollmentsOf reads the broker's enrollments of runtimeID, oldest first.
 func enrollmentsOf(t *testing.T, cr *contractRig, runtimeID string) []brokerEnrollment {
 	t.Helper()
 	// Query's error comes back from the rows, and CollectRows returns it (pgx's Query doc allows this).
@@ -106,7 +100,6 @@ func enrollmentsOf(t *testing.T, cr *contractRig, runtimeID string) []brokerEnro
 	return got
 }
 
-// liveIDs are the ids of the live rows among rows.
 func liveIDs(rows []brokerEnrollment) []string {
 	var ids []string
 	for _, e := range rows {
@@ -144,9 +137,6 @@ func TestContractASlowBrokersEnrollmentAnswersWithItsID(t *testing.T) {
 	}
 }
 
-// TestContractASlowBrokersRevokeAnswersOK: the broker revokes the enrollment at once and its
-// answer reaches the helper 8 s later on the server's clock, inside the op's bound.
-// unenroll-session-key answers OK, and the broker's row is revoked.
 func TestContractASlowBrokersRevokeAnswersOK(t *testing.T) {
 	t.Parallel()
 	held := &holdingTransport{base: http.DefaultTransport, method: http.MethodDelete, path: "/v1/enrollments/", hold: 8 * time.Second, clock: clocktest.New(time.Now())}
@@ -192,7 +182,6 @@ func TestContractAnEnrollPastTheBoundIsUnknownAndTheSameEnrollAgainAnswersItsRow
 	held.holds.Store(1)
 	replies := sendCall(t, cr.sock, req)
 	armBrokerCall(t, held.clock, replies, what)
-	// The broker has made the row and answered, and the transport holds that answer.
 	testwait.Until(t, "the transport to hold the broker's answer to POST /v1/enrollments", func() (int64, bool) {
 		n := held.held.Load()
 		return n, n == 1

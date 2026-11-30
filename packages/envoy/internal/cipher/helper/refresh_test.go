@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/refresh_test.go
 //go:build linux
 
 package helper
@@ -36,10 +35,6 @@ func keptLogin(t *testing.T, f *fakeBroker) (path string, kept *MachineFile) {
 	return b.MachineFile, kept
 }
 
-// TestALoginIsKeptOnDiskAndAStartResumesIt: an approved login is saved to the machine file before
-// the helper installs it, and a new Broker started on that file holds the same credential at once,
-// reports it issued, and refreshes it right away: the refresh spends the kept refresh token, and
-// the file then holds the rotated one.
 func TestALoginIsKeptOnDiskAndAStartResumesIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -258,9 +253,6 @@ func TestARateLimitedRefreshWaitsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// TestARefreshTheBrokerRefusedOtherwiseBacksOff: an error the broker answered that is neither a
-// 429 nor invalid_grant (a 400, a 403) waits a minute, doubling to an hour and holding there; a
-// success restarts it at a minute, and a run of no answers between keeps the fixed retry.
 func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 	t.Parallel()
 	refused := func(status int, code string) error {
@@ -284,9 +276,6 @@ func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 	}
 }
 
-// TestARefreshMovesTheExpiryAndSilencesTheOldWatch: a refresh swaps in the broker's new expiry,
-// so the credential is not dropped at the expiry it was installed with, and no warning or drop is
-// logged for that earlier expiry.
 func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -325,8 +314,6 @@ func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	}
 }
 
-// TestAMachineFileThatDoesNotParseStopsTheStart: Start refuses a machine file it cannot read as a
-// login, naming it, rather than starting with no login and a file it would later overwrite.
 func TestAMachineFileThatDoesNotParseStopsTheStart(t *testing.T) {
 	t.Parallel()
 	path := machineFilePath(t)
@@ -364,11 +351,6 @@ func heldRefresh(t *testing.T, f *fakeBroker, b *Broker) (release func() error) 
 	}
 }
 
-// TestAnExpiryDuringARefreshNeverUndoesIt: the held credential reaches its stored expiry while a
-// refresh of it is in flight, after the broker has rotated its tokens and before the helper swaps
-// the result in. The expiry's drop waits for the refresh, then finds the credential refreshed and
-// drops nothing: the helper holds the refreshed credential, its machine file names it, and no
-// expiry is logged.
 func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -424,10 +406,6 @@ func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 }
 
-// TestARefusalDuringARefreshNeverUndoesIt: a launcher call signed with the credential being
-// refreshed is refused 401 LAUNCHER_INVALID while the refresh is in flight. The refusal's drop
-// waits for the refresh, then finds the credential refreshed: it drops nothing and hands the
-// caller the broker's refusal to retry, not errNoCredential.
 func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -454,8 +432,6 @@ func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 }
 
-// TestAStartRefreshesTheKeptLoginBeforeItHoldsIt: Start refreshes a kept login before it returns,
-// so a restarted helper's first answer already holds the rotated login, in memory and on disk.
 func TestAStartRefreshesTheKeptLoginBeforeItHoldsIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -482,10 +458,6 @@ func TestAStartRefreshesTheKeptLoginBeforeItHoldsIt(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshIsRefusedHoldsNothing: the broker refuses the kept login's refresh
-// (revoked, lapsed or reused), so by the time Start returns the helper holds no credential,
-// reads expired, refused for that reason, and the machine file is gone: a revoked machine never
-// resumes its login as issued.
 func TestAStartWhoseRefreshIsRefusedHoldsNothing(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -508,8 +480,6 @@ func TestAStartWhoseRefreshIsRefusedHoldsNothing(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshFailsResumesTheLogin: a refresh whose outcome the helper does not learn
-// (here a 503) resumes the kept login as issued, the file unchanged, for the loop to retry.
 func TestAStartWhoseRefreshFailsResumesTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -618,8 +588,6 @@ func unwritable(t *testing.T, path string) (restore func()) {
 	return restore
 }
 
-// fileHoldsTheHeldLogin reports whether b holds a credential other than the one whose refresh
-// token is old, and its machine file names that credential's refresh token.
 func fileHoldsTheHeldLogin(b *Broker, old string) bool {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
@@ -652,17 +620,10 @@ func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 		t.Fatal("the helper must hold the rotated login whose save failed")
 	}
 	restore()
-	// The retry is armed at the production retry interval, not at the next day's refresh, and
-	// firing it saves the held login. A loop that armed the next day's refresh instead never
-	// arms this one, and the wait names every timer it did arm.
 	fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry of the failed save, at the retry interval rather than the next day's refresh")
 	waitFor(t, func() bool { return fileHoldsTheHeldLogin(b, kept.RefreshToken) })
 }
 
-// TestALauncherRefusalWhoseSettlementSaveFailsIsRetried: the settlement refresh a 401
-// LAUNCHER_INVALID wakes succeeds, but the rotated login cannot be saved. The helper holds the
-// rotated credential, so it keeps working, and retries at the retry interval until the file holds
-// the login it holds.
 func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -734,7 +695,6 @@ func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 		t.Fatalf("the machine file after a rate-limited refresh: %+v %v; want it unchanged", kept, err)
 	}
 
-	// A 429 waits its Retry-After (1 s here), however short the fixed retry.
 	b.refreshEvery, b.refreshRetry = time.Hour, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

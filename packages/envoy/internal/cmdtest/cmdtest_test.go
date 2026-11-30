@@ -46,8 +46,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// heldPortChildCopy is the path of this test binary, which a test runs as the held-port child with
-// heldPortChildEnv=1 in the copy's environment. It fails t where heldPortChildCopyRefusal refuses.
 func heldPortChildCopy(t *testing.T) string {
 	t.Helper()
 	if err := heldPortChildCopyRefusal(); err != nil {
@@ -56,10 +54,6 @@ func heldPortChildCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// heldPortChildCopyRefusal is why this process may start no copy of this test binary, nil when it
-// may. A process that has heldPortChildEnv=1 was started as the held-port child, and TestMain runs
-// such a process as the child, so one that runs the tests runs in a build without TestMain, and a
-// copy started there would run the tests again.
 func heldPortChildCopyRefusal() error {
 	if os.Getenv(heldPortChildEnv) == "1" {
 		return fmt.Errorf("this process has %s=1, so a test started it as the held-port child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", heldPortChildEnv)
@@ -270,9 +264,6 @@ func requireWaitGivesUp(t *testing.T, test, what string) {
 	}
 }
 
-// WaitExit waits for the process to exit through the shared wait, with no bound of its own: a
-// process that never exits fails the test at the shared wait's give-up, naming the process and
-// what it waited after.
 func TestWaitExitGivesUpAtTheSharedWaitNamingTheProcess(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(waitGiveUpChildEnv) == "1" {
@@ -284,9 +275,6 @@ func TestWaitExitGivesUpAtTheSharedWaitNamingTheProcess(t *testing.T) {
 	requireWaitGivesUp(t, "TestWaitExitGivesUpAtTheSharedWaitNamingTheProcess", "the sleeping child to exit after its start")
 }
 
-// WaitForOutput waits for each line through the shared wait, with no bound of its own: a process
-// that never logs the line, and never exits, fails the test at the shared wait's give-up, naming
-// the process and the line.
 func TestWaitForOutputGivesUpAtTheSharedWaitNamingTheLine(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(waitGiveUpChildEnv) == "1" {

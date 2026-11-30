@@ -19,8 +19,6 @@ func loopbackSendsFor(t *testing.T, cpu time.Duration) {
 	storetest.XidLoopbackSends(t, func(int) bool { return threadCPU(t)-from < cpu })
 }
 
-// xidOwnSendsGap is the CPU time of the code's own network sends the capped gap runs: past the
-// bound and all the time a gap's softirqs may hold (storetest.XidSoftirqGapHold), by 1.6 ms.
 const xidOwnSendsGap = storetest.XidMaxGap + storetest.XidSoftirqGapHold + 1600*time.Microsecond
 
 // xidSleptGapSends and xidSleptGap are the code's own network sends and the sleep after them in

@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/api/target_test.go
-// POST /v1/requests's refusal of a target it cannot serve, 400 TARGET_REFUSED (C-5): a target
-// outside its profile, a target on a name with no github block, and a value-token profile asked
-// for with no target while it names more than one account. Each is refused at Create, before a
-// request row, a record or a check mint, so nobody is asked and GitHub is asked nothing. A
-// requester the profile does not list is denied as such before its target is checked.
 package api_test
 
 import (
@@ -35,7 +29,6 @@ var targetProfiles = policytest.KindsFile(
 	`{"name": "DEEL_PROXIED", "source": "DEEL_API_KEY", "proxy": "example"}`,
 )
 
-// newTargetServer is a profileServer serving targetProfiles, whose minter mints every check.
 func newTargetServer(t *testing.T) *profileServer {
 	t.Helper()
 	sources := appSources()
@@ -43,8 +36,6 @@ func newTargetServer(t *testing.T) *profileServer {
 	return newProfileServerOf(t, targetProfiles, minting, sources, "APP_KEY", "PROOFS_READ", "HUMAN_APP_KEY", "GITHUB_READ", "ADA_TOKEN", "DEEL_PROXIED")
 }
 
-// signTargetRequest signs a request object for the one name narrowed to the target locations
-// name (none for no target), addressed to audience.
 func signTargetRequest(t *testing.T, key *ecdsa.PrivateKey, audience, name string, locations ...string) string {
 	t.Helper()
 	compact, err := record.Sign(key, audience, []record.AuthorizationDetail{
@@ -56,16 +47,12 @@ func signTargetRequest(t *testing.T, key *ecdsa.PrivateKey, audience, name strin
 	return compact
 }
 
-// askTargeted posts a request for name narrowed to locations and answers the status and the
-// decoded answer, the refusal's code and text among it.
 func (s *profileServer) askTargeted(t *testing.T, name string, locations ...string) (int, wireError, []byte) {
 	t.Helper()
 	status, body := s.request(t, name, map[string]any{"request": signTargetRequest(t, s.key, s.URL, name, locations...)})
 	return status, decode[wireError](t, body), body
 }
 
-// requireTargetRefused fails t unless the answer is 400 TARGET_REFUSED whose text holds each of
-// words, with no request row or record written and the minter asked nothing.
 func (s *profileServer) requireTargetRefused(t *testing.T, status int, reply wireError, body []byte, words ...string) {
 	t.Helper()
 	if status != http.StatusBadRequest || reply.Code != "TARGET_REFUSED" {
@@ -84,11 +71,6 @@ func (s *profileServer) requireTargetRefused(t *testing.T, status int, reply wir
 	}
 }
 
-// TestTargetOutsideTheProfileIsRefused: a target narrows its profile and never widens it. An
-// account the profile does not name and a repository it does not name are each refused 400
-// TARGET_REFUSED, naming the profile's accounts and repositories, before anything is written or
-// minted. A target inside the profile, the account or a repository it names, is granted; on a
-// profile that names no repository, any repository of its accounts is inside it.
 func TestTargetOutsideTheProfileIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)
@@ -123,14 +105,6 @@ func TestTargetOutsideTheProfileIsRefused(t *testing.T) {
 	}
 }
 
-// TestAPolicyDenialComesBeforeTheTargetCheck: a session a GitHub profile's requesters do not name
-// is denied requester-not-listed, whatever target it names. Its request for a target outside the
-// profile is answered with that denial, 200 and state denied, and not with 400 TARGET_REFUSED,
-// whose text names the profile's accounts and repositories, which a requester the profile does
-// not list is not told. Nobody is asked: no record is made for a person to decide, and the minter
-// is asked nothing. The control is a session the profile lists: its request for the same target
-// is refused 400 TARGET_REFUSED, so the target is outside the profile, and it is the policy's
-// denial that answers the other session first.
 func TestAPolicyDenialComesBeforeTheTargetCheck(t *testing.T) {
 	t.Parallel()
 	const profile = "LISTED_READ"
@@ -160,10 +134,6 @@ func TestAPolicyDenialComesBeforeTheTargetCheck(t *testing.T) {
 	}
 }
 
-// TestTargetOnAProfileWithNoGitHubBlockIsRefused: a target narrows a GitHub profile alone. On a
-// stored secret served by its own name, and on a profile with no github block, it is refused 400
-// TARGET_REFUSED naming the name, which has no account or repository to narrow, before anything
-// is written. The same names asked for with no target are served as before.
 func TestTargetOnAProfileWithNoGitHubBlockIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newTargetServer(t)

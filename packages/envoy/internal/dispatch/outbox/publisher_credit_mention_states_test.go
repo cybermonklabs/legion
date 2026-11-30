@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// creditMentionFixture is what one row of
-// TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy seeded and what the batch
-// must leave behind: the comment the row's mention attempts are of, the events to read through
-// checkSessionRecipients, the destinations a comment_fallback_copies row owns once the batch is
-// done, the event the mention rule holds back unpublished - nil wherever the pass publishes -
-// with the sessions that pass reached meanwhile, and whether every attempt of the comment must
-// have been settled failed by the pass.
 type creditMentionFixture struct {
 	comment       string
 	checks        []recipientCheck
@@ -223,7 +216,6 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each row has its own database and broker, and reads the test's actors only.
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()

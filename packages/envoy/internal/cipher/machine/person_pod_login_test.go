@@ -1,9 +1,3 @@
-// person_pod_login_test.go drives TokenLogin for an account that BROKER_POD_OPERATORS maps to a
-// person. A token of that account bound to a pod logs in with the person as the credential's
-// operator, so the credential is a person's pod login (enroll.PersonPodLogin). Every other token
-// login has no operator: a token bound to no pod, an account that the setting does not map, and a
-// daemon account that BROKER_EXCHANGE_ACCOUNTS maps to a person. The setting is read at each
-// login, so the next login of the same pod writes the operator that the setting gives then.
 package machine
 
 import (
@@ -90,9 +84,6 @@ func personPodTokenLogin(t *testing.T, svc *Service, account, podUID, service st
 	return verified, cred
 }
 
-// wantOperator fails t unless cred, the credential of what, carries the operator want. want ""
-// is no operator, which is a null operator column. A credential that carries a person must also
-// be a person's pod login (enroll.PersonPodLogin).
 func wantOperator(t *testing.T, what string, cred enroll.Credential, want string) {
 	t.Helper()
 	if want == "" {
@@ -140,9 +131,6 @@ func TestPersonPodTokenBoundToNoPodLogsInWithNoOperator(t *testing.T) {
 	wantOperator(t, "a token of "+adaPodAccount+" bound to no pod", cred, "")
 }
 
-// TestPersonPodOperatorsGiveAnUnmappedAccountNoOperator pins that a pod-bound token of an account
-// that BROKER_POD_OPERATORS does not map logs in with no operator: with the setting unset, and
-// with the setting mapping another account.
 func TestPersonPodOperatorsGiveAnUnmappedAccountNoOperator(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -180,12 +168,6 @@ func TestPersonPodOperatorsGiveADaemonOfAPersonNoOperator(t *testing.T) {
 	wantOperator(t, "a pod-bound token of "+adaWorkerAccount, cred, "")
 }
 
-// TestPersonPodLoginReadsTheSettingAtEachLogin pins that each login of the same pod writes the
-// operator that BROKER_POD_OPERATORS gives at that login. The first login writes ada. The test
-// then changes the setting, as a broker restart with an edited setting does. After the setting
-// drops the account, the next login of the pod writes no operator. After the setting moves the
-// account to grace, the next login writes grace. Each later login moves the first login's
-// credential, so the id stays the same, and the subject holds one live credential.
 func TestPersonPodLoginReadsTheSettingAtEachLogin(t *testing.T) {
 	for _, c := range []struct {
 		name   string

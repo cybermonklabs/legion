@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipherclient/device_test.go
-//
-// A person's sign-in, which `agent-secrets login` runs: Google's device authorization grant
-// against a real OpenID issuer (internal/oidc/oidctest, the issuer the broker's own tests mint
-// against and the one cmd/dev-oidc-issuer serves), asking for openid and email and nothing else,
-// and the refresh token it leaves minting the next identity token with no step by the person.
-
 package cipherclient
 
 import (
@@ -69,8 +62,6 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 		t.Fatal("the sign-in left no identity token or no refresh token, so this machine could not renew it without the person")
 	}
 
-	// The record `agent-secrets login` keeps is the refresh token, and what it buys is a fresh
-	// identity token at every trade.
 	identity := &PersonIdentity{Flow: flow, RefreshToken: signIn.RefreshToken, Person: person}
 	token, tokenType, err := identity.Token(ctx)
 	if err != nil {
@@ -87,9 +78,6 @@ func TestDeviceSignInAsksForWhoTheyAreAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestASignInTheIssuerNoLongerHonoursNamesTheCommandThatMakesAnother: a person who revoked the
-// grant, or a refresh token Google retired, stops the machine with a sentence that says what to
-// run, which is the rule every refusal a sign-in cures follows.
 func TestASignInTheIssuerNoLongerHonoursNamesTheCommandThatMakesAnother(t *testing.T) {
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-client-secret"
 	issuer := oidctest.New(t)
@@ -146,8 +134,6 @@ func TestOnlyTheIssuersRefusalEndsASignIn(t *testing.T) {
 	}
 }
 
-// recordingTransport keeps the form of every request it carries, so a test reads what the
-// sign-in asked the issuer for.
 type recordingTransport struct {
 	forms []url.Values
 }
@@ -166,7 +152,6 @@ func (r *recordingTransport) RoundTrip(request *http.Request) (*http.Response, e
 	return http.DefaultTransport.RoundTrip(request)
 }
 
-// scopes is the scope the device authorization asked for, as its own words.
 func (r *recordingTransport) scopes() []string {
 	for _, form := range r.forms {
 		if scope := form.Get("scope"); scope != "" {
@@ -195,7 +180,6 @@ func TestASignInHoldsTheIssuersIntervalAndLifetime(t *testing.T) {
 	}{
 		{"no lifetime", 1, 0, time.Hour},
 		{"a lifetime of two hours", 1, 2 * time.Hour, time.Hour},
-		// Control: a lifetime inside the bound is kept.
 		{"a lifetime of ten minutes and a negative interval", -3, 10 * time.Minute, 10 * time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {

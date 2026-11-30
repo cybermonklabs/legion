@@ -218,13 +218,6 @@ type wirePodSession struct {
 	Generation *int64 `json:"generation"`
 }
 
-// TestTheRegistrationRouteAnswersTheStoredGeneration: the route answers the registration as
-// stored, its generation included. A write of generation 2 with kB is answered generation 2; a
-// later write of generation 1 with kA, an old incarnation's committed late, changes nothing and
-// is answered the stored row, kB at generation 2; a write that sends no generation is answered no
-// generation field, as before generations existed (R9;
-// TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore holds the whole answer); and a
-// negative generation is 400 GENERATION_INVALID and writes nothing.
 func TestTheRegistrationRouteAnswersTheStoredGeneration(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
@@ -298,15 +291,11 @@ func TestTheRegistrationRouteHoldsTheThumbprintsShape(t *testing.T) {
 	}
 }
 
-// The route's two log messages: a write it applied, and a write the generation rule refused.
 const (
 	registeredMessage = "broker: registered a pod to write under a session name"
 	notAppliedMessage = "broker: a pod's session registration was not written: the registration holds a later generation"
 )
 
-// registrationRig is a test server whose exchange lists the daemon's account and the worker's,
-// the daemon's own login as the registrar, and the token of the worker's pod pod, with the
-// default logger captured for the test.
 type registrationRig struct {
 	ts                  *testServer
 	capture             *logtest.Recorder
@@ -328,8 +317,6 @@ func newRegistrationRig(t *testing.T, pod string) *registrationRig {
 	}
 }
 
-// register writes the pod's registration with fields beside its token, and fails the test unless
-// the route answers 200.
 func (r *registrationRig) register(t *testing.T, fields map[string]any) {
 	t.Helper()
 	fields["pod_token"] = r.podToken
@@ -340,8 +327,6 @@ func (r *registrationRig) register(t *testing.T, fields map[string]any) {
 	}
 }
 
-// logged is every record the broker has logged naming the rig's pod since the last call, each as
-// its level, its message and its attributes by key, in the order they were written.
 func (r *registrationRig) logged(t *testing.T) []map[string]any {
 	t.Helper()
 	records := r.capture.Records()
@@ -357,8 +342,6 @@ func (r *registrationRig) logged(t *testing.T) []map[string]any {
 	return found
 }
 
-// loggedOnly fails the test unless the broker logged exactly want naming the rig's pod since the
-// last call: the one record of what the write did, which what names.
 func (r *registrationRig) loggedOnly(t *testing.T, what string, want map[string]any) {
 	t.Helper()
 	want["service"], want["account"], want["pod"] = "legion-daemon", workerAccount, r.pod
@@ -367,9 +350,6 @@ func (r *registrationRig) loggedOnly(t *testing.T, what string, want map[string]
 	}
 }
 
-// TestAFreshRegistrationLogsWhatWasSentAndStored: a registration's first write is logged at Info
-// as registered, naming the registrar and the thumbprint and generation it sent beside those
-// stored, and no key replaced, since there was none to replace.
 func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const kA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -420,10 +400,6 @@ func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 	})
 }
 
-// TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn: a write of a lower generation
-// than the row's changes nothing, so it is not logged as registered: it logs a WARN line of its
-// own naming the registrar and the thumbprint and generation it sent beside the row's, which it
-// left as it was.
 func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
@@ -449,8 +425,6 @@ func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
-	// The daemon's own token, which it presents as its login and which names the pod it runs in:
-	// an account BROKER_SERVICE_LOGINS and BROKER_EXCHANGE_ACCOUNTS both list.
 	own := ts.accountToken(t, daemonAccount, "pod-uid-daemon", time.Hour)
 
 	t.Run("the pod it runs in", func(t *testing.T) {

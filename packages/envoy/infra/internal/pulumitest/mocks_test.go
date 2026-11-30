@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Mocks records each registration as given and answers with the inputs as state, less any that is
-// unknown, plus what Computed adds, and the id Computed returns or <name>-id.
 func TestMocksRecordsAndAnswersAsTheProviderWould(t *testing.T) {
 	const thing, other = "example:index:Thing", "example:index:Other"
 	m := &Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -55,7 +53,6 @@ func TestMocksRecordsAndAnswersAsTheProviderWould(t *testing.T) {
 	require.Equal(t, args, result, "a call answers with its arguments")
 }
 
-// Without Computed, a resource's state is its known inputs and its id <name>-id.
 func TestMocksWithoutComputed(t *testing.T) {
 	m := &Mocks{}
 	id, state, err := m.NewResource(pulumi.MockResourceArgs{TypeToken: "example:index:Thing", Name: "a", Inputs: resource.PropertyMap{"known": resource.NewProperty("a")}})

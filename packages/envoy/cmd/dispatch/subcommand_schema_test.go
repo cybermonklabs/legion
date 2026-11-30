@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The subcommands that parse, render or write documents hold them to the block schema the store's
-// type nodes build, as the server does, not to the file this binary embeds: backfill-block-ids,
-// backfill-anchor-blocks, backfill-graph-store and rebuild-refs open their database through
-// openMigrated, which installs the store's schema after its migration run. The store here
-// declares a typed block, claim, that the file does not, so a command holds claim as a typed block
-// only where it read the store.
 func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 	// Not parallel: it installs pmdoc's process-wide block schema.
 	ctx := context.Background()
@@ -33,7 +27,6 @@ func TestTheDocumentSubcommandsInstallTheStoresSchema(t *testing.T) {
 		t.Fatalf("add the claim type to the store: %v", err)
 	}
 
-	// Each run starts from the file's schema, which the hook also puts back once the test is over.
 	pmdoctest.UseBlockSchema(t, file)
 	var out bytes.Buffer
 	opened, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, &out)

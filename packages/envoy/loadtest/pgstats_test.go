@@ -37,8 +37,6 @@ var (
 	}
 )
 
-// fakePGStats is a Postgres these collectors can be run whole against: it answers the catalogue
-// reads from its fields, hands out one lock-wait answer per sample, and records what was called.
 type fakePGStats struct {
 	mu sync.Mutex
 
@@ -51,10 +49,8 @@ type fakePGStats struct {
 	// sizes are handed out in order, one per databaseSize call.
 	sizes []int64
 
-	// The failures a test asks for.
 	resetErr, statementsErr, lockErr, sizeErr error
 
-	// What the collector did.
 	resetCall   string
 	resetCalls  int
 	lockReads   int
@@ -148,8 +144,6 @@ func (f *fakePGStats) close() { f.closed = true }
 // The lock waits' ages below are pointers: pg_locks.waitstart gives one, and a server with no
 // such column gives none.
 
-// newFakePGStats is a seeded load-test database: the extension of a current server, two slow
-// statements and two lock waits.
 func newFakePGStats() *fakePGStats {
 	return &fakePGStats{
 		name: "dispatch", version: "16.4", extension: "1.10",
@@ -173,8 +167,6 @@ func newFakePGStats() *fakePGStats {
 	}
 }
 
-// runPGStatementsAgainst runs the whole command against the fake, with a window short enough to
-// take a few samples, and reads back what it wrote.
 func runPGStatementsAgainst(t *testing.T, db pgStatsDB, extra ...string) (string, pgStatementsOut, []byte, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -195,7 +187,6 @@ func runPGStatementsAgainst(t *testing.T, db pgStatsDB, extra ...string) (string
 	return out, f, b, err
 }
 
-// withFakePGStats makes every connection of this test reach db.
 func withFakePGStats(t *testing.T, db pgStatsDB) {
 	t.Helper()
 	was := openPGStats
@@ -203,9 +194,6 @@ func withFakePGStats(t *testing.T, db pgStatsDB) {
 	t.Cleanup(func() { openPGStats = was })
 }
 
-// TestPGStatementsWritesTheStepsStatementsAndItsLockWaits: the file holds the reset that makes
-// the statements this step's own, the statements themselves, and the lock waits the samples saw,
-// each with the statement at both ends and how long it had waited.
 func TestPGStatementsWritesTheStepsStatementsAndItsLockWaits(t *testing.T) {
 	db := newFakePGStats()
 	out, f, _, err := runPGStatementsAgainst(t, db)
@@ -239,7 +227,6 @@ func TestPGStatementsWritesTheStepsStatementsAndItsLockWaits(t *testing.T) {
 	if len(f.LockWaits) != 2 {
 		t.Fatalf("the file holds %d lock waits, want the two the samples saw: %+v", len(f.LockWaits), f.LockWaits)
 	}
-	// The longest wait first, with the statement at each end and the length pg_locks reported.
 	first := f.LockWaits[0]
 	if first.Target != "commit_order_lock" || first.WaiterQuery != "insert into events ($1)" ||
 		first.BlockerQuery != "select pg_advisory_xact_lock($1, $2)" {
@@ -281,8 +268,6 @@ func TestPGStatementsRefusesADatabaseWithNoExtension(t *testing.T) {
 	}
 }
 
-// TestPGStatementsRefusesAViewItCannotRead: a pg_stat_statements with no total-time column of
-// either name is refused by the columns it does offer, before the step runs.
 func TestPGStatementsRefusesAViewItCannotRead(t *testing.T) {
 	db := newFakePGStats()
 	db.statementCols = []string{"userid", "dbid", "query", "calls"}
@@ -316,8 +301,6 @@ func TestPGStatementsRecordsAFailedReset(t *testing.T) {
 	}
 }
 
-// TestPGStatementsRecordsAServerWithNoResetFunction: a server whose catalogue holds no
-// pg_stat_statements_reset that can be called records that, rather than a reset that worked.
 func TestPGStatementsRecordsAServerWithNoResetFunction(t *testing.T) {
 	db := newFakePGStats()
 	db.resets = nil
@@ -357,8 +340,6 @@ func TestPGStatementsWritesEmptyArraysWhenItFindsNothing(t *testing.T) {
 	}
 }
 
-// TestPGStatementsCountsFailedLockReads: reads of pg_locks that failed are counted, not dropped,
-// and the file still holds the step's statements.
 func TestPGStatementsCountsFailedLockReads(t *testing.T) {
 	db := newFakePGStats()
 	db.lockErr = errors.New("canceling statement due to statement timeout")
@@ -375,7 +356,6 @@ func TestPGStatementsCountsFailedLockReads(t *testing.T) {
 	}
 }
 
-// TestPGStatementsRefusesBadFlags: the flags and the URL are judged before any connection.
 func TestPGStatementsRefusesBadFlags(t *testing.T) {
 	dir := t.TempDir()
 	file := credentialFileAt(t, "pg-url", "postgres://u:p@127.0.0.1:5432/dispatch\n")
@@ -396,8 +376,6 @@ func TestPGStatementsRefusesBadFlags(t *testing.T) {
 	}
 }
 
-// TestPGStatementColumnsFromTheCatalogue: the read uses the column names this server's extension
-// offers, and a view it cannot be built from is refused by the columns it does offer.
 func TestPGStatementColumnsFromTheCatalogue(t *testing.T) {
 	c, err := pgStatementColumnsFrom(pgCols18)
 	if err != nil {
@@ -424,9 +402,6 @@ func TestPGStatementColumnsFromTheCatalogue(t *testing.T) {
 	}
 }
 
-// TestPGResetCallFromTheCatalogue: the call is the one this server supports -- no argument where
-// every argument has a default, the three zeroes where they do not -- and a server with no reset
-// function at all is refused by name.
 func TestPGResetCallFromTheCatalogue(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -478,8 +453,6 @@ func TestPGLockWaitsQueryFollowsTheCatalogue(t *testing.T) {
 	}
 }
 
-// TestSummarizePGLockWaitsCountsEachWaitOnce: the same wait in several samples is one group with
-// its observations, its span and its longest length, and the longest wait comes first.
 func TestSummarizePGLockWaitsCountsEachWaitOnce(t *testing.T) {
 	at := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
 	short := pgLockObservation{LockType: "relation", Target: "events", Mode: "RowExclusiveLock",
@@ -515,9 +488,6 @@ func TestSummarizePGLockWaitsCountsEachWaitOnce(t *testing.T) {
 	}
 }
 
-// --- loadgen pg-size ----------------------------------------------------------------------------
-
-// runPGSizeAgainst runs one phase against the fake and reads the file back.
 func runPGSizeAgainst(t *testing.T, db pgStatsDB, dir, phase string) (string, pgSizeOut, error) {
 	t.Helper()
 	withFakePGStats(t, db)
@@ -535,8 +505,6 @@ func runPGSizeAgainst(t *testing.T, db pgStatsDB, dir, phase string) (string, pg
 	return out, f, err
 }
 
-// TestPGSizeRecordsTheStartAndTheEnd: the start phase writes the size before the load and the end
-// phase adds the size after it, in the one file R6's reading is read from.
 func TestPGSizeRecordsTheStartAndTheEnd(t *testing.T) {
 	db := newFakePGStats()
 	db.sizes = []int64{4 << 30, 5 << 30}
@@ -580,8 +548,6 @@ func TestPGSizeRefusesAnEndWithNoStart(t *testing.T) {
 	}
 }
 
-// TestPGSizeRefusesAStartOfZero: a start file whose size is 0 is no reading, and the end phase
-// says so rather than adding its own size to it.
 func TestPGSizeRefusesAStartOfZero(t *testing.T) {
 	dir := t.TempDir()
 	if err := writePGJSON(filepath.Join(dir, pgSizeFileName), pgSizeOut{Database: "dispatch"}); err != nil {
@@ -593,7 +559,6 @@ func TestPGSizeRefusesAStartOfZero(t *testing.T) {
 	}
 }
 
-// TestPGSizeRefusesBadFlags: the phase and the credential are judged before any connection.
 func TestPGSizeRefusesBadFlags(t *testing.T) {
 	dir := t.TempDir()
 	file := credentialFileAt(t, "pg-url", "postgres://u:p@127.0.0.1:5432/dispatch\n")

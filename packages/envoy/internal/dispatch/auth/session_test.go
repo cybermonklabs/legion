@@ -34,7 +34,6 @@ func signedCookie(email string, generation, expiry int64, key string) string {
 	return payload + "." + sign256(payload, key)
 }
 
-// testKeys is the one-key set most tests sign and verify with.
 var testKeys = SingleSigningKey("signing-key")
 
 func TestIssueAndVerifySessionCookie(t *testing.T) {
@@ -154,8 +153,6 @@ func TestACookieSignedWithEitherKeyVerifiesUnderBothOrders(t *testing.T) {
 	}
 }
 
-// A new cookie is signed with the first key only, so a process holding just that key verifies it
-// and one holding just the second does not.
 func TestANewCookieIsSignedWithTheFirstKey(t *testing.T) {
 	value := cookieValue(t, IssueSessionCookie("sami@example.com", 0, parseKeys(t, "K1 K0"), false))
 	if _, ok := VerifySession(value, SingleSigningKey("K1")); !ok {
@@ -194,9 +191,6 @@ func TestFingerprintsNameEachKeyCurrentFirst(t *testing.T) {
 	}
 }
 
-// A value signed for a purpose verifies under every set holding the key it was signed with, for
-// that purpose alone: not for another purpose, not under a set without the key, and a session
-// cookie's signature (the signing key's own MAC) never verifies for a purpose.
 func TestSignForVerifiesForItsPurposeUnderAnyKeyOfTheSet(t *testing.T) {
 	const purpose, payload = "dispatch test purpose v1", "s1.payload"
 	signature := parseKeys(t, "K0 K1").SignFor(purpose, payload)
@@ -223,8 +217,6 @@ func TestSignForVerifiesForItsPurposeUnderAnyKeyOfTheSet(t *testing.T) {
 	}
 }
 
-// A server with no DISPATCH_SIGNING_KEY keeps one key in its data dir: the first start writes it,
-// a later one reads the same key back, and the set it yields holds that one key.
 func TestLoadOrCreateSigningKeyYieldsTheFileKeyAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dispatch", "signing-key")
 	created, err := LoadOrCreateSigningKey(path)

@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/secret_test.go
-//
-// The secret forms run in-process here, against a awstest.Local standing in for Secrets Manager,
-// a awstest.STS answering one sign-in, and a fake broker answering GET /v1/settings and the reread.
 package main
 
 import (
@@ -195,7 +191,6 @@ type secretBroker struct {
 	settings Settings
 }
 
-// failRereads makes the broker refuse every reread from now on with status.
 func (b *secretBroker) failRereads(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -317,23 +312,18 @@ func startSecretBrokerWith(t *testing.T, settings Settings, answer func(name str
 	return b
 }
 
-// rereadSigners is the enrollment each signed reread's proof named, in order.
 func (b *secretBroker) rereadSigners() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.signers...)
 }
 
-// rereadUnsigned is every reread the broker took with no proof, in order.
 func (b *secretBroker) rereadUnsigned() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.unsigned...)
 }
 
-// withNoBrokerIdentity gives the rest of t a process with no broker identity at all: no key
-// directory, no sign-in, no helper and no machine, in a home, state and runtime directory of its
-// own (isolateChain), with the broker the secret forms already point at kept.
 func withNoBrokerIdentity(t *testing.T) {
 	t.Helper()
 	broker := os.Getenv("AGENT_SECRETS_URL")
@@ -397,22 +387,17 @@ func runSecret(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	return runSecretIn(newTestStores(t).env(), args...)
 }
 
-// runSecretOn runs `agent-secrets secret <args>` in-process with the fakes stores holds.
 func runSecretOn(t *testing.T, stores *testStores, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	return runSecretIn(stores.env(), args...)
 }
 
-// runSecretIn runs `agent-secrets secret <args>` in-process with opts.
 func runSecretIn(opts secretstore.WriterOptions, args ...string) (stdout, stderr string, code int) {
 	var out, errOut bytes.Buffer
 	code = runSecretForms(opts, args, &out, &errOut)
 	return out.String(), errOut.String(), code
 }
 
-// TestSecretFormsRefuseProfileFlag: --profile is gone from every secret form, on both backends.
-// A form given it is a usage error, before any broker call, naming the environment variables that
-// choose a credential instead - never a flag.
 func TestSecretFormsRefuseProfileFlag(t *testing.T) {
 	t.Parallel()
 	// No broker and no store are set up: the refusal comes before a form opens either, so it is
@@ -438,9 +423,6 @@ func TestSecretFormsRefuseProfileFlag(t *testing.T) {
 	}
 }
 
-// afterUsing is stderr less its first line, which must be the one line form prints, before its
-// first store call, naming the credential it signs in with (openSession); it fails t when that
-// line is not there.
 func afterUsing(t *testing.T, stderr, form string) string {
 	t.Helper()
 	first, rest, _ := strings.Cut(stderr, "\n")
@@ -450,7 +432,6 @@ func afterUsing(t *testing.T, stderr, form string) string {
 	return rest
 }
 
-// describe is what local holds for the secret a session asks for as name.
 func describe(t *testing.T, local *awstest.Local, name string) *secretsmanager.DescribeSecretOutput {
 	t.Helper()
 	out, err := local.DescribeSecret(context.Background(), &secretsmanager.DescribeSecretInput{SecretId: aws.String(policytest.ID(name))})
@@ -460,7 +441,6 @@ func describe(t *testing.T, local *awstest.Local, name string) *secretsmanager.D
 	return out
 }
 
-// valueOf is local's current value of the secret a session asks for as name.
 func valueOf(t *testing.T, local *awstest.Local, name string) string {
 	t.Helper()
 	out, err := local.GetSecretValue(context.Background(), &secretsmanager.GetSecretValueInput{SecretId: aws.String(policytest.ID(name))})
@@ -560,7 +540,6 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 				t.Fatalf("stderr %q quotes a secret access key", stderr)
 			}
 
-			// The pipe command a prompt that cannot run names signs in as this one did.
 			useTerminal(t)
 			readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errNoValuePrompt }
 			_, stderr, code = runSecretOn(t, stores, "set", "HELD_KEY")
@@ -568,7 +547,6 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 				t.Fatalf("set: exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, want)
 			}
 
-			// A sign-in in another account is refused, and the refusal says how to choose another.
 			inner := stores.aws.Clients
 			stores.aws.Clients = func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 				sm, _, sources, err := inner(ctx, region)
@@ -582,9 +560,6 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 	}
 }
 
-// TestEverySecretFormNamesTheSourceItUses: every secret form, on each store, prints exactly one
-// line naming the credential it signs in to the store with, and prints it before its first call of
-// the store.
 func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -626,9 +601,6 @@ func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 	})
 }
 
-// usingWatch is a form's standard error: it keeps what the form writes and, when the form writes
-// the line that starts with prefix, how many store calls (calls) had been made by then, in
-// callsBefore, which is -1 until then.
 type usingWatch struct {
 	mu          sync.Mutex
 	buf         bytes.Buffer
@@ -711,10 +683,6 @@ func TestSecretRefusesNonLoopbackHTTPBrokerURL(t *testing.T) {
 	}
 }
 
-// storeOpens are store options a form runs with (runSecretOn) and a count of each store client a
-// form run with them opens on any store the registry holds: an AWS client loaded, a Secret Manager
-// client dialled, a memory store opened. None of them reaches a store: the AWS and GCP opens fail,
-// and Google's sign-in is a lent token.
 func storeOpens(t *testing.T) (*testStores, func() int) {
 	t.Helper()
 	var opened atomic.Int32
@@ -747,10 +715,6 @@ func TestSecretAcceptsLoopbackHTTPBrokerURL(t *testing.T) {
 	})
 }
 
-// TestSecretCreateResolvesOwnerMeFromTheSessionName: --owner me is the sign-in's session name, the
-// person's email, lowercased; the secret is created on the broker's key with the value read from
-// standard input less its trailing line ending (the shape rule,
-// TestTheValueReaderRemovesATrailingLineEndingBeforeItStores), and the broker is asked to serve it.
 func TestSecretCreateResolvesOwnerMeFromTheSessionName(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	local := awstest.NewLocal()
@@ -780,8 +744,6 @@ func TestSecretCreateResolvesOwnerMeFromTheSessionName(t *testing.T) {
 	}
 }
 
-// TestSecretCreateRefusesAnotherAccount: a person's own sign-in in an account other than the
-// broker's is refused before anything is written, naming both accounts.
 func TestSecretCreateRefusesAnotherAccount(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	local := awstest.NewLocal()
@@ -806,8 +768,6 @@ func TestSecretCreateRefusesAnotherAccount(t *testing.T) {
 	}
 }
 
-// TestSecretFormsRefuseBadUsageWithExitTwo: a missing or malformed argument, or an empty value, is a
-// usage error that writes nothing.
 func TestSecretFormsRefuseBadUsageWithExitTwo(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	for _, tc := range []struct {
@@ -922,8 +882,6 @@ func TestSecretCreateAndRetagRefuseShape(t *testing.T) {
 	})
 }
 
-// countingStdin makes value the secret forms' standard input for the rest of t and answers how
-// many of its bytes were read, so a test can say that a form never asked for the value.
 func countingStdin(t *testing.T, value string) func() int {
 	t.Helper()
 	counted := &countingReader{r: strings.NewReader(value)}
@@ -933,7 +891,6 @@ func countingStdin(t *testing.T, value string) func() int {
 	return func() int { return counted.read }
 }
 
-// countingReader is a reader that counts the bytes read from it.
 type countingReader struct {
 	r    io.Reader
 	read int
@@ -945,10 +902,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// TestSecretSetReadsTheSecretsOwnType: a set names no tag, so it reads the type the secret
-// already carries and checks the value as that type's minter reads it. A value that minter
-// refuses is refused in its words, and nothing is written; one it reads is stored, less its
-// trailing line ending.
 func TestSecretSetReadsTheSecretsOwnType(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	notALogin := appValue(t, map[string]string{"type": "service_account"})
@@ -974,10 +927,6 @@ func TestSecretSetReadsTheSecretsOwnType(t *testing.T) {
 	})
 }
 
-// TestSecretSetRefusedTagReadNamesThePermission: a set reads the secret's tags for the type it
-// checks the value as, so whoever stores a value may read that secret's tags. When the store
-// refuses that read, the refusal names the permission the read needs, and the value is never
-// asked for.
 func TestSecretSetRefusedTagReadNamesThePermission(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.countingStdin, secretStdin set at secret_test.go:931).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -1028,7 +977,6 @@ func TestSecretRetagSendsBothTags(t *testing.T) {
 	}
 }
 
-// recordingTags is a awstest.Local that records every TagResource request it is sent.
 type recordingTags struct {
 	*awstest.Local
 	requests []*secretsmanager.TagResourceInput
@@ -1044,7 +992,6 @@ func (r *recordingTags) TagResource(ctx context.Context, in *secretsmanager.TagR
 // AccessDeniedException as a generic API error, a definite refusal, so the store did not act.
 type refusingTags struct{ awsstore.WriterAPI }
 
-// accessDenied is the refusal refusingTags answers.
 const accessDenied = "User: arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_User_abc/ada@example.com is not authorized to perform: secretsmanager:TagResource"
 
 func (refusingTags) TagResource(context.Context, *secretsmanager.TagResourceInput, ...func(*secretsmanager.Options)) (*secretsmanager.TagResourceOutput, error) {
@@ -1092,9 +1039,6 @@ func TestSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T) {
 	}
 }
 
-// TestSecretReadsRefuseAnotherAccount: list and show under a sign-in in an account other than the
-// broker's are refused, naming both accounts, rather than reading that account's secrets as if
-// they were the agent secrets. Reads still take a machine's role in the broker's account.
 func TestSecretReadsRefuseAnotherAccount(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
@@ -1114,7 +1058,6 @@ func TestSecretReadsRefuseAnotherAccount(t *testing.T) {
 	}
 }
 
-// failingStdin fails t if a form reads it: no value may be asked for before the sign-in is checked.
 type failingStdin struct{ t *testing.T }
 
 func (f failingStdin) Read([]byte) (int, error) {
@@ -1155,8 +1098,6 @@ func TestSecretWritesCheckTheSignInBeforeReadingTheValue(t *testing.T) {
 	}
 }
 
-// terminalStdin stands for a terminal on standard input (useTerminal): it fails t if a form reads
-// it to its end instead of prompting for the value.
 type terminalStdin struct{ t *testing.T }
 
 func (s terminalStdin) Read([]byte) (int, error) {
@@ -1164,11 +1105,8 @@ func (s terminalStdin) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-// terminalFD is the file descriptor of useTerminal's terminal.
 const terminalFD = 7
 
-// useTerminal makes standard input a terminal for the rest of t, at which each value a form reads
-// with echo off is the next of typed; it answers the descriptor of each such read, in order.
 func useTerminal(t *testing.T, typed ...string) *[]int {
 	t.Helper()
 	restoreStdin, restoreTerminal, restoreHidden := secretStdin, stdinTerminal, readHidden
@@ -1193,10 +1131,6 @@ func useTerminal(t *testing.T, typed ...string) *[]int {
 	return reads
 }
 
-// TestSecretCreateAndSetPromptForTheValueAtATerminal: with a terminal on standard input, create
-// and set print a prompt naming the secret on stderr and read one line with echo off, never
-// printing the value. TestSecretSetUnderAnotherAccountPromptsForNothing: a refused sign-in
-// prompts for nothing.
 func TestSecretCreateAndSetPromptForTheValueAtATerminal(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useTerminal, secretStdin set at secret_test.go:1175).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -1239,8 +1173,6 @@ func TestSecretCreateAndSetPromptForTheValueAtATerminal(t *testing.T) {
 	})
 }
 
-// TestSecretSetUnderAnotherAccountPromptsForNothing: at a terminal, a set whose AWS sign-in is in
-// another account than the broker's is refused before it prompts for the value or reads one.
 func TestSecretSetUnderAnotherAccountPromptsForNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useTerminal, secretStdin set at secret_test.go:1175).
 	local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
@@ -1273,9 +1205,6 @@ func TestSecretAPromptThatNeverHoldsTheTerminalShowsNoLabel(t *testing.T) {
 	})
 }
 
-// TestSecretAPromptThatCannotRunNamesThePipeCommand: a prompt no shell can bring to the
-// foreground, and a platform with no prompt, are usage errors naming the command that pipes the
-// value in, and write nothing.
 func TestSecretAPromptThatCannotRunNamesThePipeCommand(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_test.go:1288); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_test.go:1287).
 	for _, refusal := range []error{errNoForeground, errNoValuePrompt} {
@@ -1297,9 +1226,6 @@ func TestSecretAPromptThatCannotRunNamesThePipeCommand(t *testing.T) {
 	}
 }
 
-// TestSecretAnEmptyValueAtATerminalIsAUsageError: Enter alone or Ctrl-D with nothing typed, which
-// the real reader answers as an empty line (TestPromptCtrlDEndsTheValue), is a usage error that
-// writes nothing.
 func TestSecretAnEmptyValueAtATerminalIsAUsageError(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useTerminal, secretStdin set at secret_test.go:1175).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -1349,9 +1275,6 @@ func TestSecretAValueOfMoreThanOneLineAtATerminalIsRefused(t *testing.T) {
 	}
 }
 
-// TestSecretAPasteCutShortAtATerminalWritesNothing: when the reader answers that the terminal hung
-// up inside a paste (TestPromptRefusesAPasteCutShortByAHangUp), create and set fail and write
-// nothing.
 func TestSecretAPasteCutShortAtATerminalWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_test.go:1362).
 	for _, args := range [][]string{{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent"}, {"set", "HELD_KEY"}} {
@@ -1375,11 +1298,6 @@ func TestSecretAPasteCutShortAtATerminalWritesNothing(t *testing.T) {
 	}
 }
 
-// TestSecretAControlByteAtATerminalIsAUsageError: an unhandled terminal control byte is a usage
-// error, never a stored byte and never a value trimmed of it. It names the byte by its number and
-// its name, where it came in the value, and, for a Tab at either end, that a paste often adds one
-// there; then what to do: enter the value again without it, or pipe the value in where the byte
-// is part of it, naming the command that does.
 func TestSecretAControlByteAtATerminalIsAUsageError(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_test.go:1401).
 	for _, row := range []struct {
@@ -1477,8 +1395,6 @@ func TestSecretAValueThatStartsOrEndsWithASpaceIsStoredAsGivenWithANotice(t *tes
 	}
 }
 
-// TestSecretAValueCutShortAtATerminalWritesNothing: a terminal hang-up while a person still types
-// a value is a failure, never an implicit Enter that writes their partial text.
 func TestSecretAValueCutShortAtATerminalWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_test.go:1489).
 	for _, args := range [][]string{{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent"}, {"set", "HELD_KEY"}} {
@@ -1502,8 +1418,6 @@ func TestSecretAValueCutShortAtATerminalWritesNothing(t *testing.T) {
 	}
 }
 
-// TestStdinIsATerminalOnlyAtATerminal: stdinTerminal answers false for a pipe and for a reader that
-// is no file, so a value piped in is read to its end, with no prompt.
 func TestStdinIsATerminalOnlyAtATerminal(t *testing.T) {
 	t.Parallel()
 	r, w, err := os.Pipe()
@@ -1606,9 +1520,6 @@ func TestSecretListShowsValueAndDeletion(t *testing.T) {
 	}
 }
 
-// TestSecretShowOfADeletedSecretNamesTheEarliestPurge: show of a secret scheduled for deletion
-// prints when it was deleted and the earliest Secrets Manager can purge it, DeletedDate plus 7
-// days, labelled as the earliest rather than the exact purge, and never DeletedDate plus 30.
 func TestSecretShowOfADeletedSecretNamesTheEarliestPurge(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	deletedAt := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
@@ -1632,9 +1543,6 @@ func TestSecretShowOfADeletedSecretNamesTheEarliestPurge(t *testing.T) {
 	}
 }
 
-// TestSecretShowNeverPrintsTheValue: show prints a secret's name, secret name, owner, tier,
-// requesters, created and last-changed times and versions, a field the secret holds none of as
-// "-", no deletion for a secret not scheduled for one, and never the value, as text or as JSON.
 func TestSecretShowNeverPrintsTheValue(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const value = "show-must-not-print-this"
@@ -1750,10 +1658,6 @@ func TestSecretShowPrintsTheKeysJudgeTagsAndItsJudgedProfiles(t *testing.T) {
 	})
 }
 
-// TestSecretShowAndListNameNoShape: this CLI reads no shape tag, so a secret a writer left one
-// on prints as any other secret does: show writes no line opening `shape:`, its --json object
-// holds no `shape` key, and list's header carries no SHAPE column. The leftover tag is left in
-// the store untouched; nothing here removes it.
 func TestSecretShowAndListNameNoShape(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
@@ -1796,9 +1700,6 @@ func TestSecretShowAndListNameNoShape(t *testing.T) {
 	})
 }
 
-// TestSecretDeleteThenRestoreRereads: delete schedules a 30-day deletion and the broker's reread
-// stops serving the secret; restore brings it back and the broker serves it again. Each write
-// rereads once, in order.
 func TestSecretDeleteThenRestoreRereads(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal(awstest.Secret("DOOMED_KEY", "ada@example.com", policy.TierAgent, "v1"))
@@ -1861,7 +1762,6 @@ func TestSecretDeleteNeverForces(t *testing.T) {
 	}
 }
 
-// recordingDeletes is a awstest.Local that records every DeleteSecret request and output it sends.
 type recordingDeletes struct {
 	*awstest.Local
 	requests []*secretsmanager.DeleteSecretInput
@@ -1903,8 +1803,6 @@ func TestSecretWriteExitsOneWhenTheBrokerRefuses(t *testing.T) {
 	})
 }
 
-// TestSecretWriteExitsOneWhenTheBrokerCannotBeAsked: a write whose reread the broker refuses (here
-// rate-limited) exits 1 saying the write stands and is served only from the broker's next reload.
 func TestSecretWriteExitsOneWhenTheBrokerCannotBeAsked(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
@@ -2001,8 +1899,6 @@ func TestSecretWritesRunUnderAnyRoleInTheBrokersAccount(t *testing.T) {
 	})
 }
 
-// TestSecretSetOrCreateWithASharedOwner: create --owner shared tags the secret shared, whoever is
-// signed in, and set replaces the value of a secret already held.
 func TestSecretSetOrCreateWithASharedOwner(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	local := awstest.NewLocal()

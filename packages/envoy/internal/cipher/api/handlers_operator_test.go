@@ -1,9 +1,3 @@
-// handlers_operator_test.go drives the operator self-service routes (/v1/operator/*), which a
-// person's machine login calls with its launcher proof, on the same real broker api_test.go
-// mounts: the machine list answers the person's own machines' rows of Dispatch's machine-login
-// page and the grant list what Dispatch's Live grants page answers, each revoke acts as the
-// credential's operator and records the calling machine login as its actor, and a service's
-// login, which has no operator, is refused every one of them.
 package api_test
 
 import (
@@ -21,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// operatorGet reads an operator route's list under launcher credential credentialID, failing t on
-// anything but 200, and returns the body as the broker sent it.
 func (ts *testServer) operatorGet(t *testing.T, key *ecdsa.PrivateKey, credentialID, path string) []byte {
 	t.Helper()
 	status, body := ts.launcher(t, key, credentialID, http.MethodGet, path, nil)
@@ -32,8 +24,6 @@ func (ts *testServer) operatorGet(t *testing.T, key *ecdsa.PrivateKey, credentia
 	return body
 }
 
-// uiGet reads a UI route's list as Dispatch's server does for its signed-in person, failing t on
-// anything but 200, and returns the body as the broker sent it.
 func (ts *testServer) uiGet(t *testing.T, path, approver string) []byte {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, path+"?approver="+url.QueryEscape(approver), nil)
@@ -43,8 +33,6 @@ func (ts *testServer) uiGet(t *testing.T, path, approver string) []byte {
 	return body
 }
 
-// requestAs signs an agent_secret request object for names with an enrolled session's own key and
-// posts it as that session.
 func (ts *testServer) requestAs(t *testing.T, key *ecdsa.PrivateKey, enrollmentID string, names ...string) wireCreateRequestResponse {
 	t.Helper()
 	status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
@@ -55,8 +43,6 @@ func (ts *testServer) requestAs(t *testing.T, key *ecdsa.PrivateKey, enrollmentI
 	return decode[wireCreateRequestResponse](t, body)
 }
 
-// approveAs approves a pending agent_secret request on the broker's own approval page as approver
-// and returns the grant it made.
 func (ts *testServer) approveAs(t *testing.T, req wireCreateRequestResponse, approver string) string {
 	t.Helper()
 	if req.State != "pending" || req.RecordID == nil {
@@ -66,7 +52,6 @@ func (ts *testServer) approveAs(t *testing.T, req wireCreateRequestResponse, app
 	return ts.grantOf(t, req.RequestID)
 }
 
-// grantOf is the one grant request requestID made, failing t when it made none or several.
 func (ts *testServer) grantOf(t *testing.T, requestID string) string {
 	t.Helper()
 	grants := ts.column(t, `select id::text from grants where request_id=$1`, requestID)
@@ -104,8 +89,6 @@ func (ts *testServer) column(t *testing.T, query string, args ...any) []string {
 	return out
 }
 
-// machineRows splits a machine-login list body into its rows as the broker wrote them, keeping
-// only a person's own machines' (service null) when own is set.
 func machineRows(t *testing.T, body []byte, own bool) []string {
 	t.Helper()
 	var rows []string
@@ -119,9 +102,6 @@ func machineRows(t *testing.T, body []byte, own bool) []string {
 	return rows
 }
 
-// TestOperatorListsAndRevokesTheirOwnMachines: a person's machine login lists their machine,
-// row for row as Dispatch's machine-login page lists it, and ends its own login, after which the
-// broker refuses its proofs; another person's machine login is refused it and keeps its own.
 func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -137,11 +117,9 @@ func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 	if got, want := machineRows(t, body, false), machineRows(t, ts.uiGet(t, "/v1/launcher-credentials", testApprover), true); !slices.Equal(got, want) {
 		t.Fatalf("operator rows = %v, want Dispatch's page's rows for the operator's machines, %v", got, want)
 	}
-	// mallory's credential cannot revoke testApprover's machine
 	if status, body := ts.launcher(t, otherKey, otherID, http.MethodPost, "/v1/operator/machines/"+credID+"/revoke", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_APPROVER" {
 		t.Fatalf("cross-operator revoke: %d %s, want 403 NOT_APPROVER", status, body)
 	}
-	// revoking one's own ends its proofs
 	if status, body := ts.launcher(t, key, credID, http.MethodPost, "/v1/operator/machines/"+credID+"/revoke", nil); status != http.StatusOK || decode[stateBody](t, body).State != "revoked" {
 		t.Fatalf("self revoke: %d %s, want 200 revoked", status, body)
 	}
@@ -153,11 +131,6 @@ func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 	}
 }
 
-// TestOperatorMachinesAreThePersonsOwnRowsOfDispatchsList: a person's machine login lists
-// exactly their own machines' rows of what Dispatch's machine-login page lists for them, byte for
-// byte and in its order, and never a service's login, which that page lists beside them; another
-// person's lists only theirs. A service's login is no more revocable there than an unknown id
-// (404 NOT_FOUND), and a malformed id is refused; none of those revokes ends anything.
 func TestOperatorMachinesAreThePersonsOwnRowsOfDispatchsList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -244,10 +217,6 @@ func TestServiceCredentialIsRefusedOperatorRoutes(t *testing.T) {
 	}
 }
 
-// TestOperatorGrantsMatchTheApproversDispatchList: a person's machine login lists, byte for byte,
-// what Dispatch's Live grants page lists for them — their own session's automatic and approved
-// grants, and a grant they approved on another person's session — and that other person's machine
-// login lists theirs.
 func TestOperatorGrantsMatchTheApproversDispatchList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -280,13 +249,6 @@ func TestOperatorGrantsMatchTheApproversDispatchList(t *testing.T) {
 	}
 }
 
-// TestOperatorRevokesAGrant: another person's machine login is refused the operator's grant, a
-// session's own proof is refused the operator routes, an unknown or malformed id is refused, and
-// the operator's machine login ends the grant. Its revoke is the operator's, so it withholds the
-// secret the grant got automatically from that session and ends the session's other grant that got
-// it automatically; every row it writes names the calling machine login, not a person signed in to
-// Dispatch. On a grant its session already ended, the operator's revoke still withholds, which a
-// grant.withheld audit row records, naming the calling machine login too.
 func TestOperatorRevokesAGrant(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -373,10 +335,6 @@ func TestOperatorRevokesAGrant(t *testing.T) {
 	}
 }
 
-// TestAnApproverWhoIsNotTheOperatorRevokesWithoutWithholding: a person who approved a grant on
-// another person's session ends it through the operator route as its approver, not its operator,
-// so nothing is withheld from that session: its other grant that got a secret automatically stays
-// live, it gets that secret at once again, and the grant's audit row withholds nothing.
 func TestAnApproverWhoIsNotTheOperatorRevokesWithoutWithholding(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -410,9 +368,6 @@ func TestAnApproverWhoIsNotTheOperatorRevokesWithoutWithholding(t *testing.T) {
 	}
 }
 
-// TestOperatorRevokesAnotherOfTheirMachinesAsTheCallingLogin: from one machine a person ends their
-// other machine's login; that machine's proofs and sessions end, the calling machine's go on, and
-// every row the revoke writes names the calling machine login.
 func TestOperatorRevokesAnotherOfTheirMachinesAsTheCallingLogin(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -463,9 +418,6 @@ func TestOperatorRevokesAnotherOfTheirMachinesAsTheCallingLogin(t *testing.T) {
 	}
 }
 
-// TestUIRevokesRecordTheSignedInPerson: a revoke through Dispatch's UI routes records the person
-// Dispatch names, canonicalized, as its actor, however Dispatch spelled the login: the grant's
-// revoke and the machine login's revoke, with every row each writes.
 func TestUIRevokesRecordTheSignedInPerson(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

@@ -43,8 +43,6 @@ func TestARoleForwardWaitsForAnUnpinnedRoleMentionOfItsHolder(t *testing.T) {
 	route := "role:" + routed
 
 	rig := newRoleRig(t)
-	// One session holds both roles: the issue's route, which reaches it by a forward, and the
-	// role the comment mentions, which reaches it by that mention's own send.
 	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+routed)

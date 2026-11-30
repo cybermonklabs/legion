@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// signRequestFor signs an agent_secret request object over names whose grant lasts lifetime
-// seconds, ready for Machine.Create.
 func signRequestFor(t *testing.T, m *Machine, key *ecdsa.PrivateKey, lifetime int, names ...string) string {
 	t.Helper()
 	details := make([]record.AuthorizationDetail, len(names))
@@ -42,9 +40,6 @@ func age(t *testing.T, m *Machine, grantID string, elapsed time.Duration) {
 	}
 }
 
-// grantLifetime is how long grant grantID lasts from its making: its expires_at less its
-// created_at, which insertGrant stamps from one now() of its transaction, so it is the lifetime
-// the grant was given however long the test took to read it. A grant with no expiry fails t.
 func grantLifetime(t *testing.T, m *Machine, grantID string) time.Duration {
 	t.Helper()
 	var created time.Time
@@ -129,9 +124,6 @@ func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 	}
 }
 
-// beforeMigration13 moves request requestID (and its grant, when it has one) to before migration
-// 0013 was applied, as a broker of that release wrote it: it asked for no lifetime and recorded
-// the release's fixed 43200 seconds. The expiry is left as it was.
 func beforeMigration13(t *testing.T, m *Machine, requestID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -177,9 +169,6 @@ func TestANoTTLRequestReusesAnUnexpiredPreMigrationGrant(t *testing.T) {
 	}
 }
 
-// TestANoTTLRequestDoesNotReuseAPostMigration12HourGrant: the bridge reaches only grants written
-// before migration 0013. A grant asked for with --ttl 12h after the deploy records the same 43200
-// seconds, and is a lifetime that session chose; a request without --ttl is never handed it.
 func TestANoTTLRequestDoesNotReuseAPostMigration12HourGrant(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -249,9 +238,6 @@ func TestAPendingRequestWithAnotherLifetimeIsRefused(t *testing.T) {
 	}
 }
 
-// TestARequestOverlappingAPendingOneIsRefused: one pending request holds each of its names for its
-// session, whatever lifetime either asks for. A superset of a pending request's names, and a
-// subset of them, each name the pending request instead of opening a second card for its approver.
 func TestARequestOverlappingAPendingOneIsRefused(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ pending, overlapping []string }{
@@ -278,9 +264,6 @@ func TestARequestOverlappingAPendingOneIsRefused(t *testing.T) {
 	}
 }
 
-// TestAGrantWithNoTTLLastsTwelveHours is a request with no `--ttl` for an agent-tier secret with
-// no default-grant tag: its grant records the broker's 12-hour default, releases its values just
-// before 12 hours have passed and refuses them after, while its session is still live.
 func TestAGrantWithNoTTLLastsTwelveHours(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -362,10 +345,6 @@ func TestAHumanTierRequestNamingALongerTTLKeepsIt(t *testing.T) {
 	}
 }
 
-// TestAGrantWithNoTTLLastsUntilItsSessionEnds is a request with no `--ttl` for secrets tagged
-// default-grant=session: its grant records no
-// lifetime and no expiry, still releases its values a week on while its session is live, is listed
-// for the session and the operator with no expiry, and ends when the session does.
 func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -430,22 +409,17 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 	}
 }
 
-// sessionDefault tags s default-grant=session, so a request naming no lifetime for it gets a grant
-// that lasts until its session ends.
 func sessionDefault(s memory.Secret) memory.Secret {
 	s.Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
 	return s
 }
 
-// sessionDefaultFixture retags the fixture's AUTO_TOKEN and DEEL_API_KEY default-grant=session.
 func sessionDefaultFixture(t *testing.T, m *Machine) {
 	t.Helper()
 	retag(t, m, sessionDefault(policytest.Secret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, "auto-v1")),
 		sessionDefault(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1")))
 }
 
-// TestAMixedNoTTLRequestLastsTwelveHours: a request naming no lifetime for one secret tagged
-// default-grant=session and one untagged gets the 12-hour default, not a session-long grant.
 func TestAMixedNoTTLRequestLastsTwelveHours(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -457,9 +431,6 @@ func TestAMixedNoTTLRequestLastsTwelveHours(t *testing.T) {
 	}
 }
 
-// TestAPendingSessionLengthRequestApprovedAfterItsTagGoesGetsTheHumanDefault: a request that named
-// no lifetime while its human-tier secret was default-grant=session, still pending when the tag is
-// removed, is granted DefaultHumanGrantLifetime on approval.
 func TestAPendingSessionLengthRequestApprovedAfterItsTagGoesGetsTheHumanDefault(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -488,8 +459,6 @@ func TestAPendingSessionLengthRequestApprovedAfterItsTagGoesGetsTheHumanDefault(
 	}
 }
 
-// TestAMalformedTagAtApprovalKeepsTwelveHours: a pending no-lifetime request whose secret is
-// unserved at approval (default-grant=forever) is granted 12 hours, never a session-long grant.
 func TestAMalformedTagAtApprovalKeepsTwelveHours(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -515,8 +484,6 @@ func TestAMalformedTagAtApprovalKeepsTwelveHours(t *testing.T) {
 	}
 }
 
-// TestANoTTLRetryJoinsAPendingNoLifetimeRequest: a request pending with no lifetime (from before
-// the 12-hour default) is joined by a retry that names no --ttl, not refused REQUEST_PENDING.
 func TestANoTTLRetryJoinsAPendingNoLifetimeRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)

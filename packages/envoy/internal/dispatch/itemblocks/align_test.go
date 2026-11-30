@@ -25,8 +25,6 @@ func paragraphs(texts ...string) []Block {
 	return blocks
 }
 
-// storedAfter is what an item holds once ids name next's blocks: each block of next live at its
-// position, and every other block of stored removed with the hash it last held.
 func storedAfter(stored []Stored, next []Block, ids []string) []Stored {
 	var out []Stored
 	for index, block := range next {
@@ -72,9 +70,6 @@ func TestAlign(t *testing.T) {
 	}
 }
 
-// A body the parser refuses splits at blank lines, and the blocks whose text is unchanged keep
-// their ids by text. A loose list splits into one piece per item in the fallback: the pieces take
-// new ids and the list's is removed, and an edit back to the parsed body restores it by rule 2.
 func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 	align := func(stored []Stored, body string, counter int) ([]Stored, []string, int) {
 		t.Helper()
@@ -110,7 +105,6 @@ func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 }
 
 func TestCarry(t *testing.T) {
-	// carry splits body, carries each id at the offset of its text in body, and aligns.
 	carry := func(stored []Stored, body string, counter int, spans ...Carried) ([]string, int) {
 		t.Helper()
 		carried, err := ReadCarried(stored, body, spans)

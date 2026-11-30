@@ -19,12 +19,6 @@ const (
 	abortIntentCheck    = "`hold abort` compares each disk with the done prove's record, and may write a stop"
 )
 
-// residualRows are TestTheHoldJournal's rows of the cases infra/README.md says still store a
-// released row while a hold is live, each a database writer's: the fork put back whole (Claude's
-// round-11 FORK-WHOLE, TN deep's R11-1, the Legion reviewer's N-G), and an abort's pending intent
-// beside a put-back released entry (Claude's ABORT-INTENT). Each pins today's behaviour, the row
-// stored and both replicas reading released, known; journalBindingRows' B5-JOURNAL is their
-// control, the journal put back without the log entries it names, which is refused 409.
 func residualRows(t *testing.T) {
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
@@ -33,8 +27,6 @@ func residualRows(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	// storedMidHold asserts the released restore, sent to the replica that never restarted, is
-	// stored, and that both replicas then read released, known.
 	storedMidHold := func(t *testing.T, r rig) {
 		t.Helper()
 		fresh := r.client(t)

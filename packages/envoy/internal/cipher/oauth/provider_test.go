@@ -34,10 +34,6 @@ const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 // userCodePattern is the shape of every user code the provider mints.
 var userCodePattern = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
 
-// fixture is a provider on a fresh schema (dsn names it), mounted alone on an httptest.Server:
-// its device authorization endpoint at /device_authorization and its token endpoint at /token.
-// onRequest records each user code it is given and answers refuse (nil by default); the token
-// hooks record what they saw and answer before (nil by default).
 type fixture struct {
 	url      string
 	dsn      string
@@ -61,7 +57,6 @@ func newFixture(t *testing.T) *fixture {
 	return newFixtureWith(t, func(*oauth.Config) {})
 }
 
-// newFixtureWith is newFixture with adjust applied to the provider's Config.
 func newFixtureWith(t *testing.T, adjust func(*oauth.Config)) *fixture {
 	t.Helper()
 	return newFixtureOn(t, storetest.URL(t), adjust)
@@ -130,8 +125,6 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	return f
 }
 
-// post posts form to path with a DPoP proof signed by key for that path (none when key is nil),
-// and decodes the JSON answer.
 func (f *fixture) post(t *testing.T, path string, form url.Values, key *ecdsa.PrivateKey) (int, http.Header, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(form.Encode()))
@@ -154,13 +147,11 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, key *ecdsa.Pr
 	return resp.StatusCode, resp.Header, body
 }
 
-// dpopProof is an RFC 9449 proof of key for a POST to htu.
 func dpopProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	t.Helper()
 	return dpopProofAt(t, key, htu, time.Now())
 }
 
-// dpopProofAt is dpopProof issued at iat.
 func dpopProofAt(t *testing.T, key *ecdsa.PrivateKey, htu string, iat time.Time) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
@@ -192,7 +183,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return jkt
 }
 
-// authorize starts a device login bound to key, answering its device and user codes.
 func (f *fixture) authorize(t *testing.T, key *ecdsa.PrivateKey) (deviceCode, userCode string) {
 	t.Helper()
 	status, _, body := f.post(t, "/device_authorization", url.Values{
@@ -250,7 +240,6 @@ func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
 	return id
 }
 
-// login runs a device login with key to its first token pair, answering its refresh token.
 func (f *fixture) login(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
@@ -318,7 +307,6 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 	}
 }
 
-// A request onRequest refuses is answered with its broker code and stores no device code.
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	f := newFixture(t)
 	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"}
@@ -374,7 +362,6 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 		t.Fatalf("poll before approval = %d %v, want authorization_pending", status, body)
 	}
 	credentialID := f.newCredential(t)
-	// The person types the code as they read it: lower case, with a space for the hyphen.
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
 	if err := f.provider.ApproveDevice(context.Background(), typed, true, map[string]any{"credential_id": credentialID}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
@@ -526,8 +513,6 @@ func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
 	}
 }
 
-// shiftGrace moves every rotated token's grace earlier by elapsed, as if elapsed had passed since
-// its rotation.
 func (f *fixture) shiftGrace(t *testing.T, elapsed time.Duration) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `update oauth_refresh_tokens set grace_until = grace_until - make_interval(secs => $1) where grace_until is not null`, elapsed.Seconds()); err != nil {

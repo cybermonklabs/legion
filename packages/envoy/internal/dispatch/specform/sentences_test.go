@@ -6,22 +6,15 @@ import (
 	"testing"
 )
 
-// stopNoSpace is the detail of the rule stop-no-space for word.
 func stopNoSpace(word string) string {
 	return fmt.Sprintf("a stop in %q has no space after it, so Dispatch cannot find the end of the sentence", word)
 }
 
-// checkStatement is the findings of Check for one statement of body.
 func checkStatement(body string) (Text, []Finding) {
 	text := statement(body)
 	return text, check(planted(), Input{Texts: []Text{text}})
 }
 
-// TestAClosingQuoteOrBracketAfterAStopBelongsToItsSentence holds the rules of the form to a
-// sentence that ends in a closing quote or bracket: the run of closing marks after the stop
-// belongs to the sentence, and the white space after that run ends it. Each row is three
-// sentences, which a statement may not have. Control: a bracket with no stop before it ends no
-// sentence.
 func TestAClosingQuoteOrBracketAfterAStopBelongsToItsSentence(t *testing.T) {
 	control, got := checkStatement("Dispatch keeps each comment (for a year) and indexes it.")
 	if len(got) != 0 {
@@ -40,11 +33,6 @@ func TestAClosingQuoteOrBracketAfterAStopBelongsToItsSentence(t *testing.T) {
 	}
 }
 
-// TestANameWithAStopInsideEndsNoSentence holds the rules of the form to a stop that the text
-// does not show as an end: an initialism of single letters such as "U.S." is one word, and a stop
-// that an upper-case letter follows with no space ends no sentence and is a finding of its own,
-// which names the place. Control: three sentences with a space after each stop are refused for
-// their count.
 func TestANameWithAStopInsideEndsNoSentence(t *testing.T) {
 	control, got := checkStatement("Dispatch keeps each comment. Dispatch indexes each comment. Dispatch shows each comment.")
 	if want := []Finding{finding(control, "sentences", "it has 3 sentences, and a statement has one or two")}; !sameFindings(got, want) {
@@ -76,11 +64,6 @@ func TestANameWithAStopInsideEndsNoSentence(t *testing.T) {
 	}
 }
 
-// TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn holds the 25-word rule to two
-// sentences that a stop joins. With no space after the stop, the text shows one sentence, and
-// the finding names the stop. With the space, the rule reads each sentence: 25 and 26 words give
-// the finding of 26, and 25 and 25 give none. ste-lint counts the same sentences, so each long
-// one is also its hard finding long-sentence.
 func TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn(t *testing.T) {
 	const w25 = "Dispatch shows the person each question of each issue that the person follows, with the age of the question and the key of its project."
 	const w26 = "Dispatch shows the person each open approval request that waits for the person, with the document, its version number and the summary that its author wrote."
@@ -121,12 +104,6 @@ func TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn(t *testing.T) 
 	}
 }
 
-// TestTheSentenceRuleCountsTwentySentencesAsAReaderDoes holds sentencesOf to twenty texts of the
-// cases where a stop does not end a sentence, or a mark after it hides the end. On each row the
-// rule counts what a reader counts, or the row has the finding stop-no-space, where the text
-// shows no end. One row is the decided exception: no stop of an initialism ends a sentence, also
-// the last one before a space, so "in the U.S. Dispatch keeps it" is one sentence where a reader
-// counts two, and the 25-word rule reads the whole of it.
 func TestTheSentenceRuleCountsTwentySentencesAsAReaderDoes(t *testing.T) {
 	for _, test := range []struct {
 		body        string
@@ -175,10 +152,6 @@ func TestTheSentenceRuleCountsTwentySentencesAsAReaderDoes(t *testing.T) {
 	}
 }
 
-// TestNoStopOfAnInitialismEndsASentence holds the rules of the form to an initialism of single
-// letters: none of its stops ends a sentence, also the last one before a space, and the end of
-// the text still ends it. So "in the U.S. Dispatch keeps it" is one sentence, and the 25-word
-// rule reads the whole of it: 16 and 10 words that "U.S." joins are one sentence of 26 words.
 func TestNoStopOfAnInitialismEndsASentence(t *testing.T) {
 	for _, body := range []string{
 		"Dispatch keeps each record in the U.S. region.",

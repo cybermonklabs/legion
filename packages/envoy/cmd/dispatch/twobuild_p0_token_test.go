@@ -19,13 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// twobuildToken is a personal token one build minted: what a row calls it, its id and its
-// plaintext.
 type twobuildToken struct {
 	name, id, token string
 }
 
-// twobuildListedToken is the one member of a token list's row the p0 row reads.
 type twobuildListedToken struct {
 	ID string `json:"id"`
 }

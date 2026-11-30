@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	// dispatchFrontDoorURL is the front door's name as an origin: Dispatch's canonical address on
-	// the tailnet, and a served one beside publicOrigin.
 	dispatchFrontDoorURL = "https://example-dispatch.example-tailnet.ts.net"
 	// dispatchServedOrigin is a second address Dispatch serves, on a host Google takes in a
 	// redirect URI, so it serves beside browser sign-in.
@@ -25,16 +23,12 @@ const (
 	dispatchFormerOrigin = "https://old.example.test"
 )
 
-// dispatchFrontDoorPublicOriginArgs is the default fixture, the tailnet inputs and browser
-// sign-in, with publicOrigin beside them: the canonical address a load balancer of the
-// deployment's own serves, and the front door's name a served one.
 func dispatchFrontDoorPublicOriginArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.PublicOrigin = dispatchPublicOrigin
 	return args
 }
 
-// editedDispatchArgs is base's fixture with edit applied to it.
 func editedDispatchArgs(base func() *gcp.DispatchArgs, edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := base()
@@ -131,10 +125,6 @@ func TestDispatchRendersServedAndFormerOrigins(t *testing.T) {
 	}
 }
 
-// The url output a consumer reads is Dispatch's canonical address, the address DISPATCH_SERVER_URL
-// names in the same render, over the wire a consumer's SDK reads it on: the front door's name with
-// the tailnet inputs, a second served address beside it changing nothing; publicOrigin beside the
-// tailnet inputs and without them; and the app's own Service in the sandbox.
 func TestDispatchUrlIsTheCanonicalAddress(t *testing.T) {
 	withoutTheTailnet := func(inputs map[string]property.Value) {
 		for _, in := range dispatchSandboxTailnetGroup {

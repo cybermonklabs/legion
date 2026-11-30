@@ -102,14 +102,10 @@ func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *tes
 	}
 }
 
-// embeddingScans is how often embeddings was read by a sequential scan and each window index by
-// an index scan, as the statistics hold them.
 type embeddingScans struct {
 	sequential, embedded, unembedded int64
 }
 
-// embeddingsScans flushes the statistics of the one connection of single's pool, then reads
-// embeddings' scans from them in a statement of its own.
 func embeddingsScans(t *testing.T, single *store.Store) embeddingScans {
 	t.Helper()
 	ctx := context.Background()

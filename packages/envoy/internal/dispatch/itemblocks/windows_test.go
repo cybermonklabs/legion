@@ -8,8 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// windowFixtureBlocks are one document's blocks as an indexer holds them: two headings, short
-// paragraphs that pack together, and one block far longer than a window's budget.
 func windowFixtureBlocks() []WindowBlock {
 	return []WindowBlock{
 		{ID: "b1", Type: "heading", Text: "What a window is"},
@@ -21,9 +19,6 @@ func windowFixtureBlocks() []WindowBlock {
 	}
 }
 
-// A block longer than one window's budget becomes pieces: the pieces cover the whole block,
-// each one after the first repeats the WindowOverlapChars characters before it, and each is
-// named "<the block>/p<n>", n from 1.
 func TestWindowsCutALongBlockIntoOverlappingPieces(t *testing.T) {
 	// Three and a half windows of text, so the last piece is a short one, in runes of three
 	// bytes so a cut inside a rune would show.
@@ -40,8 +35,6 @@ func TestWindowsCutALongBlockIntoOverlappingPieces(t *testing.T) {
 		if !slices.Equal(window.Covers, []string{"long"}) {
 			t.Errorf("piece %d covers %v, want the block alone", n+1, window.Covers)
 		}
-		// The piece holds the next WindowTextChars characters of the block and the
-		// WindowOverlapChars before them.
 		from, to := max(n*WindowTextChars-WindowOverlapChars, 0), min((n+1)*WindowTextChars, len(body))
 		if want := string(body[from:to]); window.Text != want {
 			t.Errorf("piece %d holds %d characters, want the block's characters %d to %d", n+1, utf8.RuneCountInString(window.Text), from, to)
@@ -78,8 +71,6 @@ func TestWindowsPackNeighboursAndStartAtEveryHeading(t *testing.T) {
 	}
 }
 
-// An edited heading moves the hash of every window under it, because the heading is the context
-// those windows embed, and renames none of them.
 func TestTheContextIsPartOfEveryWindowsText(t *testing.T) {
 	blocks := windowFixtureBlocks()
 	before := Windows("A document / What a window is", blocks)
@@ -97,10 +88,6 @@ func TestTheContextIsPartOfEveryWindowsText(t *testing.T) {
 	}
 }
 
-// DocumentWindows gives each window the title and the heading it stands under: a window before
-// the first heading carries the title alone, every window of a section carries that section's
-// heading, and an edit of one heading moves the text of its own section's windows and of no
-// other.
 func TestDocumentWindowsCarryTheHeadingAboveThem(t *testing.T) {
 	const title = "notes.md"
 	blocks := append([]WindowBlock{{ID: "b0", Type: "paragraph", Text: "Before any heading."}}, windowFixtureBlocks()...)
@@ -126,7 +113,6 @@ func TestDocumentWindowsCarryTheHeadingAboveThem(t *testing.T) {
 	}
 }
 
-// opening is the start of a text, for a failure message.
 func opening(value string) string {
 	runes := []rune(value)
 	return strings.ReplaceAll(string(runes[:min(len(runes), 80)]), "\n", "\\n")

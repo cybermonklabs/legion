@@ -80,13 +80,10 @@ func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
 // against 1.140 ms once in 1,200, on a 288-CPU machine at a load of about 500, 2026-11-20.
 const xidCrowdedTurns = 4
 
-// xidCrowdingProcesses is how many processes crowd the CPU.
 const xidCrowdingProcesses = 8
 
-// xidCrowdingStart is the longest crowdACPU waits for its shells to spin on the crowded CPU.
 const xidCrowdingStart = 10 * time.Second
 
-// crowdedCPU is one CPU that xidCrowdingProcesses processes spin on until stop.
 type crowdedCPU struct {
 	cpu      unix.CPUSet
 	spinners []*exec.Cmd
@@ -153,15 +150,11 @@ func crowdACPU(t *testing.T) *crowdedCPU {
 	return crowded
 }
 
-// spinningOn reports whether process pid has run more than pinned, the CPU time it had run when it
-// was pinned to cpu - so it has run on cpu since - and is runnable on cpu now.
 func spinningOn(pid, cpu int, pinned time.Duration) bool {
 	ran, state, on, ok := procRunState(pid)
 	return ok && ran > pinned && state == 'R' && on == cpu
 }
 
-// procRunState is the CPU time process pid has run (the first field of its schedstat), its state
-// and the CPU it is on (the third and 39th fields of its stat); ok is false when either is unread.
 func procRunState(pid int) (ran time.Duration, state byte, cpu int, ok bool) {
 	schedstat, err := os.ReadFile(fmt.Sprintf("/proc/%d/schedstat", pid))
 	if err != nil {
@@ -185,7 +178,6 @@ func procRunState(pid int) (ran time.Duration, state byte, cpu int, ok bool) {
 	return time.Duration(ns), fields[0][0], on, true
 }
 
-// pin pins this thread to the crowded CPU, and answers what gives it back its own CPUs.
 func (crowded *crowdedCPU) pin(t *testing.T) (unpin func()) {
 	t.Helper()
 	var own unix.CPUSet
@@ -202,7 +194,6 @@ func (crowded *crowdedCPU) pin(t *testing.T) (unpin func()) {
 	}
 }
 
-// pinThread pins this thread to the crowded CPU for good, for a goroutine other than the test's.
 func (crowded *crowdedCPU) pinThread() error {
 	if err := unix.SchedSetaffinity(0, &crowded.cpu); err != nil {
 		return fmt.Errorf("pin this thread to the crowded CPU: %w", err)
@@ -237,7 +228,6 @@ func (crowded *crowdedCPU) run(t *testing.T) {
 	}
 }
 
-// stop ends the crowding processes; a second call does nothing.
 func (crowded *crowdedCPU) stop() {
 	for _, spinner := range crowded.spinners {
 		_ = spinner.Process.Kill()
@@ -246,7 +236,6 @@ func (crowded *crowdedCPU) stop() {
 	crowded.spinners = nil
 }
 
-// threadCPU is the CPU time this thread has run.
 func threadCPU(t *testing.T) time.Duration {
 	t.Helper()
 	var cpu unix.Timespec
@@ -434,7 +423,6 @@ func yieldBehindASpinner() {
 	stop.Store(true)
 }
 
-// receiveAfter waits on a channel another goroutine closes after d.
 func receiveAfter(d time.Duration) {
 	done := make(chan struct{})
 	time.AfterFunc(d, func() { close(done) })

@@ -87,9 +87,6 @@ const (
 	orderedAnswer = `{"kind":"answered","text":"plum","seen":{"when":"today","by":"the reader","at":"noon"},"needs":""}`
 )
 
-// TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten: on every protocol Run serves, each
-// object of the schema the call's body carries holds its keys in the order Request.Final writes
-// them, the nested object's included (doc.go, "The structured reply").
 func TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -205,7 +202,6 @@ func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 	}
 }
 
-// valueAt is the value at path in body, a JSON object, and whether body holds one there.
 func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 	value := json.RawMessage(body)
 	for _, key := range path {
@@ -220,13 +216,6 @@ func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 	return value, true
 }
 
-// TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema: on the Messages API a body that offers
-// the model a tool, a tools array holding one and a tool choice that is not none, goes out with
-// output_config.format taken out and every other byte as it came, output_config's effort and the
-// spaces between members included, or with no output_config where format was all it held; its
-// retry sends the same bytes, and nothing is logged. A body that offers no tool, its tool choice
-// none or its tools empty or absent, carries the schema put back in Final's order, as does a body
-// of another protocol that offers one.
 func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	t.Parallel()
 	const (
@@ -307,10 +296,6 @@ func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	}
 }
 
-// holdsFinalsOrder fails t where an object of sent, the schema a request body carries, does not
-// begin with the keys of the same object of final, in final's order. It goes on into the values
-// of each object whose keys are in that order and into each array's elements, so it fails once
-// for the outermost object out of order on a path, and names that object by its path from at.
 func holdsFinalsOrder(t *testing.T, sent, final json.RawMessage, at string) {
 	t.Helper()
 	switch bytes.TrimSpace(final)[0] {
@@ -343,8 +328,6 @@ func holdsFinalsOrder(t *testing.T, sent, final json.RawMessage, at string) {
 	}
 }
 
-// objectMembers is the keys of the JSON object value in the order its bytes hold them, and each
-// key's value.
 func objectMembers(t *testing.T, value json.RawMessage) ([]string, []json.RawMessage) {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(value))
@@ -367,8 +350,6 @@ func objectMembers(t *testing.T, value json.RawMessage) ([]string, []json.RawMes
 	return keys, values
 }
 
-// recordingBase is a base transport that keeps what each attempt of a call carried - its body,
-// what its GetBody gives, and its Content-Length - and answers the statuses it was given in turn.
 type recordingBase struct {
 	statuses []int
 	bodies   [][]byte
@@ -395,10 +376,6 @@ func (b *recordingBase) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {"-1"}}, Body: http.NoBody}, nil
 }
 
-// TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder: the one retry of a call, and the body the
-// base transport reads again through GetBody on a new connection, are the bytes the first attempt
-// sent, with their length - the schema in Final's order, a key Final lacks after Final's own, and
-// every byte outside the schema as the SDK wrote it, a `schema` key inside a message included.
 func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	t.Parallel()
 	const (

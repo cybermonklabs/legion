@@ -51,7 +51,6 @@ func corpus(t *testing.T) *store.Store {
 		exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, $2, $3, $4::jsonb, $5::jsonb, false, $6)`, issue, seq, kind, actor, payload, at)
 	}
-	// The root's architect opens the tree, and the child's implementer works it.
 	event("INFRA-1", 1, "issue.created", `{"kind":"user","id":"alice"}`, `{"status":"triage"}`, after(-1))
 	event("INFRA-1", 2, "comment.created", session("Legion architect · INFRA-1"), `{}`, after(0))
 	event("INFRA-2", 1, "issue.created", session("Legion architect · INFRA-1"),
@@ -62,7 +61,6 @@ func corpus(t *testing.T) *store.Store {
 	event("INFRA-2", 5, "ask.opened", session("Legion implementer · INFRA-2"), `{"id":"ask-1"}`, after(5))
 	event("INFRA-2", 6, "ask.answered", `{"kind":"user","id":"alice"}`, `{"id":"ask-1"}`, after(6))
 	event("INFRA-2", 7, "issue.closed", session("Legion merger · INFRA-2"), `{"status":"done"}`, after(10))
-	// The child's implementer files a follow-up in the tree, after its own implementing started.
 	event("INFRA-3", 1, "issue.created", session("Legion implementer · INFRA-2"),
 		`{"status":"triage","parent":"INFRA-1","ancestors":["INFRA-1"]}`, after(6))
 
@@ -146,8 +144,6 @@ func TestReadProjectGathersEveryFactTheRulesRead(t *testing.T) {
 	}
 }
 
-// seedTitledEvent seeds a comment event that session wrote on issue at seq, stamping the given
-// session title, which readRoleEvents and the phase-work read resolve.
 func seedTitledEvent(t *testing.T, database *store.Store, issue string, seq int, session, title string, at time.Time) {
 	t.Helper()
 	actor := fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"session_title":%q}}`, session, title)
@@ -231,9 +227,6 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 			t.Fatalf("seed (%s): %v", sql, err)
 		}
 	}
-	// A tree of its own, beside the one the corpus holds: none of these is in the child's tree,
-	// none filed anything and none is a filer's issue, so the scope of a read of the child
-	// reaches no key of it.
 	exec(`insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
 		values ('INFRA-6', 'INFRA', 6, 'An unrelated parent', 'in_progress', 'r', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(-1))
 	exec(`insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
@@ -278,11 +271,8 @@ func TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson(t *test
 			t.Fatalf("seed (%s): %v", sql, err)
 		}
 	}
-	// A grandchild of the root, under the child the asks are opened on: its own tree root is
-	// the child's, two parents up.
 	exec(`insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
 		values ('INFRA-5', 'INFRA', 5, 'A grandchild', 'in_progress', 'p', 'INFRA-2', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(1))
-	// Another root, with Legion work of its own, so its sessions are a tree of their own.
 	exec(`insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
 		values ('INFRA-9', 'INFRA', 9, 'Another root', 'in_progress', 'q', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(0))
 	session := func(title string) string {
@@ -294,7 +284,6 @@ func TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson(t *test
 			values ($1, $2, $3, $4::jsonb, $5::jsonb, false, $6)`, issue, seq, kind, actor, payload, at)
 	}
 	event("INFRA-9", 1, "comment.created", session("Legion architect · INFRA-9"), `{}`, after(0))
-	// The grandchild's implementer asks on the child: a session of the child's own tree.
 	event("INFRA-2", 8, "ask.opened", session("Legion implementer · INFRA-5"), `{"id":"ask-2"}`, after(7))
 	event("INFRA-2", 9, "ask.answered", `{"kind":"user","id":"alice"}`, `{"id":"ask-2"}`, after(8))
 	// The other root's implementer asks on the child: a Legion session outside its tree.
@@ -324,14 +313,6 @@ func TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson(t *test
 	}
 }
 
-// TestReadTakesTheTimelinesAndTheTreesFromOneSnapshot: ReadProject takes the scope's observations
-// and the project's reported set, with its trees, from one snapshot (read, readSampled), so an
-// intake commit during the read moves both or neither. The commit here lands, on another
-// connection, the moment the first statement reading legion_observations or legion_current ends,
-// and every other such statement waits for it, so the two reads straddle it whether they run in
-// turn or side by side: it names INFRA-2 a tree of its own. The read the commit landed in takes
-// INFRA-2's newest `tree` observation and its Tree from before the commit, and the next read both
-// from the commit.
 func TestReadTakesTheTimelinesAndTheTreesFromOneSnapshot(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
@@ -413,7 +394,6 @@ func TestAWholeReadThatDropsAnIssueIsReadAsADrop(t *testing.T) {
 		exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
 			values ('INFRA', 'INFRA-1', $1, $2::jsonb, $3)`, field, value, at)
 	}
-	// The read at hour 0 finds the root admitted in slot 0.
 	observe(legion.FieldPhase, `"admitted"`, after(0))
 	observe(legion.FieldSlot, `0`, after(0))
 	// A state event gives the root slot 1, on a daemon clock three hours ahead of Dispatch's.

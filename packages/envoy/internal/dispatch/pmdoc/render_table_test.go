@@ -151,10 +151,6 @@ func TestBlockChecksSpendNoSpanBudgetForEachBlock(t *testing.T) {
 	}
 }
 
-// A read-back writes a table spanless, so a table reads back in its shape exactly when every
-// row holds as many cells: a header cell spanning two columns over a body cell spanning two, a cell
-// in each row, does, where written with its spans each row would read back two cells wide; a
-// two-cell header over one body cell spanning both does not.
 func TestAReadBackReadsATableInItsShapeWhenItsRowsHoldAsManyCells(t *testing.T) {
 	t.Parallel()
 	if err := ReadBackBlock(spanTable([][2]int{{2, 1}}, [][2]int{{2, 1}})).Shape; err != nil {
@@ -165,8 +161,6 @@ func TestAReadBackReadsATableInItsShapeWhenItsRowsHoldAsManyCells(t *testing.T) 
 	}
 }
 
-// spanTable is a table of rows, the first its header, each cell holding `x` and spanning the
-// columns and rows its pair names.
 func spanTable(rows ...[][2]int) *Node {
 	table := &Node{Type: "table"}
 	for index, spans := range rows {
@@ -183,7 +177,6 @@ func spanTable(rows ...[][2]int) *Node {
 	return table
 }
 
-// spanCell is a table cell of kind holding `x`, spanning colspan columns and rowspan rows.
 func spanCell(kind string, colspan, rowspan int) *Node {
 	return &Node{
 		Type:     kind,
@@ -192,7 +185,6 @@ func spanCell(kind string, colspan, rowspan int) *Node {
 	}
 }
 
-// emptyCells counts the cells markdown's table rows hold nothing in.
 func emptyCells(markdown string) int {
 	empty := 0
 	for _, line := range strings.Split(markdown, "\n") {
@@ -208,7 +200,6 @@ func emptyCells(markdown string) int {
 	return empty
 }
 
-// headerWidth is how many cells markdown's first line, a table's header row, is written with.
 func headerWidth(markdown string) int {
 	first, _, _ := strings.Cut(markdown, "\n")
 	return strings.Count(first, "|") - 1
@@ -396,11 +387,6 @@ func TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode(t *te
 	}
 }
 
-// Code a write leaves in a table cell holding a `|` after an odd run of backslashes is found
-// (TableCodePipes) and refused with it, naming the cell - the table's block id, the row (0 the
-// header row), the column, the header cell drawn above it, a colspan before it counted - and what to
-// write instead. A table inside a quote is found too. Code whose `|` an even run of backslashes
-// stands before, none included, and text holding a backslash before a `|`, are not found.
 func TestTableCodePipesNamesTheCellAndWhatToWriteInstead(t *testing.T) {
 	t.Parallel()
 	code := Mark{Type: "inlineCode"}
@@ -469,8 +455,6 @@ func TestTableCodePipesNamesTheCellAndWhatToWriteInstead(t *testing.T) {
 	}
 }
 
-// TableCodePipes finds every such code span of a document-level block, in document order: each
-// table of a quote, and a cell holding two spans twice, each with its own text.
 func TestTableCodePipesFindsEverySpanInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("> | Cmd | Note |\n> | --- | --- |\n> | run | x |\n>\n> text\n>\n> | Key |\n> | --- |\n> | y |\n")

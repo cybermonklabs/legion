@@ -1,6 +1,3 @@
-// token_login_test.go drives POST /v1/launcher-credentials/token, a service logging in with its own
-// projected Kubernetes ServiceAccount token, which no person approves, on the same real broker
-// api_test.go mounts.
 package api_test
 
 import (
@@ -21,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// wireTokenLogin is POST /v1/launcher-credentials/token's answer.
 type wireTokenLogin struct {
 	CredentialID string    `json:"credential_id"`
 	ExpiresAt    time.Time `json:"expires_at"`
@@ -35,20 +31,16 @@ func (ts *testServer) accountToken(t *testing.T, account, podUID string, lifetim
 	return ts.audienceToken(t, account, podUID, podAudience, lifetime)
 }
 
-// tokenLogin posts token and request to POST /v1/launcher-credentials/token.
 func (ts *testServer) tokenLogin(t *testing.T, token, request string) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodPost, "/v1/launcher-credentials/token", nil, map[string]any{"token": token, "request": request})
 }
 
-// daemonRequest is the request object the Legion daemon signs for its token login: one
-// launcher_credential detail naming legion-daemon, signed by key.
 func (ts *testServer) daemonRequest(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	return signMachineLoginRequest(t, key, ts.URL, "", "legion-daemon-test-7d9f", "legion-daemon")
 }
 
-// enrollPodWith enrolls a fresh pod under credentialID with key, answering the broker's status.
 func (ts *testServer) enrollPodWith(t *testing.T, key *ecdsa.PrivateKey, credentialID string) (int, []byte) {
 	t.Helper()
 	podUID := uuid.NewString()
@@ -58,10 +50,6 @@ func (ts *testServer) enrollPodWith(t *testing.T, key *ecdsa.PrivateKey, credent
 	})
 }
 
-// TestAServiceLogsInWithItsOwnTokenAndNoOneApproves: the daemon's ServiceAccount token and a
-// request object its new key signed issue a launcher credential at once, with no machine-login
-// record and nothing pending for anyone; it expires with the token, and its key enrolls a pod. The
-// broker's audit records the login with the account, the pod the token is bound to and the key.
 func TestAServiceLogsInWithItsOwnTokenAndNoOneApproves(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -94,9 +82,6 @@ func TestAServiceLogsInWithItsOwnTokenAndNoOneApproves(t *testing.T) {
 	}
 }
 
-// TestATokenLoginIsCappedAtAnHour: a token whose expiry lies past an hour from the login, within
-// the skew MaxTokenLoginLifetime allows, issues a credential that still expires an hour after the
-// login, and the audit row records the token's own later expiry.
 func TestATokenLoginIsCappedAtAnHour(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -113,9 +98,6 @@ func TestATokenLoginIsCappedAtAnHour(t *testing.T) {
 	}
 }
 
-// TestATokenLoginRefusesAKeyAnotherLoginHolds: a token login whose request a key signed that a
-// person's live machine login already holds is 409 KEY_HOLDS_LIVE_CREDENTIAL, issues nothing, and
-// leaves the person's credential on its key.
 func TestATokenLoginRefusesAKeyAnotherLoginHolds(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -154,9 +136,6 @@ func TestAForgedTokenFloodIsLimitedByAddress(t *testing.T) {
 	}
 }
 
-// TestAVerifiedAccountSpendsItsOwnBucketToo: a verified token login spends its account's own
-// bucket after its address's, so the daemon's account logs in only as often as that bucket allows
-// even from an address with requests to spare.
 func TestAVerifiedAccountSpendsItsOwnBucketToo(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -456,11 +435,6 @@ func TestAPodBoundLoginFromBeforeTheUpgradeRenewsOnItsOwnRow(t *testing.T) {
 	}
 }
 
-// TestATokenLoginRefusesWhatDoesNotProveTheAccount: a token for a ServiceAccount
-// BROKER_SERVICE_LOGINS does not name is 403 ACCOUNT_NOT_LISTED; an expired token is 401
-// TOKEN_EXPIRED; a token for another audience, or signed by a key the issuer never published, is 401
-// TOKEN_INVALID; a request naming another service is 403 ACCOUNT_NOT_LISTED; and a request object
-// replayed is 400 REQUEST_INVALID. None issues a credential.
 func TestATokenLoginRefusesWhatDoesNotProveTheAccount(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -494,9 +468,6 @@ func TestATokenLoginRefusesWhatDoesNotProveTheAccount(t *testing.T) {
 	}
 }
 
-// TestAnAccountTakenOffTheListLosesItsCredential: once BROKER_SERVICE_LOGINS no longer names the
-// daemon's account, the credential its token login issued stops authenticating at its next call,
-// and its next login is refused.
 func TestAnAccountTakenOffTheListLosesItsCredential(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -513,8 +484,6 @@ func TestAnAccountTakenOffTheListLosesItsCredential(t *testing.T) {
 	}
 }
 
-// TestAServiceDeviceCodeLoginIsRefused: a device-code login naming a service is refused 400
-// SERVICE_LOGS_IN_WITH_TOKEN and leaves nothing pending in anyone's list.
 func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -529,10 +498,6 @@ func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain: the daemon's token login is listed for every
-// signed-in person, naming no approver, and any of them may revoke it; the revoke ends every pod it
-// enrolled at once, and the daemon's next token login, its account still listed, is a new
-// credential, which enrolls again. A person's own machine list never shows it.
 func TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -567,11 +532,6 @@ func TestAnyoneRevokesAServicesTokenLoginAndItLogsInAgain(t *testing.T) {
 	}
 }
 
-// TestATokenLoginEnrolsOnlyItsOwnPodAndItsServicesOverTheWire: a login whose token came from a pod
-// enrols that pod when the pod presents its own token; any other pod of the same account is 403
-// POD_SELF_ENROLL_ONLY, and its own pod under a session name is 403 POD_SELF_ENROLL_NO_SESSION; a
-// pod of the account BROKER_SERVICES binds to its service — every pod this login launches —
-// enrols as before; and a pod of an account no setting binds is 403 POD_NOT_LAUNCHED.
 func TestATokenLoginEnrolsOnlyItsOwnPodAndItsServicesOverTheWire(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

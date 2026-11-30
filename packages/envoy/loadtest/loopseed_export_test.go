@@ -16,8 +16,6 @@ import (
 	"testing"
 )
 
-// --- a loop seed a test can run a step against ------------------------------------------------
-
 // loopTestSeedProposals are three proposals of the shape the loop holds: one the driver is live on,
 // with part documents, spare quote rows, review pages, a review index and threads of both kinds;
 // one with a part document and threads but no review; and one with no requirement id at all, which
@@ -52,8 +50,6 @@ func loopTestSeedProposals() []loopSeedProposal {
 	}
 }
 
-// loopTestSeed is that seed, prepared: the weighted draws are built and the proposals with no
-// issue key are gone, as a step's own seed is when it starts.
 func loopTestSeed(t *testing.T) *loopSeed {
 	t.Helper()
 	ls := &loopSeed{
@@ -69,8 +65,6 @@ func loopTestSeed(t *testing.T) *loopSeed {
 	return ls
 }
 
-// TestLoopSeedServesWhatEachKindNeeds: the weighted draws are over the proposals that hold the
-// record a kind reads, so a verdict never lands where there is no review page.
 func TestLoopSeedServesWhatEachKindNeeds(t *testing.T) {
 	ls := loopTestSeed(t)
 	for need, want := range map[loopNeed]int{
@@ -130,7 +124,6 @@ func TestLoopSeedRefusesEachMissingIngredient(t *testing.T) {
 			}
 		})
 	}
-	// seed.json cannot serve the loop's kinds at all, and says so by the flag that can.
 	plain := seedFile{Issues: []seedIssue{{Key: "LGA-1", Quotes: []string{"q"}, PlainCommentIDs: []string{"c"}}}}
 	err = checkSeedMix(plain, mix, "seed.json")
 	if err == nil || !strings.Contains(err.Error(), "-loop-seed") {
@@ -138,18 +131,11 @@ func TestLoopSeedRefusesEachMissingIngredient(t *testing.T) {
 	}
 }
 
-// --- the export -------------------------------------------------------------------------------
-
-// loopExportTestPlan is the plan the export tests write and then read back: the stub tests' rows,
-// with three review pages on the live proposal.
 func loopExportTestPlan(t *testing.T) *loopPlan {
 	t.Helper()
 	return loopTestPlanOf(t, 11, loopTestRows(), map[int]int{0: 3})
 }
 
-// loopWriteTestSeed writes a plan to a stub Dispatch over a real public.loadtest_loop_ids, as
-// loop-seed-write does, and answers the id map the export then reads. refuse, when it is not nil,
-// refuses the writes it names, as a deployment refuses what it cannot hold.
 func loopWriteTestSeed(t *testing.T, p *loopPlan, refuse func(route, key string) (int, string)) (*loopStub, map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -174,9 +160,6 @@ func loopWriteTestSeed(t *testing.T, p *loopPlan, refuse func(route, key string)
 	return stub, read
 }
 
-// TestLoopSeedExportFromAWrittenSeed: the export of a seed written whole holds each proposal's own
-// ids, its 64 spare quote rows, a sample of its open and resolved threads capped as the flag says,
-// both term lists, and no missing record.
 func TestLoopSeedExportFromAWrittenSeed(t *testing.T) {
 	p := loopExportTestPlan(t)
 	stub, ids := loopWriteTestSeed(t, p, nil)
@@ -200,7 +183,6 @@ func TestLoopSeedExportFromAWrittenSeed(t *testing.T) {
 		t.Fatalf("%d proposals exported, want %d", len(ls.Proposals), len(p.Proposals))
 	}
 
-	// The logical path each local id was created under, which the stub kept with its write.
 	pathOf := map[string]string{}
 	for id, w := range stub.made {
 		pathOf[id] = strings.TrimPrefix(w.key, loopPlanID(p)+".")
@@ -246,8 +228,6 @@ func TestLoopSeedExportFromAWrittenSeed(t *testing.T) {
 		t.Errorf("the review index is id %q, created as %q", sp.ReviewIndex, pathOf[sp.ReviewIndex])
 	}
 
-	// Open and resolved are the planner's own statuses: a live id's thread is left open and every
-	// other is resolved.
 	statuses := loopStatuses(p.Seed, 0, loopPlanRow(pr))
 	if len(sp.OpenThreads) != pr.LiveIDs || len(sp.ResolvedThreads) != pr.IDs-pr.LiveIDs {
 		t.Fatalf("proposal 0 exports %d open and %d resolved threads, want %d and %d",
@@ -274,8 +254,6 @@ func TestLoopSeedExportFromAWrittenSeed(t *testing.T) {
 		}
 	}
 
-	// The cap: a sample of one of each kind, spread over the threads rather than cut off the
-	// front, and the sample is a sample of the same ids.
 	capped, err := buildLoopSeed("loopseed.plan.json", p, ids, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +309,6 @@ func TestLoopSeedExportCountsWhatItCouldNotFill(t *testing.T) {
 	if got := ls.Missing.summary(); !strings.Contains(got, "3 review pages") {
 		t.Errorf("the missing line reads %q", got)
 	}
-	// A verdict cannot be drawn against this seed, and the refusal names the record.
 	ls.prepare()
 	mix, err := parseEventMix("verdict=1")
 	if err != nil {
@@ -352,8 +329,6 @@ func TestLoopSeedExportRefusesAMapWithNoProject(t *testing.T) {
 	}
 }
 
-// TestLoopSeedFileRoundTrips: what the export writes is what a run reads, and a file that names no
-// project or holds no proposal is refused by name.
 func TestLoopSeedFileRoundTrips(t *testing.T) {
 	ls := loopTestSeed(t)
 	dir := t.TempDir()
@@ -475,7 +450,6 @@ func TestLoopPickFollowsRequirementIDs(t *testing.T) {
 			t.Fatalf("a seed of one proposal drew %d", at)
 		}
 	}
-	// A seed whose proposals hold no requirement id at all still draws over them.
 	none := &loopSeed{Project: "LOOP", SearchTerms: []string{"a"}, StatusTerms: loopStatusNames[:],
 		Proposals: []loopSeedProposal{{Key: "LOOP-1", LastPart: -1}, {Key: "LOOP-2", LastPart: -1}}}
 	none.prepare()
@@ -488,8 +462,6 @@ func TestLoopPickFollowsRequirementIDs(t *testing.T) {
 	}
 }
 
-// loopSeedExportResolve parses args as `loadgen loop-seed-export` parses them and resolves the
-// flags, so a test reads what a command line resolves to without a database to connect to.
 func loopSeedExportResolve(t *testing.T, args ...string) (loopSeedExportFlags, error) {
 	t.Helper()
 	fs := flag.NewFlagSet("loop-seed-export", flag.ContinueOnError)
@@ -529,8 +501,6 @@ func TestLoopSeedExportReadsItsPostgresURLFromAFile(t *testing.T) {
 		t.Errorf("-pg given with -pg-file too: refusal %v, want one naming the two forms", err)
 	}
 
-	// A file that cannot be read, and one that holds no credential: each refused by the flag and
-	// the path, before the first connection.
 	absent := filepath.Join(t.TempDir(), "absent-pg")
 	for _, bad := range []string{absent, credentialFileAt(t, "empty-pg", "\n")} {
 		_, err := loopSeedExportResolve(t, "-plan", "loopseed.plan.json", "-pg-file", bad)
@@ -539,8 +509,6 @@ func TestLoopSeedExportReadsItsPostgresURLFromAFile(t *testing.T) {
 		}
 	}
 
-	// Neither form: refused naming both, so a caller that gave no credential reads which flags
-	// it has.
 	if _, err := loopSeedExportResolve(t, "-plan", "loopseed.plan.json"); err == nil ||
 		!strings.Contains(err.Error(), "-pg (or -pg-file)") {
 		t.Errorf("no -pg and no -pg-file: refusal %v, want one naming both forms", err)

@@ -12,11 +12,6 @@ import (
 )
 
 const (
-	// costBudget is the most a read's p99 may rise above the same read at the base before a read
-	// cost tool fails it (read_cost_test.go's readCostMeasure). The write cost readers hold their
-	// request paths to ratios instead (write_cost_test.go, writeCostEditRatio and the two beside
-	// it, and writeCostOverRatio), and the 8,001-block version to this rise beside its ratio, the
-	// lower allowance deciding (writeCostOverAllowance).
 	costBudget = 100 * time.Millisecond
 	// writeCostOverRatio is the 8,001-block version's ratio bound, measured as the other ratio
 	// bounds are, over three clean runs (write_cost_test.go, beside writeCostEditRatio).
@@ -39,18 +34,6 @@ func writeCostOverAllowance(here, before time.Duration) (allowance time.Duration
 	return allowance, deciding, here <= allowance
 }
 
-// The 8,001-block version is held to the lower of its ratio and its rise, and a reading at its
-// allowance passes. Each row is one edge of writeCostOverAllowance's rule: a commit before of
-// 300 ms, where the ratio allows 375 ms and the rise 400; one of 600 ms, where the ratio allows
-// 750 ms and the rise 700; and one of 400 ms, where both allow 500. A here exactly at the
-// allowance passes and one a microsecond over fails, so the allowance is inclusive, as each
-// ratio bound is.
-//
-// It starts no arm, builds no commit and opens no database, so it needs no BASELINE_SHA and
-// takes milliseconds. It carries no build tag, so every run of this package's tests runs it, and
-// it is run alone by name as
-//
-//	go test ./cmd/dispatch/ -run '^TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise$' -count=1 -v
 func TestThe8001BlockVersionIsHeldToTheLowerOfItsRatioAndItsRise(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

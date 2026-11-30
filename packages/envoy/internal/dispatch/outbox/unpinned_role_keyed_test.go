@@ -53,7 +53,6 @@ func TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey(t *testing
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// No suppression: the route is another role than the mention's target.
 		},
 	})
 	// The attempt as the creating transaction leaves it: claimed, live, and naming no session.

@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/secret_create_test.go
-//
-// The deadline on each store call `secret create` makes from CreateSecret until the value is stored
-// or the discard is done (secretstore.WriterOptions.CallDeadline), on every store: a call the store
-// never answers ends at the deadline, and the create then fails as it fails on any store error, never waiting on it.
 package main
 
 import (
@@ -293,11 +288,6 @@ func TestAWSSecretCreateSaysWhetherAFailedCreateMayHaveStoredTheValue(t *testing
 	}
 }
 
-// TestCreateSignalAfterAFailedAWSStoreSaysWhatTheStoreMayHold: a signal whose cleanup runs once an
-// AWS CreateSecret has failed, before the form has abandoned the create, reports that failure, so
-// what the store may hold is said though the form, ending by the signal, never prints it: once,
-// naming the command that tells which. The cleanup is run here as the signal would run it, right
-// after the store's answer.
 func TestCreateSignalAfterAFailedAWSStoreSaysWhatTheStoreMayHold(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read ((*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal()

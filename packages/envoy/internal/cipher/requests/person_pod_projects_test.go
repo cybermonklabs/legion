@@ -1,9 +1,3 @@
-// person_pod_projects_test.go drives a private project's secret to a person's pod: a pod whose
-// account BROKER_POD_OPERATORS maps to a person, which names its projects when it enrols as that
-// person's own session does (enroll.Service.Create). While the setting maps its account to its
-// person, the pod names the projects its enrollment recorded, and every release of a tagged
-// secret checks them against that person again, as a session's release does. Once the setting no
-// longer maps the account, the pod acts for no person and names no list of its own.
 package requests
 
 import (
@@ -16,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// personPodNaming is newProjectFixture with samisPod's account mapped to its person, the fixture's
-// operator, whom PRIV's access list names. It enrols one pod of that account, whose enrollment
-// names projects, and answers the Machine, the pod's enrollment id and its signing key.
 func personPodNaming(t *testing.T, podUID string, projects ...string) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -28,11 +19,6 @@ func personPodNaming(t *testing.T, podUID string, projects ...string) (*Machine,
 	return m, pod, key
 }
 
-// TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt: sami's pod, its
-// enrollment naming PRIV, is granted PRIV_KEY at once and released its value, as sami's session
-// naming PRIV is. Once PRIV's access list no longer names sami, the next release ends the grant
-// for good, as it ends a session's. Sami's pod naming no project is denied PRIV_KEY
-// project-not-named, though PRIV's list names sami (control).
 func TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt(t *testing.T) {
 	t.Parallel()
 	m, pod, key := personPodNaming(t, "pod-sami-priv", privProject)
@@ -57,10 +43,6 @@ func TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt(t *te
 	deniedFor(t, "a request for PRIV_KEY from sami's pod naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 }
 
-// TestAnUnmappedPersonsPodNamesNoListOfItsOwn: sami's pod, its enrollment naming PRIV, holds a
-// grant of PRIV_KEY. Once BROKER_POD_OPERATORS drops its account, the pod acts for no person, so
-// it names what a pod of no person names: its operator entry's project, and here no entry maps
-// the account. The next release ends the grant for good.
 func TestAnUnmappedPersonsPodNamesNoListOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, pod, key := personPodNaming(t, "pod-sami-unmapped", privProject)

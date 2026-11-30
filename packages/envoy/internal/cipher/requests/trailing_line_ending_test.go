@@ -46,8 +46,6 @@ func grantAndRelease(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.P
 	return value
 }
 
-// trimLines are the lines a capture holds of TrailingLineEndingRemovedMessage, each without its
-// newline, in the order the broker wrote them.
 func trimLines(captured string) []string {
 	var lines []string
 	for line := range strings.Lines(captured) {
@@ -58,7 +56,6 @@ func trimLines(captured string) []string {
 	return lines
 }
 
-// trimLinesNaming counts those lines whose name attribute is secret.
 func trimLinesNaming(captured, secret string) int {
 	count := 0
 	for _, line := range trimLines(captured) {
@@ -69,10 +66,6 @@ func trimLinesNaming(captured, secret string) int {
 	return count
 }
 
-// wantTrimLog holds a capture to one line for each secret whose value the shape rule changed and
-// to none for each it left alone: the line is at INFO, carries TrailingLineEndingRemovedMessage
-// and the one attribute name holding the secret's name, and nothing else — no grant, no
-// enrollment and no part of any value — which the exact line it is compared against pins.
 func wantTrimLog(t *testing.T, captured string, changed, unchanged []string) {
 	t.Helper()
 	lines := trimLines(captured)
@@ -121,9 +114,6 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 		{"token-and-a-carriage-return", "CARRIAGE_RETURN_KEY", "tok\r", "tok"},
 		{"token-and-two-line-feeds", "TWO_LINE_FEEDS_KEY", "tok\n\n", "tok"},
 		{"token-with-no-line-ending", "NO_LINE_ENDING_KEY", "tok", "tok"},
-		// A PEM document holds line endings inside it, so the untagged reading leaves the one
-		// that ends it alone; so does a value whose last line ending is not its last byte's
-		// neighbour alone.
 		{"a-pem-document", "PEM_DOCUMENT_KEY", pem, pem},
 		{"a-line-feed-inside-and-a-carriage-return-at-the-end", "LINE_FEED_INSIDE_KEY", "a\nb\r", "a\nb\r"},
 		// A value that is only line endings keeps them: the empty string reads to a caller as a
@@ -141,8 +131,6 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 	}
 
 	t.Run("a-minted-types-input", func(t *testing.T) {
-		// The input is a value the github-app decoder reads, which the policy serves; the stored
-		// value is that with a line ending, which the rule removes before the minter sees it.
 		const secret, token = "MINTED_INPUT_KEY", "minted-token\n"
 		input := policytest.TypeValue(policy.TypeGitHubApp)
 		stored := input + "\n"

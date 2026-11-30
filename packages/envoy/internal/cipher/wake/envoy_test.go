@@ -32,11 +32,8 @@ func (a *accountTokens) Read() (string, error) {
 	return token, nil
 }
 
-// staticAccount is an account whose token never changes.
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
-// capturingHandler records every slog record it is asked to handle, so a test can assert that
-// Notify logged a warning without caring about the exact message text.
 type capturingHandler struct {
 	records *[]slog.Record
 }
@@ -56,7 +53,6 @@ func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 // the listener admits the account it names, so the broker shares no bearer with anyone.
 func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
-	// The body is read as the listener's send route reads it.
 	var gotBody listenerwire.SendRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method

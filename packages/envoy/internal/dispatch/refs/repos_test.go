@@ -15,9 +15,6 @@ import (
 // legionRenamed is the one pair production holds, as store.ReadRepoRenames answers it.
 var legionRenamed = []store.RepoRename{{From: "sjawhar/legion", To: "cybermonklabs/legion"}}
 
-// canonicalCases are the names both forms of the rule are read over, and what each answers
-// under one pair and under none. A name that only begins with the old name, and a name of the
-// old owner's other repository, are no name of the pair.
 var canonicalCases = []struct {
 	repo, renamed, unrenamed string
 }{
@@ -29,8 +26,6 @@ var canonicalCases = []struct {
 	{"Acme/Widgets", "Acme/Widgets", "Acme/Widgets"},
 }
 
-// The old name of a pair, in any case, is its new name; every other name, the new name too, is
-// itself as it was given. With no pairs, every name is itself.
 func TestCanonicalAnswersTheNewNameOfAPairInAnyCase(t *testing.T) {
 	t.Parallel()
 	renamed := NewRenames(legionRenamed)
@@ -84,10 +79,6 @@ func TestCanonicalRepoSQLAnswersWhatCanonicalAnswers(t *testing.T) {
 	}
 }
 
-// urlCases are the URLs the URL rule is read over, each with the spellings it has under the
-// pair. A URL names a repository by its host, github.com or www.github.com in any case, under
-// http or https, and by its first two path segments, in any case and with an optional `.git`,
-// followed by `/`, `?`, `#` or the end. Only those two segments are rewritten.
 var urlCases = []struct {
 	url       string
 	spellings []string
@@ -115,9 +106,6 @@ var urlCases = []struct {
 	{"see https://github.com/sjawhar/legion/pull/7", nil},
 }
 
-// A URL's spellings are the URL itself, then the URL under the other name of the pair it names,
-// with only the owner and the name changed. A URL that names neither name of the pair, and any
-// URL with no pairs, is its one spelling.
 func TestTheURLRuleRewritesTheOwnerAndNameAlone(t *testing.T) {
 	t.Parallel()
 	renamed := NewRenames(legionRenamed)
@@ -132,9 +120,6 @@ func TestTheURLRuleRewritesTheOwnerAndNameAlone(t *testing.T) {
 	}
 }
 
-// A URL that names the old name of a pair, in any case, is the URL under the new name, with only
-// the owner and the name changed. A URL under the new name, a URL of another repository and any
-// URL with no pairs are the URL as it is given.
 func TestCanonicalURLAnswersAURLUnderTheNewName(t *testing.T) {
 	t.Parallel()
 	renamed := NewRenames(legionRenamed)
@@ -156,9 +141,6 @@ func TestCanonicalURLAnswersAURLUnderTheNewName(t *testing.T) {
 	}
 }
 
-// Postgres reads the URL rule as Go does: the SQL spellings of every URL above are the Go
-// spellings in lower case, the URL itself first. A rewrite of a URL that names neither name of a
-// pair is the URL again. With no pairs the one spelling is the URL in lower case.
 func TestURLSpellingsSQLAnswersWhatURLSpellingsAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -183,7 +165,6 @@ func TestURLSpellingsSQLAnswersWhatURLSpellingsAnswers(t *testing.T) {
 	}
 }
 
-// nullText is a nullable text value as a failure names it.
 func nullText(value *string) string {
 	if value == nil {
 		return "null"

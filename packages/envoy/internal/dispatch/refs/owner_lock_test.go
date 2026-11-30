@@ -20,8 +20,6 @@ type drainAnswer struct {
 	err     error
 }
 
-// commentRows is the rows query reads of comment, each row a single text column, for a fixture
-// the test compares whole.
 func commentRows(t *testing.T, database *store.Store, what, query, comment string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), query, comment)
@@ -207,8 +205,6 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 					revision, owedAt)
 			}
 
-			// The edit's write phase: its update, the index of the body it writes and that body's
-			// references, back to back, and the commit that lets the drain in.
 			if err := store.RunWrite(ctx, editor, func(b *store.WriteBatch) error {
 				b.Queue("edit the comment", `update comments set body = $2, edited_at = $3 where id = $1::uuid`, comment, drainer.editedBody, editedAt)
 				indexing.Queue(b)

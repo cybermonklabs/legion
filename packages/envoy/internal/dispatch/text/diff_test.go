@@ -27,7 +27,6 @@ func TestUnifiedDiffTruncatesAtFourKilobytes(t *testing.T) {
 	}
 }
 
-// A diff within the limit is whole and not cut.
 func TestUnifiedDiffCutKeepsADiffWithinTheLimit(t *testing.T) {
 	got, cut := UnifiedDiffCut("before\nsame\n", "after\nsame\n", 4096)
 	if want := UnifiedDiff("before\nsame\n", "after\nsame\n"); got != want || cut {
@@ -35,8 +34,6 @@ func TestUnifiedDiffCutKeepsADiffWithinTheLimit(t *testing.T) {
 	}
 }
 
-// A diff over the limit is cut at its last line end at or under the limit: it is a prefix of the
-// whole diff, ends with a line end, and the next line of the whole diff would not have fitted.
 func TestUnifiedDiffCutCutsAtTheLastLineEndUnderTheLimit(t *testing.T) {
 	previous := strings.Repeat("before ünïcode line\n", 400)
 	current := strings.Repeat("after ünïcode line\n", 400)

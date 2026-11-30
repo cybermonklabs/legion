@@ -13,8 +13,6 @@ import (
 // this package or that file.
 const digestTablePath = "testdata/shared-bodies.json"
 
-// sharedRow is one row of the table's shared list: a body both sides spell, with the length in
-// bytes and the digest the two are held to.
 type sharedRow struct {
 	ID               string `json:"id"`
 	GoName           string `json:"goName"`
@@ -23,21 +21,18 @@ type sharedRow struct {
 	SHA256           string `json:"sha256"`
 }
 
-// oneSideRow is one row of the table's oneSideOnly list: a body one side has alone, and why.
 type oneSideRow struct {
 	ID   string `json:"id"`
 	Side string `json:"side"`
 	Why  string `json:"why"`
 }
 
-// digestTable is testdata/shared-bodies.json whole, schema and both lists.
 type digestTable struct {
 	Schema      string       `json:"schema"`
 	Shared      []sharedRow  `json:"shared"`
 	OneSideOnly []oneSideRow `json:"oneSideOnly"`
 }
 
-// goBody is one body this package spells, under the name its subtests carry.
 type goBody struct {
 	name string
 	body string
@@ -66,7 +61,6 @@ func goBodies(t *testing.T) map[string]goBody {
 	return bodies
 }
 
-// readDigestTable is the table, parsed, or a failure naming the file.
 func readDigestTable(t *testing.T) digestTable {
 	t.Helper()
 	raw, err := os.ReadFile(digestTablePath)
@@ -119,8 +113,6 @@ func TestSharedBodiesAreTheBytesTheDigestTablePins(t *testing.T) {
 func TestEveryGoBodyStandsOnceInTheDigestTable(t *testing.T) {
 	table := readDigestTable(t)
 	bodies := goBodies(t)
-	// Each ID the table names, against the list it stands in, so a body named twice is caught
-	// wherever its second row is.
 	listed := make(map[string]string)
 	note := func(id, list string) {
 		if first, seen := listed[id]; seen {

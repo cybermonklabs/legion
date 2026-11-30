@@ -98,8 +98,6 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 // runs with -route-mix; the step gives it by path, as run-step.sh gives any route mix of its own.
 const specLoopRouteMixName = "routes-spec-loop-2026-11-03.txt"
 
-// TestSpecLoopRouteMixParses: the committed loop mix is the seven reads of the issue's plan, at
-// its weights, all of them the loop driver's.
 func TestSpecLoopRouteMixParses(t *testing.T) {
 	mix, err := loadRouteMix(specLoopRouteMixName)
 	if err != nil {
@@ -164,7 +162,6 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 			seen[path] = true
 		}
 	}
-	// Each record of the proposal the mix reads is reached, and nothing else is.
 	want := map[string]bool{
 		"/api/v1/issues/LOOP-1/comments":                           true,
 		"/api/v1/artifacts/page-a0/text":                           true,
@@ -228,7 +225,6 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 			t.Errorf("%s against the loop seed: %v", name, err)
 		}
 	}
-	// A loop seed whose proposals hold no review page cannot serve the review reads either.
 	ls := &loopSeed{Project: "LOOP", SearchTerms: []string{"alpha"}, StatusTerms: loopStatusNames[:],
 		Proposals: []loopSeedProposal{{Index: 0, Name: "alpha", Key: "LOOP-1", IDs: 3, LastPart: -1}}}
 	ls.prepare()
@@ -236,7 +232,6 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "{review_page_artifact_id}") || !strings.Contains(err.Error(), "a review page") {
 		t.Fatalf("a loop seed with no review page is refused with %v, want a refusal naming the placeholder and the record", err)
 	}
-	// The seed.json mix needs no loop seed and is accepted without one, as it always has been.
 	plain, err := loadRouteMix("")
 	if err != nil {
 		t.Fatal(err)

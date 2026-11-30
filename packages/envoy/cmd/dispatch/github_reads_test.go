@@ -203,9 +203,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	}
 }
 
-// healthzAnswer is one /healthz answer as the GitHub read tests read it: its status and its body
-// as written, which every failure prints; ok; github as written, nil when absent and `null` when
-// null; and github's entries by read, where it is an object.
 type healthzAnswer struct {
 	status int
 	body   string
@@ -214,7 +211,6 @@ type healthzAnswer struct {
 	reads  map[string]gitHubReadAnswer
 }
 
-// gitHubReadAnswer is one entry of github as written.
 type gitHubReadAnswer struct {
 	State string  `json:"state"`
 	At    *string `json:"at"`
@@ -251,9 +247,6 @@ func (p *dispatchProcess) readHealthz(t *testing.T, ctx context.Context) healthz
 	return answer
 }
 
-// waitForGitHubReads reads /healthz through the shared wait until missing finds nothing lacking in
-// an answer ("") and returns that answer. The wait's failure prints what missing last found
-// lacking, the last status and body /healthz answered, and the process's output.
 func (p *dispatchProcess) waitForGitHubReads(t *testing.T, missing func(healthzAnswer) string) healthzAnswer {
 	t.Helper()
 	reading := testwait.Context(t)
@@ -266,8 +259,6 @@ func (p *dispatchProcess) waitForGitHubReads(t *testing.T, missing func(healthzA
 	return last
 }
 
-// failedOn503 is what keeps read's entry in answer from being a failed attempt whose cause holds
-// GitHub's 503, "" when nothing does.
 func failedOn503(answer healthzAnswer, read githubreads.Read) string {
 	entry := answer.reads[string(read)]
 	if entry.State == "failed" && entry.Cause != nil && strings.Contains(*entry.Cause, "status 503") {
@@ -276,7 +267,6 @@ func failedOn503(answer healthzAnswer, read githubreads.Read) string {
 	return fmt.Sprintf("%s is %q, not failed with a cause holding status 503", read, entry.State)
 }
 
-// attemptTime is the time read's entry in answer names, which must be RFC 3339 in UTC.
 func attemptTime(t *testing.T, answer healthzAnswer, read githubreads.Read) time.Time {
 	t.Helper()
 	entry := answer.reads[string(read)]

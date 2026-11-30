@@ -40,10 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newHoldServer is a test server, every dependency wired as newTestServer wires it, on the
-// clocktest.Fake it answers beside it: the clock the answer recorder reads each request's arrival
-// on and the server counts a held read's wait on (newTestServerOf). The fake stands at the wall
-// clock's present until the row moves it.
 func newHoldServer(t *testing.T) (*testServer, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
@@ -67,7 +63,6 @@ func (ts *testServer) otherBroker(t *testing.T) *requests.Machine {
 	}
 }
 
-// pendingRequest is a pending request of a new session's, which a person must approve.
 func (ts *testServer) pendingRequest(t *testing.T) (enrollmentID string, key *ecdsa.PrivateKey, asked approverAnswer) {
 	t.Helper()
 	enrollmentID, key = ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
@@ -140,8 +135,6 @@ func (ts *testServer) startRead(t *testing.T, key *ecdsa.PrivateKey, enrollmentI
 	return heldRead{answered: answered, cut: cut}
 }
 
-// answerAtStep waits for read's answer, failing t if read armed another step instead, which a
-// read still held does, or ended without the broker's answer.
 func answerAtStep(t *testing.T, fake *clocktest.Fake, read heldRead, what string) heldAnswer {
 	t.Helper()
 	next := nextOf(t, fake, read)
@@ -165,7 +158,6 @@ func (r heldRead) gaveUp(t *testing.T, what string) {
 	}
 }
 
-// stepOrAnswer is what a held read did next: armed a step on the server's clock, or answered.
 type stepOrAnswer struct {
 	step   time.Time
 	answer *heldAnswer
@@ -189,8 +181,6 @@ func nextOf(t *testing.T, fake *clocktest.Fake, read heldRead) stepOrAnswer {
 	})
 }
 
-// heldStep waits until read has read its pending request and armed its next step on fake, and
-// answers that step's deadline. A read that answers instead was not held, which fails t.
 func heldStep(t *testing.T, fake *clocktest.Fake, read heldRead) time.Time {
 	t.Helper()
 	next := nextOf(t, fake, read)
@@ -201,8 +191,6 @@ func heldStep(t *testing.T, fake *clocktest.Fake, read heldRead) time.Time {
 	return next.step
 }
 
-// heldToTheEnd moves fake to each step read arms, for as long as it arms one, and answers every
-// step it armed and the answer it gave once it armed no more.
 func heldToTheEnd(t *testing.T, fake *clocktest.Fake, read heldRead) ([]time.Time, heldAnswer) {
 	t.Helper()
 	var steps []time.Time
@@ -219,8 +207,6 @@ func heldToTheEnd(t *testing.T, fake *clocktest.Fake, read heldRead) ([]time.Tim
 	}
 }
 
-// endsAt fails t unless the last of steps is end and none is past it: a hold that ends where its
-// wait does.
 func endsAt(t *testing.T, steps []time.Time, end time.Time, why string) {
 	t.Helper()
 	if len(steps) == 0 || !steps[len(steps)-1].Equal(end) || slices.ContainsFunc(steps, end.Before) {

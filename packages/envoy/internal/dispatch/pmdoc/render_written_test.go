@@ -56,8 +56,6 @@ func writtenAskMark(id string) Mark {
 	return Mark{Type: "dispatchAsk", Attrs: Attrs{"id": id, "by": "user:alice"}}
 }
 
-// writtenCases are documents holding every shape asWritten writes otherwise than it reads, and
-// shapes it writes as they are beside them.
 func writtenCases() map[string]*Node {
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
@@ -185,9 +183,6 @@ func writtenRealSizeDoc(t *testing.T, size int) *Node {
 	return doc
 }
 
-// addWrittenBranches splits text runs inside their words with anchor marks, and puts in line
-// feeds, hard breaks with and without isInline and U+0000s, each at its own fixed stride over the
-// document's text runs.
 func addWrittenBranches(doc *Node) {
 	count := 0
 	middle := func(value string, part int) int {
@@ -269,7 +264,6 @@ func writtenJSON(t *testing.T, name string, tree *Node) []byte {
 	return encoded
 }
 
-// firstDifference is where got and want first differ, with a little of each from there.
 func firstDifference(got, want []byte) string {
 	at := 0
 	for at < len(got) && at < len(want) && got[at] == want[at] {
@@ -320,8 +314,6 @@ func TestAsWrittenIsTheOldPipelineOnRealSizeDocuments(t *testing.T) {
 	}
 }
 
-// asWritten copies only what it writes otherwise: a document it writes as it is is the document
-// itself, written with no allocation, and beside a changed run every untouched block is shared.
 func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	cases := writtenCases()
 	plain := cases["plain"]

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// WithShownDeadline hands on a context that reports its deadline as it is. A context that reports
-// none, as a fake's deadline context does, is shown a deadline, and still ends where its own end
-// comes, here the fake reaching its deadline.
 func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testing.T) {
 	reported, cancelReported := context.WithTimeout(context.Background(), time.Hour)
 	defer cancelReported()
@@ -43,9 +40,6 @@ func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testin
 	}
 }
 
-// WithShownTimeout's one cancel releases the clock's own deadline as well as the shown one: on a
-// fake, the context is shown a deadline and the fake holds the timeout's, and once the cancel has
-// run the context has ended and the fake holds nothing armed.
 func TestWithShownTimeoutsCancelReleasesTheClocksDeadline(t *testing.T) {
 	epoch := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(epoch)

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// requestTypeSecret is a type secret of the fixture's operator holding a value its type's decoder
-// reads (policytest.TypeValue), which the policy serves.
 func requestTypeSecret(name, secretType, tier, maxGrant string) memory.Secret {
 	secret := policytest.TypeSecret(name, fixtureOperator, tier, secretType, policytest.TypeValue(secretType))
 	if maxGrant != "" {
@@ -30,9 +28,6 @@ func requestTypeSecret(name, secretType, tier, maxGrant string) memory.Secret {
 	return secret
 }
 
-// TestAMalformedMintedSourceIsNamedAndReleasesNothing: a frozen source that opens with mint: but
-// names no type or no store source, which no policy built, is refused as malformed rather than as a
-// type the broker has no minter for, and releases nothing.
 func TestAMalformedMintedSourceIsNamedAndReleasesNothing(t *testing.T) {
 	t.Parallel()
 	machine, _, _, _ := newFixture(t)
@@ -375,7 +370,6 @@ func TestAMaxGrantAddedLaterBoundsLiveGrantsAndPendingApprovals(t *testing.T) {
 	}
 }
 
-// endedForGood reads grantID's revocation and its grant.revoked audit rows naming GrantEndedActor.
 func endedForGood(t *testing.T, machine *Machine, grantID string) (revokedBy string, audits int) {
 	t.Helper()
 	var by *string
@@ -445,9 +439,6 @@ func TestATypeChangedAwayAndBackLeavesTheGrantEnded(t *testing.T) {
 	}
 }
 
-// TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded: a max-grant lowered below a live
-// grant's lifetime ends that grant in the store at its next release, so raising it back does not
-// bring the grant back, while a grant within the lowered bound keeps releasing.
 func TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
@@ -512,11 +503,6 @@ func TestAFailedMintIsNamedAndReleasesNothing(t *testing.T) {
 	}
 }
 
-// TestAFailedMintsLineNamesItsAttempts: release hands the minter the secret's type, which the
-// minter counts its attempts under, and the mint failure line names the attempts the failed call
-// made. A google-login release whose refresh Google answers 503 every time fails after the three
-// attempts the real minter's Retry makes, its line says attempts=3, and the counter holds the
-// third attempt under type google-login.
 func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	machine, enrollmentID, key, _ := newFixture(t)

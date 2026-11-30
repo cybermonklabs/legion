@@ -94,7 +94,6 @@ type relayLiveRig struct {
 
 // relayLiveOptions changes what newRelayLiveRig starts.
 type relayLiveOptions struct {
-	// stub asks ciphertokentest's stand-in about every token in place of the real broker.
 	stub bool
 	// edgeProjects is ENVOY_EDGE_PROJECTS, relayLiveProject by default, comma-separated.
 	edgeProjects string
@@ -154,8 +153,6 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	return rig
 }
 
-// requireNoViolation fails the row naming every permissions violation the server logged, as kind
-// and subject.
 func (r *relayLiveRig) requireNoViolation(t *testing.T) {
 	t.Helper()
 	if found := r.violations(t); len(found) > 0 {
@@ -200,7 +197,6 @@ func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...st
 	}
 }
 
-// login is session id of person's machine, whose device login person approved.
 func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession {
 	t.Helper()
 	session := newRelayLiveSession(t, id)
@@ -353,7 +349,6 @@ func (r *relayLiveRig) register(t *testing.T, s *relayLiveSession, token, epoch 
 	}
 }
 
-// upgradeCapture keeps the request the DPoP transport signed, instead of sending it.
 type upgradeCapture struct{ last *http.Request }
 
 func (c *upgradeCapture) RoundTrip(r *http.Request) (*http.Response, error) {

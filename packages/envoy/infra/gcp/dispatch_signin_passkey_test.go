@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchPasskeyGolden is the app's pod with outsideOrigin and signInPasskey set.
 const dispatchPasskeyGolden = "dispatch-pod-with-passkey-sign-in.golden"
 
-// dispatchPasskeyArgs is the default fixture, sign-in on, with the second origin and passkey
-// sign-in at it.
 func dispatchPasskeyArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.OutsideOrigin = dispatchOutsideOrigin
@@ -22,10 +19,6 @@ func dispatchPasskeyArgs() *gcp.DispatchArgs {
 	return args
 }
 
-// With signInPasskey and outsideOrigin set the app's container carries DISPATCH_SIGNIN_PASSKEY=1
-// right after DISPATCH_OUTSIDE_ORIGIN, the origin whose host a passkey is made for. Nothing else
-// moves: the listener's and the front door's pods, the front door's serve configuration and the
-// registration set are the defaults' own.
 func TestDispatchPodWithPasskeySignInRendersTheSetting(t *testing.T) {
 	m, err := runDispatch(t, dispatchPasskeyArgs(), true)
 	require.NoError(t, err)
@@ -41,9 +34,6 @@ func TestDispatchPodWithPasskeySignInRendersTheSetting(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
-// signInPasskey is taken wherever outsideOrigin is taken with browser sign-in on: beside the front
-// door and beside publicOrigin. Each renders the setting right after the second origin. Beside
-// signInOutside it is refused (TestDispatchRefusesASignInPasskeyItCannotServe).
 func TestDispatchSignInPasskeyRendersWhereverOutsideOriginIsTaken(t *testing.T) {
 	withPasskey := func(base func() *gcp.DispatchArgs) func() *gcp.DispatchArgs {
 		return func() *gcp.DispatchArgs {
@@ -71,9 +61,6 @@ func TestDispatchSignInPasskeyRendersWhereverOutsideOriginIsTaken(t *testing.T) 
 	}
 }
 
-// Unset, signInPasskey renders nothing in any mode, with outsideOrigin set or not. That every
-// committed pod golden still renders byte for byte as committed is
-// TestDispatchPodWithoutOutsideInputsIsUnchanged's.
 func TestDispatchSignInPasskeyAbsentWhenUnset(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -94,15 +81,6 @@ func TestDispatchSignInPasskeyAbsentWhenUnset(t *testing.T) {
 	}
 }
 
-// signInPasskey is refused by its own name, as a core.InputError naming it, before anything
-// registers wherever Dispatch could not serve passkey sign-in: without outsideOrigin, the origin
-// Dispatch serves it at and whose host a passkey is made for; without browser sign-in, since a
-// project owner signed in through Google makes the invitation a passkey is enrolled with, the
-// refusal naming each sign-in input still unset; beside signInOutside, since passkey sign-in
-// replaces the Google sign-in of people from outside that signInOutside turns on; beside
-// iapAudience, where IAP signs a person in, outsideOrigin set or not; and in a sandbox, which
-// serves no https origin at all. clusterOnly refuses it as it refuses every input that configures
-// Dispatch (TestDispatchClusterOnlyRefusesEveryDispatchInput).
 func TestDispatchRefusesASignInPasskeyItCannotServe(t *testing.T) {
 	const (
 		needsOrigin = "signInPasskey needs outsideOrigin: Dispatch serves passkey sign-in at that origin alone, and a passkey is made for its host; " +
@@ -163,9 +141,6 @@ func TestDispatchRefusesASignInPasskeyItCannotServe(t *testing.T) {
 	}
 }
 
-// signInPasskey reaches the pod over the wire a consumer's SDK sends it on, through the plugin's
-// own Construct, in a preview: a plain boolean beside outsideOrigin's plain string, decoded and
-// rendered as the direct path renders it.
 func TestConstructRendersSignInPasskeyInAPreview(t *testing.T) {
 	inputs := dispatchConstructBaseInputs()
 	inputs["outsideOrigin"] = property.New(dispatchOutsideOrigin)

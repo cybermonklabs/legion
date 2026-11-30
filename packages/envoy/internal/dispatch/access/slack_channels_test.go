@@ -63,8 +63,6 @@ func slackChannelsOf(t *testing.T, q Querier, key string) []string {
 	return channels
 }
 
-// SetSlackChannels stores the list sorted and deduplicated, appends one project.access_changed
-// naming the change, and refuses an id of another shape and a list over the bound, writing nothing.
 func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -115,7 +113,6 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	}
 }
 
-// changedAtOf reads project key's slack_channels_changed_at, nil while it is null.
 func changedAtOf(t *testing.T, q Querier, key string) *time.Time {
 	t.Helper()
 	var changedAt *time.Time
@@ -141,8 +138,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	database := seedAccess(t)
 	broker := events.NewBroker()
 	by := model.Actor{Kind: "user", ID: olga}
-	// write writes PUB's list in a transaction that sleeps first, and answers the clock just
-	// before the write and just after it, with what the write answered.
 	write := func(channels ...string) (before, after time.Time, answer model.ProjectAccess, event model.Event) {
 		t.Helper()
 		if err := inTx(t, database, func(tx pgx.Tx) error {
@@ -167,7 +162,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 		t.Fatalf("ReadProject of PUB before any write = %+v, %v; want its channels time null", read, err)
 	}
 
-	// The empty list over the empty list PUB starts with: the same list, so the time stays null.
 	write([]string{}...)
 	if got := changedAtOf(t, database.Pool, "PUB"); got != nil {
 		t.Errorf("a write of the empty list over PUB's empty list set PUB's channels time to %v, want it left null", got)
@@ -199,8 +193,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 		}
 	}
 
-	// The same list, written in another order over a list stored in another order by a direct
-	// write, which leaves the time alone.
 	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = '{GABCDEFGH1,C012345678}' where key = 'PUB'`); err != nil {
 		t.Fatalf("store PUB's list in another order: %v", err)
 	}

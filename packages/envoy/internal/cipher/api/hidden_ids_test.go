@@ -43,8 +43,6 @@ const (
 // missingRecord is a record id no record has.
 var missingRecord = strings.Repeat("0", 64)
 
-// privDispatch is a Dispatch stand-in holding PRIV, private, owned by testApprover, with carol on
-// its list.
 func privDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -77,8 +75,6 @@ func sharedKeyJudged(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// askPrivate has a session of testApprover's, on a box of its own, ask for name with privReason
-// and a lifetime of sharedKeyJudgeSeconds, and answers the request it opened, pending on a record.
 func (ts *testServer) askPrivate(t *testing.T, box, name string) wireCreateRequestResponse {
 	t.Helper()
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+box+"-"+t.Name(), testApprover)
@@ -116,7 +112,6 @@ func (ts *testServer) relayed(t *testing.T, method, path, raw string) *http.Requ
 		map[string]string{"Authorization": "Bearer " + ts.uiToken, "Content-Type": "application/json"})
 }
 
-// requireAnswered fails t unless got is status with code, read as what.
 func requireAnswered(t *testing.T, what string, got answerRead, status int, code string) {
 	t.Helper()
 	if got.status != status || decode[wireError](t, []byte(got.body)).Code != code {
@@ -124,8 +119,6 @@ func requireAnswered(t *testing.T, what string, got answerRead, status int, code
 	}
 }
 
-// writtenRows counts what a decision, a dismissal or a revoke writes, for a test to compare
-// before and after calls that must write nothing.
 func (ts *testServer) writtenRows(t *testing.T) []string {
 	t.Helper()
 	return ts.column(t, `select concat_ws(' ',
@@ -134,18 +127,6 @@ func (ts *testServer) writtenRows(t *testing.T) []string {
 		(select count(*) from credential_request_dismissals), (select count(*) from withheld_secrets))`)
 }
 
-// TestTheDecideRoutesAnswerAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas: a request whose
-// reason names a PRIV issue, and one signed for another broker address that this broker does not
-// verify, are hidden from every person outside PRIV. Approve and deny, relayed for such a person
-// — mallory, named by the body's approver, or no person at all: no approver, the anyone
-// sentinel, a body that is no decision and one that is not JSON — answer for each the one answer
-// of an id no record has, 404 NOT_FOUND, in status and body. Before, both answered 403
-// DECIDE_ON_BROKER_PAGE naming their page, so any person Dispatch relays for could tell which ids
-// named a private project's request. testApprover and carol, on PRIV's list, still get 403
-// DECIDE_ON_BROKER_PAGE naming the page, and 403 JUDGE_DECIDES while the model judge holds the
-// request, of which mallory still reads only 404. While Dispatch cannot answer, the request is 503
-// PROJECT_ACCESS_UNAVAILABLE to its insider and to mallory alike, and an id no record has is still
-// 404. Nothing is written by any of them.
 func TestTheDecideRoutesAnswerAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t)
@@ -336,13 +317,6 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 	})
 }
 
-// TestADismissalAnswersAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas: two requests of
-// PRIV past their deadline, one signed for another broker address. mallory's dismissal of either
-// answers the one answer of an id no record has, 404 NOT_FOUND, in status and body; the one signed
-// elsewhere answered 500, since whether she may see it was read from its signed request, which
-// this broker does not verify. While Dispatch cannot answer, testApprover's dismissal is 503
-// PROJECT_ACCESS_UNAVAILABLE and writes no dismissal, the dismissal's fail-closed branch; once it
-// answers, testApprover dismisses it.
 func TestADismissalAnswersAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t)

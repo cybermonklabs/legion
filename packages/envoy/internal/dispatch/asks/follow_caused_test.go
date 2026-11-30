@@ -50,7 +50,6 @@ func TestAFollowersNodeAndItsBaseTuplesNameOneEvent(t *testing.T) {
 	}
 }
 
-// runFollow runs write in a transaction of its own and commits it.
 func runFollow(t *testing.T, database *store.Store, what string, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()

@@ -72,22 +72,17 @@ func (g *googleCallers) token(t *testing.T, account, audience string, verified a
 	return g.issuer.Mint(t, g.key, claims)
 }
 
-// live is the token a listed listener presents on a good day: minted seconds ago, for the
-// broker's audience, naming a verified account.
 func (g *googleCallers) live(t *testing.T, account string) string {
 	t.Helper()
 	now := time.Now()
 	return g.token(t, account, machineAudience, true, now.Add(-5*time.Second), now.Add(time.Hour))
 }
 
-// introspect reads a token back as a listed caller does: the caller's own identity token on the
-// Authorization header, the token to read in the form.
 func (g *googleCallers) introspect(t *testing.T, bearer string) (int, []byte) {
 	t.Helper()
 	return g.form(t, "/v1/oauth/introspect", bearer, url.Values{"token": {"a-token-nobody-issued"}})
 }
 
-// form posts a form to path with bearer on the Authorization header.
 func (g *googleCallers) form(t *testing.T, path, bearer string, values url.Values) (int, []byte) {
 	t.Helper()
 	headers := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
@@ -141,8 +136,6 @@ func TestAGoogleCallerIsAnsweredOnTheRoutesItsNameCarries(t *testing.T) {
 	}
 }
 
-// TestTheKubernetesCallerStillCallsBesideAGoogleOne: a broker that lists both kinds judges each
-// token by its own issuer, so the dispatch caller's projected token keeps working unchanged.
 func TestTheKubernetesCallerStillCallsBesideAGoogleOne(t *testing.T) {
 	t.Parallel()
 	g := newGoogleCallerServer(t)

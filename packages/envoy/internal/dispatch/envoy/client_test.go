@@ -297,12 +297,8 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	}
 }
 
-// callerMark is the key of a value a row puts on a call's context, for the transport WithHTTPClient
-// names to read back from the request it is handed.
 type callerMark struct{}
 
-// handedTransport is a listener in memory: it answers a send and a sessions read 200, and records
-// each request it is handed as its method, its path and the callerMark its context carries.
 type handedTransport struct {
 	mu     sync.Mutex
 	handed []string
@@ -891,7 +887,6 @@ func TestSessionReportsAnUnreachableListenerAsUnavailable(t *testing.T) {
 func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("include") != "unresponsive" {
-			// The live-only answer: the stalled session is simply not in it.
 			switch r.URL.Path {
 			case "/v1/sessions":
 				_, _ = w.Write([]byte(`[]`))
@@ -1113,8 +1108,6 @@ func TestAgentSeparatesNoEntryFromNoAnswer(t *testing.T) {
 	}
 }
 
-// RoleAgents and IssueAgents ask their listing routes, escaping what they name, and decode the
-// entries; an empty listing is no agents, not nil.
 func TestRoleAndIssueAgentsDecodeTheListing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

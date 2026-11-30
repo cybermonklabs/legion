@@ -179,8 +179,6 @@ func (r *installRig) fakeHelper(t *testing.T, sessions []helper.SessionInfo, kno
 	})
 }
 
-// scriptedHelper answers each op on the rig's socket with answer(op) and returns the ops it was
-// asked, in order.
 func (r *installRig) scriptedHelper(t *testing.T, answer func(op string) helper.Response) *[]string {
 	t.Helper()
 	ln, err := net.Listen("unix", r.sock)
@@ -288,7 +286,6 @@ func TestInstallWritesTheHelpersEnvironmentIntoTheUnit(t *testing.T) {
 	if err := bare.run("--url", "https://secrets.example"); err != nil {
 		t.Fatal(err)
 	}
-	// Two lines: the URL, and the sign-in directory, which install always writes (unitValue).
 	if data, _ := os.ReadFile(bare.unit); strings.Count(string(data), "Environment=") != 2 {
 		t.Fatalf("with only the URL set the unit has other Environment= lines:\n%s", data)
 	}
@@ -441,8 +438,6 @@ func TestInstallIsANoOpWhenNothingChanged(t *testing.T) {
 	}
 }
 
-// TestInstallNarrowsAnUnchangedUnitAnOlderInstallLeftReadable: a unit an older install wrote
-// 0644 holds the same broker URL; a re-run with nothing changed leaves it 0600 and runs nothing.
 func TestInstallNarrowsAnUnchangedUnitAnOlderInstallLeftReadable(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {
@@ -489,7 +484,6 @@ func TestInstallDrainsAndRestartsAHelperWithNoSessions(t *testing.T) {
 // install sent it.
 func TestInstallCannotTellWhetherTheRestartReplacedTheHelperWhenAReadFails(t *testing.T) {
 	const cannotTell = "systemctl --user restart agent-secrets-helper.service answered success, but install could not tell whether the restart replaced the helper it drained, since its main process could not be read "
-	// The read's own failure, as unitProperty wraps it: the command and how it ended.
 	const read = "systemctl --user show --property=MainPID agent-secrets-helper.service: exit status 1"
 	for _, tc := range []struct {
 		name, marker, want, ops string
@@ -552,9 +546,6 @@ func TestUnitPropertyNamesTheBoundOfAReadThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// TestInstallNeverRestartsAHelperThatCannotDrain: a helper without the drain op cannot refuse a
-// register between install's check and the restart, so install lists its sessions (none here, or
-// two) and says to restart at a quiet moment, never restarting it itself.
 func TestInstallNeverRestartsAHelperThatCannotDrain(t *testing.T) {
 	const notice = "not restarted: the running agent-secrets-helper predates drain, so a session could start between the check and the restart. Re-run with --restart-with-sessions at a quiet moment.\n"
 	for _, tc := range []struct {
@@ -644,8 +635,6 @@ func TestInstallRefusesWithoutAURL(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAnEscapedURLWithoutNamingItsCredential: a password with a character a URL
-// must percent-escape trips the unit's escaping check, and the refusal names the URL redacted.
 func TestInstallRefusesAnEscapedURLWithoutNamingItsCredential(t *testing.T) {
 	r := newInstallRig(t)
 	err := r.run("--url", userinfoURL("https", "tokuser9f3", "hunter2pw%40x", "broker.invalid"))
@@ -784,7 +773,6 @@ func TestInstallLeavesTheDrainWhileItsTimedOutRestartIsQueued(t *testing.T) {
 	}
 }
 
-// shortenRestartTimeout sets install's restart timeout to 200 ms for the test.
 func shortenRestartTimeout(t *testing.T) {
 	t.Helper()
 	previous := restartTimeout
@@ -792,9 +780,6 @@ func shortenRestartTimeout(t *testing.T) {
 	t.Cleanup(func() { restartTimeout = previous })
 }
 
-// TestInstallNeverRestartsWhenASessionArrivesBeforeTheDrain: the running check finds no sessions,
-// but one registers before the drain, which finds it: install does not restart, and prints the
-// session and why.
 func TestInstallNeverRestartsWhenASessionArrivesBeforeTheDrain(t *testing.T) {
 	r := newInstallRig(t)
 	r.scriptedHelper(t, func(op string) helper.Response {
@@ -817,9 +802,6 @@ func TestInstallNeverRestartsWhenASessionArrivesBeforeTheDrain(t *testing.T) {
 	}
 }
 
-// TestInstallRestartsOnTheReRunItAsksFor: an install that changes the unit while sessions are
-// registered does not restart and says to re-run with --restart-with-sessions; that re-run, the
-// unit now unchanged, restarts the running helper.
 func TestInstallRestartsOnTheReRunItAsksFor(t *testing.T) {
 	r := newInstallRig(t)
 	r.fakeHelper(t, []helper.SessionInfo{{PID: 41, RuntimeID: "rt-a"}})
@@ -843,9 +825,6 @@ func TestInstallRestartsOnTheReRunItAsksFor(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAnUnmanagedHelperWhenTheUnitMatches: the unit file already holds the bytes
-// install would write, but the unit is not active and a helper answers on the socket: install
-// still refuses, naming the socket, and runs nothing.
 func TestInstallRefusesAnUnmanagedHelperWhenTheUnitMatches(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {
@@ -865,8 +844,6 @@ func TestInstallRefusesAnUnmanagedHelperWhenTheUnitMatches(t *testing.T) {
 	}
 }
 
-// TestInstallStartsAnUnchangedUnitThatIsNotActive: the unit file matches but the unit is not
-// running and nothing answers on the socket: install enables and starts it.
 func TestInstallStartsAnUnchangedUnitThatIsNotActive(t *testing.T) {
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example"); err != nil {

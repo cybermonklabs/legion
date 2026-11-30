@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_grant_test.go
-// The life of a grant the model judge decided, after the decision: what keeps releasing it — its
-// key's judge tag rather than any person — what ends it, who sees it on the Live grants page, and
-// who may end it there.
 package requests
 
 import (
@@ -15,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// judgedGrant is one grant the model judge approved for names on enrollmentID, the state every
-// test in this file starts from.
 func judgedGrant(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, lifetime int, names ...string) string {
 	t.Helper()
 	req := pendingJudgeable(t, m, enrollmentID, key, "INFRA-1353 wants it", lifetime, names...)
@@ -27,9 +21,6 @@ func judgedGrant(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.Priva
 	return dec.GrantID
 }
 
-// releasedValue is what one release handed the session for name: the value itself, or, for a
-// name the airlock holds back, what the command's variable of that name holds. Empty means the
-// release carried nothing for it.
 func releasedValue(release Release, name string) string {
 	if release.Airlock != nil {
 		if held, ok := release.Airlock.Names[name]; ok {
@@ -39,15 +30,6 @@ func releasedValue(release Release, name string) string {
 	return release.Values[name]
 }
 
-// TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner: the judge approves an owned human-tier
-// secret in its owner's stead, so the grant is decided by no login any owner rule admits. What
-// keeps such a grant releasing is the judge tag its approval rested on: the seconds the key's tag
-// gives the judge must still cover the lifetime the grant holds. Every release re-verifies the
-// grant's chain against the live tags (record.MayJudge, the chain verifier's JudgeSeconds), so a
-// policy move that leaves the tag alone goes on releasing it, and a retag that takes the judge off
-// the key or lowers it below the grant's lifetime refuses it there, as a broken chain. The owner's
-// own grant of the same secret is decided by a person and is held to the person's rule
-// throughout: none of this moves it.
 func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 	t.Parallel()
 	deel := func(judge int) memory.Secret {
@@ -72,8 +54,6 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 			m, session, key := newJudgeFixture(t)
 			judged := judgedGrant(t, m, session, key, 600, "DEEL_API_KEY")
 
-			// Another session of the owner's holds a grant of the same secret that the owner
-			// approved themselves, which every assertion below answers for too.
 			own, ownKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 			pending := pendingJudgeable(t, m, own, ownKey, "INFRA-1353 wants it on the other box", 600, "DEEL_API_KEY")
 			handOver(t, m, *pending.RecordID)
@@ -160,8 +140,6 @@ func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T)
 		m, session, key := newJudgeFixture(t)
 		judged := judgedGrant(t, m, session, key, 600, "DEEL_API_KEY")
 
-		// Another session of the owner's holds a grant of the same secret that the owner
-		// approved themselves, which every assertion below answers for too.
 		own, ownKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 		pending := pendingJudgeable(t, m, own, ownKey, "INFRA-1353 wants it on the other box", 600, "DEEL_API_KEY")
 		handOver(t, m, *pending.RecordID)
@@ -190,7 +168,6 @@ func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T)
 			t.Fatalf("Values(the owner's own grant) = %+v, %v; want DEEL_API_KEY released: a person approved it, which is all the tag asks", release, err)
 		}
 
-		// The admin tag taken off again does not bring the judged grant back.
 		retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"), 900, ""))
 		if _, err := m.Values(t.Context(), judged, session, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 			t.Fatalf("Values of the judged grant once the tag is gone = %v; want it still ended", err)
@@ -269,10 +246,6 @@ func TestAJudgedGrantOfASharedSecretIsEverySignedInPersonsToSeeAndEnd(t *testing
 	}
 }
 
-// TestAJudgedGrantOfAnOwnedSecretIsItsOwnersAlone: the judge approves an owned secret in its
-// owner's stead, so that grant records the owner as its approver and is the owner's to see and to
-// end, exactly as one the owner approved. It is on no other person's page, and no other person
-// ends it, though it too sits on a pod that acts for nobody.
 func TestAJudgedGrantOfAnOwnedSecretIsItsOwnersAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newJudgeFixture(t)

@@ -22,10 +22,6 @@ func sha256Hex(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Load gives each file its name and the sha256 of its whole text, and reads every replaces line,
-// however many there are, as Postgres reads a comment. A literal that holds the same words in the
-// middle of a line is the literal's text and declares nothing. The control is a file with no
-// replaces line, which declares none.
 func TestLoadReadsEachFilesIdentityAndItsReplacesLines(t *testing.T) {
 	t.Parallel()
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -56,9 +52,6 @@ func TestLoadReadsEachFilesIdentityAndItsReplacesLines(t *testing.T) {
 	}
 }
 
-// A file with CRLF line endings declares its replaces lines as one with LF endings does: the
-// carriage return ends the line and is not part of the checksum's hex. The control is a line with
-// a stray character after the checksum, which is still refused.
 func TestLoadReadsAReplacesLineOfAFileWithCRLFLineEndings(t *testing.T) {
 	t.Parallel()
 	a := strings.Repeat("a", 64)
@@ -153,8 +146,6 @@ func TestLoadRefusesAMalformedReplacesLine(t *testing.T) {
 	})
 }
 
-// Reconcile's rule, row by row, without a database; the stores' tests hold each runner to it
-// against one (pgmigratetest.RunIdentityChecks).
 func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 	t.Parallel()
 	own := Identity{Name: "0002_second.up.sql", Checksum: strings.Repeat("1", 64)}
@@ -211,7 +202,6 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			if !IsRefusal(err) {
 				t.Errorf("IsRefusal(%v) = false; a refusal must be told from a failed read or write", err)
 			}
-			// Every line a refusal offers is one Load accepts in the file it names.
 			if offered := offeredLines.FindAllString(err.Error(), -1); len(offered) > 0 {
 				set := fstest.MapFS{"migrations/" + own.Name: file("select 1;\n" + strings.Join(offered, "\n") + "\n")}
 				if _, err := Load(set, "migrations"); err != nil {
@@ -220,14 +210,12 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			}
 		})
 	}
-	// One refused row refuses every fix the other rows needed: nothing is written.
 	fixes, err := Reconcile(set, []Recorded{{Version: 2, Unnamed: true}, {Version: 2, Identity: other}})
 	if err == nil || fixes != nil {
 		t.Errorf("Reconcile of a row to fill beside a refused one = %+v, %v; want the refusal and no fix", fixes, err)
 	}
 }
 
-// offeredLines finds each replaces line a refusal offers.
 var offeredLines = regexp.MustCompile(`-- replaces: \S+\.up\.sql sha256:[0-9a-f]{64}`)
 
 // Two branches edit the same shipped migration, each declaring its first identity as CheckEdits

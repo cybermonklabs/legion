@@ -99,9 +99,6 @@ func TestEnrollHelperAsksForASessionKey(t *testing.T) {
 	}
 }
 
-// TestEnrollWithoutHelperNamesHelper: enroll without --helper is refused for that, asking the
-// helper nothing, as stage 4a's self-enroll negative (`enroll --runtime-id … --thumbprint …` in a
-// pod) pins against whatever worker image it is given.
 func TestEnrollWithoutHelperNamesHelper(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

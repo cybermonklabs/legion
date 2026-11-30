@@ -24,8 +24,6 @@ var citationCode = codeStub{
 	"example.com/citations/b TestB":       2,
 }
 
-// citationCheck is the program check of TestCitations: its test is TestA of package a, run by
-// go-checks.
 var citationCheck = Check{ID: "check-a", Serves: "a-statement", Subject: SubjectCode, Procedure: ProcedureProgram,
 	Test: &Test{Runner: "go", Selector: "example.com/citations/a TestA", Job: "go-checks"},
 	Pos:  Position{File: "checks.md", Line: 12}}
@@ -37,7 +35,6 @@ var citationJobs = WorkflowJobs{
 	Awaited: map[string]bool{"changes": true, "go-checks": true},
 }
 
-// citationCase is the input of one row of TestCitations.
 type citationCase struct {
 	tree    Tree
 	code    CodeTests
@@ -45,8 +42,6 @@ type citationCase struct {
 	reports []JobReport
 }
 
-// newCitationCase is the base of TestCitations: check-a, whose test is in the code once; go-checks
-// ran and its report holds TestA as a pass.
 func newCitationCase(t *testing.T) *citationCase {
 	t.Helper()
 	c := &citationCase{tree: Tree{Checks: []Check{citationCheck}}, code: citationCode, jobs: citationJobs}
@@ -54,32 +49,25 @@ func newCitationCase(t *testing.T) *citationCase {
 	return c
 }
 
-// citations runs Citations over the case.
 func (c *citationCase) citations() CitationFaults {
 	return Citations(c.tree, CitationInput{Code: c.code, Jobs: c.jobs, Reports: c.reports})
 }
 
-// test sets the test part of check-a.
 func (c *citationCase) test(selector, job string) {
 	check := citationCheck
 	check.Test = &Test{Runner: "go", Selector: selector, Job: job}
 	c.tree.Checks = []Check{check}
 }
 
-// outcome makes go-checks' report hold TestA with outcome.
 func (c *citationCase) outcome(outcome string) {
 	c.reports = []JobReport{{Job: "go-checks", Ran: true, HasReport: true,
 		Tests: []TestOutcome{{Package: "example.com/citations/a", Test: "TestA", Outcome: outcome}}}}
 }
 
-// fault is the one fault of check-a with rule, and the detail that Citations writes after the rule.
 func fault(rule, detail string) CitationFaults {
 	return CitationFaults{{Check: citationCheck.ID, Pos: citationCheck.Pos, Rule: rule, Detail: rule + ": " + detail}}
 }
 
-// R48: CI fails on a check whose test is not in the code at the commit, and on a check whose test
-// did not run although code that the check runs changed (R8). The rows of v-citations, each run
-// alone; fixture 4, "the pass at the commit before no longer counts", is a row of TestCheckState.
 func TestCitations(t *testing.T) {
 	t.Parallel()
 	const notRun = "test-not-run"
@@ -155,8 +143,6 @@ func TestCitations(t *testing.T) {
 		{name: "the code cannot be searched for the test", change: func(c *citationCase) {
 			c.test("example.com/citations/gone TestA", "go-checks")
 		}, want: fault("test-lookup-failed", "example.com/citations/gone TestA could not be looked up in the code at this commit (no required module provides package)")},
-		// The controls for the other direction: a test that ran leaves its check cited, whatever its
-		// outcome, and a tree with no program check cites nothing.
 		{name: "control: the test ran and passed", change: func(*citationCase) {}},
 		{name: "control: the test ran and failed", change: func(c *citationCase) { c.outcome("fail") }},
 		{name: "control: no program check", change: func(c *citationCase) {
@@ -175,8 +161,6 @@ func TestCitations(t *testing.T) {
 	}
 }
 
-// Citations gives one fault for each check that breaks a rule, in the order of the tree, and none
-// for a sound check.
 func TestCitationsGivesOneFaultForEachFaultyCheckInTheOrderOfTheTree(t *testing.T) {
 	t.Parallel()
 	c := newCitationCase(t)

@@ -90,11 +90,6 @@ func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	}
 }
 
-// On every document both can read, CountTasksMarkdown agrees with CountTasks of the parsed tree:
-// the empty item, closed front matter, and an unclosed `---` opener, which Parse reads as front
-// matter dropping the list under it and which a count reading the markdown alone must drop too
-// (the first version of this counter did not, and creation would have stored 1/2 where the
-// document holds 0/0). Markdown the reader cannot read at all is the error.
 func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -129,8 +124,6 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	}
 }
 
-// A document the Proof schema refuses for a block beside the list - an html block, an unknown
-// typed block - still has its task items counted, as the wide-row table is.
 func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, refusal string }{

@@ -18,7 +18,6 @@ const (
 	proxiedClient    = "203.0.113.7"
 )
 
-// proxiedFor is the X-Forwarded-For line the trusted proxy sends for client.
 func proxiedFor(client string) string {
 	return "198.51.100.66, " + client + ", 10.0.0.9"
 }
@@ -33,8 +32,6 @@ func proxiedFor(client string) string {
 // every caller behind the proxy on its forwarding rule's address, the rightmost entry.
 func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	rig := trustedProxyRouter(t, map[string]string{"DISPATCH_AGENT_TOKEN": "new-token\nold-token", "DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32"})
-	// whoamiThrough is GET /api/v1/whoami from client through the trusted proxy, presenting
-	// authorization.
 	whoamiThrough := func(client, authorization string) *httptest.ResponseRecorder {
 		return rig.through(authorization, proxiedFor(client))
 	}

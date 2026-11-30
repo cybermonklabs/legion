@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// A scenario that the format does not take exits 2, with one line on stderr that names the file
-// and the fault, and nothing on stdout.
 func TestScenarioRefusals(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -24,8 +22,6 @@ func TestScenarioRefusals(t *testing.T) {
 	replace := func(file, old, new string) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) { replaceIn(t, filepath.Join(dir, file), old, new) }
 	}
-	// noMatrixAtM2 makes silent-leg's job run at m2 one run of no matrix that ended, and sets the
-	// members of set on result i+1, one of its runs of leg linux at c1.
 	noMatrixAtM2 := func(i int, set map[string]any) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {
 			writeJSONFile(t, filepath.Join(dir, "jobs.json"), []any{map[string]any{"job": "go-checks", "leg": "", "commit": "m2", "ended": true}})
@@ -40,7 +36,6 @@ func TestScenarioRefusals(t *testing.T) {
 			writeJSONFile(t, filepath.Join(dir, "results.json"), results)
 		}
 	}
-	// approvedParent sets the parent of a-message-survives-a-restart in wait-cycle's approved.json.
 	approvedParent := func(parent string) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {
 			value := parent
@@ -84,7 +79,6 @@ func TestScenarioRefusals(t *testing.T) {
 			})
 			editSpecFiles(t, dir, failingExample, "")
 		}, filepath.Join("files", "c2", "spec.yaml") + ":32", "a-restart-loses-no-message: schema: node: missing property 'failing_example'"},
-		// R6: "Each leaf statement has one or more checks."
 		{"a leaf with no check", "carry", func(t *testing.T, dir string) { removeCheck(t, dir, "production-delivery-takes-under-a-second") },
 			filepath.Join("files", "c2", "spec.yaml") + ":1", "delivery-is-fast: leaf-without-check: no statement is under it and no check serves it"},
 		// R5: "The parent and support relations taken together form no cycle, and Dispatch refuses a
@@ -171,13 +165,9 @@ func TestScenarioRefusals(t *testing.T) {
 			"subjects.json", "subject 1: it sets both branch and deploy; a subject sets exactly one of them"},
 		{"a subject with no branch and no deploy", "carry", write("subjects.json", `[{"commit":"c2","now":"2026-11-14T00:00:00Z"}]`),
 			"subjects.json", "subject 1: it sets neither branch nor deploy; a subject sets exactly one of them"},
-		// The head of a branch reads no graph: a subject names the transaction of the graph only
-		// with a deploy.
 		{"a subject of a branch with a transaction of the graph", "carry",
 			write("subjects.json", `[{"commit":"c2","branch":"listener-restart","graph_tx":"tx1","now":"2026-11-14T00:00:00Z"}]`),
 			"subjects.json", "subject 1: it sets graph_tx with no deploy; the commit that production runs reads the graph, and the head of a branch does not"},
-		// A graph_tx of no letter and no digit, by the test that the reader takes a missing text with,
-		// names no transaction (TestAGraphCheckIsJudgedAtTheTransactionOfItsSubject takes tx1).
 		{"a subject whose graph_tx holds only blanks", "carry",
 			replace("subjects.json", `"branch": "listener-change"`, `"deploy": "d1", "graph_tx": " \t "`),
 			"subjects.json", "subject 4: it sets a graph_tx of no letter and no digit, which names no transaction of the graph"},
@@ -213,7 +203,6 @@ func TestScenarioRefusals(t *testing.T) {
 			"results.json", `result 1: kind "rerun" is not run or failing_example`},
 		{"a result of another outcome", "carry", result1("1", "run", "skip"),
 			"results.json", `result 1: outcome "skip" is not pass, fail or could_not_run`},
-		// A result names the one subject that it read: a commit, a deploy or a transaction of the graph.
 		{"a result that names two subjects", "carry",
 			write("results.json", `[{"check":"a-restart-loses-no-message","check_version":1,"kind":"run","outcome":"pass","commit":"c1","graph_tx":"tx1","leg":""}]`),
 			"results.json", "result 1: it names the subjects commit and graph_tx; a result reads one subject"},
@@ -269,8 +258,6 @@ func TestScenarioRefusals(t *testing.T) {
 			"approved.json", `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-document: parent "no-such-statement" names no node of the approved spec (line 1 of its document)`},
 		{"an approved block whose parent is a check", "wait-cycle", approvedParent("a-restart-keeps-the-message"),
 			"approved.json", `specgraph: approved node "a-message-survives-a-restart" version 1: bad-approved-document: parent "a-restart-keeps-the-message" names a check, not a statement (line 1 of its document)`},
-		// A node that the approved spec removed is one that it holds, and a relation to it is taken
-		// only where its kind is right: a removed check is no parent.
 		{"an approved block whose parent is a check that the approved spec removed", "wait-cycle", func(t *testing.T, dir string) {
 			editApproved(t, filepath.Join(dir, "approved.json"), func(nodes []specgraph.ApprovedNode) []specgraph.ApprovedNode {
 				removed := *approvedNode(t, nodes, "a-late-session-gets-the-message")
@@ -334,7 +321,6 @@ func TestScenarioRefusals(t *testing.T) {
 		{"a content label of the history of no letter and no digit", "carry",
 			replace("history.json", `"packages/envoy/cmd/listener/main.go": "2"`, `"packages/envoy/cmd/listener/main.go": " "`),
 			"history.json", `specgraph: history: commit "c4": the content label of "packages/envoy/cmd/listener/main.go" has no letter and no digit, so it names no content`},
-		// R48: a refusal of CI names the rule that refused the check; an empty rule names none.
 		{"a rule of uncited.json that is empty", "carry", write("uncited.json", `{"c2":{"a-restart-loses-no-message":""}}`),
 			"uncited.json", `commit "c2": check "a-restart-loses-no-message": its rule is empty, and a refusal of CI names the rule that refused the check`},
 		{"a history that does not set commits", "carry", write("history.json", `{}`),

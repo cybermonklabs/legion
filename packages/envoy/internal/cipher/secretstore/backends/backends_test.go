@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
-// each by its name, and a name it does not hold is refused naming every name it does.
 func TestTheRegistryHoldsAStore(t *testing.T) {
 	all := backends.All()
 	if len(all) == 0 {
@@ -107,7 +105,6 @@ func TestEachRegistryFileIsBehindItsStoresTag(t *testing.T) {
 	}
 }
 
-// module answers the path and the root directory of the module this package is in.
 func module(t *testing.T) (path, root string) {
 	t.Helper()
 	out, err := exec.Command("go", "list", "-f", "{{.Module.Path}} {{.Module.Dir}}", ".").Output()
@@ -121,7 +118,6 @@ func module(t *testing.T) (path, root string) {
 	return path, root
 }
 
-// under reports whether path is prefix or a package below it.
 func under(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
@@ -132,7 +128,6 @@ func testSupport(path string) bool {
 	return strings.HasSuffix(path[strings.LastIndex(path, "/")+1:], "test")
 }
 
-// goList runs go list with args from the module's root and answers its output's lines.
 func goList(t *testing.T, root string, args ...string) []string {
 	t.Helper()
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)

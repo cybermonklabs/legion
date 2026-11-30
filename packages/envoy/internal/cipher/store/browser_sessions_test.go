@@ -16,7 +16,6 @@ import (
 // pageIssuer is the provider every approval-page sign-in of these tests is made at.
 const pageIssuer = "https://accounts.google.com"
 
-// pageAccount is the Google account login signs in to the approval page with in these tests.
 func pageAccount(login string) store.IssuerSubject {
 	return store.IssuerSubject{Issuer: pageIssuer, Subject: "sub-" + login}
 }
@@ -32,9 +31,6 @@ func signIn(t *testing.T, st *store.Store, hash [sha256.Size]byte, login string,
 	}
 }
 
-// A session is found by its secret's hash, with the login it was made with, live until the last
-// instant before the expiry it was made with, until its logout deletes it; a lookup by the hash of
-// another secret finds nothing.
 func TestBrowserSessionIsFoundByItsHashUntilItsLogout(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -63,8 +59,6 @@ func TestBrowserSessionIsFoundByItsHashUntilItsLogout(t *testing.T) {
 	}
 }
 
-// A session whose expiry has come is absent from the lookup though its row is still there, at the
-// instant of its expiry as well as after it.
 func TestBrowserSessionPastItsExpiryIsAbsent(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -116,8 +110,6 @@ func TestDeleteExpiredBrowserSessionsDeletesOnlyTheExpired(t *testing.T) {
 	}
 }
 
-// Ending one login's sessions ends every one of them, live or expired, and leaves another
-// person's alone; a login with no session is no error.
 func TestDeleteBrowserSessionsForLoginEndsThatLoginsSessionsAlone(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()

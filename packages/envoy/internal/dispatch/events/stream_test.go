@@ -37,8 +37,6 @@ func TestStreamDropsASubscriberThatCannotKeepUp(t *testing.T) {
 	}
 }
 
-// TestStreamBuffersAsManyValuesAsItsSubscriberAsked: each subscriber chooses how far behind it may
-// fall, so a slow consumer with a large buffer survives a burst that drops one with a small buffer.
 func TestStreamBuffersAsManyValuesAsItsSubscriberAsked(t *testing.T) {
 	t.Parallel()
 	stream := NewStream[int]()

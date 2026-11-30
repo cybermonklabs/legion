@@ -250,7 +250,6 @@ func TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes(t *testing
 	}
 }
 
-// recordsAfterARouteMove are the three records recordAfterARouteMove makes.
 var recordsAfterARouteMove = []struct {
 	name   string
 	record string
@@ -260,9 +259,6 @@ var recordsAfterARouteMove = []struct {
 	{name: "control: the record with the hold", record: "held"},
 }
 
-// routeMoveRecord is what recordAfterARouteMove leaves: T-1's earlier event, recorded owing s2,
-// the comment that mentions s1, and the issue.updated of the route's move to s1, published by
-// the record named, with T-1's last_seq after the move.
 type routeMoveRecord struct {
 	database                  *store.Store
 	deps                      Deps
@@ -271,11 +267,6 @@ type routeMoveRecord struct {
 	s1                        string
 }
 
-// recordAfterARouteMove seeds T-1 routed to s2, records its earlier event owing s2 (s2's subject
-// failing), writes a comment that mentions s1, moves the route to s1 with issue.updated, and has
-// the record named - "lost" (recordBatch under a holder that is not the hold's), "previous" (the
-// previous release's columns alone) or "held" - write what a batch that read the move comes to:
-// the earlier event, not due, owing s1, and issue.updated published.
 func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -329,8 +320,6 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	if err := database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&lastSeq); err != nil {
 		t.Fatalf("read T-1's last_seq: %v", err)
 	}
-	// What a batch that read the move comes to: the earlier event, not due, owes s1 now,
-	// and issue.updated, which goes to the topic family alone, is published.
 	outcomes := []outcome{
 		{id: earlier.ID, state: owedAgain, owed: []string{s1}, owedKnown: true, owedSeq: lastSeq},
 		{id: updated.ID, state: published, reached: []string{item.Topic}, owed: []string{}, owedKnown: true, owedSeq: lastSeq},
@@ -341,8 +330,6 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 			t.Fatalf("record without the hold: holds %v, %v; want the hold another's", holds, err)
 		}
 	case "previous":
-		// The record of the release before this one, which writes no owed_keys and no
-		// owed_seq: a published event's destinations and its publish.
 		if _, err := database.Pool.Exec(ctx, `
 			update events set published_destinations = published_destinations || $2::text[], published_at = now(),
 				publish_error = null, next_attempt_at = null

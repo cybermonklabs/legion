@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// agreeingStore is a database whose store and projections agree on every kind the census reads
-// rows of: one document of two blocks, the inner one inside the outer one, one block reference
-// out of the inner block, one comment that the document owns and is anchored to, written by a
-// person, one comment on the issue written by a session, and the issue routed to a role. outer and
-// inner are the two blocks' node addresses, comment the person's comment's id, and mention the
-// block reference's row as the census names it.
 type agreeingStore struct {
 	document              preStoreDocument
 	outer, inner, comment string
@@ -35,7 +29,6 @@ const (
 	agreeingRole    = "census-agreeing-role"
 )
 
-// censusWriter is who this file's own fixture writes are made by.
 var censusWriter = backfillActor
 
 // seedAgreeingStore writes the rows as a build before the store existed wrote them, runs the
@@ -324,7 +317,6 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	t.Logf("the census records read sequence %d and prints %q", report.ReadSeq, strings.TrimSuffix(summary, "\n"))
 }
 
-// highestTuple is the last sequence the tuple log holds, read on the pool outside any census.
 func highestTuple(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var highest int64

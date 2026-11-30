@@ -37,7 +37,6 @@ import (
 // cliSession is the session both builds' CLIs act as.
 const cliSession = "twobuild-cli"
 
-// cliBuild is one build's `dispatch` command: how it is run, and what a failure calls it.
 type cliBuild struct {
 	name string
 	argv []string
@@ -56,7 +55,6 @@ func currentCLI(t *testing.T) cliBuild {
 	return cliBuild{name: "current build's CLI", argv: []string{"bun", entry}}
 }
 
-// cliRun is one run of a CLI.
 type cliRun struct {
 	code           int
 	stdout, stderr string
@@ -99,7 +97,6 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 	return run
 }
 
-// runOK runs the CLI and fails the test unless it exits 0.
 func (c cliBuild) runOK(t *testing.T, server *dispatchProcess, serverName, home string, args ...string) cliRun {
 	t.Helper()
 	run := c.run(t, server, home, args...)
@@ -152,8 +149,6 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	}
 }
 
-// requireCLIRoundTrip runs every command of the list with cli against server, and reads each effect
-// back through other.
 func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProcess, serverName, otherName string) {
 	home := t.TempDir()
 	project := uniqueProjectKey(t, "CLI")
@@ -170,7 +165,6 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		}
 	}
 
-	// issue
 	title := "Two builds " + word
 	created := run("issue", "--project", project, "--title", title, "--spec", "The first line.\n\nThe edit target.", "--force")
 	issueKey := key(t, project, created.stdout)
@@ -184,20 +178,17 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("after dispatch issue, the %s reads %s as %+v, want the title %q and a spec", otherName, issueKey, got, title)
 	}
 
-	// issue-update with labels and a status
 	run("issue-update", "--issue", issueKey, "--label", "alpha", "--label", "beta", "--status", "todo")
 	if got := readIssue(); !slices.Equal(got.Labels, []string{"alpha", "beta"}) || got.Status != "todo" {
 		t.Fatalf("after dispatch issue-update, the %s reads %s with labels %v and status %q, want [alpha beta] and todo", otherName, issueKey, got.Labels, got.Status)
 	}
 
-	// read: what the other server wrote
 	retitled := "Retitled on the other build " + word
 	other.call(t, http.MethodPatch, "/api/v1/issues/"+issueKey, jsonBody(t, map[string]string{"title": retitled}), http.StatusOK)
 	if read := run("read", "--issue", issueKey); !strings.Contains(read.stdout, retitled) {
 		t.Fatalf("dispatch read --issue %s does not show the title the %s wrote, %q:\n%s", issueKey, otherName, retitled, read)
 	}
 
-	// comment
 	commentBody := "A comment " + word
 	commented := run("comment", "--issue", issueKey, "--body", commentBody)
 	match := postedCommentPattern.FindStringSubmatch(commented.stdout)
@@ -218,12 +209,10 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("after dispatch comment --reply-to, the %s lists no reply %q to %s: %+v", otherName, replyBody, commentID, comments)
 	}
 
-	// message
 	messageBody := "A message " + word
 	run("message", "--issue", issueKey, "--body", messageBody)
 	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/messages", messageBody)
 
-	// ask
 	question := "Which wave goes first for " + word + "? Recommendation: the quiet one, since it carries the least risk."
 	asked := run("ask", "--issue", issueKey, "--question", question, "--option", "Quiet: The quiet region first.", "--option", "Busy: The busy region first.")
 	askID := uuidPattern.FindString(asked.stdout)
@@ -232,16 +221,13 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 	}
 	readBack("dispatch ask", "/api/v1/asks/"+askID, word)
 
-	// ask answer: the reply under the question
 	answerBody := "The quiet region, " + word
 	run("comment", "--issue", issueKey, "--reply-to-ask", askID, "--body", answerBody)
 	readBack("dispatch comment --reply-to-ask", "/api/v1/asks/"+askID, answerBody)
 
-	// artifact write
 	run("artifact", "--issue", issueKey, "--name", "notes.md", "--content", "# Notes "+word+"\n")
 	readBack("dispatch artifact", "/api/v1/issues/"+issueKey+"/artifacts/notes.md/text", "Notes "+word)
 
-	// doc-read: what the other server wrote
 	edited := "The first line, edited on the other build."
 	other.call(t, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts/spec/edits",
 		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The first line.", "with": edited}}}), http.StatusOK)
@@ -249,7 +235,6 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("dispatch doc-read --issue %s does not show the edit the %s made, %q:\n%s", issueKey, otherName, edited, read)
 	}
 
-	// doc-edit
 	run("doc-edit", "--issue", issueKey, "--ops-json", `[{"op":"replace","find":"The edit target.","with":"The edit landed."}]`)
 	readBack("dispatch doc-edit", "/api/v1/issues/"+issueKey+"/artifacts/spec/text", "The edit landed.")
 
@@ -258,19 +243,16 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("dispatch search --query %s does not find %s:\n%s", word, issueKey, found)
 	}
 
-	// claim
 	run("claim", "--issue", issueKey)
 	if got := readIssue(); !strings.Contains(string(got.Claim), cliSession) {
 		t.Fatalf("after dispatch claim, the %s reads %s's claim as %s, want the session %s", otherName, issueKey, got.Claim, cliSession)
 	}
 
-	// request-approval
 	summary := "The two-build spec for " + word + "."
 	run("request-approval", "--issue", issueKey, "--summary", summary)
 	readBack("dispatch request-approval", "/api/v1/issues/"+issueKey+"/asks?state=all", summary)
 }
 
-// key is the issue key of project in what a CLI printed.
 func key(t *testing.T, project, output string) string {
 	t.Helper()
 	found := regexp.MustCompile(`\b` + regexp.QuoteMeta(project) + `-[0-9]+\b`).FindString(output)

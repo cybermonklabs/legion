@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/peer_test.go
 //go:build linux
 
 package helper
@@ -33,8 +32,6 @@ func childOutlives(t *testing.T) string {
 	return strconv.Itoa(int((time.Until(deadline) + time.Minute + time.Second - 1) / time.Second))
 }
 
-// sleeper starts a child process of this test that lives until its cleanup kills it, or by itself
-// until a minute past the test binary's deadline (childOutlives).
 func sleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sleep", childOutlives(t))
@@ -142,9 +139,6 @@ func TestOpenAncestorPinsAStrictAncestorOfThePeer(t *testing.T) {
 	}
 }
 
-// TestDescendsFromRealProcesses: descendsFrom over /proc says a child descends from its parent and
-// a process from itself, never a parent from its child or pid 1 from anything, and every one of
-// those real walks reaches root or init without an error.
 func TestDescendsFromRealProcesses(t *testing.T) {
 	t.Parallel()
 	child := sleeper(t)

@@ -33,10 +33,6 @@ const (
 	boomProject   = "BOOM"
 )
 
-// hiddenMidQuestion is a projectaccess.Access that answers HIDE as a private project the reader is
-// not on only once a question about SHARED has arrived, and holds each question about SHARED until
-// release is closed; either question ends with its caller's context, answering its error. asked
-// counts the questions by project.
 type hiddenMidQuestion struct {
 	sharedArrived chan struct{}
 	arrivedOnce   sync.Once
@@ -129,9 +125,6 @@ func TestAQuestionAHiddenRowAskedIsAskedOnceForTheList(t *testing.T) {
 	}
 }
 
-// listUnderTest is one of the two lists a reader's rows are read on: row makes one row on it from
-// a pod of its own (runtime) with reason, and answers its id; listed is the ids outsider's list
-// answers; key is the attribute a rowUnansweredMessage line names a row under.
 type listUnderTest struct {
 	name   string
 	row    func(t *testing.T, m *Machine, runtime, reason string) string
@@ -227,9 +220,6 @@ func TestRowsWaitingOnAStalledProjectHoldNoQuestionSlot(t *testing.T) {
 	}
 }
 
-// publicAnswers is a projectaccess.Access that answers every access question as a public project
-// the reader may see, asked now, and once its caller's context has ended answers that context's
-// error, as the client does for a question its cache does not hold.
 type publicAnswers struct{}
 
 func (publicAnswers) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -393,12 +383,6 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 	}
 }
 
-// TestAListReadsAtMostSixtyFourRowsAtOnce: a list reads at most listRowsAtOnce (64) rows at once,
-// and a row waiting on a project Dispatch does not answer keeps its place until the list's clock
-// runs out. With 63 rows naming SLOW read first, the row naming TEAM after them is read at once,
-// and listed. With 64, it starts only once the clock has run out, when its question can no longer
-// be asked, so it is left off and logged with the SLOW rows: the threshold listRowsAtOnce's doc
-// states. With no bound on the rows read at once, the TEAM row is listed after 64 too.
 func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, c := range listsUnderTest {
@@ -440,11 +424,6 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 	}
 }
 
-// TestTheQuestionsAListAsksAtOnceNeverExceedTheCap: 24 rows, each whose reason names 4 projects of
-// its own, 96 questions Dispatch holds 50 ms each, are read on one list. The list asks each once,
-// and never more than MaySeeAtOnce at once, though its rows' reads would ask all 96 together; it
-// asks MaySeeAtOnce at once, so the count sees questions held together. Each project is one
-// Dispatch does not hold, which hides nothing, so every row is listed.
 func TestTheQuestionsAListAsksAtOnceNeverExceedTheCap(t *testing.T) {
 	t.Parallel()
 	const rows, projectsEach = 24, 4
@@ -486,8 +465,6 @@ func TestTheQuestionsAListAsksAtOnceNeverExceedTheCap(t *testing.T) {
 	}
 }
 
-// panicsAbout is a projectaccess.Access that panics on every access question about project, and on
-// every state question while states is set; every other question goes to inner.
 type panicsAbout struct {
 	inner   projectaccess.Access
 	project string
@@ -512,8 +489,6 @@ func (p panicsAbout) States(ctx context.Context, projects []string) (map[string]
 	return p.inner.States(ctx, projects)
 }
 
-// panicLogged reports whether capture holds a readPanickedMessage line at ERROR whose error names
-// errReadPanicked and whose stack is written.
 func panicLogged(capture *logtest.Recorder) bool {
 	for _, line := range linesOf(capture, readPanickedMessage) {
 		if line["level"] == "ERROR" && strings.Contains(line["error"], errReadPanicked.Error()) && line["stack"] != "" {

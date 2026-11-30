@@ -105,7 +105,6 @@ func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 	}
 }
 
-// proofWithJTI is a DPoP proof of key for POST htu whose jti is jti.
 func proofWithJTI(t *testing.T, key *ecdsa.PrivateKey, htu, jti string) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))

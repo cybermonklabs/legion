@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// awaitGroupLockWaiter waits up to ten seconds for a backend of database to wait on a group's
-// name lock (LockGroupName's statement), and fails the test if the call under test answers on
-// answered first: that call never waited for the lock the test holds.
 func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answered <-chan error) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

@@ -12,8 +12,6 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-// storeCase is one case of TestOneCollectionFailsWhenTheRuleDoesNotHold: one-collection.sh with
-// parts cut, and the failure it must end in.
 type storeCase struct {
 	name string
 	// Each cut's first text is replaced by its second, and must occur in the script exactly once.
@@ -45,7 +43,6 @@ var growElsewhere = [2]string{"collection=$collection&count=7", "collection=else
 // grow makes preallocates its 1 GiB in the container (the image's -master.volumePreallocate).
 var noGrow = [2]string{"\n  grow\n  configure\n", "\n  configure\n"}
 
-// noPrepare makes prepare do nothing, for a case that fails in check and needs no state.
 var noPrepare = [2]string{"  prepare) prepare ;;", "  prepare) : ;;"}
 
 // storeCases holds a case for each check and each wait of one-collection.sh, and for runScript's
@@ -78,8 +75,6 @@ var storeCases = []storeCase{{
 	want:     "::error::a write grew the store's storage: the master grew a collection for a write that found no writable volume",
 	alsoWant: `"collection":"tests3"`,
 }, {
-	// check pointed at a log that does not exist: a log that cannot be read must not read as one
-	// with no growth in it.
 	name:   "no log: check fails rather than read nothing as no growth",
 	cuts:   [][2]string{noPrepare, {"  check) check ;;", "  check) log=/no-such.log; check ;;"}},
 	shared: true,
@@ -129,7 +124,6 @@ var storeCases = []storeCase{{
 	shared: true,
 	step:   "prepare", want: "::error::weed shell could not run",
 }, {
-	// A master that refuses every grow, with the grow's 10 s cut to 3 s: its tries end by name.
 	name:   "the grow refused: prepare fails at the end of its tries",
 	cuts:   [][2]string{{`within 10 "the master grew no volumes for $collection" "$work/grow.txt" master "/vol/grow?`, `within 3 "the master grew no volumes for $collection" "$work/grow.txt" false "/vol/grow?`}},
 	shared: true,
@@ -145,8 +139,6 @@ var storeCases = []storeCase{{
 	},
 	step: "prepare", want: "::error::the filer did not put the rule for tests3 in force within a minute",
 }, {
-	// A step that never ends, which the script cannot bound: runScript's deadline ends it, here
-	// after 5 s rather than scriptDeadline's minutes, by name.
 	name:     "a step that never ends: runScript fails it by its deadline",
 	cuts:     [][2]string{{"  prepare) prepare ;;", "  prepare) sleep 100000 ;;"}},
 	shared:   true,
@@ -196,7 +188,6 @@ func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
 	}
 }
 
-// cutScript answers one-collection.sh with c's cuts made, each of which must match once.
 func cutScript(t *testing.T, c storeCase) string {
 	t.Helper()
 	script := oneCollection
@@ -218,8 +209,6 @@ func replaceOnce(t *testing.T, file, text, old, replacement string) string {
 	return strings.Replace(text, old, replacement, 1)
 }
 
-// runCase runs c's steps with the script at path in server, and fails t unless c's step fails
-// with c's message.
 func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoint, path string) {
 	t.Helper()
 	ctx := context.Background()
@@ -236,7 +225,6 @@ func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoin
 		}
 		return code, output
 	}
-	// failed reads a failing step's output: it must hold want, and alsoWant when the case has one.
 	failed := func(code int, output string) bool {
 		return code != 0 && strings.Contains(output, c.want) && strings.Contains(output, c.alsoWant)
 	}

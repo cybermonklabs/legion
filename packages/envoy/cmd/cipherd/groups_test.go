@@ -57,15 +57,6 @@ func groupStands(t *testing.T) (iam, directory *httptest.Server) {
 	return iam, directory
 }
 
-// TestEveryDecisionSiteAdmitsAMember boots the broker's decision sites as main wires them — the
-// group reader (newGroupReader), the policy's loader (policyLoader), the first load
-// (loadFirstPolicy) and the request machine with its chain check (newRequestMachine), which the
-// approval page reads its group reader from — with the reader at stand-ins that list one member,
-// and asks each site about that member and an outsider: the group is read when the first load
-// returns, since the boot waits for its first reads; the policy gives the member the group's
-// agent-tier secret at once and asks the group for the outsider's; record.MayDecide on the
-// policy's groups admits the member alone; the machine lists the group for the member alone; its
-// chain check admits the member alone.
 func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	t.Parallel()
 	iam, directory := groupStands(t)

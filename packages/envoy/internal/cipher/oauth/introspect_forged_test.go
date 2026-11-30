@@ -28,8 +28,6 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 	if !found {
 		t.Fatalf("the broker's token %q has no '.', so the forged tokens below do not have its shape", "<redacted>")
 	}
-	// The real token's key half with another signature: the one forgery that looks like a token
-	// the broker issued, and the one only the MAC check refuses.
 	wrongMAC := random + ".AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 	f.pool.Close()

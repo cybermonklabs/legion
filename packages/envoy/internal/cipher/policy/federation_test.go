@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheFederationTypeTakesTheServiceAccountTypesPolicyFields: an anthropic-federation secret is
-// human tier only, bounds its grants to an hour, names its requesters by RequesterRule (its person
-// owner once, or its group owner once, beside services at human tier), may be an admin secret, and
-// carries no scopes; a valid one loads and is served.
 func TestTheFederationTypeTakesTheServiceAccountTypesPolicyFields(t *testing.T) {
 	federation := func(change func(*policy.TagSet)) policy.TagSet {
 		set := policy.TagSet{Type: policy.TypeAnthropicFederation, Owner: "ada@example.com", Tier: policy.TierHuman, Requesters: "ada@example.com", MaxGrant: time.Hour}

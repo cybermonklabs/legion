@@ -33,9 +33,6 @@ func gitHubCheckStand(t *testing.T) (*proxyrulestest.Service, *proxyrulestest.Gi
 	return service, stand
 }
 
-// reachesWith is the status the stand-in answers a read of ada's lean repository made with
-// token, as the caller a release hands a token to makes it: 200 for a token it minted that
-// reaches the repository, and 401 once that token was revoked.
 func reachesWith(t *testing.T, service *proxyrulestest.Service, token string) int {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/ada/lean", nil)
@@ -162,7 +159,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			// grace is an account the App is not installed on.
 			name:         "a scope of an account the App is not installed on",
 			scope:        readScope("grace"),
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensOrdinary},
@@ -193,8 +189,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 				seen = len(requests)
 				return made
 			}
-			// wrapsAsWanted is whether err wraps the refusal the row names of the two, and not
-			// the other.
 			wrapsAsWanted := func(err error) bool {
 				for _, refusal := range []error{secrets.ErrMintNoInstallation, secrets.ErrMintEmptyCut} {
 					if errors.Is(err, refusal) != (tc.wraps == refusal) {

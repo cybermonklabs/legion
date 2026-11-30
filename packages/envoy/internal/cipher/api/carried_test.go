@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// wireCarried is POST /v1/enrollments/carried's answer.
 type wireCarried struct {
 	Carried []struct {
 		SessionID    string    `json:"session_id"`
@@ -22,8 +21,6 @@ type wireCarried struct {
 	} `json:"carried"`
 }
 
-// askCarried posts body to POST /v1/enrollments/carried under the launcher credential
-// credentialID, signed with key.
 func (ts *testServer) askCarried(t *testing.T, key *ecdsa.PrivateKey, credentialID string, body any) (int, []byte) {
 	t.Helper()
 	return ts.launcher(t, key, credentialID, http.MethodPost, "/v1/enrollments/carried", body)
@@ -104,8 +101,6 @@ func TestTheCarriedRouteRefusesALoginThatProvedNoAccount(t *testing.T) {
 	}
 }
 
-// TestTheCarriedRouteRefusesSessionIDsOutsideItsBounds: an empty list, 4097 ids, an id of 256
-// bytes, no list at all and a body that is no such object are each 400 INVALID_SESSION_IDS.
 func TestTheCarriedRouteRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

@@ -48,7 +48,6 @@ func (f *fixture) credentialOn(t *testing.T, key *ecdsa.PrivateKey) string {
 	return id
 }
 
-// publicJWK is key's public half as a JWK, as a launcher credential records it.
 func publicJWK(t *testing.T, key *ecdsa.PrivateKey) json.RawMessage {
 	t.Helper()
 	raw, err := jose.JSONWebKey{Key: &key.PublicKey}.MarshalJSON()
@@ -58,8 +57,6 @@ func publicJWK(t *testing.T, key *ecdsa.PrivateKey) json.RawMessage {
 	return raw
 }
 
-// tokenLogin is a Kubernetes service's token login proving key, under a subject of its own, as
-// POST /v1/launcher-credentials/token records one (enroll.TokenLogin).
 func tokenLogin(t *testing.T, key *ecdsa.PrivateKey) enroll.TokenLogin {
 	t.Helper()
 	name := "example-launcher-" + uuid.NewString()[:8]
@@ -70,7 +67,6 @@ func tokenLogin(t *testing.T, key *ecdsa.PrivateKey) enroll.TokenLogin {
 	}
 }
 
-// credentialsOn is how many launcher credentials, live or ended, are bound to key.
 func (f *fixture) credentialsOn(t *testing.T, key *ecdsa.PrivateKey) int {
 	t.Helper()
 	var n int
@@ -80,8 +76,6 @@ func (f *fixture) credentialsOn(t *testing.T, key *ecdsa.PrivateKey) int {
 	return n
 }
 
-// readTokensOn is how many access tokens holding read, live or ended, are bound to key, in either
-// table.
 func (f *fixture) readTokensOn(t *testing.T, key *ecdsa.PrivateKey) int {
 	t.Helper()
 	var n int
@@ -93,9 +87,6 @@ func (f *fixture) readTokensOn(t *testing.T, key *ecdsa.PrivateKey) int {
 	return n
 }
 
-// endReadTokens ends every read token bound to key, in either table: revoked, as a revocation
-// deactivates one, or expired. A read token of oauth_access_tokens is a read entry's, whose
-// project scope is none, as readTokensOn counts it.
 func (f *fixture) endReadTokens(t *testing.T, key *ecdsa.PrivateKey, revoked bool) {
 	t.Helper()
 	set := `active = false`
@@ -116,16 +107,11 @@ func (f *fixture) endReadTokens(t *testing.T, key *ecdsa.PrivateKey, revoked boo
 // is bound to says, in each of its two sentences (oauthstore's launcherKeyRefusal).
 const keyRuleRefusal = "signs launcher proofs"
 
-// launcherAnswer is what a path that writes a launcher credential's key answered: its status; for
-// a refusal, its code (the broker API's) or its OAuth error (the exchange's), and its message or
-// its OAuth description, which carries the hint; and for a credential minted, the credential's id.
 type launcherAnswer struct {
 	status                    int
 	code, message, credential string
 }
 
-// apiAnswer is an answer of the broker's API: a refusal's code and message, or the credential_id
-// of an approval or a token login.
 func apiAnswer(status int, body map[string]any) launcherAnswer {
 	code, _ := body["code"].(string)
 	message, _ := body["error"].(string)
@@ -133,8 +119,6 @@ func apiAnswer(status int, body map[string]any) launcherAnswer {
 	return launcherAnswer{status: status, code: code, message: message, credential: credential}
 }
 
-// tradeAnswer is an answer of the exchange: a refusal's OAuth error and description, or the
-// credential the trade minted.
 func tradeAnswer(status int, body map[string]any) launcherAnswer {
 	code, _ := body["error"].(string)
 	message, _ := body["error_description"].(string)
@@ -142,16 +126,12 @@ func tradeAnswer(status int, body map[string]any) launcherAnswer {
 	return launcherAnswer{status: status, code: code, message: message, credential: credential}
 }
 
-// refusal is what a refusal of a launcher credential's key reads: its status, its code or OAuth
-// error, and the words its message or hint carries.
 type refusal struct {
 	status int
 	code   string
 	says   []string
 }
 
-// refused fails the test unless answer, what a path answered when, is want and names no
-// credential.
 func refused(t *testing.T, when string, answer launcherAnswer, want refusal) {
 	t.Helper()
 	ok := answer.status == want.status && answer.code == want.code && answer.credential == ""
@@ -163,7 +143,6 @@ func refused(t *testing.T, when string, answer launcherAnswer, want refusal) {
 	}
 }
 
-// mints fails the test unless answer, what a path answered when, names the credential it minted.
 func mints(t *testing.T, when string, answer launcherAnswer) {
 	t.Helper()
 	if answer.status != http.StatusOK || answer.credential == "" {
@@ -171,11 +150,6 @@ func mints(t *testing.T, when string, answer launcherAnswer) {
 	}
 }
 
-// The refusals of a launcher credential's key. A key a live read token is bound to is refused
-// with a code or a hint of its own, naming the read token and the cure, a new key: 409
-// KEY_BINDS_READ_TOKEN from the broker's API, and invalid_grant from the exchange. A key another
-// live launcher credential holds is refused as it was before read tokens: 409
-// KEY_HOLDS_LIVE_CREDENTIAL, and invalid_grant naming another live machine login.
 var (
 	apiReadTokenKey   = refusal{http.StatusConflict, "KEY_BINDS_READ_TOKEN", []string{"read token", "new key"}}
 	apiHeldKey        = refusal{http.StatusConflict, "KEY_HOLDS_LIVE_CREDENTIAL", []string{machine.ErrKeyHoldsLiveCredential.Error()}}
@@ -194,8 +168,6 @@ type launcherAPI struct {
 	key    *oidctest.Key
 }
 
-// launcherAPIAudience is the audience the API's ServiceAccount tokens are minted for and verified
-// at.
 const launcherAPIAudience = "legion-broker-pod"
 
 // newLauncherAPI mounts the API on pool's database. ciphertest.DaemonAccount logs in as
@@ -250,8 +222,6 @@ func (a *launcherAPI) token(t *testing.T, account string) string {
 	return a.issuer.Mint(t, a.key, claims)
 }
 
-// call posts body to path as JSON, with bearer as its Authorization where it is set, and answers
-// the status and the decoded answer.
 func (a *launcherAPI) call(t *testing.T, path, bearer string, body any) (int, map[string]any) {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -309,8 +279,6 @@ func (a *launcherAPI) approve(t *testing.T, key *ecdsa.PrivateKey) launcherAnswe
 	return apiAnswer(a.call(t, "/v1/credential-requests/"+recordID+"/approve", dispatch, map[string]any{"approver": person, "code": opened.UserCode}))
 }
 
-// tokenLogin logs legion-daemon in with ciphertest.DaemonAccount's token and a request signed with
-// key, and answers what the login answered.
 func (a *launcherAPI) tokenLogin(t *testing.T, key *ecdsa.PrivateKey) launcherAnswer {
 	t.Helper()
 	request, err := record.Sign(key, a.url, []record.AuthorizationDetail{
@@ -322,21 +290,12 @@ func (a *launcherAPI) tokenLogin(t *testing.T, key *ecdsa.PrivateKey) launcherAn
 	return apiAnswer(a.call(t, "/v1/launcher-credentials/token", "", map[string]any{"token": a.token(t, ciphertest.DaemonAccount), "request": request}))
 }
 
-// launcherPath is one of the paths that write a launcher credential's key, tried with a key, and
-// the refusals it gives: readToken for a key a live read token is bound to, and heldKey for a key
-// another live launcher credential holds.
 type launcherPath struct {
 	name               string
 	try                func(t *testing.T, f *signInFixture, routes *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer
 	readToken, heldKey refusal
 }
 
-// launcherPaths is every path that writes a launcher credential's key: a device login's approval
-// (POST /v1/credential-requests/{record}/approve, whose credential machine.Service.ApplyDecision
-// mints in the approval's transaction, enroll.Service.MintLauncherCredentialTx), a token login
-// (POST /v1/launcher-credentials/token, machine.Service.TokenLogin and
-// enroll.Service.IssueTokenLogin), a Google machine's trade that asks for its credential, and a
-// person's trade, both through the exchange's credential step.
 var launcherPaths = []launcherPath{
 	{"a device login approved for the key", func(t *testing.T, _ *signInFixture, routes *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer {
 		return routes.approve(t, key)
@@ -435,8 +394,6 @@ func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 			if bound := f.readTokensOn(t, tr.key); bound != 0 {
 				t.Errorf("%d read tokens are bound to the key a launcher credential holds", bound)
 			}
-			// With a holder key, or for the read entry's trade asking for no scope, which may
-			// send no holder proof, with a key that holds no credential, the same trade mints.
 			again := c.trade(t)
 			if c.scope == "" {
 				again.key = newKey(t)

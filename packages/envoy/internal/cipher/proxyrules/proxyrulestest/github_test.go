@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_test.go
-//
-// The GitHub stand-in (github.go) does what it says it does, driven through the broker's own
-// GitHub App minter. The other stand-ins' rows, and the service helpers both files use, are in
-// airlocktest_test.go.
 package proxyrulestest
 
 import (
@@ -22,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestTheGitHubStandAnswersTheInstallationsItWasGiven drives the broker's own GitHub App minter
-// against the stand-in: the two routes answer what that minter needs, so a github-app secret
-// released against this stand-in holds a token for each account the profile's scope names that
-// it was given an installation on, and for no other.
 func TestTheGitHubStandAnswersTheInstallationsItWasGiven(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}}).Answer)
@@ -84,7 +75,6 @@ func acmeScope(names ...string) *secrets.GitHubScope {
 	return scope
 }
 
-// mintedGitHubToken is the installation token a github-app release holds for owner.
 func mintedGitHubToken(t *testing.T, value, owner string) string {
 	t.Helper()
 	var held struct {
@@ -412,13 +402,6 @@ func TestTheGitHubStandRefusesOnePartOfATokenRequest(t *testing.T) {
 	})
 }
 
-// TestTheGitHubStandsAnswerIsSetWhileItRuns: the answers one after another against one
-// running stand, which is what a check of a profile drives on one stack - the ordinary mint,
-// the 422 that releases nothing, the token wider than asked that the minter revokes, and the
-// ordinary mint again as that check's negative control - and the one outage, which a minter
-// that makes one attempt fails at as the upstream's and a minter with a Retry mints through at
-// its second attempt, after which the stand answers as ordinary again with no call to Answers.
-// A stand built with no option starts on the ordinary answer.
 func TestTheGitHubStandsAnswerIsSetWhileItRuns(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}})
@@ -477,8 +460,6 @@ func TestTheGitHubStandsAnswerIsSetWhileItRuns(t *testing.T) {
 	}
 }
 
-// tokenRequests is how many of seen are access_tokens requests, the call the stand's outage
-// answers.
 func tokenRequests(seen []Request) int {
 	count := 0
 	for _, request := range seen {
@@ -564,8 +545,6 @@ func TestTheGitHubStandRevokesATokenItMinted(t *testing.T) {
 	}
 	token := mintedGitHubToken(t, minted.Value, "acme-org")
 	client := clientOf(service)
-	// ask is one call to the stand-in with credential, which is the whole of what the two routes
-	// below decide on.
 	ask := func(method, path, credential string) (int, string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, nil)
@@ -636,7 +615,6 @@ func TestTheGitHubStandsRoutesAnswerByWhatATokenHolds(t *testing.T) {
 		DistinctTokens: true,
 	}).Answer)
 	client := clientOf(service)
-	// call is one request of the stand-in with token as its bearer, none for "", made for t.
 	call := func(t *testing.T, method, path, token, body string) (int, string) {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, strings.NewReader(body))

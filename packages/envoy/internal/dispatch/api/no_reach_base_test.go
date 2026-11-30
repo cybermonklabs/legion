@@ -111,23 +111,18 @@ type servedDocument struct {
 	schemas map[string]servedSchema
 }
 
-// servedOperation is one method of one path: its parameters by "<in> <name>", its request body's
-// shape, and its answers' shapes by status.
 type servedOperation struct {
 	parameters map[string]string
 	body       string
 	responses  map[string]string
 }
 
-// servedSchema is one component schema: the shape of each field, the fields it requires, and
-// the shape of the whole schema, which is what a schema of no fields is compared by.
 type servedSchema struct {
 	properties map[string]string
 	required   []string
 	whole      string
 }
 
-// decodeServedDocument reads one OpenAPI document into the shapes it declares.
 func decodeServedDocument(t *testing.T, what string, document []byte) servedDocument {
 	t.Helper()
 	var raw struct {

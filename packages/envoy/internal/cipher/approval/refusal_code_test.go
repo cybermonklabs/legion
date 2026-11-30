@@ -41,8 +41,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// started is a fresh browser with a sign-in started and completed at the provider as claims,
-	// and the callback URL the provider returned it to.
 	started := func(t *testing.T, claims map[string]any) (*ciphertest.Browser, *url.URL) {
 		fresh := r.browser(t)
 		callback, err := url.Parse(fresh.Authorize(t, fresh.StartSignIn(t, page), claims))
@@ -51,7 +49,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 		}
 		return fresh, callback
 	}
-	// withQuery is u with key set to value, or taken out for "".
 	withQuery := func(u *url.URL, key, value string) string {
 		q := u.Query()
 		q.Del(key)
@@ -203,7 +200,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 		t.Fatalf("the table drove %d of the page's 22 refusals", driven)
 	}
 
-	// The page that answers a sign-out refuses nothing, and prints no answer id.
 	if res := b.FromPage(t, "/signin/logout", url.Values{"next": {page}}); res.Status != http.StatusOK || strings.Contains(res.Body, "answer id") {
 		t.Errorf("a sign-out = %d, want 200 with no answer id printed:\n%s", res.Status, res.Body)
 	}

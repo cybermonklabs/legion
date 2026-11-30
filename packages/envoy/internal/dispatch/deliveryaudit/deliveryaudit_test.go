@@ -89,10 +89,6 @@ func (r *recorder) sent(eventID string) []string {
 	return slices.Clone(r.topics[eventID])
 }
 
-// heldRoles is the role and session buckets the outbox resolves a role route's holder from
-// (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
-// session, so a role route is forwarded to it with a Request the recorder takes. It judges that
-// session on the package's own windows, as roles.Buckets does (roles.Windows).
 type heldRoles struct{ roles.Windows }
 
 func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
@@ -193,9 +189,6 @@ func newRig(t *testing.T) *rig {
 	return &rig{handler: mux, database: database, broker: broker, sent: &recorder{topics: map[string][]string{}}}
 }
 
-// call sends one request: as the person login names when it is not empty, else as the session actor
-// names (an agent bearer, the actor in the body). It fails the test unless the answer is want, and
-// decodes a JSON answer into a map.
 func (r *rig) call(t *testing.T, method, target, login string, actor string, body map[string]any, want int) map[string]any {
 	t.Helper()
 	var reader *bytes.Reader
@@ -235,13 +228,11 @@ func (r *rig) call(t *testing.T, method, target, login string, actor string, bod
 	return decoded
 }
 
-// comment posts body to target (an owner's comments route) and returns the comment's id.
 func (r *rig) comment(t *testing.T, target, login, actor string, body map[string]any) string {
 	t.Helper()
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
-// publishAll runs the real outbox until every event is published.
 func (r *rig) publishAll(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -346,7 +337,6 @@ func claim(t *testing.T, r *rig, key, session string) {
 	r.call(t, http.MethodPost, "/api/v1/issues/"+key+"/claim", "", session, nil, http.StatusOK)
 }
 
-// rowsFor returns the audit rows of one comment.
 func rowsFor(rows []map[string]string, commentID string) []map[string]string {
 	var found []map[string]string
 	for _, row := range rows {
@@ -357,7 +347,6 @@ func rowsFor(rows []map[string]string, commentID string) []map[string]string {
 	return found
 }
 
-// targetRow returns the single row of commentID for target, failing when there is not exactly one.
 func targetRow(t *testing.T, rows []map[string]string, commentID, target string) map[string]string {
 	t.Helper()
 	var found []map[string]string
@@ -372,7 +361,6 @@ func targetRow(t *testing.T, rows []map[string]string, commentID, target string)
 	return found[0]
 }
 
-// expect checks the named columns of row.
 func expect(t *testing.T, row map[string]string, want map[string]string) {
 	t.Helper()
 	for _, column := range slices.Sorted(maps.Keys(want)) {
@@ -382,9 +370,6 @@ func expect(t *testing.T, row map[string]string, want map[string]string) {
 	}
 }
 
-// expectAddressedAsRecorded checks that the row's addressed column says whether its target's
-// subject is a destination the outbox recorded on the comment's event, and that those recorded
-// destinations are exactly the topics the outbox sent the event to.
 func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
@@ -415,9 +400,6 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	from := time.Now().Add(-time.Minute)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 
-	// (a) The reported case's shape: a session claims an unrouted issue; a person comments on a
-	// passage of its spec; the session replies and resolves the thread; the person replies, which
-	// reopens it.
 	threadIssue, spec := createIssue(t, r, "ACME", "Spec thread", "We ship the design on Friday.\n")
 	claim(t, r, threadIssue, "s-claimant")
 	root := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{
@@ -431,14 +413,11 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		"body": "Not convinced; which review?", "reply_to": sessionReply,
 	})
 
-	// (b) A mention of a live session whose delivery the listener refuses.
 	mentionIssue, _ := createIssue(t, r, "ACME", "Mention", "A mention.\n")
 	mention := r.comment(t, "/api/v1/issues/"+mentionIssue+"/comments", "alice", "", map[string]any{
 		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s-mention"}},
 	})
 
-	// (c) A person's reply on an ask's thread: the asker, a session that followed and stayed, and a
-	// session that followed and left before the reply.
 	askIssue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
 	ask := r.call(t, http.MethodPost, "/api/v1/issues/"+askIssue+"/asks", "", "s-asker", map[string]any{
 		"question": "Which region?",
@@ -450,19 +429,16 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		"body": "Which regions are on the table?", "ask_id": ask,
 	})
 
-	// (d) A routed issue whose claimant is another session.
 	routedIssue, _ := createIssue(t, r, "ACME", "Routed", "A routed issue.\n")
 	claim(t, r, routedIssue, "s-worker")
 	r.call(t, http.MethodPatch, "/api/v1/issues/"+routedIssue, "alice", "", map[string]any{"route": "role:reviewer"}, http.StatusOK)
 	routed := r.comment(t, "/api/v1/issues/"+routedIssue+"/comments", "alice", "", map[string]any{"body": "Ready for review?"})
 
-	// (e) An unrouted issue whose claim was released before the comment; it is closed later.
 	releasedIssue, _ := createIssue(t, r, "ACME", "Released", "A released issue.\n")
 	claim(t, r, releasedIssue, "s-old")
 	r.call(t, http.MethodDelete, "/api/v1/issues/"+releasedIssue+"/claim", "alice", "", nil, http.StatusOK)
 	released := r.comment(t, "/api/v1/issues/"+releasedIssue+"/comments", "alice", "", map[string]any{"body": "Anyone?"})
 
-	// (f) A comment on a project document a session wrote.
 	document := r.call(t, http.MethodPost, "/api/v1/projects/ACME/artifacts", "", "s-writer", map[string]any{
 		"name": "plan.md", "content": "The plan ships on Friday.\n",
 	}, http.StatusCreated)["artifact"].(map[string]any)["id"].(string)
@@ -481,26 +457,21 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		"mentions": []map[string]any{{"target": "session:s-heard"}}, "delivery": "btw",
 	})
 
-	// (i) A mention of a role, which resolves to its holder s-heard, and the listener accepts.
 	roleIssue, _ := createIssue(t, r, "ACME", "Lead", "A note for the lead.\n")
 	roleMention := r.comment(t, "/api/v1/issues/"+roleIssue+"/comments", "alice", "", map[string]any{
 		"body": "Lead, take a look.", "mentions": []map[string]any{{"target": "role:lead"}},
 	})
 
-	// (j) A comment that mentions the issue's claimant: one session, owed twice.
 	claimedIssue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
 	claim(t, r, claimedIssue, "s-heard")
 	claimantMention := r.comment(t, "/api/v1/issues/"+claimedIssue+"/comments", "alice", "", map[string]any{
 		"body": "You again.", "mentions": []map[string]any{{"target": "session:s-heard"}},
 	})
 
-	// (b) again: the person retries the refused mention by BTW, which the listener refuses too.
 	r.call(t, http.MethodPost, "/api/v1/comments/"+mention+"/deliveries", "alice", "", map[string]any{"delivery": "btw"}, http.StatusCreated)
 
 	r.publishAll(t)
 
-	// After the publish: a follower who joins the ask now was not following when the reply went
-	// out, and closing the released issue changes nothing about a comment published before.
 	r.call(t, http.MethodPut, "/api/v1/asks/"+ask+"/followers/s-late", "alice", "", nil, http.StatusNoContent)
 	r.call(t, http.MethodPatch, "/api/v1/issues/"+releasedIssue, "alice", "", map[string]any{"status": "done"}, http.StatusOK)
 	// s-heard answers the BTW mention of (h); a side turn posts its answer as a reply.
@@ -508,7 +479,6 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 		"attempt": 1, "body": "Zone b.",
 	}, http.StatusCreated)
 
-	// (g) A comment the outbox has not published.
 	unpublished := r.comment(t, "/api/v1/issues/"+threadIssue+"/comments", "alice", "", map[string]any{"body": "Still waiting."})
 
 	rows := r.audit(t, from, time.Now().Add(time.Minute))

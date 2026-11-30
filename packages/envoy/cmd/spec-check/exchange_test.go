@@ -63,8 +63,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 		return all
 	}
 	kept := []string{"README", "kept.yaml", "notes", "notes/note.md"}
-	// unchanged fails the test unless dir holds the entries before and the inodes ino, and its
-	// parent holds dir alone.
 	unchanged := func(t *testing.T, dir string, before map[string]string, ino map[string]uint64) {
 		t.Helper()
 		if got := entries(t, dir); !maps.Equal(got, before) {
@@ -77,8 +75,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 			t.Errorf("the parent holds %q, want spec alone", names)
 		}
 	}
-	// failing is the file system of the process with each fault: a call op whose path ends in the
-	// fault's name answers the fault's error and changes nothing.
 	failing := func(faults ...callFault) fileSystem {
 		return callFS{func(op, path string, do func() error) error {
 			for _, f := range faults {
@@ -136,8 +132,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 		}
 		unchanged(t, dir, before, ino)
 	})
-	// print builds its new directory in the parent of the directory, so a parent that the process
-	// may not write is refused before print makes any change, with what to change.
 	t.Run("a parent that the process may not write", func(t *testing.T) {
 		t.Parallel()
 		if os.Geteuid() == 0 {
@@ -206,7 +200,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 		}
 		st := info.Sys().(*syscall.Stat_t)
 		of := filepath.Join(dir, "a.yaml")
-		// The way out of a refusal of the group alone is refusedOwner's, read for this process.
 		_, wayOut := refusedOwner(of, -1, int(st.Gid), os.Geteuid() == 0)
 		want := "print gives the new file a.yaml the group of " + of + ", " + strconv.Itoa(int(st.Gid)) + ", and the system refused it (operation not permitted): " +
 			wayOut + ", then run print again"
@@ -214,8 +207,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 			t.Fatalf("writeDir with lchown refused: %v, want %q", err, want)
 		}
 		unchanged(t, dir, before, ino)
-		// A system that gives each file its owner and refuses the new directory's gives the
-		// directory's line, and the directory is as it was.
 		held, err := os.Lstat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -229,7 +220,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 		}
 		unchanged(t, dir, before, ino)
 	})
-	// The way out of a system that gives no exchange or no flock names the systems where print runs.
 	t.Run("a system that gives no exchange, and a system that gives no flock", func(t *testing.T) {
 		t.Parallel()
 		for _, refusal := range []string{noExchange, noFlock} {
@@ -306,9 +296,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 	})
 }
 
-// writeKilledRecord writes beside the spec directory the record that a run of print writes before
-// its exchange (writeRecord), with the text of each spec file that it read, files, for staging, the
-// directory that the test leaves there as a killed run leaves it.
 func writeKilledRecord(t *testing.T, staging string, files map[string]string) {
 	t.Helper()
 	texts := make(map[string][]byte, len(files))
@@ -320,18 +307,11 @@ func writeKilledRecord(t *testing.T, staging string, files map[string]string) {
 	}
 }
 
-// callFault is one fault of a call of the seam in a test: the call op of the path that ends in
-// name answers err and changes nothing.
 type callFault struct {
 	op, name string
 	err      error
 }
 
-// callFS is the file system of the process with each call of the seam made through call, which
-// runs it (do) or answers an error in its place, changing nothing: a test fails a call, stops a
-// run or records the calls there. op is the name of the method, and path the entry that it
-// changes: the new name for link, the directory that print exchanges, and the old name for
-// moveNoReplace.
 type callFS struct {
 	call func(op, path string, do func() error) error
 }
@@ -388,15 +368,6 @@ func (c callFS) remove(path string) error {
 	return c.call("remove", path, func() error { return osFileSystem{}.remove(path) })
 }
 
-// A run of print finishes what a killed run left beside its directory, and keeps each entry of
-// the directory: a new directory that the killed run built and did not exchange, a second name of
-// a spec file and a new file, which it removes; the old directory that a killed run exchanged out
-// of the place of the directory, with the old text of a spec file, which it removes, and a file
-// and a subdirectory that are no spec files, which it moves into the directory, the same inode.
-// An entry with the name that print builds, made for no run on this directory, and a directory
-// that print kept and that holds an entry, it passes over; an empty directory of a kept name,
-// which a stop inside keep left, it removes. The run prints a term that the directory already
-// holds, and changes no file of it.
 func TestPrintRemovesWhatAKilledRunLeft(t *testing.T) {
 	t.Parallel()
 	term := "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"
@@ -508,8 +479,6 @@ func TestPrintRemovesWhatAKilledRunLeft(t *testing.T) {
 			t.Errorf("%s holds %q, want the text that no record holds", kept, got)
 		}
 	})
-	// A record whose directory is gone, which a run killed after it finished its old directory
-	// leaves, is removed.
 	t.Run("a record whose directory is gone", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
@@ -594,9 +563,6 @@ func TestPrintRemovesWhatAKilledRunLeft(t *testing.T) {
 			t.Errorf("the parent holds %q, want spec alone", names)
 		}
 	})
-	// A removal that the system refuses, of an entry of the spec directory that holds nothing and
-	// that a stopped move of print left: the line names the system's refusal, not another program,
-	// and the entry stays. The stand-in refuses the removal of the empty file alone.
 	t.Run("a removal that the system refuses, of an entry that holds nothing", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
@@ -649,8 +615,6 @@ func TestPrintExitsOneWhenItKeepsAnEntryOfAnotherProgram(t *testing.T) {
 		code := printApproved(io.Discard, &stderr, fsys, approved, a, []string{"first-term"}, dir, printBounds{limit: 1 << 20, wait: 0})
 		return code, stderr.String()
 	}
-	// keptBeside is the one directory beside dir whose name says that print kept it; a failure names
-	// the exit and the lines of the run that should have kept it.
 	keptBeside := func(t *testing.T, dir string, code int, stderr string) string {
 		t.Helper()
 		var kept []string
@@ -664,8 +628,6 @@ func TestPrintExitsOneWhenItKeepsAnEntryOfAnotherProgram(t *testing.T) {
 		}
 		return kept[0]
 	}
-	// changeAtExchange writes other into terms.yaml of the spec directory in place, as another
-	// program does, just before the exchange.
 	changeAtExchange := callFS{func(op, path string, do func() error) error {
 		if op == "exchange" {
 			if err := os.WriteFile(filepath.Join(path, "terms.yaml"), []byte(other), 0o644); err != nil {
@@ -694,10 +656,6 @@ func TestPrintExitsOneWhenItKeepsAnEntryOfAnotherProgram(t *testing.T) {
 			t.Errorf("%s holds %q, want the run's text", dir, got)
 		}
 	})
-	// A move back that the system refuses, after the exchange, beside a spec file that another
-	// program changed: the line gives each cause once, each with its own entries, and the change of
-	// the other program is not blamed on the system. The stand-in answers EIO for the move of the
-	// README and nothing else.
 	t.Run("a move back that the system refuses, beside a spec file that another program changed", func(t *testing.T) {
 		t.Parallel()
 		dir := filepath.Join(t.TempDir(), "spec")
@@ -830,8 +788,6 @@ func TestPrintExitsOneWhenItKeepsAnEntryOfAnotherProgram(t *testing.T) {
 	})
 }
 
-// specFiles is the text of each spec file of dir: each regular file directly in it whose name
-// ends in .yaml.
 func specFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -843,8 +799,6 @@ func specFiles(t *testing.T, dir string) map[string]string {
 	return files
 }
 
-// entries is each entry under dir, by its path from dir: "file <text>" for a regular file, "link
-// <target>" for a symbolic link, and "directory" for a directory.
 func entries(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	all := map[string]string{}
@@ -873,8 +827,6 @@ func entries(t *testing.T, dir string) map[string]string {
 	return all
 }
 
-// copyTree is a copy of dir, its files with their modes, symbolic links and subdirectories, in a
-// new temporary directory.
 func copyTree(t *testing.T, dir string) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), filepath.Base(dir))
@@ -914,7 +866,6 @@ func copyTree(t *testing.T, dir string) string {
 	return copied
 }
 
-// dirNames is the name of each entry directly in dir, sorted.
 func dirNames(t *testing.T, dir string) []string {
 	t.Helper()
 	list, err := os.ReadDir(dir)
@@ -928,7 +879,6 @@ func dirNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// inodeOf is the inode of the entry at path, not followed when it is a symbolic link.
 func inodeOf(t *testing.T, path string) uint64 {
 	t.Helper()
 	info, err := os.Lstat(path)

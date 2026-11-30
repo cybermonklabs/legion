@@ -24,7 +24,6 @@ const (
 	signInOtherVM  = "example-pool@example-project.iam.gserviceaccount.com"
 )
 
-// signInIssuer is the identity provider every person token in these tests is Google's own.
 const signInIssuer = "https://accounts.google.com"
 
 // accountOf is the account person's own Google identity token names in these tests, unless a
@@ -41,7 +40,6 @@ func record(t *testing.T, st *store.Store, person, thumbprint, machine string) e
 	return recordAs(t, st, person, thumbprint, machine, accountOf(person))
 }
 
-// recordAs is record as the account account.
 func recordAs(t *testing.T, st *store.Store, person, thumbprint, machine string, account store.IssuerSubject) error {
 	t.Helper()
 	ctx := context.Background()
@@ -61,9 +59,6 @@ func recordAs(t *testing.T, st *store.Store, person, thumbprint, machine string,
 	return nil
 }
 
-// TestAPersonsFirstTradeRecordsTheSignInAndEachLaterOneUsesIt: the first trade of a person and a
-// box key writes the row, and every later trade of that pair moves its last use and nothing
-// else, so a person holds one sign-in per box however often that box trades.
 func TestAPersonsFirstTradeRecordsTheSignInAndEachLaterOneUsesIt(t *testing.T) {
 	st := storetest.Open(t)
 	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
@@ -88,9 +83,6 @@ func TestAPersonsFirstTradeRecordsTheSignInAndEachLaterOneUsesIt(t *testing.T) {
 	}
 }
 
-// TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn: a thumbprint that is simply new is a
-// second sign-in, not a refusal, so a person works on as many boxes as they sign in on; and one
-// person's sign-ins are never another's, even on the same machine.
 func TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn(t *testing.T) {
 	st := storetest.Open(t)
 	for _, c := range []struct{ person, thumbprint, machine string }{
@@ -427,8 +419,6 @@ func revokeSignIn(t *testing.T, st *store.Store, id, person string) (string, int
 	return thumbprint, ended, nil
 }
 
-// onlySignIn is the one live sign-in person holds, failing the test when they hold any other
-// number of them.
 func onlySignIn(t *testing.T, st *store.Store, person string) store.PersonSignIn {
 	t.Helper()
 	live, err := st.PersonSignIns(context.Background(), person)
@@ -441,7 +431,6 @@ func onlySignIn(t *testing.T, st *store.Store, person string) store.PersonSignIn
 	return live[0]
 }
 
-// signInFor is person's live sign-in on the box key thumbprint names.
 func signInFor(t *testing.T, st *store.Store, person, thumbprint string) store.PersonSignIn {
 	t.Helper()
 	live, err := st.PersonSignIns(context.Background(), person)
@@ -479,7 +468,6 @@ func storeAccessToken(t *testing.T, st *store.Store, signature, person, thumbpri
 	}
 }
 
-// tokenActive reports whether the access token signature names is still live.
 func tokenActive(t *testing.T, st *store.Store, signature string) bool {
 	t.Helper()
 	var active bool
@@ -493,8 +481,6 @@ func tokenActive(t *testing.T, st *store.Store, signature string) bool {
 	return active
 }
 
-// storeCredential writes one live launcher_credentials row bound to the key thumbprint names, as
-// a sign-in's trade mints one on its box key, and answers its id.
 func storeCredential(t *testing.T, st *store.Store, thumbprint string) string {
 	t.Helper()
 	var id string
@@ -506,9 +492,6 @@ func storeCredential(t *testing.T, st *store.Store, thumbprint string) string {
 	return id
 }
 
-// storeNarrowedToken writes one active oauth_narrowed_access_tokens row shaped as a person's read
-// trade writes one: bound to a holder's key (signInBoxThree) rather than the box key, naming the
-// launcher credential credential, and expiring expires (a Postgres interval) from now.
 func storeNarrowedToken(t *testing.T, st *store.Store, signature, person, credential, expires string) {
 	t.Helper()
 	request, err := json.Marshal(map[string]any{

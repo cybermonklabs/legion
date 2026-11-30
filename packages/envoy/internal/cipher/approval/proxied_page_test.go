@@ -15,15 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// proxiedKinds are the kinds of these rows: deel, on api.deel.example, which allows two requests;
-// open, on two hosts, which allows every request there; and sealed, which allows none.
 const proxiedKinds = `[` +
 	`{"name": "deel", "hosts": ["api.deel.example"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/v1/payroll/"}, {"method": "POST", "pathPrefix": "/v1/payroll/exports"}]}, ` +
 	`{"name": "open", "hosts": ["api.open.example", "uploads.open.example"], "ways": ["swap"]}, ` +
 	`{"name": "sealed", "hosts": ["api.sealed.example"], "ways": ["swap"], "allow": []}]`
 
-// proxiedSecret is DEEL_TOKEN, ada's human-tier stored secret, which ben's request waits on her
-// for, with its proxy tag naming kind, or none for "".
 func proxiedSecret(kind string) memory.Secret {
 	secret := policytest.Secret("DEEL_TOKEN", ada, policy.TierHuman, "deel-v1")
 	if kind != "" {
@@ -32,13 +28,6 @@ func proxiedSecret(kind string) memory.Secret {
 	return secret
 }
 
-// TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile: a record for a stored secret served by
-// its own name behind a kind prints, beside the name it asks for, the kind, the hosts the kind lets
-// its credential go to and the requests the kind allows there, each its own row, so a page that
-// leaves one out fails that row alone; it prints no profile and no source, since the secret has
-// none. A kind with no allow is printed as allowing every request on its hosts, and one with an
-// empty allow as allowing none, rather than as no line. The decision form carries the secret's
-// fingerprint, as it carries a profile's.
 func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 	for _, c := range []struct {
 		kind string
@@ -117,7 +106,6 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 				t.Fatalf("the page for %s offers no decision", p.recordID)
 			}
 			if c.printed != c.live {
-				// The owner's retag, which the next policy read serves.
 				local.Put(proxiedSecret(c.live))
 				if err := r.machine.Policy.Refresh(t.Context()); err != nil {
 					t.Fatalf("policy refresh: %v", err)

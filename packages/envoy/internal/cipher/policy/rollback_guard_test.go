@@ -89,12 +89,6 @@ func TestTheProjectRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere(t *testing
 	}
 }
 
-// TestSplitGuardsAndWithGuards: each guard entry is taken out of a requesters tag wherever it
-// stands, the rest answered single-spaced and each guard reported apart; a tag holding neither is
-// answered unchanged, so a requesters tag no guard was written into reaches ParseRequesters exactly
-// as the store holds it, and a guard joined to an entry by a comma is no guard. WithGuards writes
-// the list, then the project guard, then the kinds guard, each named one once and each not named
-// none, single-spaced, whatever guards and spacing the list it is given holds.
 func TestSplitGuardsAndWithGuards(t *testing.T) {
 	project, kinds := policy.RequestersRollbackGuard, policy.KindsRollbackGuard
 	for _, c := range []struct {

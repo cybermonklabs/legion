@@ -1,7 +1,3 @@
-// packages/envoy/internal/googleidentity/googleidentity_test.go
-//
-// The metadata reader against a stub metadata server: what it asks for, what it answers, how it
-// refuses, and that no proxy variable can take the token.
 package googleidentity
 
 import (
@@ -33,9 +29,6 @@ func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	return &asked
 }
 
-// TestTokenAsksTheMetadataServerForAFullFormatIdentityToken: the reader asks the default service
-// account's identity path for the audience it was given, with format=full and the header Google
-// requires, and answers the token with no whitespace around it.
 func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("header.payload.signature\n"))
@@ -96,8 +89,6 @@ func TestTokenIgnoresEveryProxyVariable(t *testing.T) {
 	}
 }
 
-// TestTokenRefusesWhatItCannotRead names each refusal, and none of them repeats a token: the
-// server that answers a status, and the one that answers nothing at all.
 func TestTokenRefusesWhatItCannotRead(t *testing.T) {
 	for _, refusal := range []struct {
 		name    string
@@ -231,9 +222,6 @@ func (r *deadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) 
 	return r.next.RoundTrip(req)
 }
 
-// TestProbeRefusesAServerWithoutTheGoogleFlavor: an answer that does not carry the
-// Metadata-Flavor: Google header is not Google's metadata server, so the probe answers
-// ErrNoMetadataServer, saying so, rather than an email it cannot vouch for.
 func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("someone@example.com"))
@@ -290,8 +278,6 @@ func TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 	}
 }
 
-// TestAccessTokenSourceNamesAGoogleFaultAsAFault: a Google metadata server that answers the token
-// read with an error is present and broken, so its error is not ErrNoMetadataServer.
 func TestAccessTokenSourceNamesAGoogleFaultAsAFault(t *testing.T) {
 	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Metadata-Flavor", "Google")

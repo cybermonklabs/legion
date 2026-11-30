@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// listenerEnv is a ListenerEnv that Check passes, with both webhooks.
 func listenerEnv() rendering.ListenerEnv {
 	appID, trigger := "1234567", "@legion"
 	return rendering.ListenerEnv{
@@ -44,7 +43,6 @@ func TestListenerEnvCheck(t *testing.T) {
 	}{
 		{name: "github and slack", mutate: func(*rendering.ListenerEnv) {}},
 		{name: "no webhook", mutate: func(e *rendering.ListenerEnv) { withoutGitHub(e); e.Webhooks = []string{} }},
-		// The webhooks lists this version takes: none, or github then slack.
 		{
 			name:   "github alone",
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"github"} },
@@ -153,7 +151,6 @@ func TestListenerEnvCheck(t *testing.T) {
 			name:   "five NATS replicas",
 			mutate: func(e *rendering.ListenerEnv) { e.NatsReplicas = 5 },
 		},
-		// The sender limit, core.CheckSenderLimit's rule, whose own refusals are core's.
 		{
 			name:   "a sender limit",
 			mutate: func(e *rendering.ListenerEnv) { e.SenderMessagesPerMinute, e.SenderMessageBurst = intRef(4), intRef(8) },

@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// kindsProfiled is the live policy of a store holding stored, under the profiles file holding
-// profiles and kinds, a JSON list of kinds (policytest.KindsFileOf), with daemonService registered.
 func kindsProfiled(t *testing.T, kinds string, stored []memory.Secret, profiles ...string) *policy.Set {
 	t.Helper()
 	return policytest.ProfiledCurrent(t, memory.New(stored...), policytest.KindsFileOf(kinds, profiles...), daemonService).Get()
 }
 
-// refusedSecret fails t unless set refuses the stored secret name by its own id for reason, and
-// serves nothing by that name; it answers the refusal.
 func refusedSecret(t *testing.T, set *policy.Set, name, reason string) policy.Refusal {
 	t.Helper()
 	if secret, served := set.Secrets[name]; served {
@@ -34,7 +30,6 @@ func refusedSecret(t *testing.T, set *policy.Set, name, reason string) policy.Re
 	return refusal
 }
 
-// servedSecret fails t unless set serves name by its own name, as no profile, and answers it.
 func servedSecret(t *testing.T, set *policy.Set, name string) policy.Secret {
 	t.Helper()
 	secret, served := set.Secrets[name]
@@ -44,12 +39,6 @@ func servedSecret(t *testing.T, set *policy.Set, name string) policy.Secret {
 	return secret
 }
 
-// TestAProxyTagPutsASecretBehindItsKind: a stored secret whose proxy tag names a kind of the file is
-// served behind that kind, by the way its type takes (a stored value swaps), with a fingerprint of
-// its tags, and the set's proxy rules bind its name to the kind, after the file's own rules, with
-// no allow of its own: its kind's alone bounds it. The rules are valid, and a set with no profiles
-// applied, a bare load, answers them too. The control is the same secret with no tag: behind no
-// kind, no fingerprint, no binding, and the version of a deployment before the kinds.
 func TestAProxyTagPutsASecretBehindItsKind(t *testing.T) {
 	tagged := policytest.Proxied(policytest.Secret("SLACK_TOKEN", appOwner, policy.TierAgent, "xoxb-v1"), "slack")
 	store := memory.New(tagged)
@@ -87,7 +76,6 @@ func TestAProxyTagPutsASecretBehindItsKind(t *testing.T) {
 	})
 }
 
-// must is v, failing the test binary on err: for a load a test cannot go on without.
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
@@ -95,14 +83,6 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-// TestEachProxyTagRefusalNamesWhatIsWrong holds one row per load refusal of a secret's own proxy
-// tags, each with its detail: a proxy tag naming no kind of the file; a kind whose ways do not hold
-// the way the secret's type takes (an azure-login secret under a kind of swap and mint;
-// a stored value under the anthropic kind, which mints alone); a kind with a max_grant that the
-// secret's max-grant tag is absent under or above; and a proxy-narrowed tag of any value but true.
-// Each row's control is served: a kind that holds the way (a stored value under aws signs), a
-// max-grant within the kind's, and proxy-narrowed=true. A reread (LoadOne) refuses each alike,
-// with the same detail.
 func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 	const capped = `[{"name": "capped", "hosts": ["api.example.com"], "ways": ["swap"], "max_grant": "12h"}]`
 	withTags := func(s memory.Secret, tags map[string]string) memory.Secret {
@@ -143,8 +123,6 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 				t.Errorf("the refusal names the owner %q, want %s", refusal.Owner, appOwner)
 			}
 
-			// A reread finds the same refusal, detail and all: the secret starts served, the
-			// store is retagged, and RefreshOne merges what LoadOne reads.
 			store := memory.New(plain())
 			cur := policytest.ProfiledCurrent(t, store, policytest.KindsFileOf(row.kinds), daemonService)
 			servedSecret(t, cur.Get(), "ROW_KEY")
@@ -183,9 +161,6 @@ func TestEachProxyTagRefusalNamesWhatIsWrong(t *testing.T) {
 	})
 }
 
-// TestWayOfTakesTheWayOfEachType: a stored value swaps, or signs under a kind that signs and does
-// not swap; every minted type mints; azure-login exchanges; and the answer is false where the kind's
-// ways do not hold that way, or the type is none the broker knows.
 func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 	every := proxyrules.Kind{Ways: proxyrules.Ways}
 	for _, row := range []struct {
@@ -214,12 +189,6 @@ func TestWayOfTakesTheWayOfEachType(t *testing.T) {
 	}
 }
 
-// TestAProxyStringServesAProfileUntilItsSourceIsTagged: a profile's proxy string serves it
-// behind that kind while its source carries no proxy tag; a string that names its source's tag's
-// kind is served, and each full load writes one ProxyKindRedundantMessage line for it, a reread
-// none; a string that names another kind refuses the profile, naming both. A profile behind its
-// string's kind is held to it as a tagged source is: a way its kind's ways hold, and a grant cap
-// within its kind's max_grant, its own maxGrant over its source's.
 func TestAProxyStringServesAProfileUntilItsSourceIsTagged(t *testing.T) {
 	plain := func() memory.Secret {
 		return policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")
@@ -303,17 +272,6 @@ func enterpriseAdmin(narrowed bool) memory.Secret {
 	return s
 }
 
-// TestANarrowedSecretIsServedThroughExactlyOneProfileWithAnAllow: a secret
-// tagged proxy-narrowed=true is served through exactly one profile, and that profile has an allow.
-// On GITHUB_ENTERPRISE_ADMIN with its profile holding its five rows, which is served: the profile
-// deleted refuses the source by its own name; a second profile of the source with no allow refuses
-// both profiles and the source; the one profile's allow removed refuses the secret and the profile;
-// two profiles that each hold an allow refuse both and the secret; and one profile named otherwise
-// than its source holding the five rows is served, its source served by its own name to nobody
-// (ErrServedOnlyAsProfiles). Controls: the deleted-profile, second-profile and allow-removed files
-// with the tag removed serve the token with the github kind's allow alone, so each of those
-// refusals comes from the tag; each of the two profiles of the two-allow file alone is served, so
-// that refusal comes from their count.
 func TestANarrowedSecretIsServedThroughExactlyOneProfileWithAnAllow(t *testing.T) {
 	const (
 		own       = `{"name": "GITHUB_ENTERPRISE_ADMIN", ` + enterpriseRows + `}`
@@ -454,7 +412,6 @@ func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 			t.Errorf("the refusal's detail %q does not name the billing row alone", refusal.Detail)
 		}
 		servedProfile(t, kindsProfiled(t, wider, source(true), profile(inside+`, `+billing)), "GEA_TOKEN")
-		// The check skipped: the binding the load would have made, decided as the proxy decides.
 		var kind []proxyrules.Kind
 		kind = policytest.Profiles(t, policytest.KindsFileOf(kinds)).Kinds()
 		rules := proxyrules.Rules{Kinds: kind, Names: []proxyrules.Binding{{Name: "GEA_TOKEN", Kind: "github", Way: proxyrules.WaySwap, Allow: []proxyrules.Allow{
@@ -468,9 +425,6 @@ func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 	})
 }
 
-// TestAProfileOfASourceOnlyTheProxyScopesNeedsAKind: GITHUB_ENTERPRISE_ADMIN's
-// source carrying no proxy tag, and its profile no proxy string, refuses the profile and the source
-// by that name, profile-source-not-proxied; control, the same file with the tag serves it.
 func TestAProfileOfASourceOnlyTheProxyScopesNeedsAKind(t *testing.T) {
 	untagged := policytest.Narrowed(policytest.ListedSecret("GITHUB_ENTERPRISE_ADMIN", appOwner, policy.TierHuman, appOwner, "gea-v1"))
 	untagged.Tags[policy.TagAdmin] = policy.AdminTrue
@@ -530,7 +484,6 @@ func TestAProxyTagOrAnAllowEndsTheGrantsOfItsNameAlone(t *testing.T) {
 		}
 	}
 
-	// A kind that gains a host or a header: every name's fingerprint and the version stay.
 	const (
 		before = `[{"name": "github", "hosts": ["api.github.com"], "headers": ["Authorization"], "ways": ["swap"]}, {"name": "example", "hosts": ["api.example.com"], "ways": ["swap"]}]`
 		gained = `[{"name": "github", "hosts": ["api.github.com", "uploads.github.com"], "headers": ["Authorization", "X-Api-Key"], "ways": ["swap"]}, {"name": "example", "hosts": ["api.example.com", "www.example.com"], "ways": ["swap"]}]`

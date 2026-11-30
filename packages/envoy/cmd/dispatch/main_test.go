@@ -92,8 +92,6 @@ func headerIdentityEnvironment(overrides map[string]string) map[string]string {
 // testIAPAudience is the audience IAP signs for the test's load balancer backend service.
 const testIAPAudience = "/projects/123456789012/global/backendServices/9876543210"
 
-// iapIdentityEnvironment is an IAP-identity boot environment admitting the people of example.com:
-// the identity, its audience and the domain, and no other sign-in setting.
 func iapIdentityEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":           "postgres://dispatch",
@@ -128,8 +126,6 @@ func iapBoot(t *testing.T, keys *oidctest.Issuer, overrides map[string]string) b
 	return boot
 }
 
-// iapAssertion is the assertion IAP signs with key for a Google account of hd, A.Person@<hd>,
-// to audience.
 func iapAssertion(t *testing.T, keys *oidctest.Issuer, key *oidctest.Key, audience, hd string) string {
 	t.Helper()
 	now := time.Now()
@@ -139,8 +135,6 @@ func iapAssertion(t *testing.T, keys *oidctest.Issuer, key *oidctest.Key, audien
 	})
 }
 
-// iapWhoami answers GET /auth/whoami from handler carrying assertion, when it is not empty, and
-// headers.
 func iapWhoami(handler http.Handler, assertion string, headers map[string]string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	if assertion != "" {
@@ -238,9 +232,6 @@ func TestResolveBootConfigReadsTheFourSignInSettings(t *testing.T) {
 	}
 }
 
-// googleSignInEnvironment is a cookie-identity boot environment that signs people in with Google
-// for the Workspace domain example.com: Google's issuer, the client, and the domain in place of a
-// group.
 func googleSignInEnvironment(overrides map[string]string) map[string]string {
 	values := signInEnvironment(map[string]string{
 		"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com",
@@ -265,9 +256,6 @@ func TestResolveBootConfigReadsTheDomainSignIn(t *testing.T) {
 	}
 }
 
-// Sign-in set in part refuses the boot and names the whole shortfall in one run: the settings it
-// was given, and the ones it still misses. The case below is the issuer, the client and the
-// secret with neither a group nor a domain, which admits nobody.
 func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 	t.Parallel()
 	_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_SIGNIN_GROUP": ""})))
@@ -276,9 +264,6 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 	}
 }
 
-// Each sign-in setting the server cannot use refuses the boot with its own text, and an input that
-// trips two checks gets the first: both set, a partial set, a domain under another issuer, a
-// malformed domain, a group under Google's issuer.
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
 	const lead = "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
@@ -329,7 +314,6 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is https://issuer.example/pool"},
 		{"a group under Google's issuer", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com"}),
 			"DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from https://accounts.google.com carries none; set DISPATCH_SIGNIN_DOMAIN instead"},
-		// A made-up user name and password in either issuer: refused naming the setting alone.
 		{"a sign-in issuer holding a credential", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://" + issuerUserinfo + "issuer.example/pool"}),
 			"DISPATCH_SIGNIN_ISSUER cannot be read: it holds a user name or a password, which no issuer URL has"},
 		{"a service-token issuer holding a credential", with(noSignIn, map[string]string{"DISPATCH_OIDC_ISSUER": "https://" + issuerUserinfo + "oidc.example/id/CLUSTER", "DISPATCH_OIDC_AUDIENCE": "dispatch"}),
@@ -364,7 +348,6 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	}
 }
 
-// A setting a release removed is refused, never silently ignored.
 func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"DISPATCH_ALLOWED_LOGINS", "DISPATCH_APP_CLIENT_SECRET", "COHERE_API_KEY", "DISPATCH_AGENT_SECRETS_TOKEN", "DISPATCH_AGENT_SECRETS_TOKEN_FILE", "DISPATCH_ASSET_STORE_BUCKET", "DISPATCH_REPO_PROJECTS", "DISPATCH_DEFAULT_PROJECT"} {
@@ -373,7 +356,6 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			t.Errorf("%s set: err = %v, want a refusal naming it", name, err)
 		}
 	}
-	// Each refusal says what replaced the setting.
 	for name, wants := range map[string][]string{
 		// Meaning search reaches Cohere through either place, and the refusal names both.
 		"COHERE_API_KEY": {"AWS Bedrock", "Azure AI Foundry", "DISPATCH_EMBEDDER"},
@@ -427,7 +409,6 @@ func TestDevSignInRefusesTheSignInSettings(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_* must be unset") {
 		t.Fatalf("dev sign-in with the sign-in settings: err = %v, want a refusal", err)
 	}
-	// A complete domain set passes every sign-in check, and the fence refuses it.
 	_, err = resolveBootConfig(devSignInEnvironment(map[string]string{
 		"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com", "DISPATCH_SIGNIN_CLIENT_ID": "c",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_DOMAIN": "example.com",
@@ -435,7 +416,6 @@ func TestDevSignInRefusesTheSignInSettings(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_* must be unset") {
 		t.Fatalf("dev sign-in with the domain sign-in settings: err = %v, want the fence's refusal", err)
 	}
-	// A domain on its own is a partial set, refused before the fence.
 	_, err = resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com"}))
 	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_DOMAIN set") {
 		t.Fatalf("dev sign-in with DISPATCH_SIGNIN_DOMAIN: err = %v, want a refusal naming it", err)
@@ -488,8 +468,6 @@ func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
 	}
 }
 
-// The credential-request UI feature is off by default (no broker URL configured), and
-// resolveBootConfig must not require a token when the URL is unset.
 func TestResolveBootConfigLeavesAgentSecretsOffByDefault(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(map[string]string{
@@ -815,7 +793,6 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		Thumbprint:   caller.JKT(),
 	})
 	accountToken := writeFile(t, "account-token", "dispatchs-own-account-token")
-	// start is what main does with values: the boot config, the server URL, the verifier.
 	start := func(t *testing.T, values map[string]string) ([]string, *ciphertoken.Verifier) {
 		t.Helper()
 		values["DISPATCH_SERVER_URL"] = public
@@ -1000,7 +977,6 @@ func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	}
 }
 
-// untouchedFiles is a file store any call on which panics: its methods are the nil interface's.
 type untouchedFiles struct{ files.Store }
 
 // /livez answers 204 with no body and asks no dependency anything: with no database, no NATS
@@ -1212,7 +1188,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		githubreads.DeliveryReconcile:  true,
 		githubreads.CIReconcile:        false,
 	}}
-	// entry is an entry as written: at in RFC 3339 UTC, and at and cause null where nil.
 	entry := func(state string, at *time.Time, failure *string) map[string]any {
 		answer := map[string]any{"state": state, "at": nil, "cause": nil}
 		if at != nil {
@@ -1267,7 +1242,6 @@ func loadedGitHubReadCopy(t *testing.T, rows []githubreads.Recorded) *githubread
 	return recorded
 }
 
-// gitHubReadsHealth is the part of /healthz the GitHub read tests read: `github` as written.
 type gitHubReadsHealth struct {
 	OK     bool            `json:"ok"`
 	DB     bool            `json:"db"`
@@ -1308,7 +1282,6 @@ func requireGitHubReads(t *testing.T, when string, github json.RawMessage, want 
 	}
 }
 
-// jsonObjectKeys is the keys of the JSON object raw, in the order it writes them.
 func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -1330,9 +1303,6 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 	return keys
 }
 
-// /healthz says whether this process publishes the events outbox: true while its outbox holds the
-// publisher hold, false while it stands by for the other process's, and false again once it has
-// stopped and released the hold. It never decides ok.
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -1440,8 +1410,6 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	}
 }
 
-// highestMigrationFile is the number of the last up migration in the source tree, read the way
-// store.Migrate names versions: the digits before the first underscore.
 func highestMigrationFile(t *testing.T) int {
 	t.Helper()
 	names, err := filepath.Glob("../../internal/dispatch/store/migrations/*.up.sql")
@@ -1716,8 +1684,6 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 	}
 }
 
-// envGetter is what the settings table reads from an environment holding exactly values: a key
-// present is set, even when its value is empty.
 func envGetter(values map[string]string) settingValues {
 	return readSettings(func(key string) (string, bool) {
 		value, set := values[key]
@@ -1771,10 +1737,6 @@ func dispatchCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// dispatchCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has memoryTestServeEnv=1 was started as a Dispatch server, and TestMain runs such
-// a process as the server, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
 func dispatchCopyRefusal() error {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
@@ -1890,8 +1852,6 @@ func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	}
 }
 
-// The census exits 2 when it could not be taken and 0 when nothing refuses, and prints the report
-// to stdout.
 func TestCensusSubcommandExitCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1932,8 +1892,6 @@ func TestCensusSubcommandPrintsACensusErrorWithOnePrefix(t *testing.T) {
 	}
 }
 
-// A database at 52 holding a row 0053's check refuses is refused by the embedded 0053 census,
-// exit 1, and the report names the migration, the count and the census file.
 func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1974,9 +1932,6 @@ func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testi
 	}
 }
 
-// `envoy-dispatch versions` exits 2 when it cannot be taken, 0 over a database this image
-// migrated, and 1 when a recorded version names another file, which it prints. The control is the
-// migrated database itself, read before the row is changed.
 func TestVersionsSubcommandExitCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2087,8 +2042,6 @@ func TestResolveBootConfigHeaderIdentityReadsItsOwnHeaderAlone(t *testing.T) {
 	}
 }
 
-// The fence checks the address the server binds, not a second reading of the variable: every
-// spelling it accepts yields boot.ListenAddr, listenAddress's one value, which main binds.
 func TestResolveBootConfigDevSignInChecksTheAddressItBinds(t *testing.T) {
 	t.Parallel()
 	for _, host := range []string{"", "0.0.0.0", "::", "10.0.0.5", "localhost", "::ffff:127.0.0.1", "[::1%lo]", "]]::1[[", "[[::1]]", "127.0.0.1:9000", "[::1]:9000"} {
@@ -2117,8 +2070,6 @@ func TestResolveBootConfigDevSignInChecksTheAddressItBinds(t *testing.T) {
 		}
 	}
 
-	// Without the flag the same field carries the address, so main binds one value either way, and
-	// a bad port is refused before anything connects.
 	boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN": "", "DISPATCH_LISTEN_HOST": "", "DISPATCH_PORT": "8799"}))
 	if err != nil || boot.ListenAddr != ":8799" {
 		t.Errorf("without the flag: ListenAddr = %q, %v; want \":8799\"", boot.ListenAddr, err)
@@ -2128,9 +2079,6 @@ func TestResolveBootConfigDevSignInChecksTheAddressItBinds(t *testing.T) {
 	}
 }
 
-// With DISPATCH_LISTEN_FD the fence checks the inherited socket's own address, which is what
-// serves: a socket on every interface is refused, naming the variable, though DISPATCH_LISTEN_HOST
-// names that socket's address correctly, and a loopback one is accepted.
 func TestResolveBootConfigDevSignInChecksTheListenSocket(t *testing.T) {
 	t.Parallel()
 	wildcard, address := listeningFD(t, "tcp4", "0.0.0.0:0")
@@ -2268,7 +2216,6 @@ func TestResolveBootConfigDevSignInRefusesARemoteEnvoyListener(t *testing.T) {
 	}
 }
 
-// devSignInOrigin is a dashboard origin the dev sign-in fence accepts.
 const devSignInOrigin = "http://127.0.0.1:8799"
 
 // With the flag a loopback client acts as any person it names, and a person can have the App probe
@@ -2300,7 +2247,6 @@ func TestDevSignInRefusesAnAppKeyThatReachesGitHub(t *testing.T) {
 			t.Errorf("DISPATCH_GITHUB_API_BASE=%s: %v, want a loopback host accepted", base, err)
 		}
 	}
-	// No App, or an App without its private key, signs no App call.
 	for _, app := range []*auth.AppConfig{nil, {ClientID: "Iv1.app"}} {
 		if err := devSignInLoadedFence(devSignInBoot(t, nil), devSignInOrigin, app, fromEnv); err != nil {
 			t.Errorf("App %+v: %v, want accepted", app, err)
@@ -2366,7 +2312,6 @@ func TestDevSignInRefusesAnAppJSONKeyWhateverTheBase(t *testing.T) {
 	}
 }
 
-// devSignInBoot resolves devSignInEnvironment(overrides), which the boot fence accepts.
 func devSignInBoot(t *testing.T, overrides map[string]string) bootConfig {
 	t.Helper()
 	boot, err := resolveBootConfig(devSignInEnvironment(overrides))
@@ -2402,8 +2347,6 @@ func TestListenAddressJoinsAnIPv6LoopbackHost(t *testing.T) {
 	}
 }
 
-// seedBackfillFile writes an issue holding one file artifact, notes-bin, with version 1 holding
-// its bytes in its row, and returns those bytes.
 func seedBackfillFile(t *testing.T, database *store.Store) []byte {
 	t.Helper()
 	for _, statement := range []string{
@@ -2420,7 +2363,6 @@ func seedBackfillFile(t *testing.T, database *store.Store) []byte {
 	return body
 }
 
-// addBackfillVersion adds version number of notes-bin, holding content in its row under sha.
 func addBackfillVersion(t *testing.T, database *store.Store, number int, content []byte, sha string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -2431,7 +2373,6 @@ func addBackfillVersion(t *testing.T, database *store.Store, number int, content
 	}
 }
 
-// rowHoldsBytes reports whether version number of the file holds its bytes in its row.
 func rowHoldsBytes(t *testing.T, database *store.Store, number int) bool {
 	t.Helper()
 	var held bool
@@ -2646,11 +2587,8 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	})
 	process.waitForLog(t, 30*time.Second, registryRefusalLine)
 	observed := time.Now()
-	// The process's live window and its whole wait (processes.Register), at its own pace.
 	liveWindow := 3 * quickProcessHeartbeat
 	wait := liveWindow + quickProcessHeartbeat
-	// The test reads the database every 250 ms until the process exits, so it sees each moment of
-	// the wait in which a fill could take the hold and write.
 	stillRunning := observed.Add(wait + 30*time.Second)
 	for waiting := true; waiting; {
 		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(observed).Round(time.Millisecond)))
@@ -2686,10 +2624,6 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	}
 }
 
-// requireNoKeywordFillWrite fails the test when the keyword fill took its hold or wrote: a
-// duty_holds row of the hold of the fill, a row of the keyword table, or a cursor row, whatever
-// event the cursor row names (a row at event 0 is a write as much as one at event 50). when says
-// at which moment the test reads them.
 func requireNoKeywordFillWrite(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	if writes := readKeywordFillWrites(t, database); writes != (keywordFillWrites{}) {
@@ -2702,7 +2636,6 @@ func requireNoKeywordFillWrite(t *testing.T, database *store.Store, when string)
 // search_text_versions_fill, the table of its cursor.
 type keywordFillWrites struct{ holds, rows, cursors int }
 
-// readKeywordFillWrites reads keywordFillWrites in one statement.
 func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrites {
 	t.Helper()
 	var writes keywordFillWrites
@@ -2715,10 +2648,6 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	return writes
 }
 
-// writeKeywordFillComments commits count comment.created events of textversionstest.Issue, each a
-// new comment and so one version, appended through the broker as the routes append them, at most
-// 500 to a transaction of their own (textversionstest.CommitEvents), and answers their ids in
-// order.
 func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []int64 {
 	t.Helper()
 	broker := events.NewBroker()
@@ -2845,11 +2774,6 @@ func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 	}
 }
 
-// A failed read of a table the keyword fill writes does not stop the boot. Booted with
-// DISPATCH_SEARCH_FILL=off on a database whose keyword table was dropped and whose cursor holds its
-// row, a process logs the deferral once, saying the keyword table is unknown with the read's error
-// and the cursor holds a row, and then serves: it answers its health check and the registry of
-// live server processes admits it.
 func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3024,8 +2948,6 @@ func (b *readBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func (b *readBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// requireNoKeywordFillCursorLockWait fails the test when a backend of the database waits for a
-// lock on search_text_versions_fill. when says at which moment the test reads it.
 func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	var waiting int
@@ -3041,8 +2963,6 @@ func requireNoKeywordFillCursorLockWait(t *testing.T, database *store.Store, whe
 	}
 }
 
-// deferralFields writes the fields searchFillTableRows answers as `key=value` pairs, one space
-// between, in their order.
 func deferralFields(fields []any) string {
 	pairs := make([]string, 0, len(fields)/2)
 	for i := 0; i+1 < len(fields); i += 2 {

@@ -28,8 +28,6 @@ func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.Session
 	return holders, registry, sessions, js
 }
 
-// bucketsRigConn is bucketsRig with the test's own connection to the server, which the
-// registries write through.
 func bucketsRigConn(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, *nats.Conn) {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -92,9 +90,6 @@ func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 	}
 }
 
-// Buckets decodes a claim as the listener's registry decodes one (store.DecodeRoleClaim): a record
-// that names no holder is store.ErrMalformedRoleClaim, not a claim. A read under a context that
-// has ended answers that context's error, naming the read.
 func TestBucketsDecodeAClaimAsTheRegistryDoesWithinTheirContext(t *testing.T) {
 	holders, registry, _, js := bucketsRig(t)
 	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
@@ -167,8 +162,6 @@ func TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge(t *testing.T) {
 	}
 }
 
-// Holder reads a registered session from the bucket; a session the bucket does not hold, one
-// whose value does not decode and one no key may name are each gone (nats.ErrKeyNotFound).
 func TestBucketsReadAHolderFromTheSessionBucket(t *testing.T) {
 	holders, _, sessions, js := bucketsRig(t)
 	if err := sessions.Put("ses_live", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: "live"}); err != nil {
@@ -215,7 +208,6 @@ func TestBucketsReadACopyOfAnotherSessionsRecordAsNoHolder(t *testing.T) {
 	if entry, err := holders.Holder(context.Background(), "ses_victim"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("Holder(ses_victim) over a copy of ses_source's record = %+v, %v; want nats.ErrKeyNotFound", entry, err)
 	}
-	// The control: the source's own record is its holder's.
 	if entry, err := holders.Holder(context.Background(), "ses_source"); err != nil || entry.Title != "source" {
 		t.Fatalf("Holder(ses_source) = %+v, %v; want its record", entry, err)
 	}

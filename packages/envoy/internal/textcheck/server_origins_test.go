@@ -11,12 +11,8 @@ import (
 	"testing"
 )
 
-// textImport is the package that holds text.Origins, the list of origins every reader of a
-// Dispatch link reads through.
 const textImport = "github.com/sjawhar/envoy/internal/dispatch/text"
 
-// serverOriginsConstructor is the one function of package text that builds the server's list of
-// origins, from the canonical origin and the served and former lists (text.ServerOrigins).
 const serverOriginsConstructor = "ServerOrigins"
 
 // The server builds its list of origins in one place, text.ServerOrigins: cmd/dispatch's main and
@@ -45,10 +41,6 @@ func TestOnlyOneConstructorBuildsTheServersOrigins(t *testing.T) {
 			len(builds), serverOriginsConstructor, strings.Join(builds, "\n\t"), serverOriginsConstructor)
 	}
 
-	// The check sees a build however the file names it: under an imported name of its own, in a
-	// function literal, in a package-level variable, as a bare NewOrigins inside package text
-	// anywhere but in the constructor, and through a dot import, which is the finding itself. The
-	// constructor's own call is not one.
 	t.Run("the check sees what it guards", func(t *testing.T) {
 		root := t.TempDir()
 		planted := map[string]string{
@@ -117,9 +109,6 @@ func originsBuilds(roots ...string) (builds []string, read int, err error) {
 	return builds, read, nil
 }
 
-// namesNewOrigins reports whether decl names NewOrigins: as a selector on one of names, the names
-// its file imports text under, or, in package text itself (inText), as a bare identifier other
-// than the name NewOrigins is declared under.
 func namesNewOrigins(decl ast.Decl, names map[string]bool, inText bool) bool {
 	var declared *ast.Ident
 	if function, ok := decl.(*ast.FuncDecl); ok {
@@ -148,8 +137,6 @@ func namesNewOrigins(decl ast.Decl, names map[string]bool, inText bool) bool {
 	return found
 }
 
-// declName is how these checks name a top-level declaration: a function by its name, a method as
-// (receiver type).name, and a variable or a constant as "var" or "const" and its names.
 func declName(decl ast.Decl) string {
 	switch decl := decl.(type) {
 	case *ast.FuncDecl:

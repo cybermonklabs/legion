@@ -5,21 +5,16 @@ import (
 	"testing"
 )
 
-// listedSession is the definition of session that the list of the root holds.
 var listedSession = Term{
 	Name:       "session",
 	Definition: "One conversation of an agent, with its id, in which the agent does its work.",
 	Where:      "terms.md version 3 of ACME-1",
 }
 
-// definition is the text of Kind definition that Check judges for term.
 func definition(term Term) Text {
 	return Text{Node: term.Name, Kind: KindDefinition, Body: term.Definition, Where: term.Where}
 }
 
-// A proposed definition of a term that the list holds is a second definition, and the refusal
-// names the document that defines the term. The control: the same definition with no list, or
-// with a list that holds another term, breaks no rule.
 func TestSecondDefinitionInTheListIsRefused(t *testing.T) {
 	proposed := Term{Name: "session", Definition: "The record of one agent process in Envoy.", Where: where}
 	want := []Finding{finding(definition(proposed), "term-second-definition",
@@ -35,8 +30,6 @@ func TestSecondDefinitionInTheListIsRefused(t *testing.T) {
 	}
 }
 
-// A document that defines one term twice holds a second definition: the second one is refused,
-// with the count. The control: one definition of each of two terms breaks no rule.
 func TestSecondDefinitionInOneDocumentIsRefused(t *testing.T) {
 	first := Term{Name: "Session", Definition: "One conversation of an agent, in which the agent does its work.", Where: where}
 	second := Term{Name: "session", Definition: "The record of one agent process in Envoy.", Where: where}
@@ -50,7 +43,6 @@ func TestSecondDefinitionInOneDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A definition has one sentence. The control: the same definition in one sentence breaks no rule.
 func TestDefinitionOfTwoSentencesIsRefused(t *testing.T) {
 	heartbeat := Term{Name: "heartbeat", Definition: "The registration that a session sends again. It comes every 90 seconds.", Where: where}
 	want := []Finding{finding(definition(heartbeat), "definition-sentences", "the definition has 2 sentences, and a definition has one")}
@@ -63,12 +55,6 @@ func TestDefinitionOfTwoSentencesIsRefused(t *testing.T) {
 	}
 }
 
-// R50: a term "has one definition of one sentence". A footnote that a definition refers to is
-// part of it, as of every text, so its sentences count, and the finding names the footnote and the
-// way out: what the footnote says goes into the one sentence, or the footnote goes. The rows are
-// definitions of one sentence with a source in a footnote, and one with two footnotes. The
-// control: a definition of two sentences with no footnote gets the detail that counts its sentences
-// alone.
 func TestTheFindingOfADefinitionWithAFootnoteNamesTheFootnote(t *testing.T) {
 	const oneNote = "the definition has 2 sentences with its footnote, and a definition has one. " +
 		"A footnote is part of the definition that refers to it. " +
@@ -105,9 +91,6 @@ func TestTheFindingOfADefinitionWithAFootnoteNamesTheFootnote(t *testing.T) {
 	}
 }
 
-// A definition with no word is no sentence: R50 says a term has "one definition of one sentence",
-// and "42", "...", "—" and "12:30." hold no word with a letter. The control: a definition of one
-// sentence breaks no rule.
 func TestADefinitionWithNoWordIsRefused(t *testing.T) {
 	for _, body := range []string{"42", "...", "\u2014", "12:30."} {
 		term := Term{Name: "mark", Definition: body, Where: where}
@@ -128,8 +111,6 @@ func TestADefinitionWithNoWordIsRefused(t *testing.T) {
 	}
 }
 
-// Two term names are one term when they are the same in lower case with each run of spaces
-// collapsed to one. The control: a plural is another term.
 func TestTermNamesCompareLowercaseWithSpacesCollapsed(t *testing.T) {
 	listed := Term{Name: "work unit", Definition: "A piece of work that one agent does.", Where: "terms.md version 3 of ACME-1"}
 	proposed := Term{Name: "Work  Unit", Definition: "One task of an agent.", Where: where}
@@ -171,8 +152,6 @@ func TestTermNamesCompareInOneUnicodeForm(t *testing.T) {
 	}
 }
 
-// Names compare in the compatibility form: a ligature and a full-width letter read as the letters
-// they stand for, in the list and in one document. The control: a plural is still another term.
 func TestTermNamesCompareInTheCompatibilityForm(t *testing.T) {
 	file := Term{Name: "file", Definition: "The bytes of one document that Dispatch stores.", Where: "terms.md version 3 of ACME-1"}
 	detail := "terms.md version 3 of ACME-1 already defines this term. Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first"
@@ -247,13 +226,10 @@ func TestTermKeyIsTheCaselessFormOfAnIdentifier(t *testing.T) {
 	}
 }
 
-// nameDetail is the detail of the rule term-name for a name that holds the characters held.
 func nameDetail(held string) string {
 	return "the name holds " + held + ". A term name holds only the letters a to z, the digits 0 to 9, spaces and hyphens"
 }
 
-// refusedOf reports whether Check refuses proposed as a second definition of listed, and the
-// detail of its term-name finding ("" for none).
 func refusedOf(proposed, listed string) (second bool, name string) {
 	list := []Term{{Name: listed, Definition: "The first meaning of this name.", Where: "terms.md version 1 of ACME-1"}}
 	in := Input{Proposed: []Term{{Name: proposed, Definition: "Another meaning of this name.", Where: where}}, List: list}
@@ -312,10 +288,6 @@ func TestNamesThatReadAsOneAreOneTermOrARefusedName(t *testing.T) {
 	}
 }
 
-// A name that shows as a listed name is refused. "Heаrtbeat" with a Cyrillic а (U+0430) shows as
-// "Heartbeat", and its finding names that letter. A term name holds only the letters a to z, so a
-// name wholly in Cyrillic ("сессия") is refused too. The control: a name in those letters that is
-// no listed name gives no finding.
 func TestANameThatShowsAsAListedNameIsRefused(t *testing.T) {
 	list := []Term{{Name: "heartbeat", Definition: "The signal that a session sends.", Where: "terms.md version 1 of ACME-1"}}
 	check := func(name string) []Finding {

@@ -54,14 +54,8 @@ var keyPemFaults = []struct {
 	}, "not a PKCS#8 private key"},
 }
 
-// keyPemLeaks are what no refusal of a key.pem prints: the key's bytes and the parsers' words.
 var keyPemLeaks = []string{"hunter2pw-keybytes-1e8f60", "x509:", "asn1:"}
 
-// TestKeyPemInTheKeyDirIsNamedByItsSettingNeverItsPath: a key.pem in AGENT_SECRETS_KEY_DIR that
-// cannot be read, or holds no session key, is refused naming key.pem in AGENT_SECRETS_KEY_DIR,
-// with the system's reason or fixed text, by the chain's key-dir source and by sign --enrollment
-// alike, and neither the directory's path nor the key's bytes print. A key dir that holds a key
-// still signs (the control).
 func TestKeyPemInTheKeyDirIsNamedByItsSettingNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:84); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-keydir-b51e07"
@@ -177,11 +171,6 @@ func TestKeygenNamesKeyPemByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath: the machine cache's key.pem, in
-// ${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine, holds the machine session's key, so
-// a key there that cannot be read or holds no key, and a key that cannot be written there, are
-// refused naming key.pem in the machine cache, never its path. A cache that holds a session still
-// signs, and one that can be written still keeps the key (the controls).
 func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:191); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	const secret = "hunter2pw-statehome-9d61c2"
@@ -245,17 +234,8 @@ func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
 	})
 }
 
-// machineCacheWords is how every line names the machine cache, written out by hand.
 const machineCacheWords = "the machine cache (${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine)"
 
-// TestTheKeyDirIsNamedByItsSettingNeverItsPath: the key dir holds key.pem, so no line about it, or
-// about a file beside key.pem, spells its path: the chain's refusal of a key dir with no key.pem,
-// an enrollment file that cannot be read or is empty, a launcher's enrollment.error, a wait on a
-// pending marker nothing follows (the line it says as it starts to wait, which it says before it
-// reads its deadline, and its refusal), and the source `identity --source` names each say
-// AGENT_SECRETS_KEY_DIR, or its default's own expression where the variable is unset, with the
-// system's reason where a file call failed. What a launcher wrote in enrollment.error still
-// prints, and a key dir that holds a session still signs (the controls).
 func TestTheKeyDirIsNamedByItsSettingNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:316); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-keydirpath-7e3b40"
@@ -333,10 +313,6 @@ func TestTheKeyDirIsNamedByItsSettingNeverItsPath(t *testing.T) {
 	}
 }
 
-// TestTheKeyDirsNameIsWhereTheKeyDirIs: keyDirName names the key dir by the expression keyDir
-// resolves it by, never its path: AGENT_SECRETS_KEY_DIR, else under XDG_RUNTIME_DIR, else under
-// /run/user/$UID, where helper.DefaultSocket looks when XDG_RUNTIME_DIR is unset. The last row
-// shows keyDir is there, so the name is not a place the key dir is not.
 func TestTheKeyDirsNameIsWhereTheKeyDirIs(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:347).
 	for _, row := range []struct{ keyDir, runtime, want, dir string }{
@@ -355,12 +331,6 @@ func TestTheKeyDirsNameIsWhereTheKeyDirIs(t *testing.T) {
 	}
 }
 
-// TestAKeyDirMachineSessionMovesWithoutItsPaths: a machine session an older client left in the key
-// dir, beside machine-session, moves to the machine cache, and each refusal of the move names the
-// key dir by AGENT_SECRETS_KEY_DIR and the cache by where it is, with the system's reason, never a
-// path: a cache whose key.pem cannot be put in place, a key dir copy that cannot be removed, a
-// marker that cannot, a cache that cannot be made, and no directory for one. A move that can be
-// made still moves the session, which then signs (the control).
 func TestAKeyDirMachineSessionMovesWithoutItsPaths(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at keydir_printed_test.go:400); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-migrate-0f4c9a"

@@ -123,9 +123,6 @@ func TestDispatchSandboxRendersNoSignIn(t *testing.T) {
 		secretDataKeys(dispatchSecretData(t, m)))
 }
 
-// dispatchTailnetWithoutSignInArgs is the whole tailnet group with the sign-in group unset: the
-// default fixture less its three sign-in inputs, so the front door's own inputs are the ones
-// every other default-mode test sends.
 func dispatchTailnetWithoutSignInArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.SignInClientId = ""
@@ -206,9 +203,6 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 		name, input string
 		set         func(*gcp.DispatchArgs)
 	}
-	// The rows no group's table holds: the three that leave an input unset, which is how a sandbox
-	// goes without the in-cluster hub and the ingress it has no front door to do without, and the
-	// front door's own size and budget, which belong to no group and so are written here.
 	rows := []refusal{
 		{"natsInCluster unset", "natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = nil }},
 		{"natsInCluster false", "natsInCluster", func(a *gcp.DispatchArgs) { a.NatsInCluster = pulumi.BoolRef(false) }},
@@ -216,8 +210,6 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 		{"frontDoorReplicas", "frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"frontDoorPdbMinAvailable", "frontDoorPdbMinAvailable", func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(1) }},
 	}
-	// The whole sign-in group, each input set as its own table sets it and named by the input it
-	// sets.
 	for _, row := range dispatchSandboxSignInGroup {
 		rows = append(rows, refusal{row.input, row.input, row.set})
 	}
@@ -231,7 +223,6 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 			requireInputError(t, err, row.input)
 		})
 	}
-	// The same inputs as a sandbox consumer sends them, which is what the mode is.
 	_, err := gcp.ResolveDispatch(dispatchSandboxArgs())
 	require.NoError(t, err)
 }
@@ -250,8 +241,6 @@ var dispatchSandboxTailnetGroup = []dispatchInput{
 	{"frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = dispatchToolsImage }},
 }
 
-// dispatchSandboxSignInGroup is the sign-in group: the Google client Dispatch hands a browser to,
-// and the domain whose accounts it admits. Written here alone, as the tailnet group is.
 var dispatchSandboxSignInGroup = []dispatchInput{
 	{"signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = "example-client-id" }},
 	{"signInClientSecret", func(a *gcp.DispatchArgs) { a.SignInClientSecret = pulumi.String("example-client-secret") }},

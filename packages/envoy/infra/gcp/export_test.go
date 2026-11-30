@@ -2,13 +2,8 @@ package gcp
 
 import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 
-// CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
 
-// ShellCommand starts a shell under its test's deadline, ShellCommandUntilTheTestDeadline one that
-// ends on an event of its own under the test's deadline alone, and ScriptContext and
-// UntilTheTestDeadline are the deadlines a test gives any other command it starts (shell_test.go),
-// for the tests outside the package.
 var (
 	ShellCommand                     = shellCommand
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
@@ -16,14 +11,11 @@ var (
 	UntilTheTestDeadline             = untilTheTestDeadline
 )
 
-// ResolveNatsHub is newSettings' refusal, for gcp_test's refusal table, which needs no engine.
 func ResolveNatsHub(args *NatsHubArgs) error {
 	_, err := newSettings(args)
 	return err
 }
 
-// CloudConfigOf returns the cloud-config args give the hub's VM: the document, and the user data
-// the resolver rendered from it.
 func CloudConfigOf(args *NatsHubArgs) (CloudConfig, string, error) {
 	s, err := newSettings(args)
 	if err != nil {
@@ -32,8 +24,6 @@ func CloudConfigOf(args *NatsHubArgs) (CloudConfig, string, error) {
 	return s.vm.document(), s.userData, nil
 }
 
-// NatsHubAuthConf is the authorization args render for the hub's NATS server, for the test that
-// holds gcp:ClusteredNatsHub's to the same rendering.
 func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	s, err := newSettings(args)
 	if err != nil {
@@ -42,8 +32,6 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 	return s.vm.natsConf, nil
 }
 
-// ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests
-// assert. Tailnet is nil without tailnet, and Listener without a session listener.
 type ClusteredNatsHubSettings struct {
 	Name, Namespace, ServiceName, ServiceURL string
 	NatsImage, ReloaderImage, ExporterImage  string
@@ -63,7 +51,6 @@ type ClusteredNatsHubSettings struct {
 	RouteSecretName, RouteSecretKey, RouteStage string
 }
 
-// ClusteredHubTailnetSettings is the resolved tailnet entry.
 type ClusteredHubTailnetSettings struct {
 	ServiceName, TailnetDNSName     string
 	Tags                            []string
@@ -72,8 +59,6 @@ type ClusteredHubTailnetSettings struct {
 	TailnetNatsURL, TailnetEnvoyURL string
 }
 
-// ClusteredHubListenerSettings is the resolved session listener, its environment included,
-// wherever it was declared.
 type ClusteredHubListenerSettings struct {
 	Image, MachineID              string
 	SeedSecretName, SeedSecretKey string
@@ -82,8 +67,6 @@ type ClusteredHubListenerSettings struct {
 	Env                           []string
 }
 
-// ResolveClusteredNatsHub resolves gcp:ClusteredNatsHub's plain inputs for the external refusal
-// and default tests, which need no engine.
 func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettings, error) {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
@@ -118,13 +101,8 @@ func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettin
 	return settings, nil
 }
 
-// ClusteredHubRouteStages are routeAuthorization.stage's names, in their order.
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
 
-// ClusteredHubListenerNamed is the session listener args resolve, with its refusals naming path in
-// place of the input the listener is declared at, for the test that holds the listener's token
-// check to where it is declared rather than to the name a refusal gives it: its environment, and
-// the token check it requires, its issuer, audience and accounts, each "" or nil for none.
 func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []string, issuer, audience string, accounts []string, err error) {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
@@ -144,7 +122,6 @@ func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []s
 	return listener.env, "", "", nil, nil
 }
 
-// RefuseClusteredHubSecret is gcp:ClusteredNatsHub's check of a secret Input once it resolves.
 var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
 // ProtectClusteredHubStatefulSet is gcp:ClusteredNatsHub's chart transform, for the test that
@@ -161,15 +138,11 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.
 type DispatchRollingUpdate struct {
 	MaxUnavailable int
 	MaxSurge       int
 }
 
-// DispatchSettings is the resolved Dispatch configuration the external tests assert without
-// exporting the component's internal representation. RollingUpdate is nil unless StrategyType is
-// RollingUpdate.
 type DispatchSettings struct {
 	DatabaseVersion    string
 	DatabaseTier       string
@@ -197,7 +170,6 @@ type DispatchSettings struct {
 	SignInWorkspaceDomains []string
 }
 
-// ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
 func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	s, err := newDispatchSettings(args)
 	if err != nil {
@@ -232,7 +204,6 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	return settings, nil
 }
 
-// DispatchKubeconfig renders the component's stable exec-plugin kubeconfig for the golden test.
 func DispatchKubeconfig(endpoint, ca, name string) string {
 	return renderKubeconfig(endpoint, ca, name)
 }

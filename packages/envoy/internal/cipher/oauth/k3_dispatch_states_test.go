@@ -19,24 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestK3TradesByDispatchState is the table of what the token exchange answers each kind of trade
-// in each state of its project check: no check configured (BROKER_PROJECT_ACCESS_URL unset), and a
-// check against a Dispatch that admits the broker, answers its account token 403, or cannot be
-// reached. It drives the real projectaccess.Client against an httptest Dispatch or a port nothing
-// listens on, and needs no database. An operator entry's trade and a sign-in are decided before the
-// check, so their claims are written here and the check is asked alone (projectAccess); a machine
-// login's trade asks Dispatch while it decides (approverKind), so its rows run decide and then the
-// check, the order exchangeGrant runs them in.
-//
-// The rows of a machine login name its cost and its gap. While Dispatch cannot be reached every
-// machine login's trade is refused temporarily_unavailable, a full member's naming no project
-// included, which a broker that minted it unchecked would have minted as its person. With no check
-// configured a restricted member's machine is minted as its person: the broker cannot tell, so the
-// outside person is held to one project only on a broker that runs the check.
-//
-// Controls: expect the full member's machine naming no project to mint while Dispatch cannot be
-// reached, and that cell fails naming temporarily_unavailable; expect the restricted member's
-// machine to be refused with no check, and that cell fails naming the mint.
 func TestK3TradesByDispatchState(t *testing.T) {
 	const full, outside = "ada@example.com", "erin@other.example"
 	admits := func(t *testing.T) projectaccess.Access {

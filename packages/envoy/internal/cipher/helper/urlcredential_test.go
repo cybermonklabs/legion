@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/urlcredential_test.go
 //go:build linux
 
 package helper
@@ -182,8 +181,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	}
 	signIns := &stubSignIns{authority: &cipherclient.Authority{Key: key, CredentialID: "credential-1", Operator: "ada@example.com"}}
 
-	// refusal is what the helper makes of an enrolment the broker at address refuses: the
-	// enrolment's error, and the log and the session's last error enrollLoop writes from it.
 	type refusal struct {
 		err       error
 		log       string

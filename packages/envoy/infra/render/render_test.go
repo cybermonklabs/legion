@@ -28,7 +28,6 @@ const (
 	placeholderArn     = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/"
 )
 
-// run runs `envoy-infra render` with args and returns what it wrote and its exit code.
 func run(args ...string) (stdout, stderr string, code int) {
 	var out, errs bytes.Buffer
 	code = render.Command(args, &out, &errs)
@@ -50,7 +49,6 @@ func registered(t *testing.T, construct func(*pulumi.Context, pulumi.ResourceOpt
 	return m
 }
 
-// container returns the container named name from the task definition m registered.
 func container(t *testing.T, m *pulumitest.Mocks, name string) map[string]any {
 	t.Helper()
 	var containers []map[string]any
@@ -64,7 +62,6 @@ func container(t *testing.T, m *pulumitest.Mocks, name string) map[string]any {
 	return nil
 }
 
-// writeFile writes text to a file of its own and returns its path.
 func writeFile(t *testing.T, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "authorization.json")
@@ -72,8 +69,6 @@ func writeFile(t *testing.T, text string) string {
 	return path
 }
 
-// authorizationJSON is exampleAuthorization as the --authorization-file holds it: the component's
-// authorization input, spelled as the schema spells it.
 const authorizationJSON = `{
   "users": [
     {
@@ -101,8 +96,6 @@ const authorizationJSON = `{
   "noAuthUser": "example-fallback"
 }`
 
-// exampleAuthorization is Task 2.1's placeholder authorization, public keys only, as a consumer
-// passes it to the component.
 func exampleAuthorization() *envoyaws.AuthorizationArgs {
 	return &envoyaws.AuthorizationArgs{
 		Users: []envoyaws.UserArgs{
@@ -132,7 +125,6 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 	}
 }
 
-// natsArgs are placeholder inputs of a NatsService.
 func natsArgs() *envoyaws.NatsServiceArgs {
 	return &envoyaws.NatsServiceArgs{
 		Authorization: exampleAuthorization(),
@@ -172,7 +164,6 @@ func natsArgs() *envoyaws.NatsServiceArgs {
 	}
 }
 
-// listenerArgs are placeholder inputs of a WebhookListener.
 func listenerArgs() *envoyaws.WebhookListenerArgs {
 	return &envoyaws.WebhookListenerArgs{
 		MachineID: "example-machine",
@@ -218,7 +209,6 @@ func listenerArgs() *envoyaws.WebhookListenerArgs {
 	}
 }
 
-// flags returns the flags that set each value, a repeatable flag once per value.
 func flags(name string, values ...string) []string {
 	var args []string
 	for _, v := range values {
@@ -471,7 +461,6 @@ func TestWebhookListenerEnvSenderMessageFlags(t *testing.T) {
 	})
 }
 
-// filter is one entry of `render metric-filters --json`.
 type filter struct {
 	LogicalName     string `json:"logicalName"`
 	Pattern         string `json:"pattern"`
@@ -479,9 +468,6 @@ type filter struct {
 	MetricNamespace string `json:"metricNamespace"`
 }
 
-// The filters are the log metric filters each component registers, by logical name: a
-// NatsService names its filters from metricFilterLogicalNamePrefix, a WebhookListener from its
-// own name.
 func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 	for _, c := range []struct {
 		component, prefix, namespace string
@@ -541,7 +527,6 @@ func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 	}
 }
 
-// refusal is one invocation the command refuses: exit 2, nothing on stdout, and want on stderr.
 type refusal struct {
 	name  string
 	args  []string
@@ -734,7 +719,6 @@ func TestWebhookListenerEnvRefusals(t *testing.T) {
 			args: listenerFlags(nil, "--verdict-app-id", "not-a-number"),
 			want: `refused: --verdict-app-id: verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`,
 		},
-		// Usage errors.
 		{
 			name: "no --machine-id", usage: true,
 			args: listenerFlags([]string{"machine-id"}),
@@ -796,7 +780,6 @@ const (
 	nearSeed = "SUAKYAHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 )
 
-// percentEncoded spells every byte of text as %XX.
 func percentEncoded(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
@@ -1003,7 +986,6 @@ func TestRenderNeverEchoesASeed(t *testing.T) {
 		})
 	}
 
-	// The same shapes, with 58 base32 letters that are no seed, render as any value does.
 	nearFile := writeFile(t, strings.Replace(authorizationJSON, `"envoy.example.>"`, `"envoy.`+nearSeed+`.>"`, 1))
 	nearPath := filepath.Join(t.TempDir(), nearSeed+".json")
 	require.NoError(t, os.WriteFile(nearPath, []byte(authorizationJSON), 0o600))

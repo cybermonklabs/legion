@@ -26,10 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sharedRoleClaims is a shared listener's POST /v1/roles/set over the edge rig's stores: no edge
-// mode, a machine of its own, and broker tokens checked as every listener that verifies them
-// checks them (byToken). The bare handler is a request under the shared token, which proves no
-// broker caller.
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger

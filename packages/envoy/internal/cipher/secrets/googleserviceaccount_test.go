@@ -22,17 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// serviceAccountEmail is the account a google-service-account secret of a person's fleet names.
 const serviceAccountEmail = "dev-aditya@example-identities.iam.gserviceaccount.com"
 
 // serviceAccountPath is the resource the broker must ask for that account: the generateAccessToken
 // verb keeps its colon, which an escaped path would have turned into %3A.
 const serviceAccountPath = "/v1/projects/-/serviceAccounts/" + serviceAccountEmail + ":generateAccessToken"
 
-// serviceAccountValue is the stored value of such a secret.
 const serviceAccountValue = `{"service_account":"` + serviceAccountEmail + `"}`
 
-// brokerOwnToken is the broker's own Google credential, the one every request to IAM carries.
 const brokerOwnToken = "broker-own-token-4c91"
 
 // brokerSource is the fixed credential a test mints with, so no Google credential is ever looked
@@ -41,8 +38,6 @@ func brokerSource() oauth2.TokenSource {
 	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwnToken, TokenType: "Bearer"})
 }
 
-// iamServer is a fake IAM Service Account Credentials API answering handle, and the count of the
-// requests it received.
 func iamServer(t *testing.T, handle http.HandlerFunc) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
@@ -54,10 +49,6 @@ func iamServer(t *testing.T, handle http.HandlerFunc) (*httptest.Server, *atomic
 	return server, &calls
 }
 
-// TestGoogleServiceAccountMintImpersonatesTheStoredAccount pins what the broker asks Google for:
-// the generateAccessToken of the account the deployment binds to the secret, which is the one
-// its stored value names too, as the broker's own credential, for one hour at the cloud-platform
-// scope, and the bare access token back.
 func TestGoogleServiceAccountMintImpersonatesTheStoredAccount(t *testing.T) {
 	var gotPath, gotMethod, gotAuthorization, gotContentType, gotBody string
 	server, calls := iamServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -149,9 +140,6 @@ func TestGoogleServiceAccountMintNamesGooglesVerdict(t *testing.T) {
 	}
 }
 
-// TestGoogleServiceAccountMintErrorsQuoteNoToken: neither the broker's own credential, the token
-// Google minted nor the stored value reaches an error the broker logs and answers a session with,
-// however the answer fails.
 func TestGoogleServiceAccountMintErrorsQuoteNoToken(t *testing.T) {
 	const minted = "impersonated-access-token-7ab2"
 	for _, tc := range []struct {

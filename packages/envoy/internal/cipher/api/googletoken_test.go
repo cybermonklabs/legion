@@ -113,9 +113,6 @@ func TestVerifyGoogleAnswersAnUnverifiedAddress(t *testing.T) {
 	}
 }
 
-// TestVerifyGoogleRefusesATokenOfAnotherAudience: the verification it does keep is the token's
-// own — the issuer, the audience, the signature and the expiry — so a token minted for another
-// service is refused before any claim of it is read.
 func TestVerifyGoogleRefusesATokenOfAnotherAudience(t *testing.T) {
 	t.Parallel()
 	verifier, issuer, key := newGoogleVerifier(t)

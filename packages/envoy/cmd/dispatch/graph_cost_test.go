@@ -176,7 +176,6 @@ type costListener struct {
 	accepting atomic.Bool
 }
 
-// Accept opens or closes the stub to deliveries.
 func (l *costListener) Accept(accepting bool) { l.accepting.Store(accepting) }
 
 func costEnvoy(t *testing.T) *costListener {
@@ -201,9 +200,7 @@ func costEnvoy(t *testing.T) *costListener {
 	return stub
 }
 
-// costReading is one path on one arm: every reading it took, in the order they were taken.
 type costReading struct {
-	// operation is the path or read measured, arm the arm it was measured on.
 	operation, arm string
 	// shape is the corpus the readings were taken over, empty where the measurement has one.
 	shape string
@@ -239,7 +236,6 @@ func (r costReading) printed() string {
 	return strings.Join(parts, " ")
 }
 
-// costMilliseconds is one duration in milliseconds, to a tenth.
 func costMilliseconds(taken time.Duration) float64 {
 	return float64(taken.Microseconds()) / 1000
 }

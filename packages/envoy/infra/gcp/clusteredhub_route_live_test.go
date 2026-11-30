@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// routeLiteral finds a route credential written into nats.conf as a literal: a quoted password
-// in the cluster block's authorization, or a route URL that carries a user and password. The
-// rendering this component writes names the variables instead, and holds neither.
 var routeLiteral = regexp.MustCompile(`"password":\s*"[^"]*"|nats://[^"\s,@/]+:[^"\s,@/]+@`)
 
 // What the chart renders at each stage of routeAuthorization, and what nats-server makes of it.
@@ -149,8 +146,6 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 			}
 			return nil
 		})
-		// A client another test left dialing 127.0.0.1 does not reach a server here, at its client
-		// port or its route port: each listens at its host alone (requireNoStrayReaches).
 		for _, s := range servers {
 			requireNoStrayReaches(t, s.name, s.host, s.client)
 			requireNoStrayReaches(t, s.name, s.host, s.route)
@@ -205,8 +200,6 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 	})
 }
 
-// envNames is the names of the hub's nats container's env, in the order the rendered StatefulSet
-// lists them.
 func envNames(t *testing.T, r *clusteredHubRender) []string {
 	t.Helper()
 	var names []string
@@ -216,8 +209,6 @@ func envNames(t *testing.T, r *clusteredHubRender) []string {
 	return names
 }
 
-// checkConfig runs nats-server -t on r's nats.conf and auth.conf, in a directory of their own, with
-// SERVER_NAME set as each pod sets it and vars beside it, and no other NATS_ROUTE_ variable.
 func checkConfig(t *testing.T, natsServer string, r *clusteredHubRender, vars []string) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -229,14 +220,10 @@ func checkConfig(t *testing.T, natsServer string, r *clusteredHubRender, vars []
 	return string(out), err
 }
 
-// withoutRouteVars is env without any NATS_ROUTE_ variable, so the test's own environment cannot
-// supply one.
 func withoutRouteVars(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, "NATS_ROUTE_") })
 }
 
-// routeServer is one nats-server on a rendered nats.conf whose routes and authorization are the
-// file's own (writeRouteServerConf, routeServerArgs), listening at host.
 type routeServer struct {
 	name                   string
 	host                   string
@@ -265,17 +252,12 @@ func writeRouteServerConf(t *testing.T, r *clusteredHubRender, dir, routeHost st
 	require.NoError(t, os.WriteFile(filepath.Join(dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
 }
 
-// routeServerArgs are r's nats container's arguments for a local server whose configuration
-// writeRouteServerConf wrote into dir: the pod's configuration directory dir, and its client and
-// monitoring ports and PID file, on host.
 func routeServerArgs(t *testing.T, r *clusteredHubRender, dir, host string, client, monitor int) []string {
 	t.Helper()
 	return append(podArgs(t, stringList(t, r.container(t, "nats")["args"]), map[string]string{"/etc/nats-config/": dir + "/"}),
 		"-a", host, "-p", strconv.Itoa(client), "-m", strconv.Itoa(monitor), "-P", filepath.Join(dir, "nats.pid"))
 }
 
-// startRouteServer starts a server named name on r's nats.conf and auth.conf, on the three ports
-// drawn at host, with vars in its environment beside SERVER_NAME.
 func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, drawn []int, vars []string) *routeServer {
 	t.Helper()
 	dir := t.TempDir()
@@ -287,8 +269,6 @@ func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, hos
 	return s
 }
 
-// startRogue starts a nats-server named name with no configuration file and no JetStream, in the
-// hub's cluster by name, soliciting routes, on the three reserved ports drawn at host.
 func startRogue(t *testing.T, natsServer, name, host string, drawn []int, routes []string) *cmdtest.Process {
 	t.Helper()
 	return startReady(t, name, exec.Command(natsServer, "-n", name, "-a", host, "-p", strconv.Itoa(drawn[0]), "-m", strconv.Itoa(drawn[1]),
@@ -320,7 +300,6 @@ func listeningForRoutesOn(host string, port int) func(*cmdtest.Process) error {
 	}
 }
 
-// otherNames is the set of the names of servers but s.
 func otherNames(servers []*routeServer, s *routeServer) map[string]bool {
 	names := map[string]bool{}
 	for _, other := range servers {

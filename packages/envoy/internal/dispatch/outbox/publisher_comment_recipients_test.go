@@ -41,15 +41,11 @@ func seedThreadComment(t *testing.T, database *store.Store, issueKey, anchoredOn
 	return id
 }
 
-// appendCommentEvent appends a comment event on T-1 with the payload the API writes for it.
 func appendCommentEvent(t *testing.T, database *store.Store, broker *events.Broker, eventType string, actor model.Actor, comment model.Comment, mentioned ...string) model.Event {
 	t.Helper()
 	return appendIssueCommentEvent(t, database, broker, "T-1", eventType, actor, comment, mentioned...)
 }
 
-// appendIssueCommentEvent appends a comment event on issueKey's issue with the payload the API
-// writes for it: the comment's mentions resolved to each session of mentioned, whose attempt
-// rows the outbox's session routes read (destinations.leftToMention).
 func appendIssueCommentEvent(t *testing.T, database *store.Store, broker *events.Broker, issueKey, eventType string, actor model.Actor, comment model.Comment, mentioned ...string) model.Event {
 	t.Helper()
 	comment.IssueKey = new(issueKey)
@@ -65,7 +61,6 @@ func appendIssueCommentEvent(t *testing.T, database *store.Store, broker *events
 	})
 }
 
-// makePrimary makes the document the issue's primary document, as its spec is.
 func makePrimary(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `update artifacts set is_primary = true where id = $1`, artifactID); err != nil {
@@ -73,7 +68,6 @@ func makePrimary(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-// seedSecondIssue inserts a second issue, with no route, in the project seedIssue made.
 func seedSecondIssue(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -84,16 +78,11 @@ func seedSecondIssue(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// recipientCheck is one event of a case and the sessions whose own topics it must reach, in order.
 type recipientCheck struct {
 	event model.Event
 	want  []string
 }
 
-// TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions appends comment events as the API
-// writes them, runs one batch of the outbox over them, and reads which sessions' own topics each
-// event reached. The claim and the route come from the issue's row, as the outbox reads them. The
-// claimant's copy is #2225's (addClaimantRoute); the thread's sessions are #2366's.
 func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -318,8 +307,6 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck
 	}{
 		{
-			// A spec written without a claim: the session that wrote every version of the spec held
-			// no claim.
 			name: "a person's conversation comment, its edit and its delete reach the spec's sessions, and a reopening does not",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker, spec string) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
@@ -431,7 +418,6 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each row has its own database and broker, and reads the test's actors only.
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
@@ -454,7 +440,6 @@ func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-// eventRow is what a batch left on an event's row.
 type eventRow struct {
 	destinations []string
 	attempts     int
@@ -473,7 +458,6 @@ func readEventRow(t *testing.T, database *store.Store, eventID int64) eventRow {
 	return row
 }
 
-// appendIssueMessage appends a person's message on T-1, an event that takes no comment recipient.
 func appendIssueMessage(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	return appendEvent(t, database, broker, model.Event{
@@ -572,9 +556,6 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 	}
 }
 
-// A reply whose reply_to is not a uuid replies under no comment, so its thread reaches no session:
-// the reply is published to its owner topic, its route and its claimant, with no attempt counted,
-// and holds nothing back.
 func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}
@@ -612,7 +593,6 @@ func repairDocumentCredits(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// makeDue makes each event's back-off fall due now, as the passing of time would.
 func makeDue(t *testing.T, database *store.Store, events ...model.Event) {
 	t.Helper()
 	ids := make([]int64, 0, len(events))
@@ -883,8 +863,6 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 	}
 }
 
-// waitOut makes event an earlier attempt's: not due for the next hour, one attempt counted, and
-// reached already on each of reached.
 func waitOut(t *testing.T, database *store.Store, event model.Event, reached ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -909,8 +887,6 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
 	stalled := model.Actor{Kind: "session", ID: "session-stalled"}
 	topic := "notifications.dispatch.issue.T-1.comment.created"
-	// reply appends sami's reply in a new thread on the document on names, or on none, whose root
-	// author writes and each of members then replies in, and returns its event.
 	reply := func(t *testing.T, database *store.Store, broker *events.Broker, on string, author model.Actor, members ...model.Actor) model.Event {
 		t.Helper()
 		root := seedThreadComment(t, database, "T-1", on, author, nil)
@@ -930,9 +906,6 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 		want []string
 	}{
 		{
-			// The earlier event reached the session in an attempt before its document's credit
-			// list broke; the later one is bound for it and for a session the earlier one never
-			// reached.
 			name: "the earlier event's recipient read fails",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
@@ -1052,10 +1025,6 @@ func TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder(t *test
 	}
 }
 
-// A process that stops mid-batch releases the batch's events (settle), and an event whose recipient
-// query failed is no exception: it is neither backed off nor left claimed, whether the stop is what
-// failed the query or the query failed in the store and the stop came while the batch's answers
-// were still due.
 func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) {
 	t.Parallel()
 	sami := model.Actor{Kind: "user", ID: "sami"}

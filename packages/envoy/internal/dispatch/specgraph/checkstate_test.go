@@ -206,8 +206,6 @@ func TestCheckState(t *testing.T) {
 			c.productionProgram("c2")
 			c.Results[3].TestAuthors = nil
 		}, want: CheckState{ID: checkStateProductionProgram.ID, State: "unknown", Reason: "fault_by_test_author"}},
-		// An author of only white space names nobody, by the test that Validate reads a missing text
-		// with (hasWord).
 		{name: "v-state 15, no author of the test: the one test author is only white space", change: func(c *checkCase) { c.Results[1].TestAuthors = []string{" "} },
 			want: CheckState{State: "unknown", Reason: "fault_by_test_author"}},
 		{name: "v-state 15, no author: the author of the fault is only white space", change: func(c *checkCase) { c.Results[1].FaultAuthor = " " },
@@ -250,8 +248,6 @@ func TestCheckState(t *testing.T) {
 			c.replace(bare)
 			c.Results[0].Outcome = OutcomeFail
 		}, want: CheckState{State: "unknown", Reason: "no_failing_example"}},
-		// A failing example of no letter and no digit is a missing one, by the rule that Validate
-		// reads it with (TestTheTreeAndTheDerivationReadOneMissingFailingExample).
 		{name: "R9: the approved failing example of the check is a text of no letter and no digit", change: func(c *checkCase) {
 			bare := checkStateCheck
 			bare.FailingExample = "-"
@@ -408,8 +404,6 @@ func TestCheckState(t *testing.T) {
 		{name: "R9, a later failing example that missed its fault and names its own commit as planted_on: unknown (planted_on_tested_commit)", change: func(c *checkCase) {
 			c.Results = append(c.Results, laterMissed(func(r *Result) { r.Commit = r.PlantedOn }))
 		}, want: CheckState{State: "unknown", Reason: "planted_on_tested_commit"}},
-		// The same of c1's caught failing example, the newest one: a record that does not say where
-		// its fault was planted counts nowhere, whatever its commit.
 		{name: "R9, c1's caught failing example names no fault path: unknown (no_fault_paths)", change: func(c *checkCase) { c.Results[1].FaultPaths = nil },
 			want: CheckState{State: "unknown", Reason: "no_fault_paths"}},
 		{name: "R9, c1's caught failing example names no planted_on, and the commit it names, its own, is not the subject's", change: func(c *checkCase) {
@@ -459,10 +453,6 @@ func TestCheckState(t *testing.T) {
 			c.Results = append(c.Results, later)
 			c.Uncited = map[string]map[string]string{later.Commit: {c.check: "test-not-in-code"}}
 		}, want: CheckState{State: "unknown", Reason: "failing_example_missed"}},
-		// A missed failing example whose planted_on names no commit of the history cannot be placed,
-		// and it names another commit than the subject's, so it counts nowhere here and c1's caught
-		// one decides (R8): CI's refusal at the commit its planted_on names, or at its own commit,
-		// changes that no more than the record does.
 		{name: "R9, a later missed failing example planted on c9, no commit of the history, counts nowhere at c1", change: func(c *checkCase) {
 			c.Results = append(c.Results, laterMissed(func(r *Result) { r.PlantedOn = "c9" }))
 		}, want: CheckState{State: "true", Reason: "passed", From: "c1"}},
@@ -502,16 +492,10 @@ func TestCheckState(t *testing.T) {
 			missed.Outcome = OutcomePass
 			c.Results = append(c.Results, checkRun("c2", OutcomePass, checkStateRun.Add(time.Hour)), missed)
 		}, want: CheckState{State: "unknown", Reason: "failing_example_missed"}},
-		// The same of a program check of production: a failing example of the test of c1 that missed
-		// its fault counts only at c1, so at c2 it says nothing, and the failing example that the test
-		// of c2 caught decides.
 		{name: "the rule that replaces The Spec's R8, a newer failing example of a program check of production whose test of c1 missed its fault counts nowhere at c2: true from d2", change: func(c *checkCase) {
 			c.programPass(checkStateProductionProgram, "c2", "c2")
 			c.Results = append(c.Results, programResult(checkStateProductionProgram, ResultFailingExample, OutcomePass, "c1", 70*time.Minute))
 		}, want: CheckState{ID: checkStateProductionProgram.ID, State: "true", Reason: "passed", From: "d2"}},
-		// A fault path that is empty or only white space is no path: a record whose paths are all
-		// such reads as one with no path, and one with such a path beside a real one reads unknown with
-		// a reason of its own, and is neither left out nor counted.
 		{name: "R9, a later failing example that missed its fault and whose one fault path is a space: unknown (no_fault_paths), and not true from c1's caught one", change: func(c *checkCase) {
 			c.Results = append(c.Results, laterMissed(func(r *Result) { r.FaultPaths = []string{" "} }))
 		}, want: CheckState{State: "unknown", Reason: "no_fault_paths"}},
@@ -529,9 +513,6 @@ func TestCheckState(t *testing.T) {
 			unplanted.PlantedOn, unplanted.At = "", checkStateRun.Add(time.Minute)
 			c.Results = slices.Insert(c.Results, 1, unplanted)
 		}, want: CheckState{State: "true", Reason: "passed", From: "c1"}},
-		// R7: "Of several results that count, the latest counts." The order of record is the time
-		// of a result, then its seq: of two failing examples at one time, the one recorded later
-		// decides.
 		{name: "R7, a later failing example that missed its fault, at the time of c1's caught one and recorded after it: unknown (failing_example_missed)", change: func(c *checkCase) {
 			c.Results = append(c.Results, laterMissed(func(r *Result) { r.At = c.Results[1].At }))
 		}, want: CheckState{State: "unknown", Reason: "failing_example_missed"}},
@@ -566,9 +547,6 @@ func TestCheckState(t *testing.T) {
 			c.productionProgram("c1")
 			c.Uncited = map[string]map[string]string{"c2": {checkStateProductionProgram.ID: "test-not-in-code"}}
 		}, want: CheckState{ID: checkStateProductionProgram.ID, State: "unknown", Reason: "uncited", Detail: "test-not-in-code"}},
-		// The runs of a program check of production or of the graph count at the commit of their
-		// test as its failing examples do, so a run of the test of c1 counts nowhere at c2, and a
-		// refusal at c1 changes nothing there.
 		{name: "a program check of production whose pass ran the test of c1 counts nowhere at c2", change: func(c *checkCase) {
 			c.programPass(checkStateProductionProgram, "c1", "c2")
 		}, want: CheckState{ID: checkStateProductionProgram.ID, State: "unknown", Reason: "subject_moved"}},
@@ -583,8 +561,6 @@ func TestCheckState(t *testing.T) {
 			c.programPass(checkStateGraphProgram, "c1", "c2")
 			c.Uncited = map[string]map[string]string{"c1": {checkStateGraphProgram.ID: "test-not-in-code"}}
 		}, want: CheckState{ID: checkStateGraphProgram.ID, State: "unknown", Reason: "subject_moved"}},
-		// A failing example that the test of c1 caught counts nowhere at c2 either, so the check
-		// reads unknown there with CI's refusal at c1 as without it.
 		{name: "a program check of the graph whose pass ran the test of c2 and whose failing example the test of c1 caught", change: func(c *checkCase) {
 			c.programPass(checkStateGraphProgram, "c2", "c1")
 		}, want: CheckState{ID: checkStateGraphProgram.ID, State: "unknown", Reason: "no_failing_example"}},
@@ -592,13 +568,6 @@ func TestCheckState(t *testing.T) {
 			c.programPass(checkStateGraphProgram, "c2", "c1")
 			c.Uncited = map[string]map[string]string{"c1": {checkStateGraphProgram.ID: "test-not-in-code"}}
 		}, want: CheckState{ID: checkStateGraphProgram.ID, State: "unknown", Reason: "no_failing_example"}},
-		// R48 bounds a refusal to its commit: "At that commit, such a check reads unknown, and no
-		// result of it counts." No result counts at another commit in any case (R8), so a refusal
-		// elsewhere changes no state here: a run of the test of c1 counts nowhere at c2, refused or
-		// not, and the results of the test of c2 decide. Each row: Q or its like of the graph, at
-		// subject c2 under deploy d2 at tx1, with a pass of the test of c2 and a failing example
-		// that the test of c2 caught, and the row's newer result of the test of c1, where CI refused
-		// the check.
 		{name: "R48, a newer failure of the test of c1 counts nowhere at c2, refused there or not: production", change: func(c *checkCase) {
 			c.programPass(checkStateProductionProgram, "c2", "c2")
 			c.Results = append(c.Results, programResult(checkStateProductionProgram, ResultRun, OutcomeFail, "c1", 2*time.Hour))
@@ -641,21 +610,10 @@ func TestCheckState(t *testing.T) {
 			change: passReadAnotherSubject(checkStateGraphProgram, true), want: CheckState{ID: checkStateGraphProgram.ID, State: "unknown", Reason: "ci_fault"}},
 		{name: "control: with no refusal, a pass of a program check of the graph at another transaction counts nowhere, and the job that ended at c2 reads ci_fault",
 			change: passReadAnotherSubject(checkStateGraphProgram, false), want: CheckState{ID: checkStateGraphProgram.ID, State: "unknown", Reason: "ci_fault"}},
-		// The same of a failing example of a program check of the code: it counts never at a
-		// subject at its own commit, which CI tested (step 7), so at the fault's own commit, with the
-		// tree and the ties of c1, CI's refusal at c1 takes out no failing example that counts there,
-		// and the run of the job that ended there with no result that counts reads ci_fault (R9),
-		// with the refusal as without it.
 		{name: "R48, a refusal at c1 at the fault's own commit, where c1's caught failing example counts nowhere: the job that ended there reads ci_fault",
 			change: atTheFaultsOwnCommit(true), want: CheckState{State: "unknown", Reason: "ci_fault"}},
 		{name: "control: with no refusal, c1's caught failing example counts nowhere at the fault's own commit, and the job that ended there reads ci_fault",
 			change: atTheFaultsOwnCommit(false), want: CheckState{State: "unknown", Reason: "ci_fault"}},
-		// An agent or a query of the code counts its runs and its failing examples at their own
-		// commit alone (R8). With its pass at c1 no run
-		// counts at c2, so it reads subject_moved, with CI's refusal at c1 as without it: a refusal
-		// reaches its own commit alone, and the results of c1 say nothing at c2 in any case. With
-		// its pass and its failing example at c2 it reads true there, again with the refusal at c1
-		// as without it.
 		{name: "control: an agent of the code whose pass at c1 does not count at c2", change: func(c *checkCase) {
 			c.codeResults(checkStateCodeAgent, "c1")
 		}, want: CheckState{ID: checkStateCodeAgent.ID, State: "unknown", Reason: "subject_moved"}},
@@ -717,9 +675,6 @@ func TestCheckState(t *testing.T) {
 				productionRun(checkStateProduction, "d2", OutcomePass, checkStateRun.Add(2*time.Hour)),
 				Result{Check: checkStateProduction.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, At: checkStateRun.Add(125 * time.Minute)})
 		}, want: CheckState{ID: checkStateProduction.ID, State: "true", Reason: "passed", From: "d2"}},
-		// R48: "At that commit, such a check reads unknown, and no earlier result of it counts." For
-		// a query or an agent of production or of the graph too, CI's refusal at S.Commit counts, and
-		// one at another commit does not (step 2).
 		{name: "R48, a query of production that CI refused at the commit of a deploy subject", change: func(c *checkCase) {
 			c.add(checkStateProduction)
 			c.Subject = Point{Commit: "c9", Deploy: "d2"}
@@ -800,10 +755,6 @@ func TestCheckState(t *testing.T) {
 	}
 }
 
-// atTheFaultsOwnCommit is the change of a row of TestCheckState: subject the commit of c1's caught
-// failing example, which CI tested, with the tree and the ties of c1, where the fault was planted,
-// so that the example counts nowhere there; no run of C at the subject; a run of C's job that ended
-// there with no result; and, with refused, CI's refusal of C at c1.
 func atTheFaultsOwnCommit(refused bool) func(c *checkCase) {
 	return func(c *checkCase) {
 		c.commit(c.Results[1].Commit, "c1")
@@ -815,11 +766,6 @@ func atTheFaultsOwnCommit(refused bool) func(c *checkCase) {
 	}
 }
 
-// The files and the approved spec decide which checks deriveChecks judges: each check that the
-// approved spec holds a current text of, in the order of its id. A check whose current approved text
-// the files do not hold reads not built, whatever its results, also when they hold an earlier
-// approved text of it; a check the files hold that the approved spec never held has no state here,
-// since the comparison of R2 refuses it.
 func TestDeriveChecksJudgesTheApprovedChecks(t *testing.T) {
 	t.Parallel()
 	s := newCheckCase(t)
@@ -840,13 +786,6 @@ func TestDeriveChecksJudgesTheApprovedChecks(t *testing.T) {
 	}
 }
 
-// R9: "No setting makes the failing example optional", and a check "whose current text has no
-// failing example that failed when it should" reads unknown. The rules of the tree and the
-// derivation read a missing failing example by one rule: the schema (an absent one) or Validate
-// (one of no letter and no digit) refuses the check exactly when deriveChecks reads it unknown,
-// no_failing_example, whatever its results. Each row is the base of TestCheckState, a pass and a
-// caught fault at c1, with the failing example of C's text, in the files and in the approved spec,
-// replaced by the row's text.
 func TestTheTreeAndTheDerivationReadOneMissingFailingExample(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

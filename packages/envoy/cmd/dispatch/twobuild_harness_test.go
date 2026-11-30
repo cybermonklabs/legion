@@ -47,14 +47,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// ───── the previous build ───────────────────────────────────────────────────
-
-// previousBuildVariable names the directory build-dispatch-build.sh wrote for the previous build.
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
 
-// firstRolloutBuildVariable names the directory build-dispatch-build.sh wrote for the first-rollout
-// build, firstRolloutRelease, which TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet
-// runs as its earlier build.
 const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 
 // firstRolloutRelease is the commit of the first-rollout build, the release tagged
@@ -67,8 +61,6 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // which that job gives the browser run against the first-rollout build.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
-// previousBuildParts is every part of a previous build's directory a row reads, as
-// build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
 	path string
 	dir  bool
@@ -83,21 +75,16 @@ var previousBuildParts = []struct {
 	{"text/testdata/dispatch-href-references.json", false},
 }
 
-// previousBuild is the directory of the previous build and the commit it was built from.
 type previousBuild struct {
 	dir    string
 	commit string
 }
 
-// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openFirstRolloutBuild
-// DISPATCH_FIRST_ROLLOUT_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
 
-// openFirstRolloutBuild also fails the test when the build's COMMIT is another commit than
-// firstRolloutRelease, before any server starts.
 func openFirstRolloutBuild(t *testing.T) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + firstRolloutRelease
@@ -109,9 +96,6 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 	return build
 }
 
-// openBuild reads the build the variable names. It skips the test when the variable is unset,
-// naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
-// variable names lacks any part a row reads.
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
@@ -151,8 +135,6 @@ func (b previousBuild) path(parts ...string) string {
 	return filepath.Join(append([]string{b.dir}, parts...)...)
 }
 
-// ───── the two builds ───────────────────────────────────────────────────────
-
 // twoBuilds is one process of each build on one database and one NATS server: a is the previous
 // build's, b is this tree's.
 type twoBuilds struct {
@@ -162,8 +144,6 @@ type twoBuilds struct {
 	binary string
 }
 
-// newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one.
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
@@ -174,8 +154,6 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
-// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	binary := cmdtest.Build(t, "envoy-dispatch")
@@ -184,8 +162,6 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	return b
 }
 
-// laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
 func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
 	t.Helper()
 	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
@@ -217,8 +193,6 @@ func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 	})
 }
 
-// lanePageEntry is the entry chunk of lanePage, the dashboard every process migrateInOrder boots
-// serves.
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
 // migrateInOrder boots each of binaries in turn alone on the database url names, with a NATS
@@ -279,7 +253,6 @@ func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 	}
 }
 
-// options is what both builds' processes start with: the pair's NATS, the one signing key, and env.
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 	return dispatchOptions{NATSURL: b.nats, SigningKey: multiprocessSigningKey, Env: env}
 }
@@ -298,7 +271,6 @@ func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatch
 	return b.a
 }
 
-// startCurrent starts a process of this tree and returns once it answers /healthz.
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	options := b.options(env)
@@ -311,7 +283,6 @@ func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchP
 func (b *twoBuilds) previous() *dispatchProcess { return b.a }
 func (b *twoBuilds) current() *dispatchProcess  { return b.b }
 
-// buildName is what a failure calls a process: which build it runs.
 func (b *twoBuilds) buildName(p *dispatchProcess) string {
 	if p == b.a {
 		return b.previousName()
@@ -319,7 +290,6 @@ func (b *twoBuilds) buildName(p *dispatchProcess) string {
 	return b.currentName()
 }
 
-// previousName and currentName are what a failure calls each build.
 func (b *twoBuilds) previousName() string {
 	return "previous build (" + shortCommit(b.build.commit) + ")"
 }
@@ -352,7 +322,6 @@ func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	return answer
 }
 
-// jsonBody is value as a request body.
 func jsonBody(t *testing.T, value any) string {
 	t.Helper()
 	body, err := json.Marshal(value)
@@ -361,8 +330,6 @@ func jsonBody(t *testing.T, value any) string {
 	}
 	return string(body)
 }
-
-// ───── the previous build's owner lock protocol ─────────────────────────────
 
 // registeredOwnerLockProtocol waits up to within for the one server process database's registry
 // holds (server_processes) and answers the owner lock protocol it registered with

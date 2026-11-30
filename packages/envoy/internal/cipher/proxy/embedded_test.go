@@ -45,7 +45,6 @@ func isatap(u byte, v4 [4]byte) netip.Addr {
 	return netip.AddrFrom16(a)
 }
 
-// isatapWords is the words a refusal names an ISATAP address's IPv4 address with.
 const isatapWords = "the ISATAP form (interface identifier 0:5efe or 200:5efe) of"
 
 // embeddingForms are the IPv6 forms that carry an IPv4 address: each form's name, the words a
@@ -90,9 +89,6 @@ var embeddingForms = []struct {
 	{"ISATAP 200:5efe", isatapWords, func(v4 [4]byte) netip.Addr { return isatap(0x02, v4) }},
 }
 
-// refusalOf is the whole answer netaddr.DialRefusal gives an address that carries v4 in the form
-// whose words are words, when bare is v4's own rule: the form's words, v4 and its rule; and bare
-// alone for the IPv4-mapped form, which is v4 itself.
 func refusalOf(words, v4, bare string) string {
 	if words == "" {
 		return bare
@@ -121,7 +117,6 @@ func localUse(v4 [4]byte) []netip.Addr {
 // last a ClusterIP, refused only by the cluster ranges.
 var refusedIPv4 = []string{"169.254.169.254", "10.0.0.5", "127.0.0.1", "100.64.1.2", "0.1.2.3", "0.255.255.255", clusterIPs[0]}
 
-// publicIPv4 is the control of every form: a public address, which each form still carries.
 const publicIPv4 = "8.8.8.8"
 
 // allowedIPv4 are the public addresses each form still carries: publicIPv4 and 1.0.0.0, the first
@@ -142,7 +137,6 @@ var publicIPv6 = []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}
 var beyondForms = []string{"::1:a9fe:a9fe", "64:ff9b::1:a9fe:a9fe", "64:ff9b:2::a9fe:a9fe", "2001:1:a9fe:a9fe::",
 	"::ffff:1:a9fe:a9fe", "2606:4700:4700:1:400:5efe:a9fe:a9fe", "2606:4700:4700:1:0:5eff:a9fe:a9fe"}
 
-// localUseRule is the words of the refusal of the whole local-use translation prefix.
 const localUseRule = "64:ff9b:1::/48"
 
 // TestTheDialRuleRefusesEveryIPv6FormOfARefusedIPv4Address: netaddr.DialRefusal refuses an
@@ -241,8 +235,6 @@ func TestTheProxyOpensNoTunnelToAnIPv6FormOfARefusedIPv4Address(t *testing.T) {
 	for _, v6 := range publicIPv6 {
 		admitted = append(admitted, target{name: v6, addr: netip.MustParseAddr(v6)})
 	}
-	// Each address is wired as the proxy dials it, which for an IPv4-mapped address is the IPv4
-	// address it holds (netaddr.Canonical).
 	for _, row := range slices.Concat(refused, admitted) {
 		r.dialTo[net.JoinHostPort(netaddr.Canonical(row.addr).String(), "443")] = echo
 	}

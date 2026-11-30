@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/machinefile_test.go
-
 package helper
 
 import (
@@ -24,10 +22,6 @@ func testMachineFile(t *testing.T, id, refreshToken string) *MachineFile {
 	return &MachineFile{Key: key, CredentialID: id, ExpiresAt: time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second), RefreshToken: refreshToken}
 }
 
-// TestTheMachineFileRoundTripsAndIsPrivate: a saved machine file loads back as the same login (the
-// key's thumbprint, the credential id, its expiry and the refresh token), is readable only by its
-// user, sits in a directory only its user can enter, and a save that fails partway leaves the
-// file it was replacing intact and no partial file behind.
 func TestTheMachineFileRoundTripsAndIsPrivate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "agent-secrets", "machine.json")
@@ -65,8 +59,6 @@ func TestTheMachineFileRoundTripsAndIsPrivate(t *testing.T) {
 		t.Fatalf("machine file directory mode %o; want 700", mode)
 	}
 
-	// A save that fails after writing part of the new file: the old file is still the login, and
-	// the error says why without the temporary file's path.
 	replacement := testMachineFile(t, "cred-2", "refresh-2")
 	failing := func(f *os.File, data []byte) (int, error) {
 		n, _ := f.Write(data[:len(data)/2])
@@ -84,7 +76,6 @@ func TestTheMachineFileRoundTripsAndIsPrivate(t *testing.T) {
 	}
 }
 
-// tempFiles lists dir's entries other than machine.json.
 func tempFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -100,10 +91,6 @@ func tempFiles(t *testing.T, dir string) []string {
 	return out
 }
 
-// TestASaveNeverUsesAPathAlreadyThere: a symlink or a world-readable file at the predictable
-// machine.json.tmp path (another local user's, or an old crash's) is neither followed nor
-// written: the save goes through a fresh, exclusively created temporary file, the link's target
-// and the stale file are untouched, and the saved file is 0600.
 func TestASaveNeverUsesAPathAlreadyThere(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "agent-secrets")
@@ -160,9 +147,6 @@ func TestASaveRefusesWhatALoadWouldRefuse(t *testing.T) {
 	}
 }
 
-// TestAMachineFileThatDoesNotParseIsAnErrorNamingIt: a file that is there but is not a machine
-// login is an error that names it by AGENT_SECRETS_MACHINE_FILE, never by its path, and never a
-// login the helper silently goes without.
 func TestAMachineFileThatDoesNotParseIsAnErrorNamingIt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -219,9 +203,6 @@ func TestAMachineFileWithAFieldThisReleaseDoesNotKnowLoads(t *testing.T) {
 	}
 }
 
-// TestAMachineFileOthersCanReadIsRefused: LoadMachineFile refuses a machine file whose mode grants
-// its group or anyone else any access, naming AGENT_SECRETS_MACHINE_FILE (never the path) and the
-// fix, and loads it once it is 0600.
 func TestAMachineFileOthersCanReadIsRefused(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "machine.json")

@@ -181,7 +181,6 @@ func (f *exchangeFixture) podToken(t *testing.T, uid string, change func(map[str
 	return f.cluster.Mint(t, f.clusterKey, claims)
 }
 
-// podTokenOf is a projected service-account token of another listed account, bound to the pod uid.
 func (f *exchangeFixture) podTokenOf(t *testing.T, of, uid string) string {
 	t.Helper()
 	return f.podToken(t, uid, func(claims map[string]any) { claims["sub"] = of })
@@ -259,24 +258,18 @@ func exchangeForm(subjectToken, subjectTokenType, session string) url.Values {
 	}
 }
 
-// exchange posts form to the token endpoint with a DPoP proof of key, the key the issued token
-// is bound to.
 func (f *exchangeFixture) exchange(t *testing.T, form url.Values, key *ecdsa.PrivateKey) (int, map[string]any) {
 	t.Helper()
 	status, _, body := f.post(t, "/token", form, key)
 	return status, body
 }
 
-// exchanged is the access token an exchange was answered with, failing the test when it was
-// refused: a test that means to be refused reads the answer itself.
 func (f *exchangeFixture) exchanged(t *testing.T, form url.Values, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	status, body := f.exchange(t, form, key)
 	return accessTokenOf(t, status, body)
 }
 
-// accessTokenOf is the access token an exchange answered with, failing the test when it was
-// refused.
 func accessTokenOf(t *testing.T, status int, body map[string]any) string {
 	t.Helper()
 	if status != http.StatusOK {
@@ -289,9 +282,6 @@ func accessTokenOf(t *testing.T, status int, body map[string]any) string {
 	return token
 }
 
-// TestAPodExchangesItsTokenForOneThatIntrospects: a pod presents its projected service-account
-// token and is answered an access token bound to the key its proof named, which introspects as
-// the session it asked for, the person and project its account is listed with, and that key.
 func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -419,9 +409,6 @@ func TestTheEntryDecidesTheScopeAndARequestNamingMachineWidensNothing(t *testing
 	}
 }
 
-// TestAReadEntrysPodNamingAnotherSessionIsRefused: the read entry fixes the session its token
-// names, so a pod of it that asks for any other is refused, and the refusal names the session the
-// entry fixes; no token is stored.
 func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -637,8 +624,6 @@ func TestAWorkflowTokenIsRefusedTheSecondTime(t *testing.T) {
 	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
 		t.Fatalf("the second exchange of one workflow token = %d %v, want 400 invalid_request", status, body)
 	}
-	// A fresh run presents a fresh token, and is the same workflow, so it writes under the same
-	// session name.
 	fresh := f.workflowToken(t, "4243", nil)
 	f.exchanged(t, exchangeForm(fresh, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
 }
@@ -661,8 +646,6 @@ func TestASubjectTokenMintedForAnotherAudienceIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnUnlistedAccountIsRefused: the pod's token verifies and the cluster is the configured one;
-// what refuses it is that no entry lists the service account it was minted for.
 func TestAnUnlistedAccountIsRefused(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -689,9 +672,6 @@ func TestAPodTokenBoundToNoPodIsRefused(t *testing.T) {
 	}
 }
 
-// TestASessionNameAnotherPrincipalHoldsIsRefused: a pod of another listed account is another
-// principal, so it may not mint a token naming the session a pod of the first is writing under,
-// and the refusal names it; under a name of its own it is answered.
 func TestASessionNameAnotherPrincipalHoldsIsRefused(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -706,8 +686,6 @@ func TestASessionNameAnotherPrincipalHoldsIsRefused(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-2"), oauthwire.SubjectTokenTypeKubernetes, "implementer-g2"), key)
 }
 
-// refusedTheName fails the test unless an exchange was refused invalid_grant for naming session,
-// a name another principal holds, with a refusal that names it.
 func refusedTheName(t *testing.T, status int, body map[string]any, session string) {
 	t.Helper()
 	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
@@ -1032,9 +1010,6 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 	}
 }
 
-// TestAMachineExchangeOfAnEndedCredentialIsRefused: a machine access token whose row is still
-// active, but whose launcher credential has lapsed, is refused invalid_grant by the exchange's
-// credential check, and no token is stored for it.
 func TestAMachineExchangeOfAnEndedCredentialIsRefused(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -1053,8 +1028,6 @@ func TestAMachineExchangeOfAnEndedCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// introspectsAs fails the test unless token is live and introspects under session, acting for
-// person and naming project.
 func (f *exchangeFixture) introspectsAs(t *testing.T, token, session, person, project string) {
 	t.Helper()
 	answer, err := f.provider.Introspect(context.Background(), token)
@@ -1217,15 +1190,6 @@ func TestANameAnEntryFixesIsRefusedToEveryOtherCaller(t *testing.T) {
 	refusedTheName(t, status, body, daemonSession)
 }
 
-// TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast: the tester's reproduction, two
-// broker processes on one database. A rollout re-points the daemon's fixed name from its account
-// to another account. A replica on the new configuration answers that account's first exchange
-// under the name, then a replica still on the old configuration, which had not exchanged yet,
-// reserves its names at an unrelated exchange. The account the new configuration fixes the name
-// for is still answered under it, and the daemon's account, which it no longer fixes the name for,
-// is refused it there. Until the rollout ends the old replica's configuration decides its own
-// claims as well: the daemon's account asking it is given the name, and the new entry's next
-// exchange on the new replica takes it back.
 func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) {
 	old := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -1274,10 +1238,6 @@ func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) 
 	refusedTheName(t, status, body, daemonSession)
 }
 
-// TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes: one account's pods, a pod relaunched under a
-// new uid among them, renew one Legion session's name as often as they like, and so do one
-// person's two machines; each claim runs SessionRetention past the expiry of the token it was
-// made for, which is the issued token's own expiry rather than a moment computed before it.
 func TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -1661,7 +1621,6 @@ func (a *fakeAccess) States(context.Context, []string) (map[string]projectaccess
 	return nil, errors.New("the exchange asks no project's state")
 }
 
-// questions is every question asked so far, and forgets them.
 func (a *fakeAccess) questions() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1676,14 +1635,11 @@ func (a *fakeAccess) set(change func(*fakeAccess)) {
 	change(a)
 }
 
-// withProjects is form asking for the projects raw spells.
 func withProjects(form url.Values, raw string) url.Values {
 	form.Set(oauthwire.FormProjects, raw)
 	return form
 }
 
-// refusedSaying fails the test unless the exchange was refused with status and code, carried no
-// access token, and its description carries says.
 func refusedSaying(t *testing.T, status int, body map[string]any, wantStatus int, code, says string) {
 	t.Helper()
 	description, _ := body["error_description"].(string)
@@ -1692,7 +1648,6 @@ func refusedSaying(t *testing.T, status int, body map[string]any, wantStatus int
 	}
 }
 
-// introspectsProjects fails the test unless token is live and names exactly projects.
 func (f *exchangeFixture) introspectsProjects(t *testing.T, token string, scope string, projects []string) {
 	t.Helper()
 	answer, err := f.provider.Introspect(context.Background(), token)
@@ -1704,10 +1659,6 @@ func (f *exchangeFixture) introspectsProjects(t *testing.T, token string, scope 
 	}
 }
 
-// TestAPersonTradeNamesOnlyProjectsItsPersonSees: a dev box session's trade acts as its person
-// and names the projects it asks for, each of which Dispatch must say that person sees. One it
-// does not see is refused naming it, and one Dispatch does not hold is refused in the very same
-// words; a list that is no list is refused before Dispatch is asked anything.
 func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	access := newFakeAccess()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
@@ -1737,9 +1688,6 @@ func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersEmptyListIsRefused: a restricted member sees only the projects that name
-// them, so their machine's trade names the one it works on; one naming none is refused, saying
-// how to name it (exchange.ErrRestrictedOneProject).
 func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
@@ -1750,8 +1698,6 @@ func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 		person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0; set AGENT_SECRETS_PROJECTS to the one project this session works on.")
 }
 
-// TestAFullMembersEmptyListIsTaken: a full member's trade that names no project is answered as it
-// is today, a token acting as its person that names none.
 func TestAFullMembersEmptyListIsTaken(t *testing.T) {
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberFull
@@ -1962,15 +1908,10 @@ func TestANamedTradeMintsAsTodayWithNoProjectAccess(t *testing.T) {
 	unchecked.introspectsProjects(t, unchecked.exchanged(t, exchangeForm(unchecked.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
 		oauthwire.ProjectScopeNamed, []string{project})
 
-	// A person's list, though, is never minted unchecked: with no check configured, a trade
-	// naming a project is refused naming the setting that would check it.
 	status, body := unchecked.exchange(t, withProjects(exchangeForm(unchecked.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), "PRIV"), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "BROKER_PROJECT_ACCESS_URL")
 }
 
-// TestEveryTradeChecksAgainBecauseThereIsNoRefreshToken: the grant issues no refresh token, so a
-// renewal is a fresh trade, and a person who lost a project since the last one is refused it at the
-// next.
 func TestEveryTradeChecksAgainBecauseThereIsNoRefreshToken(t *testing.T) {
 	access := newFakeAccess()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
@@ -2009,7 +1950,6 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-// lines is every logged line carrying each of fragments.
 func (b *lockedBuffer) lines(fragments ...string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2085,11 +2025,6 @@ func TestDispatchRefusingTheBrokersTokenRefusesTheTrade(t *testing.T) {
 	refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
 }
 
-// TestAnUncheckedMintLogsItsEntry: while Dispatch cannot be reached, an operator entry's token
-// naming no project mints as it always has, and logs one line naming what was minted unchecked,
-// the entry's principal. An entry's token naming a project is refused temporarily_unavailable
-// instead, and logs no such line; so is a person's machine login's trade naming no project, which
-// waits on what kind of member Dispatch calls the person (TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt).
 func TestAnUncheckedMintLogsItsEntry(t *testing.T) {
 	logs := capturedLog(t)
 	access := newFakeAccess()
@@ -2134,7 +2069,6 @@ const (
 	jobMachine       = "example-job@example-project.iam.gserviceaccount.com"
 )
 
-// jobList is the job list text spells, read as a job setting's projects field is.
 func jobList(t *testing.T, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -2289,11 +2223,6 @@ func TestAJobTradeNamingAProjectOutsideItsEntryIsRefused(t *testing.T) {
 		oauthwire.ProjectScopePublic, []string{"PRIVA", "PRIVB"})
 }
 
-// TestAJobTradeAskingForReadIsRefused: the broker narrows no job's token, which it mints whole and
-// with no OAuth scope, so a job's trade that asks for the scope read, under the named scope or the
-// public one, is refused 400 invalid_request naming read, and no token is minted. Dispatch is
-// asked nothing. The same named pod asking for no scope is answered its token, so it was the read
-// that was refused.
 func TestAJobTradeAskingForReadIsRefused(t *testing.T) {
 	access := newFakeAccess()
 	f := newJobFixture(t, access)

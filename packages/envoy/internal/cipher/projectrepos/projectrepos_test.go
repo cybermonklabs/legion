@@ -87,8 +87,6 @@ func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientAsksDispatchEveryTime: no answer is kept, so a list Dispatch changed
-// between two reads is the second read's answer, and each read is one call.
 func TestProjectRepositoriesClientAsksDispatchEveryTime(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
@@ -160,8 +158,6 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientGivesUpAfterTwoSeconds: a Dispatch that stalls is given 2 s, and
-// then the read is an error, never a list.
 func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	if projectrepos.Timeout != 2*time.Second {
 		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
@@ -179,9 +175,6 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientAsksNothingWithoutItsToken: an account token the broker cannot read
-// is dispatchread.ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE, as it is to the
-// membership client, and Dispatch is asked nothing.
 func TestProjectRepositoriesClientAsksNothingWithoutItsToken(t *testing.T) {
 	server := standIn(t)
 	broken := errors.New("open /var/run/secrets/dispatch-access/token: no such file or directory")

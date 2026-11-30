@@ -481,11 +481,6 @@ func TestALockingsCensusRunsUnderItsTimeout(t *testing.T) {
 	}
 }
 
-// The zero Locking's timeout error names production's five seconds, the bound every migration of
-// a production runner waits under unless it sets its own. Here the migration sets its own, 100 ms,
-// with SET LOCAL as a migration does, and then waits on a table another session holds, so Postgres
-// cancels it at 100 ms; the *LockTimeoutError that the package function Exec returns still names
-// the runner's bound, LockTimeout, in its Timeout and in its text.
 func TestTheZeroLockingsTimeoutErrorNamesFiveSeconds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -582,7 +577,6 @@ type stallingForwarder struct {
 	wg        sync.WaitGroup
 }
 
-// stall stops the forwarder passing bytes, in both directions, for the rest of the test.
 func (f *stallingForwarder) stall() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -839,7 +833,6 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 	// Under backslash_quote off, Postgres refuses the \' (SQLSTATE 22P06).
 	const escapedQuote = `insert into r values (E'a\'')`
 	const escapedQuoteValue = `a'`
-	// sessionSet connects to url and runs set on the connection, for the session.
 	sessionSet := func(set string) func(*testing.T, string) *pgx.Conn {
 		return func(t *testing.T, url string) *pgx.Conn {
 			conn := connect(t, ctx, url)
@@ -1011,7 +1004,6 @@ func TestExecResolvesNamesUnderTheValuesResetGives(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name string
-		// user is the login the runner's connection signs in as, "" for the test database's own.
 		user string
 		set  string
 		// superuser is whether set needs the runner's login to be a superuser.

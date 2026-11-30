@@ -14,9 +14,6 @@ import (
 	"testing"
 )
 
-// writeClientConfig points HOME at a directory of the test's own holding content as its
-// agent-secrets config file, and answers the file's path. The settings run read stay loaded for
-// the test alone.
 func writeClientConfig(t *testing.T, content string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -32,7 +29,6 @@ func writeClientConfig(t *testing.T, content string) string {
 	return path
 }
 
-// unsetenv unsets name for the rest of t, restoring it after.
 func unsetenv(t *testing.T, name string) {
 	t.Helper()
 	t.Setenv(name, "")

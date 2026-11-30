@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// signInStatus is GET /signin/status's answer, as a production check reads it.
 type signInStatus struct {
 	ClientCheck            *string    `json:"client_check"`
 	ClientCheckedAt        *time.Time `json:"client_checked_at"`
@@ -36,8 +35,6 @@ type signInStatus struct {
 	LastDecisionAt         *time.Time `json:"last_decision_at"`
 }
 
-// fetchSignInStatus fetches GET /signin/status from base with no credential at all, and answers
-// it as parsed and as read.
 func fetchSignInStatus(t *testing.T, base string) (signInStatus, string) {
 	t.Helper()
 	res, err := http.Get(base + "/signin/status")
@@ -73,8 +70,6 @@ func awaitClientCheck(t *testing.T, base string) (signInStatus, string) {
 	return status, body
 }
 
-// unreachableIssuer is an issuer nothing answers for: a port the test holds and nothing listens
-// on (testport.Refused), so every dial to it is refused.
 func unreachableIssuer(t *testing.T) string {
 	return "http://" + testport.Refused(t)
 }
@@ -148,8 +143,6 @@ func clientCheckLines(records []slog.Record) []string {
 	return lines
 }
 
-// clientCheckPass is one pass of the check in a test of what the passes log: the provider and the
-// store it takes, and the client check's lines it must write.
 type clientCheckPass struct {
 	name   string
 	signIn approval.SignIn
@@ -157,8 +150,6 @@ type clientCheckPass struct {
 	want   []string
 }
 
-// passClientChecks takes each pass in order on one clientCheckLog, as runClientChecks does, and
-// fails at the first pass whose client check lines are not the ones it wants.
 func passClientChecks(t *testing.T, passes []clientCheckPass) {
 	t.Helper()
 	capture := &logtest.Recorder{}
@@ -323,7 +314,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 		t.Fatalf("the second process answers %s, want ada's sign-in at %s and her decision at %s", body, signedIn, decided)
 	}
 
-	// And after a restart: both processes gone, a third started on the same database.
 	for _, process := range []*brokerProcess{first, second} {
 		process.Terminate(t)
 		if err := process.AwaitExit(t); err != nil {
@@ -342,10 +332,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	}
 }
 
-// TestTheBinaryEndSessionsEndsALiveSession runs the REAL compiled broker's subcommand against the real
-// Postgres: ada's live session, made by signing in to a broker's own page, no longer signs her
-// in once `broker end-sessions ada@example.com` has printed that it ended it, while carol's
-// session stands. The subcommand binds nothing, and refuses an argument it does not know.
 func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -365,8 +351,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 
 	adaBrowser := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	adaBrowser.SignIn(t, record, ciphertest.Person(ada))
-	// The form ada's page offered while her session was live, and the cookie that signed it: A2
-	// asks what they decide once the operator has ended her sessions, which is nothing.
 	form := ciphertest.DecisionForm(t, adaBrowser.Page(t, record).Body, record)
 	if form == nil {
 		t.Fatalf("ada's page for %s offers no decision", record)
@@ -385,7 +369,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 		t.Fatalf("the subcommand bound a listener: %s", out)
 	}
 
-	// Ada's cookie signs nobody in now and decides nothing; carol's still signs her in.
 	requireSignInRedirect(t, f.issuer, adaBrowser.Get(t, "/approve/"+record), "ada's page after her sessions were ended")
 	replay := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, adaCookie)
@@ -395,7 +378,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	requirePending(pods, pod, reply.RequestID, "the ended session's POST")
 	carolBrowser.Page(t, record)
 
-	// A second run finds nothing left to end, and a login with no session is no failure.
 	if out := runBrokerCommand(t, f.binary, databaseURL, public.URL, 0, endSessionsCommand, ada); !strings.Contains(out, "ended 0 sessions of "+ada) {
 		t.Fatalf("a second run printed %q, want 0 sessions", out)
 	}
@@ -447,8 +429,6 @@ func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 	}
 }
 
-// runBrokerCommand runs the broker binary with args and the configuration a broker pod has,
-// requires the exit code wantExit, and answers everything it printed.
 func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantExit int, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(binary, args...)

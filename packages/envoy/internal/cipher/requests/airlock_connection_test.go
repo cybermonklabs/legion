@@ -23,8 +23,6 @@ func twoNameRules() proxyrules.Rules {
 	return bound(rule("AWS_KEY", "aws"), rule("LOGIN_KEY", "example"))
 }
 
-// twoNameGrant is a live grant of AWS_KEY and LOGIN_KEY, released once so its placeholders exist,
-// with reason as its request's signed reason.
 func twoNameGrant(t *testing.T, reason string) (m *Machine, enrollmentID, grantID string, release Release) {
 	t.Helper()
 	m, enrollmentID, key, _ := newPlaceholderFixture(t, twoNameRules())
@@ -43,9 +41,6 @@ func twoNameGrant(t *testing.T, reason string) (m *Machine, enrollmentID, grantI
 	return m, enrollmentID, grantID, release
 }
 
-// TestAirlockConnectionAnswersEverySlotOfALiveGrant: a connection opened with any one of a live
-// grant's placeholders proves the whole grant — its ids, its expiry, the issue its request named,
-// and every airlock name with its slots and its type — so the proxy can swap any of them.
 func TestAirlockConnectionAnswersEverySlotOfALiveGrant(t *testing.T) {
 	t.Parallel()
 	m, enr, grantID, release := twoNameGrant(t, "deploy for INFRA-1352 today")
@@ -140,8 +135,6 @@ var proxiedProfileFile = policytest.KindsFile(
 	`{"name": "AUTO_TOKEN_PROXY", "source": "AUTO_TOKEN", "proxy": "example"}`,
 )
 
-// proxiedProfileFixture is newAirlockFixture serving proxiedProfileFile with the proxy's URL and
-// certificate, so a release of either profile takes the placeholder path.
 func proxiedProfileFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enr, key := newAirlockFixture(t, proxiedProfileFile)
@@ -149,10 +142,6 @@ func proxiedProfileFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	return m, enr, key
 }
 
-// TestAirlockConnectionDropsAProfileOfAWithheldSource: a session's operator who withholds a source
-// withholds each profile of it (policy.Set.Withholds), so a connection whose grant, one the
-// session got without asking, holds a proxied profile of another name is refused with
-// ErrAirlockNoNames once the source alone is withheld, as it is when the profile's own name is.
 func TestAirlockConnectionDropsAProfileOfAWithheldSource(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
@@ -174,11 +163,6 @@ func TestAirlockConnectionDropsAProfileOfAWithheldSource(t *testing.T) {
 	}
 }
 
-// TestAirlockConnectionDropsTheSourcesOwnNameOnceAProfileOfItIsWithheld is the other direction: a
-// withhold decides by source (policy.Set.Withholds), so a connection whose grant, one the session
-// got without asking, holds AUTO_TOKEN, the proxied profile that holds the source's own name, is
-// refused with ErrAirlockNoNames once AUTO_TOKEN_PROXY, another profile of that source, is the one
-// name withheld.
 func TestAirlockConnectionDropsTheSourcesOwnNameOnceAProfileOfItIsWithheld(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
@@ -200,8 +184,6 @@ func TestAirlockConnectionDropsTheSourcesOwnNameOnceAProfileOfItIsWithheld(t *te
 	}
 }
 
-// withholdAsItsOperator withholds source from session enr as its operator does: the session gets
-// source without asking, and the operator revokes that grant (RevokeByApprover, withhold).
 func withholdAsItsOperator(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, source string) {
 	t.Helper()
 	_, auto := grantOf(t, m, enr, key, "the source, without asking", source)
@@ -232,8 +214,6 @@ func approveAndRelease(t *testing.T, m *Machine, enr string, req Request) Releas
 	return release
 }
 
-// carries fails t unless a connection opened with release's proxy password carries want and
-// nothing else.
 func carries(t *testing.T, m *Machine, release Release, want ...string) {
 	t.Helper()
 	conn, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword)
@@ -245,10 +225,6 @@ func carries(t *testing.T, m *Machine, release Release, want ...string) {
 	}
 }
 
-// TestAirlockConnectionCarriesAWithheldNameAPersonApproved: a withhold ends every grant that got
-// the name without asking, in its own transaction (withhold), and an approval given after it
-// stands, as Values releases it (stillAllowed). So the proxy carries a withheld name its owner
-// approved for the session after the withhold, as it carries any other approval.
 func TestAirlockConnectionCarriesAWithheldNameAPersonApproved(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -260,9 +236,6 @@ func TestAirlockConnectionCarriesAWithheldNameAPersonApproved(t *testing.T) {
 	carries(t, m, approveAndRelease(t, m, enr, asked), "AUTO_TOKEN")
 }
 
-// TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved: the same for a proxied
-// profile whose source is withheld, which the withhold sends to the source's owner
-// (policy.Set.Withholds): the owner's approval of the profile after the withhold is carried.
 func TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
@@ -274,12 +247,6 @@ func TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved(t *tes
 	carries(t, m, approveAndRelease(t, m, enr, asked), "AUTO_TOKEN_PROXY")
 }
 
-// TestAirlockConnectionCarriesAWithheldNameARequestGotWithoutAskingThatAPersonApproved: a request
-// that got a proxied profile without asking while it waited on the operator for another name, and
-// that the operator approves after withholding the profile's source, is an approval like any
-// other (TestWithholdingASourceWithholdsEachProfileOfIt): Values releases the profile, its
-// automatic decision notwithstanding, since the person who decided the request approved it under
-// the withhold (stillAllowed). So the proxy carries it too.
 func TestAirlockConnectionCarriesAWithheldNameARequestGotWithoutAskingThatAPersonApproved(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)

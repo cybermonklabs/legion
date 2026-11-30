@@ -25,14 +25,10 @@ type writtenState struct {
 	state    State
 }
 
-// writeKV is the CI bucket seen through a store whose writes a test can slow, hold or fail, whose
-// next read it can hold or fail once, and whose every successful write it records. Watches pass
-// straight through.
 type writeKV struct {
 	natsgo.KeyValue
 	delay time.Duration
 
-	// inFlight counts the calls in progress through this wrapper.
 	inFlight sync.WaitGroup
 
 	mu      sync.Mutex
@@ -50,8 +46,6 @@ func (k *writeKV) failNextGet(err error) {
 	k.mu.Unlock()
 }
 
-// holdNextGet makes the next Get report on entered and wait until release is called before it
-// reads. Later reads pass.
 func (k *writeKV) holdNextGet() (entered <-chan struct{}, release func()) {
 	reached := make(chan struct{})
 	gate := make(chan struct{})
@@ -114,8 +108,6 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 	return revision, err
 }
 
-// onWrite makes every write attempt from here on first call act with its number, counting from 1;
-// an error act returns is returned instead of writing. A nil act clears it.
 func (k *writeKV) onWrite(act func(call int) error) {
 	k.mu.Lock()
 	k.act = act
@@ -123,15 +115,12 @@ func (k *writeKV) onWrite(act func(call int) error) {
 	k.mu.Unlock()
 }
 
-// writeCalls is how many write attempts there have been since the last onWrite.
 func (k *writeKV) writeCalls() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.calls
 }
 
-// holdNextWrite makes the next write report on entered and wait until release is called. Later
-// writes pass.
 func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
 	reached := make(chan struct{})
 	gate := make(chan struct{})
@@ -176,7 +165,6 @@ func getRecord(t *testing.T, s *Store, key string) storedRecord {
 	return storedRecord{st, entry.Revision()}
 }
 
-// states returns every state written to key, in revision order.
 func (k *writeKV) states(key string) []State {
 	k.mu.Lock()
 	written := append([]writtenState(nil), k.written[key]...)
@@ -228,7 +216,6 @@ func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObser
 	}
 }
 
-// queued is how many callers wait to be written to key.
 func queued(s *Store, key string) int {
 	s.combineMu.Lock()
 	defer s.combineMu.Unlock()
@@ -335,7 +322,6 @@ func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contra
 	return errs
 }
 
-// requireNoErrors fails the test when any call failed, naming how many did and the first.
 func requireNoErrors(t *testing.T, what string, errs []error) {
 	t.Helper()
 	failed, first := 0, -1
@@ -352,9 +338,6 @@ func requireNoErrors(t *testing.T, what string, errs []error) {
 	}
 }
 
-// requireGenerationFencesSnapshots holds the record's identity rules over every state written to
-// key: generation never decreases, it increases whenever the snapshot changes, and no generation
-// is ever written with two different snapshots.
 func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	t.Helper()
 	states := kv.states(key)
@@ -378,7 +361,6 @@ func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	}
 }
 
-// settle makes the head's record quiet and runs one summary pass, returning what it published.
 func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
 	t.Helper()
 	before := pub.count()
@@ -460,7 +442,6 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 		batchedSettlements = append(batchedSettlements, settle(t, s, batched, pub)...)
 	}
 
-	// A wave of exact duplicates changes neither record, so it writes nothing and settles nothing.
 	writesBefore := len(kv.states(serial.key())) + len(kv.states(batched.key()))
 	duplicates := []contracts.CIObservation{
 		serial.check("build", 100, "completed", "success", "2026-09-24T01:05:00Z"),

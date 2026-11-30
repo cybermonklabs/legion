@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/judge/judge_write_test.go
-// Round 5's minors on cybermonklabs/legion#4135, on the judge's write path: what a run logs when
-// its approval does not answer — the broker stopping under it, a COMMIT whose answer was lost after
-// it applied, and one where whether it applied could not be read.
 package judge
 
 import (
@@ -17,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// capturedLog is every line slog writes while f runs, at every level.
 func capturedLog(t *testing.T, f func()) []string {
 	t.Helper()
 	var logs bytes.Buffer
@@ -28,7 +23,6 @@ func capturedLog(t *testing.T, f func()) []string {
 	return strings.Split(strings.TrimSpace(logs.String()), "\n")
 }
 
-// lineWith is the first of lines holding every one of words, or "".
 func lineWith(lines []string, words ...string) string {
 	for _, l := range lines {
 		found := true
@@ -69,12 +63,6 @@ func TestAShutdownDuringTheApprovalIsNoRefusal(t *testing.T) {
 	}
 }
 
-// TestAnApprovalWhoseAnswerWasLostWritesNoSecondRow: an approval whose COMMIT applied and whose
-// answer was lost errors here, and LogJudged then finds the approval's own row and writes nothing
-// (requests.JudgedAlreadyApplied). The run says the approval applied, at INFO, and no line calls
-// it refused or not applied. Where LogJudged could not read whether it applied
-// (requests.JudgedAppliedUnknown), the run says so at WARN and its verdict line reads applied
-// unknown, never false.
 func TestAnApprovalWhoseAnswerWasLostWritesNoSecondRow(t *testing.T) {
 	for _, c := range []struct {
 		wrote       requests.JudgedWrite
@@ -145,10 +133,6 @@ func TestTheVerdictLineIsTheVerdictTheRowHolds(t *testing.T) {
 	}
 }
 
-// TestAnApprovalWhoseCommitGotNoAnswerIsNoRefusal is the tester's minor on cybermonklabs/legion#4135
-// at 032301a2c4: a judge approval whose COMMIT the database never answered — its connection lost
-// mid-commit — is no refusal, and the row LogJudged then wrote says whether it applied. One that
-// did not apply is logged at WARN as that, and never as the ERROR "refused".
 func TestAnApprovalWhoseCommitGotNoAnswerIsNoRefusal(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	machine.applyErr = fmt.Errorf("%w: conn closed", requests.ErrCommitUncertain)
@@ -189,9 +173,6 @@ func TestAnUnexpectedRefusalDuringAStopIsStillAnError(t *testing.T) {
 	}
 }
 
-// TestTheVerdictLineWaitsForTheRowItNames is round 6's m-e on cybermonklabs/legion#4135: an
-// approval's not-applied line describes the row LogJudged wrote, so a row that could not be written
-// gets the one ERROR saying so, with the approval's error beside it, and no line that claims a row.
 func TestTheVerdictLineWaitsForTheRowItNames(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	machine.applyErr = fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain)

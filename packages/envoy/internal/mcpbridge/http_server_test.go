@@ -316,8 +316,6 @@ func TestNewServer_DispatchesStdio(t *testing.T) {
 	}
 }
 
-// SSE parsing tests.
-
 func TestReadSSEEvent_Basic(t *testing.T) {
 	scanner := bufio.NewScanner(strings.NewReader("event: endpoint\ndata: http://localhost/message\n\n"))
 	eventType, data, err := readSSEEvent(scanner)

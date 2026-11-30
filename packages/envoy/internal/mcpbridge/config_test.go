@@ -181,8 +181,6 @@ func TestLoadConfig_WithEnv(t *testing.T) {
 	}
 }
 
-// HTTP transport config tests.
-
 func TestLoadConfig_HTTPValid(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

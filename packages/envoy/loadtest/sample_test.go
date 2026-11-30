@@ -74,9 +74,6 @@ func TestSamplerChecksNothingWithoutPIDs(t *testing.T) {
 	}
 }
 
-// fakeSample is an in-window sample at second at, with pgTotal connections ("idle|" state),
-// goroutines and heap in MiB (0: not read), and the reads named in failed marked as failed. A heap
-// read, one that worked or failed, ended at the sample's time.
 func fakeSample(at, pgTotal, goroutines int, heapMiB float64, failed ...string) sample {
 	t0 := time.Date(2026, 10, 27, 9, 0, 0, 0, time.UTC)
 	s := sample{
@@ -92,7 +89,6 @@ func fakeSample(at, pgTotal, goroutines int, heapMiB float64, failed ...string) 
 }
 
 func TestSummarizeResourcesLeavesFailedReadsOutOfTheStats(t *testing.T) {
-	// Every Postgres and goroutine read failed, and the one heap read.
 	none := summarizeResources([]sample{
 		fakeSample(0, 0, 0, 0, readPostgres, readGoroutines, readHeap),
 		fakeSample(5, 0, 0, 0, readPostgres, readGoroutines),
@@ -126,10 +122,6 @@ func TestSummarizeResourcesLeavesFailedReadsOutOfTheStats(t *testing.T) {
 	}
 }
 
-// TestSummarizeResourcesTakesHeapReadsByWhenTheyEnded: a heap read enters the window by when it
-// ended, not by the sample that carries it: a read that ended before the window, carried by the
-// window's first sample, is left out; one that ended in the window, carried by the first sample
-// past it, counts.
 func TestSummarizeResourcesTakesHeapReadsByWhenTheyEnded(t *testing.T) {
 	early := fakeSample(0, 1, 1, 0)
 	early.HeapLiveBytes, early.HeapAt, early.HeapInWindow = 50*1048576, early.At.Add(-time.Second), false
@@ -186,9 +178,6 @@ func heapProfileBody(t *testing.T) []byte {
 	return b.Bytes()
 }
 
-// TestHeapLiveSumsTheBinaryProfilesInuse: the heap read takes /debug/pprof/heap, the binary
-// profile, never its ?debug=1 text, and records the sums of its inuse_space and inuse_objects; a
-// profile with no inuse_space is a failed read, not 0.
 func TestHeapLiveSumsTheBinaryProfilesInuse(t *testing.T) {
 	body := heapProfileBody(t)
 	noInuse := cpProfile(cpuTypes, cpuStack(10, "main.main"))
@@ -325,11 +314,7 @@ func natsSample(at int, in, out float64, ok bool) sample {
 	return s
 }
 
-// TestSummarizeResourcesTakesNATSRatesFromTheReadsThatWorked: a failed /varz read is counted and
-// enters no rate: the NATS rates come from the first and last reads that worked, and are null when
-// fewer than two worked.
 func TestSummarizeResourcesTakesNATSRatesFromTheReadsThatWorked(t *testing.T) {
-	// The first and the last reads failed: the rates are over the reads at 5 s and 15 s.
 	some := summarizeResources([]sample{
 		natsSample(0, 0, 0, false), natsSample(5, 1000, 3000, true), natsSample(10, 1500, 4500, true),
 		natsSample(15, 2000, 6000, true), natsSample(20, 0, 0, false),

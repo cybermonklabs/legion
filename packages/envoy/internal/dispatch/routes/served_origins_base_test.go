@@ -37,8 +37,6 @@ func signedInWrite(t *testing.T, rig *signInRig, host, origin string, header htt
 	return response
 }
 
-// requireWrite requires response, a write of signedInWrite's described by what, to be served
-// (admitted) or refused 403 invalid request origin.
 func requireWrite(t *testing.T, what string, response *httptest.ResponseRecorder, admitted bool) {
 	t.Helper()
 	refused := response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), "invalid request origin")
@@ -50,9 +48,6 @@ func requireWrite(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// signInAt runs the Google sign-in a browser starts at host on rig: GET /auth/start there, the
-// issuer's sign-in, and the callback at the redirect_uri the start sent the issuer, where the
-// browser follows it. It answers that redirect_uri and the session cookie the callback set.
 func signInAt(t *testing.T, rig *signInRig, host string) (string, *http.Cookie) {
 	t.Helper()
 	rig.issuer.SignInAs(googleClaims("google-subject"))
@@ -106,7 +101,6 @@ func TestAServerWithNoListsAnswersAsTheBaseDoes(t *testing.T) {
 	}
 }
 
-// headerNames says which headers beside the cookie a row's write carries.
 func headerNames(header http.Header) string {
 	if len(header) == 0 {
 		return "and no other header"

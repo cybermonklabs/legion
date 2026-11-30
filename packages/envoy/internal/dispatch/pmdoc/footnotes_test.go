@@ -39,10 +39,6 @@ func TestABlockCallsTheLabelsItsOwnDefinitionsDoNotDefine(t *testing.T) {
 	}
 }
 
-// A typed block calls each label once however often it calls it, a call in its second paragraph
-// of a label its first paragraph called included, in the order it first calls it and as that
-// first reference holds it. Repeats compare byte for byte, so `A` and `a` are two labels, while a
-// label the block defines itself is left out up to case: its definition of `C` leaves out `c`.
 func TestABlockCallingEachLabelTwiceNamesEachOnceInTheOrderOfItsFirstCall(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
@@ -90,9 +86,6 @@ func BenchmarkATypedBlockCallingEightThousandLabels(b *testing.B) {
 	}
 }
 
-// Markdown with a stand-in definition of each label it calls reads each call as a reference to
-// that label, a label the renderer escapes included, and its last blocks are the stand-ins, one
-// footnote definition per label in the order given. With no label the markdown is as it stands.
 func TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor(t *testing.T) {
 	t.Parallel()
 	const markdown = "See [^a\\]b] and [^k1]."
@@ -150,12 +143,6 @@ func TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase(t *testing.T) {
 	}
 }
 
-// longBlockCalls is the markdown of one block, a paragraph of about 2,700 bytes of prose whose
-// calls name nine labels its document defines, some of them more than once, `k3` written `[^K3]`
-// as well as `[^k3]`, `ref` written `[^Ref]` and `a]b` written as the renderer escapes it,
-// `[^a\]b]`, beside a call of `zz`, which nothing defines; nine, those nine labels in definition
-// order; and nineThousand, 9,000 distinct labels a document defines that hold the nine in the same
-// order, one in each thousand, among labels the block never calls.
 func longBlockCalls() (block string, nine, nineThousand []string) {
 	nine = []string{"k1", "a]b", "k3", "src", "k5", "fig", "k7", "ref", "k9"}
 	calls := []string{"k1", "src", "K3", "a\\]b", "zz", "k5", "fig", "k1", "k7", "Ref", "k9", "a\\]b", "k3"}
@@ -230,11 +217,6 @@ func BenchmarkALongBlocksCallsAgainstNineThousandLabels(b *testing.B) {
 	}
 }
 
-// longLabelOpenCalls is the markdown of two blocks of about 50,000 bytes, each opening thousands of
-// calls that its one `]` closes: open, `[^` written 24,999 times and then `[^k1]`, 25,000 calls;
-// escaped, `\[^` written 16,665 times and then `\[^k1]`, 16,666 calls, each opened by a `[^` after
-// a backslash; and labels, the labels a document defines, `k1` and one label of 50,000 bytes, `x`
-// written 50,000 times, which no call of either block names.
 func longLabelOpenCalls() (open, escaped string, labels []string) {
 	open = strings.Repeat("[^", 24_999) + "[^k1]"
 	escaped = strings.Repeat(`\[^`, 16_665) + `\[^k1]`
@@ -320,8 +302,6 @@ func TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem(t *testing.T) {
 	}
 }
 
-// footnoteNumbering is the Index of each footnote reference under root, in document order, and the
-// label and Index of each definition a reference numbered, in label order.
 func footnoteNumbering(root ast.Node) string {
 	var references, definitions []string
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -342,14 +322,6 @@ func footnoteNumbering(root ast.Node) string {
 	return fmt.Sprintf("references [%s] and definitions [%s]", strings.Join(references, " "), strings.Join(definitions, " "))
 }
 
-// A footnote reference resolves to the first definition whose label it equals byte for byte, and
-// failing that to the first whose label matches it up to case (FootnoteLabelKey), carrying its
-// label as written then; a reference that matches no definition stays text. That was goldmark's
-// walk of the definitions and this package's fallback together, before footnoteReferenceParser
-// resolved every reference from maps of its own: each case here but the last reads the same at
-// main. The last is a bang whose next byte opens no label: goldmark's parser read its third byte
-// as the caret, so at main `t !x^a] u` beside `[^a]: ` became `t !`, a reference and ` u`, and
-// lost the `x`.
 func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -411,9 +383,6 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 	}
 }
 
-// footnoteResolutions is each footnote reference of the tree a document's parse reads markdown
-// into, in document order: the label of the definition it resolved to, and the label it carries as
-// written (referenceLabelAttr), or "as written" where it carries none.
 func footnoteResolutions(t *testing.T, markdown string) []string {
 	t.Helper()
 	pc, _ := readContext(false, NewWriteBudget(), 0, false)

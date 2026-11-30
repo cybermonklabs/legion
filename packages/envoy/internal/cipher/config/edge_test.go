@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// edgeEnv is validEnv with the broker's edge configured: its listener on 0.0.0.0:13383, the
-// address the edge's callers reach it at, and the machine-login page it sends them to.
 func edgeEnv() map[string]string {
 	e := validEnv()
 	e["BROKER_EDGE_LISTEN_ADDR"] = "0.0.0.0:13383"

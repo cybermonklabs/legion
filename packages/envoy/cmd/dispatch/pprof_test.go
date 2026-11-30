@@ -23,7 +23,6 @@ var registerDefaultMuxSentinel = sync.OnceFunc(func() {
 	http.HandleFunc(defaultMuxSentinel, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 })
 
-// Unset or empty, DISPATCH_PPROF_PORT names no address, and startPprof listens on nothing.
 func TestPprofUnsetStartsNoListener(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", "  "} {
@@ -51,7 +50,6 @@ func TestPprofAddressIsLoopbackOnly(t *testing.T) {
 	}
 }
 
-// A value that is neither 0 nor a port 1-65535 refuses startup, naming the variable.
 func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"00", "65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {

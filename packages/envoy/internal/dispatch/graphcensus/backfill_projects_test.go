@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheBackfillGivesEveryRowItsNodeAndProject is the backfill of the project of every node,
-// which walks only the rows its marker does not mark. A database holds the rows a build
-// before the node writers wrote: an issue, its document, a project's document, a conversation's
-// file, an ask, a message on the issue, a direct message and its session's reply, with no node;
-// and a comment whose node the comment writer stored with no project. Before the run the census
-// names every one of them and ProjectComplete answers each; after it, every node is written in
-// its row's project or between its thread's parties, dated at its row's own created_at, the census
-// reads zero in every class and kind, and a second run writes nothing. Deleting one node is the
-// control: the census and ProjectComplete name exactly that row again.
 func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -78,7 +69,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		}
 	}
 
-	// A second run reads no row the first marked: it writes no node and states nothing.
 	var tuplesBefore int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples`).Scan(&tuplesBefore); err != nil {
 		t.Fatalf("count the tuples: %v", err)
@@ -135,8 +125,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	}
 }
 
-// requireComplete fails unless the project census reads zero in every class of every kind, and
-// ProjectComplete answers nothing.
 func requireComplete(t *testing.T, ctx context.Context, database *store.Store, when string) {
 	t.Helper()
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -160,7 +148,6 @@ func requireComplete(t *testing.T, ctx context.Context, database *store.Store, w
 	}
 }
 
-// seededRows is what seedRowsWithoutNodes wrote.
 type seededRows struct {
 	at                               time.Time
 	session                          string
@@ -168,8 +155,6 @@ type seededRows struct {
 	comment                          string
 }
 
-// seedRowsWithoutNodes writes, by SQL alone, the rows a build before the node writers wrote, and a
-// comment whose node a build before a node named its project stored with none.
 func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Store) seededRows {
 	t.Helper()
 	seeded := seededRows{
@@ -218,8 +203,6 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 	`, seeded.reply, seeded.session, seeded.direct, seeded.at.Add(time.Minute)); err != nil {
 		t.Fatalf("seed the session's reply: %v", err)
 	}
-	// The comment writer of the build before stored the node with no project, then the row that
-	// names it.
 	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{Kind: "user", ID: "alice"}, seeded.at,
 		graphstore.NoEvent, "", "", "", nil)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

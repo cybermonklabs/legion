@@ -1,7 +1,3 @@
-// groups_e2e_test.go boots the broker as e2e_test.go does, with a Google group owning secrets: a
-// group reader at stand-ins of the Directory API and IAM, and the anthropic-federation minter at a
-// stand-in of Anthropic's token exchange, every step driven as HTTP against the broker's own
-// routes and its approval page.
 package e2e
 
 import (
@@ -43,10 +39,6 @@ const (
 	federatedToken    = "sk-ant-oat01-" + "e2e-federated"
 )
 
-// groupSecrets are the namespace of this test: the group's agent-tier secret, which a member's
-// session gets at once; its human-tier secret, which a member approves; a shared agent-tier
-// secret whose requesters name the group; and the group's anthropic-federation secret, bound to
-// federationAccount.
 func groupSecrets() []memory.Secret {
 	listed := policytest.Secret("LISTED_TOKEN", policy.OwnerShared, policy.TierAgent, "listed-v1")
 	listed.Tags[policy.TagRequesters] = approversForm
@@ -81,10 +73,6 @@ func (c *e2eClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// groupStands are the broker's three upstreams for this test: IAM, which mints the reader
-// account's access token and the federation account's identity token; the Directory API, which
-// lists members as the reader account alone, and can be made to fail; and Anthropic's token
-// exchange. Each keeps what it was asked.
 type groupStands struct {
 	iam, directory, anthropic *httptest.Server
 
@@ -153,7 +141,6 @@ func newGroupStands(t *testing.T, members ...string) *groupStands {
 	return s
 }
 
-// groupAsk is POST /v1/requests's answer, the fields this test reads.
 type groupAsk struct {
 	RequestID string  `json:"request_id"`
 	State     string  `json:"state"`
@@ -163,7 +150,6 @@ type groupAsk struct {
 	Detail    *string `json:"detail"`
 }
 
-// ask is the session's POST /v1/requests for name, signed with lifetime (nil for none).
 func (s *e2eServer) ask(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, reason string, lifetime *int, name string) groupAsk {
 	t.Helper()
 	compact, err := record.Sign(key, s.URL, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}}, reason, "", lifetime, time.Now())
@@ -177,7 +163,6 @@ func (s *e2eServer) ask(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, reaso
 	return decode[groupAsk](t, body)
 }
 
-// refused fails t unless the session's release of grantID answers 403 with code.
 func (s *e2eServer) refused(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, grantID, code string) {
 	t.Helper()
 	status, body := s.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
@@ -186,23 +171,6 @@ func (s *e2eServer) refused(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, g
 	}
 }
 
-// TestGroupOwnersEndToEnd boots a broker whose secrets a Google group owns and drives it as HTTP:
-//
-//  1. the member's session gets the group's agent-tier secret with no approval, and a session of
-//     a person outside the group waits for the group's approval of it;
-//  2. the outsider's session asks for the group's human-tier secret: the request is on the
-//     member's Inbox list and not the outsider's, the outsider's page offers no decision, the
-//     member approves it on the broker's page, the session gets the value, and the record names
-//     the group as approver and the member as the one who decided;
-//  3. a secret whose requesters name the group goes to the member's session at once and is
-//     denied to the outsider's, requester-not-listed;
-//  4. the member's session asks for the group's anthropic-federation secret, a member approves
-//     it, and the release is the sk-ant-oat01- token Anthropic's exchange answers for the bound
-//     account's identity token;
-//  5. the Directory fails, the clock moves past two hours with the policy unchanged, and both
-//     live grants of the group's secrets, the approved one and the automatic one, are refused at
-//     their next release, the approved one with one "group approval lapsed" line and no
-//     broken-chain line.
 func TestGroupOwnersEndToEnd(t *testing.T) {
 	// The pod's own access token, which the federation minter's identity-token mint spends.
 	ciphertokentest.NewMetadataStand(t)

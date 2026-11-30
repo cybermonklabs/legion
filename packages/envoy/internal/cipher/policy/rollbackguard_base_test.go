@@ -39,7 +39,6 @@ import (
 var writeRollbackGolden = flag.Bool("write-rollback-golden", false, "write testdata/rollback-guard-merge-base.json; run only at the merge base, as rollbackguard_base_test.go's head comment says")
 
 const (
-	// rollbackGolden is what the merge base answers for each of rollbackGuardCases.
 	rollbackGolden = "testdata/rollback-guard-merge-base.json"
 	// The tag keys and the guard entry as a later broker and `agent-secrets` write them, spelled
 	// out because the merge base has no names for them. rollback_guard_test.go holds each to this
@@ -69,8 +68,6 @@ const (
 	guardOutsider = "mallory@example.com"
 )
 
-// rollbackCase is one secret of the check: its name, the secret as the store holds it, whether it
-// carries the guard, and list, the requesters list it carries beside the guard ("" for none).
 type rollbackCase struct {
 	name    string
 	secret  memory.Secret
@@ -78,8 +75,6 @@ type rollbackCase struct {
 	list    string
 }
 
-// rollbackAnswer is what a broker's Load answers for one secret, and, for one it serves, what
-// Evaluate answers guardOutsider's session that names no project.
 type rollbackAnswer struct {
 	Served  bool   `json:"served"`
 	Reason  string `json:"reason,omitempty"`
@@ -149,9 +144,6 @@ func rollbackGuardCases() []rollbackCase {
 	return cases
 }
 
-// baseKindSecret is the merge base's policytest.KindSecret, spelled with this file's literals: a
-// secret tagged kind, with the github-owners a github-app one needs and the requesters list and
-// hour's cap a google-service-account one needs.
 func baseKindSecret(name, owner, tier, kind string) memory.Secret {
 	secret := policytest.Secret(name, owner, tier, "v")
 	secret.Tags[baseTagKind] = kind
@@ -165,7 +157,6 @@ func baseKindSecret(name, owner, tier, kind string) memory.Secret {
 	return secret
 }
 
-// rollbackGuardStore is a store holding every case.
 func rollbackGuardStore() *memory.Store {
 	store := memory.New()
 	for _, c := range rollbackGuardCases() {
@@ -174,8 +165,6 @@ func rollbackGuardStore() *memory.Store {
 	return store
 }
 
-// rollbackAnswers is what loader answers for each case: served or refused, with the reason, and
-// for a served one what Evaluate answers guardOutsider.
 func rollbackAnswers(t *testing.T, loader policy.Loader) map[string]rollbackAnswer {
 	t.Helper()
 	set, err := loader.Load(context.Background())

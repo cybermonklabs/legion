@@ -93,7 +93,6 @@ func (p *listenerProbe) notify(channel, payload string) {
 	}
 }
 
-// lastConn is the connection the listener's latest successful dial returned.
 func (p *listenerProbe) lastConn(t *testing.T) *pgx.Conn {
 	t.Helper()
 	p.mu.Lock()
@@ -281,7 +280,6 @@ func (p *blindingProxy) serve() {
 	}
 }
 
-// blind stops every connection the proxy holds from forwarding, closing neither side.
 func (p *blindingProxy) blind() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -302,7 +300,6 @@ func (p *blindingProxy) close() {
 	}
 }
 
-// gatedWriter forwards writes until its gate is set, then holds every write until the proxy closes.
 type gatedWriter struct {
 	to     io.Writer
 	gate   *atomic.Bool
@@ -317,7 +314,6 @@ func (w gatedWriter) Write(b []byte) (int, error) {
 	return w.to.Write(b)
 }
 
-// proxiedDial dials the test database through proxy.
 func proxiedDial(database *store.Store, proxy *blindingProxy) func(context.Context) (*pgx.Conn, error) {
 	config := database.Pool.Config().ConnConfig
 	config.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {

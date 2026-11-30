@@ -24,7 +24,6 @@ func storedMarkdown(t *testing.T, markdown string) string {
 	return stored
 }
 
-// findingNames is "<kind> <node> <rule>" for each finding, in order.
 func findingNames(findings []Finding) []string {
 	var names []string
 	for _, finding := range findings {
@@ -94,8 +93,6 @@ func TestTheRulesReadTheTextThatThePersonReads(t *testing.T) {
 	}
 }
 
-// A typed block written with no id is stored with the id that the parser gives it, and the text is
-// named by that id, the id that every reader of the stored document reads.
 func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 	stored := storedMarkdown(t, ":::requirement{}\nLegion lands a change.\n:::\n")
 	tree, err := pmdoc.ParseRendering(stored)

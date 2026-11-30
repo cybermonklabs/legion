@@ -25,7 +25,6 @@ type staleStore struct {
 	fetched func()
 }
 
-// stale is store as staleStore, its listing taken now under policytest.Prefix and its lag listLag.
 func stale(t *testing.T, store secretstore.Store) *staleStore {
 	t.Helper()
 	listed, err := store.List(context.Background(), policytest.Prefix, secretstore.ReadOptions{})

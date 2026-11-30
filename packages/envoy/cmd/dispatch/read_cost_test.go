@@ -66,9 +66,7 @@ const (
 	readCostAfter  = "after the backfill"
 )
 
-// readCostShape is one corpus and what the eight reads address on it.
 type readCostShape struct {
-	// name is the shape as the check states it, printed on every line of the table.
 	name string
 	// issue is the issue the shape hangs under, document its main document (by artifact id)
 	// and documentRef that document's dispatch:// address (costDocumentAddress).
@@ -114,8 +112,6 @@ type readCostCount struct {
 	least int64
 }
 
-// ───── the four corpora ───────────────────────────────────────────────────
-
 // seedReadCost writes one arm's four corpora through that arm's own API and answers them in the
 // order they are measured. No row here is written by SQL: each arm holds what its own build
 // writes for these requests.
@@ -142,8 +138,6 @@ func seedReadCost(t *testing.T, arm *costArm) []*readCostShape {
 	return shapes
 }
 
-// seedReadCostHeavy is the first shape: one document of 8,001 blocks nesting eight deep, with 40
-// pointers at blocks of another document for each 1,000 blocks of it.
 func seedReadCostHeavy(t *testing.T, arm *costArm) *readCostShape {
 	t.Helper()
 	phrase := readCostShapePhrase("heavy")
@@ -169,8 +163,6 @@ func seedReadCostHeavy(t *testing.T, arm *costArm) *readCostShape {
 	}
 }
 
-// seedReadCostInbound is the second shape: one block with 5,000 tuples into it, which are the
-// pointers of a document of 5,000 items written at it.
 func seedReadCostInbound(t *testing.T, arm *costArm) *readCostShape {
 	t.Helper()
 	phrase := readCostShapePhrase("inbound")
@@ -318,8 +310,6 @@ func costUploadDocumentAs(t *testing.T, arm *costArm, login, issue, name, conten
 	return created.Artifact.ID
 }
 
-// ───── what each shape holds, and what each read addresses on it ──────────
-
 // settleReadCost finishes each shape once its arm has indexed it and stands in the state its
 // first readings are taken in: it resolves the addresses the reads need, which are the server's
 // own answers and not a guess, and reads back what each shape holds. The addresses serve both
@@ -430,8 +420,6 @@ func requireReadCostTuples(t *testing.T, head *costArm, shapes []*readCostShape)
 	}
 }
 
-// readCostPointerAt is the address of one block that points at the block ref names, read out of
-// that block's own inbound edges: the tuples-out read and the chain walk both start there.
 func readCostPointerAt(t *testing.T, arm *costArm, ref string, edges model.GraphReferences) string {
 	t.Helper()
 	for _, edge := range edges.Edges {
@@ -443,7 +431,6 @@ func readCostPointerAt(t *testing.T, arm *costArm, ref string, edges model.Graph
 	return ""
 }
 
-// readCostEdges is one edges read, off the clock, for the addresses the reads need.
 func readCostEdges(t *testing.T, arm *costArm, direction, ref string) model.GraphReferences {
 	t.Helper()
 	read := arm.server.call(t, http.MethodGet,
@@ -455,9 +442,6 @@ func readCostEdges(t *testing.T, arm *costArm, direction, ref string) model.Grap
 	return answer
 }
 
-// ───── the eight reads ────────────────────────────────────────────────────
-
-// readCostRead is one read this child changes, measured over each of the four shapes.
 type readCostRead struct {
 	name string
 	// headOnly marks a read the commit before this child does not serve at all, which has no
@@ -545,8 +529,6 @@ func readCostWalkOnce(t *testing.T, arm *costArm, shape *readCostShape) (time.Du
 	}
 	return total, steps
 }
-
-// ───── the state before the backfill ──────────────────────────────────────
 
 // readCostProjectionTables are the three tables whose rows graph_edges answers from an old arm
 // while the row names no node, and from the store's own arm once it names one.
@@ -638,8 +620,6 @@ func requireReadCostNodes(t *testing.T, arm *costArm, state string, named bool) 
 	}
 	t.Logf("%s, %s: %s", arm.name, state, strings.Join(held, ", "))
 }
-
-// ───── the measurement ────────────────────────────────────────────────────
 
 // readCostMeasure takes every reading of the eight reads over the four shapes with this child's
 // arm in one state, interleaved with the same reads at the commit before this child, prints them

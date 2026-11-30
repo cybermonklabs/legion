@@ -888,7 +888,6 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 			lists: []bool{false, true}, items: []bool{false, false, false}},
 		{name: "in a quote and a footnote definition, after an item ending in a list two blank lines spread", markdown: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n", want: "> Text[^f].\n>\n> [^f]: - a\n>       - n\n>\n>\n>     - b\n",
 			lists: []bool{false, true}, items: []bool{false, false, false}},
-		// A list its own blank line spreads needs none after the item it ends.
 		{name: "in a quote, after an item ending in a list its own lines spread", markdown: "> - a\n>   - b\n>\n>   - c\n> - z\n", want: "> - a\n>   - b\n>\n>   - c\n> - z\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false}},
 		// In a quote the blank lines after an item ending in a footnote definition are the
@@ -905,7 +904,6 @@ func TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList(t *testing.T) {
 		{name: "after an empty item in a nested list in a quote", markdown: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n", want: "> - x\n>   - a\n>\n>   - \n>   - b\n>\n>   - c\n",
 			lists: []bool{false, true}, items: []bool{false, false, false, false, false}},
 	}
-	// An empty item is written as its marker alone, whose space ends the line.
 	emptyItem := regexp.MustCompile(`^[> ]*(?:[-*+]|[0-9]+[.)]) $`)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

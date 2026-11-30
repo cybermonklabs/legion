@@ -244,9 +244,6 @@ func TestTheFillMarkerIsReadOncePerStatement(t *testing.T) {
 	}
 }
 
-// planLoops explains sql, run with args, and answers how many of its plan's nodes scan relation and
-// how many loops they ran in all, reading the plan through explaintest. A plan that scans relation
-// nowhere fails the test, since a count over it would measure nothing.
 func planLoops(t *testing.T, q Querier, relation, sql string, args ...any) (scans, total int) {
 	t.Helper()
 	var raw []byte

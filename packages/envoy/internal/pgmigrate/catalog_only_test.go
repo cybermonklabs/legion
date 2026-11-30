@@ -99,8 +99,6 @@ func catalogOnlyFixture(rows int) string {
 	return strings.ReplaceAll(catalogOnlyFixtureSQL, "<rows>", strconv.Itoa(rows))
 }
 
-// catalogOnlyDatabase connects to a database of the test's own, loaded with
-// catalogOnlyFixture(rows) (fixtureDatabase).
 func catalogOnlyDatabase(t *testing.T, ctx context.Context, rows int) *pgx.Conn {
 	t.Helper()
 	return fixtureDatabase(t, ctx, "pgmigrate_catalog", "catalog tests", catalogOnlyFixture(rows))
@@ -148,26 +146,18 @@ func fixtureServer(t *testing.T, skip string) string {
 // of two is this statement.
 const addColumn = "alter table big add column c bigint;"
 
-// paired puts addColumn after the statements of sql, in the same migration.
 func paired(sql string) string {
 	return sql + " " + addColumn
 }
 
-// aboveTheLimit is what the census's refusal of a table above the one-byte limit says.
 const aboveTheLimit = "above the 1 bytes a table a migration touches may be"
 
-// admittedRow is one census of TestCensusAdmitsEveryCatalogOnlyForm: the SQL of each pending
-// migration, in order, and the kind words the last one must be exempt as.
 type admittedRow struct {
 	name       string
 	migrations []string
 	kind       string
 }
 
-// admittedRows are every row of the Verification document's list "The rows of c-admit", the
-// plan's own rows for its interpretations and departures, and the rows of the pull request's
-// review. Each statement is on big unless it names another table.
-// TestEveryAdmittedFormReadsAndRewritesNoRow runs each row of one migration.
 var admittedRows = []admittedRow{
 	{"text column", []string{"alter table big add column c text"}, "alter table"},
 	{"text[] column", []string{"alter table big add column c text[]"}, "alter table"},
@@ -214,7 +204,6 @@ var admittedRows = []admittedRow{
 	{"drop table", []string{"drop table big3;"}, "drop table"},
 	{"several subcommands", []string{"alter table big add column a bigint not null default 0, add column r int references big2 (id), drop column spare, alter column flag drop default, alter column kind drop not null;"}, "alter table"},
 
-	// The forms the census admitted before it read the catalog.
 	{"drop constraint", []string{"alter table big drop constraint big_kind_check"}, "alter table"},
 	{"check not valid", []string{"alter table big add constraint big_pad_check check (pad <> '') not valid"}, "alter table"},
 	{"plpgsql function and trigger", []string{"create function big_touched() returns trigger language plpgsql as $$ begin return null; end $$; create trigger t1 after update on big for each row execute function big_touched();"}, "create function and create trigger"},
@@ -241,11 +230,8 @@ var admittedRows = []admittedRow{
 	{"after a create table", []string{"create table later_tbl (id int)", addColumn}, "alter table"},
 	// SET LOCAL ends with its migration's transaction (D1).
 	{"after a set local search_path", []string{"set local search_path = public", addColumn}, "alter table"},
-	// spare_fn is no cast's function, so Catalog read 5 leaves the reads on after a replace of it.
 	{"after a replaced function no cast calls", []string{"create or replace function spare_fn() returns int language sql as 'select 2'", addColumn}, "alter table"},
 
-	// The review's rows. An array's element type is held to the rules of the type (admittedType),
-	// and a composite type made by CREATE TYPE … AS and an enum pass them, in a cast too.
 	{"composite[] column", []string{"alter table big add column c pair[]"}, "alter table"},
 	{"enum[] default a cast constant", []string{"alter table big add column c mood[] default '{}'::mood[]"}, "alter table"},
 	// Postgres searches pg_catalog alone for pg_catalog.statement_timestamp, so the fixture's
@@ -257,9 +243,6 @@ var admittedRows = []admittedRow{
 	// an attribute of big's row type and no type. The drops are with RESTRICT, the default.
 	{"after a rename column", []string{"alter table big rename column spare to spare2", addColumn}, "alter table"},
 	{"after insert, update, delete and select", []string{"insert into big2 (id, pad) values (0, 'x'); update big set spare = 1; delete from big2 where id = 0; with s as (select 1) select * from s;", addColumn}, "alter table"},
-	// A statement that names a relation keeps the reads on while the relation is no relation of
-	// pg_catalog and its rules read none (catalogRelation), as in the row above, whose statements
-	// name big and big2. big_view is a view, and its rule reads big alone.
 	{"after a select from a view over a table", []string{"select count(*) from big_view", addColumn}, "alter table"},
 	{"after create index, create view, create trigger and lock", []string{"create index big_kind2 on big (kind); create view v_1792 as select id from big; create trigger t_1792 after update on big for each row execute function big_noop(); lock table big in share mode;", addColumn}, "alter table"},
 	{"after alter index and alter table", []string{"alter index big_pad set (fillfactor = 90); alter table big alter column spare set statistics 100;", addColumn}, "alter table"},
@@ -283,9 +266,6 @@ var admittedRows = []admittedRow{
 	{"after a session set, a select from a view over a table", []string{"set work_mem = '64MB'", "select count(*) from big_view", "alter table big alter column flag drop default"}, "alter table"},
 }
 
-// refusedRow is one census of TestCensusStillRefusesEveryFormThatReadsOrRewritesRows: the SQL of
-// each pending migration, in order, which of them must be refused on size, and the search_path
-// the census runs under.
 type refusedRow struct {
 	name       string
 	migrations []string
@@ -300,10 +280,6 @@ type refusedRow struct {
 	says string
 }
 
-// refusedRows are every row of the Verification document's list "The rows of c-refuse", the
-// plan's own rows for its departures and for R4's list, and the rows of the pull request's
-// review. Each statement is on big unless it names another table.
-// TestEveryAdmittedFormReadsAndRewritesNoRow runs each row of one migration.
 var refusedRows = []refusedRow{
 	{name: "default gen_random_uuid()", migrations: []string{"alter table big add column c uuid default gen_random_uuid()"}},
 	{name: "default clock_timestamp()", migrations: []string{"alter table big add column c timestamptz default clock_timestamp()"}},
@@ -335,8 +311,6 @@ var refusedRows = []refusedRow{
 	// of a quoted name.
 	{name: "after set of a quoted Search_Path", migrations: []string{`set "Search_Path" = public; ` + addColumn}},
 	{name: "after reset of a quoted ROLE", migrations: []string{`reset "ROLE"; ` + addColumn}},
-	// A SET LOCAL of any setting but lock_timeout and statement_timeout turns off the reads of its
-	// own migration (catalogReadsOff).
 	{name: "after a set local of a setting off the list", migrations: []string{"set local client_min_messages = warning; " + addColumn}},
 	{name: "enum replaced by a domain", migrations: []string{"drop type mood; create domain mood as int check (value > 0)", "alter table big add column c mood"}},
 	{name: "check column", migrations: []string{"alter table big add column c int check (c > 0)"}},
@@ -397,8 +371,6 @@ var refusedRows = []refusedRow{
 	// rule only refuses more.
 	{name: "after a session set search_path", migrations: []string{"set search_path = public", addColumn}},
 	{name: "after a session set of a quoted Search_Path", migrations: []string{`set "Search_Path" = public`, addColumn}},
-	// A session SET or a RESET of any setting but lock_timeout and statement_timeout, set time zone
-	// included, turns off the reads of every later migration (catalogReadsOff).
 	{name: "after a session set of a setting off the list", migrations: []string{"set standard_conforming_strings = off", addColumn}},
 	{name: "after a reset of a setting off the list", migrations: []string{"reset backslash_quote", addColumn}},
 	{name: "after set time zone", migrations: []string{"set time zone 'UTC'", addColumn}},
@@ -442,12 +414,8 @@ var refusedRows = []refusedRow{
 	{name: "after alter role noinherit", migrations: []string{"alter role nobody_1792 noinherit", addColumn}},
 	{name: "after drop role", migrations: []string{"drop role nobody_1792", addColumn}},
 	{name: "after rename role", migrations: []string{"alter role nobody_1792 rename to nobody_1792b", addColumn}},
-	// A migration's own replace of a cast's function turns its own catalog reads off.
 	{name: "beside replace of a cast's function", migrations: []string{"create or replace function vol_target_of(int) returns vol_target stable language plpgsql as $$ begin return row($1)::vol_target; end $$; " + addColumn}},
 
-	// The review's rows. admittedType judges every type a statement names, so the type a default
-	// casts to and the element type of an array are held to the rules of the column's type: big2
-	// is a table, positive a domain with a constraint, and plain_int one without.
 	{name: "default cast to a table's row type", migrations: []string{"alter table big add column c text default 1::big2"}},
 	{name: "array of a table's row type", migrations: []string{"alter table big add column c big2[]"}},
 	{name: "array of a table's row type with a cast default", migrations: []string{"alter table big add column c big2[] default '{}'::big2[]"}},
@@ -531,7 +499,6 @@ var refusedRows = []refusedRow{
 	{name: "after a replace of pg_catalog.now()", migrations: []string{"create or replace function pg_catalog.now() returns timestamptz language sql volatile as $$ select clock_timestamp() $$", "alter table big add column stamp timestamptz not null default now()"}},
 	{name: "after a create of a function whose name pg_catalog holds", migrations: []string{"create function public.now() returns timestamptz language sql stable as $$ select clock_timestamp() $$", addColumn}},
 	{name: "after a create table whose name is a pg_catalog type", migrations: []string{"create table public.int4 (id int)", addColumn}},
-	// Rule 3: a call of set_config anywhere in a statement on the keep-on list turns the reads off.
 	{name: "after a select that calls set_config", migrations: []string{"select set_config('search_path', 'public', false)", addColumn}},
 	{name: "after an insert whose value calls set_config", migrations: []string{"insert into big2 (id, pad) select 0, set_config('search_path', 'public', false) where false", addColumn}},
 	// Rule 4 (laterExemptionsOff): a pending CREATE EVENT TRIGGER or ALTER EVENT TRIGGER takes the
@@ -612,16 +579,11 @@ var refusedRows = []refusedRow{
 	{name: "an insert that runs a domain default that calls set_config, beside an added column", migrations: []string{"insert into sp_domdefed (id) values (1); alter table big add column c mood default 'calm'"}},
 }
 
-// censusOf runs one census, with the table limit at one byte, of sqls as pending migrations
-// numbered from 2, after the version 1 the fixture records, and answers each one's census. A
-// migration whose first line is the non-transactional marker is one, as Load reads it.
 func censusOf(t *testing.T, ctx context.Context, conn *pgx.Conn, sqls []string) []MigrationCensus {
 	t.Helper()
 	return censusReviewing(t, ctx, conn, sqls, nil)
 }
 
-// censusReviewing is censusOf with reviewed as the census's list of reviewed triggers
-// (CensusOptions.reviewedTriggers), nil for the package's own.
 func censusReviewing(t *testing.T, ctx context.Context, conn *pgx.Conn, sqls []string, reviewed []reviewedTrigger) []MigrationCensus {
 	t.Helper()
 	migrations := make([]Migration, len(sqls))
@@ -695,8 +657,6 @@ func TestCensusAdmitsEveryCatalogOnlyForm(t *testing.T) {
 	}
 }
 
-// sizesATableAboveTheLimit says whether the census sized, for entry, a table the migration names
-// that exists and is above the one-byte limit.
 func sizesATableAboveTheLimit(entry MigrationCensus) bool {
 	for _, table := range entry.Tables {
 		if table.Exists && table.Through == "" && table.Bytes > 1 {
@@ -804,15 +764,11 @@ func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 // would hold the migration's locks for the read as well.
 var premiseTables = []string{"big", "big2", "big3"}
 
-// tableReading is what the premise test reads of one large table by the OID it took before the
-// statement: its relfilenode, nil where the table has no pg_class row any more, and the heap
-// blocks the transaction has fetched from it so far.
 type tableReading struct {
 	relfilenode *uint32
 	blocks      int64
 }
 
-// String prints a reading for a failure message.
 func (r tableReading) String() string {
 	if r.relfilenode == nil {
 		return fmt.Sprintf("no pg_class row, %d blocks fetched", r.blocks)
@@ -820,9 +776,6 @@ func (r tableReading) String() string {
 	return fmt.Sprintf("relfilenode %d, %d blocks fetched", *r.relfilenode, r.blocks)
 }
 
-// premiseRun is one statement as the premise test runs it: the classifier's answer, asked before
-// the statement ran, the statement's own error, and each large table's reading before and after
-// the statement.
 type premiseRun struct {
 	exemption     string
 	err           error
@@ -886,8 +839,6 @@ func runPremise(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string) p
 	return run
 }
 
-// readTables reads each table of oids by its OID: its relfilenode and the heap blocks the
-// transaction has fetched from it.
 func readTables(t *testing.T, ctx context.Context, tx pgx.Tx, oids map[string]uint32) map[string]tableReading {
 	t.Helper()
 	readings := make(map[string]tableReading, len(oids))
@@ -901,13 +852,11 @@ func readTables(t *testing.T, ctx context.Context, tx pgx.Tx, oids map[string]ui
 	return readings
 }
 
-// rewrote says whether the statement of run changed the relfilenode of table, which still exists.
 func (run premiseRun) rewrote(table string) bool {
 	before, after := run.before[table].relfilenode, run.after[table].relfilenode
 	return before != nil && after != nil && *before != *after
 }
 
-// fetched is how many heap blocks of table the statement of run read.
 func (run premiseRun) fetched(table string) int64 {
 	return run.after[table].blocks - run.before[table].blocks
 }
@@ -957,7 +906,6 @@ func TestEveryAdmittedFormReadsAndRewritesNoRow(t *testing.T) {
 		}
 	}
 	serial(t, conn)
-	// checkAdmitted holds a statement the classifier admits to the premise.
 	checkAdmitted := func(t *testing.T, run premiseRun) {
 		t.Helper()
 		if run.err != nil {

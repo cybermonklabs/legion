@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-// sameFindings reports whether got and want hold the same findings in the same order, a nil
-// list and an empty one alike.
 func sameFindings(got, want []Finding) bool {
 	if len(got) == 0 && len(want) == 0 {
 		return true
@@ -125,18 +123,11 @@ func TestLintSplitsLinesAsPythonDoes(t *testing.T) {
 	if got := Lint(half + "\x1f" + half); len(got) != 0 {
 		t.Errorf("two sentences of 21 words split at \\x1f: Lint = %v, want none", got)
 	}
-	// The control: with no space between them the two are one sentence.
 	if got, want := Lint(half+"_"+half), []Finding{{"long-sentence", "41 words"}}; !sameFindings(got, want) {
 		t.Errorf("one sentence of 41 words: Lint = %v, want %v", got, want)
 	}
 }
 
-// TestRotationsJoinTheVerbsOfTexts holds the carry of the rule synonym-rotation from the texts that
-// a text holds into it: LintVerbs gives the verbs of the synonym groups that a text uses, and
-// Rotations gives each group whose verbs the texts use two of together, with every verb of the
-// group that one of them uses, where neither the text nor one text that it holds uses them all. A
-// group that one text alone rotates is that text's own finding (Lint, which TestLintFindsEachHardRule
-// holds), and the same verb in two texts is no rotation.
 func TestRotationsJoinTheVerbsOfTexts(t *testing.T) {
 	verbs := func(text string) Verbs {
 		_, used := LintVerbs(text)
@@ -180,7 +171,6 @@ func TestRotationsJoinTheVerbsOfTexts(t *testing.T) {
 // random from the verbs of the synonym groups, the two agree. The cases hold groups that a held
 // text uses each verb of and groups that none does (counted), so both answers of the rule are read.
 func TestRotationsAreTheGroupsNoOneTextUsesEachVerbOf(t *testing.T) {
-	// byGroup is the rule read one group at a time, which Rotations answers for every group at once.
 	byGroup := func(own Verbs, held []Verbs) Verbs {
 		all := own
 		for _, each := range held {
@@ -307,8 +297,6 @@ func TestTheReadersOfATextOfDispatchReadNoFence(t *testing.T) {
 	}
 }
 
-// TestSpaceIsPythonsWhitespace holds the two definitions of Python's whitespace the port uses,
-// the rune test and the class its patterns embed, to each other over every rune.
 func TestSpaceIsPythonsWhitespace(t *testing.T) {
 	class := spacePattern()
 	for r := rune(0); r <= unicode.MaxRune; r++ {

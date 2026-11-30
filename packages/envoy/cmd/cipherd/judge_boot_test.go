@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipherd/judge_boot_test.go
-// The model judge as the real binary boots it: which of the two brokers a deployment's settings
-// make, read off the one line each logs, and the fact that neither the model nor Dispatch is
-// called before a request is ever judged.
 package main
 
 import (
@@ -18,19 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// testJudgeModel is the model id every broker here is told the judge asks, as the endpoint at
-// its model URL names it, testJudgeAudience the audience of the Google identity token the
-// judge would present to that endpoint, and testJudgeAccount the service account a judge with
-// BROKER_JUDGE_MODEL_ACCOUNT would mint that token as. Nothing mints one here: a boot asks the
-// model nothing.
 const (
 	testJudgeModel    = "claude-opus-4-6"
 	testJudgeAudience = "https://model.example"
 	testJudgeAccount  = "judge-model@example-project.iam.gserviceaccount.com"
 )
 
-// countingServer is an httptest server that records how many requests reached it, so a test can
-// say "and nothing called this" about a boot rather than only about a log line.
 type countingServer struct {
 	*httptest.Server
 	calls atomic.Int64
@@ -103,9 +92,6 @@ func TestTheBinaryLogsWhichJudgeItBooted(t *testing.T) {
 		}
 	})
 
-	// A Dispatch URL with a made-up user name and password, which the loader takes (an http(s)
-	// URL with a host): the line names it as redact.NotPrinted, and no line of the boot holds
-	// either part of the credential.
 	t.Run("configured with userinfo in the Dispatch URL", func(t *testing.T) {
 		const credential = "madeUpJudgeUser0123:madeUpJudgePassword0123"
 		model := newCountingServer(t, `{}`)

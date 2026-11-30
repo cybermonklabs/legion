@@ -92,8 +92,6 @@ func TestScenarios(t *testing.T) {
 			t.Errorf("the statements at c3:\n got %+v\nwant %+v", states[2].Statements, want3)
 		}
 	})
-	// R48: a refusal of CI names the rule that refused the check. The text of the scenario refusal
-	// prints its check at c2 as unknown (uncited), and --json prints the rule as the check's detail.
 	t.Run("--json prints the rule of a refusal of CI as the detail of the check", func(t *testing.T) {
 		t.Parallel()
 		var states []specgraph.State
@@ -212,9 +210,6 @@ func TestALoopThatOnlyAnOlderVersionOfTheApprovedSpecMadeIsTaken(t *testing.T) {
 	expect(t, runBinary(t, binary, "", "state", "--scenario", dir), result{stdout: string(want)})
 }
 
-// withSecondVersion gives the node id of approved.json of dir a version 2 at the time of its
-// version 1, with the block of version 1, and replaces old with new in the block of version
-// changed. The test fails when that block does not hold old.
 func withSecondVersion(t *testing.T, dir, id, old, new string, changed int) {
 	t.Helper()
 	editApproved(t, filepath.Join(dir, "approved.json"), func(nodes []specgraph.ApprovedNode) []specgraph.ApprovedNode {
@@ -397,8 +392,6 @@ func TestAGraphCheckIsJudgedAtTheTransactionOfItsSubject(t *testing.T) {
 // scenarioApproval is when the approved nodes of the scenarios were approved.
 var scenarioApproval = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 
-// addApproved adds node, version 1 of id approved when the scenarios' nodes were, to approved.json
-// of dir.
 func addApproved(t *testing.T, dir, id string, node interface{ Print() (string, error) }) {
 	t.Helper()
 	block, err := node.Print()
@@ -410,7 +403,6 @@ func addApproved(t *testing.T, dir, id string, node interface{ Print() (string, 
 	})
 }
 
-// approvedNode is the node id of nodes; the test fails when nodes holds none.
 func approvedNode(t *testing.T, nodes []specgraph.ApprovedNode, id string) *specgraph.ApprovedNode {
 	t.Helper()
 	i := slices.IndexFunc(nodes, func(n specgraph.ApprovedNode) bool { return n.ID == id })
@@ -465,7 +457,6 @@ func removeCheck(t *testing.T, dir, id string) {
 	writeJSONFile(t, filepath.Join(dir, "ties.json"), ties)
 }
 
-// readJSONFile decodes the JSON file at path into v.
 func readJSONFile(t *testing.T, path string, v any) {
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -477,7 +468,6 @@ func readJSONFile(t *testing.T, path string, v any) {
 	}
 }
 
-// writeJSONFile writes v as JSON to path.
 func writeJSONFile(t *testing.T, path string, v any) {
 	t.Helper()
 	out, err := json.Marshal(v)
@@ -500,8 +490,6 @@ func editSpecFiles(t *testing.T, dir, old, new string) {
 	}
 }
 
-// replaceIn replaces the first old by new in the file at path, and fails when the file does not
-// hold old.
 func replaceIn(t *testing.T, path, old, new string) {
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -514,8 +502,6 @@ func replaceIn(t *testing.T, path, old, new string) {
 	writeFile(t, path, []byte(strings.Replace(string(content), old, new, 1)))
 }
 
-// wantOf is the want.txt of the scenario at dir; the test fails, naming dir, when it has none or
-// an empty one, since a comparison with nothing reads nothing.
 func wantOf(t *testing.T, dir string) string {
 	t.Helper()
 	want, err := os.ReadFile(filepath.Join(dir, "want.txt"))
@@ -525,8 +511,6 @@ func wantOf(t *testing.T, dir string) string {
 	return string(want)
 }
 
-// subjectLines is the lines that state printed after the line "spec-check: subject <subject>" and
-// before the next line that starts with "spec-check: ".
 func subjectLines(stdout, subject string) []string {
 	var lines []string
 	in := false
@@ -543,8 +527,6 @@ func subjectLines(stdout, subject string) []string {
 	return lines
 }
 
-// decodeStrict decodes the one line of JSON that a run of state --json printed into v, refusing a
-// field that v does not hold, and fails the test unless the run exited 0 with nothing on stderr.
 func decodeStrict(t *testing.T, got result, v any) {
 	t.Helper()
 	if got.code != 0 || got.stderr != "" || strings.Count(got.stdout, "\n") != 1 {
@@ -557,7 +539,6 @@ func decodeStrict(t *testing.T, got result, v any) {
 	}
 }
 
-// copyScenario is a copy of the scenario name in a directory of the test's own.
 func copyScenario(t *testing.T, name string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), name)
@@ -567,7 +548,6 @@ func copyScenario(t *testing.T, name string) string {
 	return dir
 }
 
-// removeAll removes path and everything under it.
 func removeAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.RemoveAll(path); err != nil {

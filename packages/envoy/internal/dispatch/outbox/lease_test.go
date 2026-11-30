@@ -33,7 +33,6 @@ import (
 // stagedAhead leaves a row live for the whole test, until the test makes it due.
 const stagedAhead = 24 * time.Hour
 
-// bareOutbox runs a synchronous fallback pass with the supplied dependencies and real hold clock.
 func bareOutbox(deps Deps, instance uuid.UUID) *Outbox {
 	return &Outbox{deps: deps, instance: instance}
 }
@@ -85,8 +84,6 @@ func requireHoldLive(t *testing.T, hold *duty.Hold, what string) {
 	}
 }
 
-// advanceRenewal moves one tick, on the database first, and waits for confirmation
-// before the caller can move the fake again.
 func advanceRenewal(t *testing.T, fake *clocktest.Fake, move func(time.Time), hold *duty.Hold, check func()) {
 	t.Helper()
 	next := fake.Now().Add(publisherHoldOptions.Renew)
@@ -100,7 +97,6 @@ func advanceRenewal(t *testing.T, fake *clocktest.Fake, move func(time.Time), ho
 	})
 }
 
-// recordAttemptMoment records the same database transaction moment that the back-off uses.
 func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -160,7 +156,6 @@ func plantRetry(t *testing.T, database *store.Store, timers *clocktest.Fake, ids
 	})
 }
 
-// fireNext moves to precisely the earliest pending deadline, if there is one.
 func fireNext(timers *clocktest.Fake) bool {
 	_, moved := timers.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) == 0 {
@@ -182,7 +177,6 @@ type process struct {
 	stop    func()
 }
 
-// sendCounter counts the envelopes every process of a test sends, by event and subject.
 type sendCounter struct {
 	mu    sync.Mutex
 	sends map[string]int
@@ -197,7 +191,6 @@ func (c *sendCounter) add(item contracts.Envelope) {
 	c.sends[item.SourceEventID+" "+item.Topic]++
 }
 
-// of is how many envelopes of event were sent, and the most sent to any one subject.
 func (c *sendCounter) of(event int64) (total, most int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -685,8 +678,6 @@ func holdEndOf(recorder *logtest.Recorder, p *process) (holdEnd, bool) {
 	return "", false
 }
 
-// requireReleasedForNATSLost waits for the line that ends lost's turn as the holder and requires it
-// to name NATS lost (natsLost) as the reason.
 func requireReleasedForNATSLost(t *testing.T, recorder *logtest.Recorder, lost *process) {
 	t.Helper()
 	var end holdEnd
@@ -1270,7 +1261,6 @@ func newHeldRelease() *heldRelease {
 	return &heldRelease{started: make(chan struct{}), goAhead: make(chan struct{})}
 }
 
-// let lets the release run, whether or not it has reached the tracer yet.
 func (h *heldRelease) let() { h.onceGo.Do(func() { close(h.goAhead) }) }
 
 func (h *heldRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1414,7 +1404,6 @@ func seedFallbackBacklog(t *testing.T, database *store.Store, broker *events.Bro
 	return commentID
 }
 
-// publishedCopies is how many of commentID's held copies a pass has published.
 func publishedCopies(t *testing.T, database *store.Store, commentID string) int {
 	t.Helper()
 	var count int
@@ -1483,10 +1472,6 @@ func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
 	}
 }
 
-// failEveryFallbackClaim makes every update of comment_fallback_copies in database raise, which
-// fails the fallback pass's claim and nothing else: the claim is that one update ... returning
-// (claimFallbackCopies), while every read of the table still answers, Outbox.nextRetry's among
-// them.
 func failEveryFallbackClaim(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1507,8 +1492,6 @@ func failEveryFallbackClaim(t *testing.T, database *store.Store) {
 	}
 }
 
-// failedClaims is how many fallback claims the log says failed: the pass logs one Error line for
-// each of them (publishFallbackCopies).
 func failedClaims(logged *lockedBuffer) int {
 	var count int
 	for line := range strings.SplitSeq(logged.String(), "\n") {

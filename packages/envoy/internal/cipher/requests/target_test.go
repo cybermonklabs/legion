@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/target_test.go
-// A request's target: the GitHub account, or repositories of one account, that its signed
-// locations narrow its one GitHub profile to (record.AuthorizationDetail.Target). The record a
-// person approves holds it, request_secrets records it, a live grant or a pending request is used
-// again only for the same profile and the same target, and a release mints the target's scope.
 package requests
 
 import (
@@ -23,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// signTargetRequest signs a request object for the one name, whose locations are locations (none
-// for a request that names no target), ready for Machine.Create.
 func signTargetRequest(t *testing.T, m *Machine, key *ecdsa.PrivateKey, name string, locations ...string) string {
 	t.Helper()
 	compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{
@@ -36,8 +29,6 @@ func signTargetRequest(t *testing.T, m *Machine, key *ecdsa.PrivateKey, name str
 	return compact
 }
 
-// targetFixture is newAppFixture serving APP_KEY, a github-app secret of tier, through the
-// profiles of file, or, for "", through policytest.AppProfile's profile of its own name.
 func targetFixture(t *testing.T, tier, file string) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
@@ -49,7 +40,6 @@ func targetFixture(t *testing.T, tier, file string) (*Machine, string, *ecdsa.Pr
 	return m, enrollmentID, key
 }
 
-// recordedTarget is the target request_secrets holds for the name of requestID.
 func recordedTarget(t *testing.T, m *Machine, requestID, name string) (*string, []string) {
 	t.Helper()
 	var account *string
@@ -143,7 +133,6 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 		grants[ask.name] = *request.GrantID
 	}
 	for _, ask := range asks {
-		// The same repositories in another order are the same target.
 		locations := slices.Clone(ask.locations)
 		slices.Reverse(locations)
 		again, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, ask.profile, locations...), "")

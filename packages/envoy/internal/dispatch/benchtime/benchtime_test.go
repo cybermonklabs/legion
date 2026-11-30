@@ -28,10 +28,6 @@ func TestPlanTimeIsPlanningPlusExecution(t *testing.T) {
 	}
 }
 
-// A series run's time is the sum of its statements' planning and execution, and its plan text
-// is each statement's plan in the order the run sent them, each under a line naming its place
-// and its own time; a run of one statement is that statement's plan alone, as Pair has always
-// logged it.
 func TestASeriesRunIsTheSumOfItsStatements(t *testing.T) {
 	second := "Result  (cost=0.00..0.01 rows=1 width=4) (actual time=0.001..0.001 rows=1 loops=1)\nPlanning Time: 0.016 ms\nExecution Time: 0.050 ms"
 	taken, err := runReading([]string{samplePlan, second})
@@ -82,8 +78,6 @@ func TestPlanTimeRefusesAPlanMissingATime(t *testing.T) {
 	}
 }
 
-// The median is a whole reading, so the plan a run prints beside a number is the run that gave
-// that number rather than whichever run finished last.
 func TestMedianIsTheMiddleReadingWithItsPlan(t *testing.T) {
 	readings := []reading{
 		{took: 5 * time.Millisecond, plan: "fifth"},
@@ -136,8 +130,6 @@ func TestTheTimingGateSkipsUnlessTheTimingVariableIsSet(t *testing.T) {
 	}
 }
 
-// A row's twin in the timing lane runs only where TimingEnv is set, and runs the row on the clock:
-// unset, TimedRow skips it, and set, it runs the row with OnTheClock.
 func TestATimedRowRunsOnTheClockOnlyWhereTheTimingVariableIsSet(t *testing.T) {
 	ran, skipped := map[string]Lane{}, map[string]bool{}
 	for _, value := range []string{"", "1"} {
@@ -152,11 +144,8 @@ func TestATimedRowRunsOnTheClockOnlyWhereTheTimingVariableIsSet(t *testing.T) {
 	}
 }
 
-// missedFigureChildEnv names the lane a child run of TestAFigureTheRowMissesFailsOnlyItsTimedTwin
-// runs its scene in: set, the test runs that one row instead of starting children.
 const missedFigureChildEnv = "BENCHTIME_TEST_MISSED_FIGURE_ROW"
 
-// The two rows of missedFigure's scene a child run makes, by the value of missedFigureChildEnv.
 const (
 	everyRunRow = "every run"
 	timedTwin   = "timed twin"

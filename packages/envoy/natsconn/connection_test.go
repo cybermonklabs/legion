@@ -83,7 +83,6 @@ func TestConnectionClass(t *testing.T) {
 			t.Errorf("%s: ConnectionClass = %q, which names the host", tc.name, got)
 		}
 	}
-	// ConnectionError prints that class, and errors.As still reads the error beneath it.
 	failed := ConnectionError(dial(&net.DNSError{Err: "no such host", Name: host, IsNotFound: true}))
 	var lookup *net.DNSError
 	if failed.Error() != "name resolution failed" || !errors.As(failed, &lookup) {

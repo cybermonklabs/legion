@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A write phase stamps a source's new edges in the batch that appends the source's event
-// (QueueStamp): the stamp names the event's id as the id sequence's currval, which the event's
-// insert just set, rather than an id read back in Go. Every new edge of the document - its refs
-// row and the mention its block holds - carries the id of the event appended right before the
-// stamp, not of an event the same batch appends after it, and an edge stamped before keeps its own.
 func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

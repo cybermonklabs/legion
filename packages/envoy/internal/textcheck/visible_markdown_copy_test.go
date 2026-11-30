@@ -31,14 +31,11 @@ func TestVisibleMarkdownIsTheDaemonsReader(t *testing.T) {
 	}
 }
 
-// goToken is one token of a Go file: its text, the literal's own where it has one, and its place.
 type goToken struct {
 	text  string
 	place token.Position
 }
 
-// tokenAt names token index of tokens by its place and its text, or the file's end where the file
-// holds no token there.
 func tokenAt(tokens []goToken, index int) string {
 	if index >= len(tokens) {
 		return "the file's end"

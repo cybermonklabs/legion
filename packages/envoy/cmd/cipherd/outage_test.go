@@ -84,8 +84,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	// once a third of the lease has passed, so a pod that renews holds at least two thirds of it.
 	sweep := time.Second
 	lease := leasetime.Production().Shortest(sweep)
-	// notServing is the longest gap between two records that a broker serves which still
-	// counts as one serving: leasetime.NotServingSweeps sweeps.
 	notServing := leasetime.NotServingSweeps * sweep
 	// renewerLongestWait is agent-secrets renew's longest wait between two failed attempts
 	// (nextBackoff's cap), so a renewer whose broker is back renews within it.
@@ -334,8 +332,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	renewerRunning("at the end")
 }
 
-// leaseWrite is one update of an enrollment's lease that recordLeaseWrites recorded: the
-// lease_expires_at it wrote, and when, on Postgres's clock.
 type leaseWrite struct{ expires, at time.Time }
 
 // recordLeaseWrites has the database db is connected to record each update of an enrollment's
@@ -428,9 +424,6 @@ func writeWhole(t *testing.T, path, content string) {
 	}
 }
 
-// enrollKey is podBroker.enroll for a key the pod made itself: by's credential enrolls the pod
-// runtimeID for the key whose thumbprint is thumbprint, proving its account with token, and
-// answers the enrollment's id.
 func enrollKey(b podBroker, by launcher, runtimeID, thumbprint, token string) string {
 	b.t.Helper()
 	signed, err := proof.SignLauncher(by.key, by.credentialID, http.MethodPost, b.base+"/v1/enrollments", time.Now())
@@ -450,8 +443,6 @@ func enrollKey(b podBroker, by launcher, runtimeID, thumbprint, token string) st
 	return enrolled.EnrollmentID
 }
 
-// deleteEnrollment has by's credential end the enrollment enrollmentID at the broker at base, as a
-// launcher ends a pod it lets go, and answers the status.
 func deleteEnrollment(t *testing.T, base string, by launcher, enrollmentID string) int {
 	t.Helper()
 	path := "/v1/enrollments/" + enrollmentID
@@ -477,8 +468,6 @@ func deleteEnrollment(t *testing.T, base string, by launcher, enrollmentID strin
 	return response.StatusCode
 }
 
-// brokerRefusal answers the code and message of the broker's error answer, empty for an answer
-// that is not one.
 func brokerRefusal(answer []byte) (code, message string) {
 	var refusal struct {
 		Code  string `json:"code"`
@@ -500,8 +489,6 @@ type forwarder struct {
 	open    map[net.Conn]struct{}
 }
 
-// startForwarder starts a forwarder routing to no process, and stops it when t ends, closing
-// every connection it holds.
 func startForwarder(t *testing.T) *forwarder {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -538,15 +525,12 @@ func startForwarder(t *testing.T) *forwarder {
 	return f
 }
 
-// route sends every connection accepted from now on to addr, or refuses each one when addr is "".
 func (f *forwarder) route(addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.backend = addr
 }
 
-// pass copies client to the process the forwarder routes to and back until either side closes,
-// then closes both; with no process routed to, or none answering, it closes client at once.
 func (f *forwarder) pass(client net.Conn) {
 	defer client.Close()
 	f.mu.Lock()
@@ -576,8 +560,6 @@ func (f *forwarder) pass(client net.Conn) {
 	<-copied
 }
 
-// hold records conn as open, for the cleanup to close, and answers false once the forwarder has
-// stopped.
 func (f *forwarder) hold(conn net.Conn) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

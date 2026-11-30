@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// projectsPodBroker is a broker that takes the token login and the enrollment of `enroll --pod`
-// and records the enrollment's body whole, its projects included, which servePodBroker reads as
-// strings alone.
 func projectsPodBroker(t *testing.T) (*httptest.Server, func() []map[string]any) {
 	t.Helper()
 	var mu sync.Mutex
@@ -59,10 +56,6 @@ func projectsPodBroker(t *testing.T) (*httptest.Server, func() []map[string]any)
 	}
 }
 
-// TestEnrollPodNamesTheProjectsItsSessionNames: enroll --pod sends the projects
-// AGENT_SECRETS_PROJECTS lists, sorted; --projects names them over the variable; and with neither
-// the body carries no projects field at all, as before. A list that is no list is refused before
-// the broker is asked, naming the setting and never the value.
 func TestEnrollPodNamesTheProjectsItsSessionNames(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_projects_test.go:81).
 	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
@@ -181,7 +174,6 @@ func TestEnrollPodNamesTheSettingARefusedListCameFrom(t *testing.T) {
 	}
 }
 
-// asList is v as a JSON array, failing t when it is none.
 func asList(t *testing.T, v any) []any {
 	t.Helper()
 	list, ok := v.([]any)

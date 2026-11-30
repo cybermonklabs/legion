@@ -31,7 +31,6 @@ const (
 	signInOffSharedValue   = "shared-read-token-value"
 )
 
-// signInOffSecrets writes the memory secrets file both brokers below serve and answers its path.
 func signInOffSecrets(t *testing.T) string {
 	t.Helper()
 	secret := func(slug, owner, tier, value string) string {
@@ -66,19 +65,6 @@ func signInOffEnv() []string {
 // judge, as main logs it: the sign-in-off change leaves that broker's line as it was.
 const signInOnJudgeDetail = "none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"
 
-// TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove drives the
-// REAL compiled broker on a real Postgres. First with the switch unset and the four sign-in
-// settings given, the control: a pod's request for the owner's human-tier secret waits on the
-// owner's record, whose page sends the browser to sign in, and the sign-in's status is served.
-// Then the same database, behind the same public URL, is served by a broker with
-// BROKER_SIGNIN=off and no sign-in setting at all, the broker a deployment runs while how its
-// people sign in is not settled. It starts, saying so at boot; every route of the approval page
-// and of its sign-in is a 404; the request the first run left pending is denied by its sweep,
-// naming the setting, and leaves Dispatch's list; a new request for a secret a person would
-// approve (the human-tier one, and the agent-tier one, which a pod of no person would need the
-// owner to approve) is denied at once, with no record, no page to open and nothing waiting; and
-// what the policy grants at once (the launcher service's own secret, a shared agent-tier secret)
-// is granted and released as on any broker.
 func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -131,8 +117,6 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 	if len(recordsWith(off.Boot, "approval sign-in off", nil)) != 1 || strings.Contains(off.Boot, "approval sign-in on") {
 		t.Fatalf("the boot log does not say the approval sign-in is off, and that alone:\n%s", off.Boot)
 	}
-	// The judge's boot line agrees with the sign-in's: with sign-in off no request waits for a
-	// person, so the line no longer says one does.
 	if detail, _ := off.AwaitRecord(t, "model judge", map[string]any{"state": "off"})["detail"].(string); !strings.Contains(detail, "BROKER_SIGNIN=off") || strings.Contains(detail, "waits for the person") {
 		t.Fatalf("the sign-in-off broker's model judge line reads %q, want it to say no request waits for a person under BROKER_SIGNIN=off", detail)
 	}

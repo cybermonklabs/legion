@@ -45,9 +45,6 @@ func TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack(t *testing.T) {
 	}
 }
 
-// The encoding really does leave those attributes out: a plain bullet list carries no minted
-// block id, no list marker the schema already knows and no spread the schema already knows,
-// and keeps the one attribute whose value is not its default (a tight item's `spread`).
 func TestTheDisplayEncodingWritesNoDefaultAttribute(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(ReadForDisplay("# Title\n\n- one\n- two\n", DisplayLatest).toDisplayJSON())
@@ -109,7 +106,6 @@ func fillSchemaDefaults(tree *Node) {
 	})
 }
 
-// filledAttrs is attrs with every default it does not name written into it.
 func filledAttrs(attrs, defaults Attrs) Attrs {
 	for name, value := range defaults {
 		if _, named := attrs[name]; named {

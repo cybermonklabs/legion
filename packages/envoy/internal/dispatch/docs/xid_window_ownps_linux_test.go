@@ -105,7 +105,6 @@ func TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP(t *t
 				}
 			}()
 		}
-		// The spinners stop, are let go and are waited for on every way out, a t.Fatal's too.
 		defer spinning.Wait()
 		defer let()
 		defer stop.Store(true)

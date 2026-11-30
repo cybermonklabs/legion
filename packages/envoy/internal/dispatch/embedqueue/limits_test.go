@@ -123,7 +123,6 @@ func (f *azureFake) take() [][]string {
 	return requests
 }
 
-// takeAnswered is take with each request's answer beside it.
 func (f *azureFake) takeAnswered() (requests [][]string, answers []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,8 +131,6 @@ func (f *azureFake) takeAnswered() (requests [][]string, answers []string) {
 	return requests, answers
 }
 
-// seen is how many requests the fake has recorded since take last emptied the record: what a row
-// that ends each call to a stand-in that never answers reads to know the call has arrived.
 func (f *azureFake) seen() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -188,8 +185,6 @@ func runOnQueueClock(t *testing.T, queueClock *clocktest.Fake, calls func() int,
 	})
 }
 
-// processBatchOnQueueClock is ProcessBatch(deps) run through runOnQueueClock on queueClock, deps'
-// own clock (Deps.Clock), with calls as runOnQueueClock takes it, and what it answered.
 func processBatchOnQueueClock(t *testing.T, queueClock *clocktest.Fake, calls func() int, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
 	t.Helper()
 	runOnQueueClock(t, queueClock, calls, func() {
@@ -236,7 +231,6 @@ func TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters(t *testing.T) {
 		if requests, answers := fake.takeAnswered(); len(requests) != 1 || len(requests[0]) != len(ids) {
 			t.Fatalf("cycle %d: Azure saw %v, want one request carrying the whole batch; Azure answered %v", cycle, requests, answers)
 		}
-		// One WARN for the group at each attempt, naming its size and attempt and no text.
 		lines := passRecords(records, slog.LevelWarn, throttledGroupMessage)
 		if len(lines) != cycle+1 {
 			t.Fatalf("cycle %d: %d throttled-group lines, want %d (one a cycle)", cycle, len(lines), cycle+1)
@@ -283,7 +277,6 @@ func TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters(t *testing.T) {
 // throttledGroupMessage is handleGroupFailure's line for a group the model service throttled.
 const throttledGroupMessage = "dispatch embedqueue: the model service throttled a group; it is retried whole, counted against no row"
 
-// recordHook hands each record to onRecord, then to the handler it wraps.
 type recordHook struct {
 	slog.Handler
 	onRecord func(slog.Record)
@@ -294,13 +287,6 @@ func (h recordHook) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
-// A throttled group's WARN is written once its retry is: at the moment the line is written the row
-// already holds the attempt the line names and falls due the line's retryIn after the write. A
-// retry write that fails writes no WARN, since no retry was scheduled; the failed write's ERROR
-// says so instead. Written before the write, the line named a retry the first cycle never
-// scheduled, and the row still held its old attempt count when the second cycle's line was written.
-// The retry is counted from the queue's clock (Deps.Clock, retryRows), a fake that never moves
-// here, so the row falls due exactly retryIn past the fake's moment.
 func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	// Not parallel: it reads the throttled-group warning through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
@@ -363,7 +349,6 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	}
 }
 
-// azureClientFor is a real AzureClient that calls server.
 func azureClientFor(t *testing.T, server *httptest.Server) *embed.AzureClient {
 	t.Helper()
 	client, err := embed.NewAzure(embed.AzureConfig{
@@ -379,14 +364,10 @@ func azureClientFor(t *testing.T, server *httptest.Server) *embed.AzureClient {
 	return client
 }
 
-// bedrockClientFor is a real BedrockClient that calls server, from a test's fake AWS configuration
-// (embedtest.BedrockConfig).
 func bedrockClientFor(server *httptest.Server) *embed.BedrockClient {
 	return embed.NewBedrockWithConfig(embedtest.BedrockConfig(), embed.WithBaseEndpoint(server.URL))
 }
 
-// embeddingStates is each issue row's id with whether it is embedded, its confirmed failures and
-// whether it is dead.
 func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -412,14 +393,6 @@ func embeddingStates(t *testing.T, database *store.Store) map[string]string {
 	return states
 }
 
-// A text Azure answers 500 for every time, through the real AzureClient, holds up no other text:
-// its batch is bisected, so the two texts beside it embed in the first cycle, and its own failure
-// is confirmed by the canary Azure answers, one confirmed failure a cycle, until it is dead at
-// retry.DeadLetterAttempts. The failing halves of the bisection leave the shared pace where it
-// was, since Azure is answering (the pace cmd/dispatch asks for, Deps.Paced, for the first
-// cycle). Read as a throttle, the three were retried whole together, in step, and none ever
-// embedded. The first cycle's pace waits run on the queue's clock (Deps.Clock), which the row
-// moves through them (runOnQueueClock).
 func TestATextAzureFailsOnEveryTimeHoldsUpNoOtherText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -465,19 +438,6 @@ func TestATextAzureFailsOnEveryTimeHoldsUpNoOtherText(t *testing.T) {
 	}
 }
 
-// Azure itself failing - a 408, a 500, a 502 or a 504 to every request, the canary's included, or
-// no answer to any of them in the call's time - through the real AzureClient, is counted against
-// no row however long it lasts: each row's failure is met by a canary that fails too, so nothing
-// is confirmed and nothing dead-letters. Each such canary backs the shared pace off
-// (RateLimitedEmbedder.BackOff, on the pace Deps.Paced gives one last cycle), so a cycle that
-// bisects two rows and sends two canaries leaves it four times slower. Read as untroubled, as they
-// once were, the calls that ran out of time raised the rate, and their canaries did not back it off.
-//
-// Each call's bound (embed.Bounded, callBound) and the paced cycle's waits run on the queue's
-// clock (Deps.Clock), which the row moves through them (runOnQueueClock): a call Azure never
-// answers ends at callBound, the most one call of the queue may take, once the stand-in has
-// counted it, and the AzureClient's own timeout is not what ends it. That a call its client's own
-// timeout ends is an outage too is embed's TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage.
 func TestAnAzureWideOutageCountsAgainstNoRow(t *testing.T) {
 	t.Parallel()
 	for i, tc := range []struct {
@@ -551,11 +511,6 @@ func TestAnAzureWideOutageCountsAgainstNoRow(t *testing.T) {
 	}
 }
 
-// A batch is at most the embedder's own MaxBatchTexts, and its token ceiling is the embedder's
-// own BackgroundTokensPerMinute: two rows whose estimates together pass it go in separate calls,
-// and the shared bucket is capped at it. The waits on the shared bucket and the pause between
-// batches run on the queue's clock (Deps.Clock), which the row moves through them
-// (runOnQueueClock).
 func TestBatchSizeAndTokenCeilingFollowTheEmbeddersLimits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -609,7 +564,6 @@ func denseCJK(n, seed int) string {
 	return b.String()
 }
 
-// azureLimits are the real AzureClient's limits at a 300,000 tokens-a-minute quota.
 func azureLimits(t *testing.T) embed.Limits {
 	t.Helper()
 	client, err := embed.NewAzure(embed.AzureConfig{
@@ -632,9 +586,6 @@ func batchBytes(texts []string) int {
 	return total
 }
 
-// With Azure's limits, a full batch of 96 maxInputChars CJK texts (96,000 bytes each) splits into
-// groups of three, each at most Azure's 320,000-byte budget, every row in exactly one group and in
-// order; the token ceiling alone (MaxBatchBytes 0) groups the same rows 25 at a time, as before.
 func TestChunkForBudgetKeepsEachCallWithinTheByteBudget(t *testing.T) {
 	t.Parallel()
 	limits := azureLimits(t)
@@ -654,9 +605,6 @@ func TestChunkForBudgetKeepsEachCallWithinTheByteBudget(t *testing.T) {
 	requireGroups(t, rows, limits, []int{25, 25, 25, 21})
 }
 
-// requireGroups requires chunkForBudget to group rows under limits in groups of wantSizes: every
-// row in exactly one group, whole and in order, and no group past limits' byte budget (when it has
-// one) or token ceiling.
 func requireGroups(t *testing.T, rows []pendingRow, limits embed.Limits, wantSizes []int) {
 	t.Helper()
 	groups := chunkForBudget(rows, limits)
@@ -778,12 +726,6 @@ func (c callErrors) Embed(ctx context.Context, texts []string, inputType embed.I
 	return vectors, err
 }
 
-// The largest group Bedrock's token ceiling alone allows, 25 pending full texts (800,000 bytes),
-// goes through ProcessBatch and the paced Bedrock client cmd/dispatch builds, over HTTP to a
-// stand-in Bedrock, as three calls of 10, 10 and 5 texts: two exactly at the 320,000-byte budget
-// and none past it, every text sent once (nothing was bisected), and every row current. The pace's
-// waits run on the queue's clock (Deps.Clock), which the row moves through them
-// (runOnQueueClock).
 func TestNoBedrockCallCarriesMoreThanItsByteBudget(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -826,9 +768,6 @@ func (e *timeoutEmbedder) Embed(ctx context.Context, texts []string, inputType e
 	return e.placeEmbedder.Embed(ctx, texts, inputType)
 }
 
-// A full batch of 96 pending maxInputChars CJK rows, through ProcessBatch, under an embedder whose
-// call over its byte budget would time out: every call stays within the budget and succeeds the
-// first time, so nothing is bisected or sent twice, and every row is current.
 func TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -851,9 +790,6 @@ func TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection(t *t
 	}
 }
 
-// requireCallsWithinBudget requires each of calls to carry at most budget bytes, and no text a call
-// before it carried (a call that failed and was bisected sends its texts again), and returns each
-// call's bytes and how many distinct texts the calls carried.
 func requireCallsWithinBudget(t *testing.T, calls [][]string, budget int) (carried []int, distinct int) {
 	t.Helper()
 	carried = make([]int, len(calls))

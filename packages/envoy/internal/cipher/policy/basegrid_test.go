@@ -34,7 +34,6 @@ import (
 )
 
 const (
-	// mergeBaseGolden is the grid's answers as the merge base gave them.
 	mergeBaseGolden = "testdata/evaluate-merge-base.json"
 	// gridPerson owns the grid's person-owned secrets and is the person a requesters list names.
 	gridPerson = "ada@example.com"
@@ -47,7 +46,6 @@ const (
 	gridOtherService = "grid-other-service"
 )
 
-// gridAnswer is one cell's Evaluate answer: the Decision's fields, or the error's text.
 type gridAnswer struct {
 	Outcome  string `json:"outcome,omitempty"`
 	Approver string `json:"approver,omitempty"`
@@ -88,8 +86,6 @@ func gridSecrets(edit func(*memory.Secret)) (*memory.Store, []string) {
 	return store, names
 }
 
-// gridRequesters is the grid's requesters: operator the owning person, another person or none ×
-// service none, the listed one or another.
 func gridRequesters() map[string]policy.Requester {
 	requesters := map[string]policy.Requester{}
 	for _, operator := range []struct{ name, login string }{{"owner", gridPerson}, {"other", gridOtherPerson}, {"none", ""}} {
@@ -100,9 +96,6 @@ func gridRequesters() map[string]policy.Requester {
 	return requesters
 }
 
-// gridAnswers is every cell's answer under set: each name of names, asked by each requester of
-// gridRequesters, once as it is and once with that name withheld from it. adapt, when not nil,
-// changes each requester before it asks.
 func gridAnswers(set *policy.Set, names []string, adapt func(policy.Requester) policy.Requester) map[string]gridAnswer {
 	answers := map[string]gridAnswer{}
 	for _, name := range names {
@@ -128,8 +121,6 @@ func gridAnswers(set *policy.Set, names []string, adapt func(policy.Requester) p
 	return answers
 }
 
-// compareWithMergeBase fails t for each cell of answers the golden does not hold as the merge
-// base answered it, naming the cell, and for a grid whose size is not the golden's or is zero.
 func compareWithMergeBase(t *testing.T, answers map[string]gridAnswer) {
 	t.Helper()
 	raw, err := os.ReadFile(mergeBaseGolden)

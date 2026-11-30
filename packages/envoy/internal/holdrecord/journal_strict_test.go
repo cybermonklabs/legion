@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// putBackEntry inserts a log entry the operator's key signed at gen, an hour before now: an entry
-// of another history of the tables, put back by a database writer.
 func putBackEntry(t *testing.T, r rig, gen uint64, phase natsgrant.OperatorPhase, holdID string) {
 	t.Helper()
 	at := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
@@ -30,7 +28,6 @@ func putBackEntry(t *testing.T, r rig, gen uint64, phase natsgrant.OperatorPhase
 	}
 }
 
-// loseRow deletes the hold row, as a database writer can.
 func loseRow(t *testing.T, r rig) {
 	t.Helper()
 	if _, err := r.Pool.Exec(context.Background(), `delete from nats_hold`); err != nil {
@@ -38,7 +35,6 @@ func loseRow(t *testing.T, r rig) {
 	}
 }
 
-// rowStored is the hold row's gen and phase as the table holds it, gen 0 for no row.
 func rowStored(t *testing.T, r rig) (int64, string) {
 	t.Helper()
 	var gen int64
@@ -49,8 +45,6 @@ func rowStored(t *testing.T, r rig) (int64, string) {
 	return gen, phase
 }
 
-// lostRowGen is the gen a restore of the lost row must carry, which Bootstrap's RestoreGenError
-// names.
 func lostRowGen(t *testing.T, c *holdrecord.Client) uint64 {
 	t.Helper()
 	var mismatch *holdrecord.RestoreGenError
@@ -60,20 +54,8 @@ func lostRowGen(t *testing.T, c *holdrecord.Client) uint64 {
 	return mismatch.RestoreGen
 }
 
-// strictEndRows are TestTheHoldJournal's rows of the live hold's own released entry from another
-// history put back above its entries (B5's shape: a point-in-time restore taken while the hold was
-// prepared, whose first history released it), in each shape a live hold's journal has: hold set's
-// intent pending with the row held, hold set done and idle, a command done and the next not
-// started, and a command stopped. A verified released entry ends its hold only while the hold's
-// journal shows hold release's or hold abort's intent as that command's latest entry, the end
-// that history admitted, and a journal without a done hold set counts as held while the verified
-// log holds its held entry, so each is refused; and an ended hold's older journal, put back, is
-// refused naming that cause.
 func strictEndRows(t *testing.T) {
 	ctx := context.Background()
-	// b5 runs B5's attack on the live hold setup leaves: its own released entry from another
-	// history put back at the next gen, the row deleted, one replica restarted (a deploy), and the
-	// released restore sent to it. It asserts the refusal names want, and no row is stored.
 	b5 := func(t *testing.T, setup func(t *testing.T, c *holdrecord.Client) holdrecord.Row, want ...string) (rig, holdrecord.Row) {
 		t.Helper()
 		r := newRig(t)
@@ -96,17 +78,12 @@ func strictEndRows(t *testing.T) {
 	noEnd := "since its journal shows neither hold release's nor hold abort's intent as that command's latest entry"
 
 	t.Run("B5-SET: hold set's intent pending, the row held: the released restore is refused", func(t *testing.T) {
-		// Claude's round-10 probe B5-SET. Fails while a journal with no done hold set is skipped
-		// even after the row moved to held, as at 886868daac: released is stored, and the replica
-		// that never restarted reads it, known.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 			return prepare(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
 		}, "hold set's intent pending", "its held entry at gen 3")
 	})
 
 	t.Run("B2-SET: another history's prepare put back while hold set runs: the released restore naming it is refused", func(t *testing.T) {
-		// Claude's round-10 probe B2-SET. Fails as B5-SET does: released naming h-other is stored,
-		// and both replicas read it, known.
 		r := newRig(t)
 		held := prepare(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
 		putBackEntry(t, r, held.Gen+2, natsgrant.OperatorPhasePrepare, "h-other")
@@ -125,16 +102,12 @@ func strictEndRows(t *testing.T) {
 	})
 
 	t.Run("B5-IDLE: hold set done, no command run yet: the released restore is refused", func(t *testing.T) {
-		// Claude's B5-IDLE and TN deep's R10-1 first state. Fails while a released entry ends any
-		// hold with no intent pending (option A alone, as at 886868daac): released is stored, and
-		// both replicas read it, known.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 			return hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
 		}, noEnd)
 	})
 
 	t.Run("a command done, the next not started: the released restore is refused", func(t *testing.T) {
-		// TN deep's R10-1 second state. Fails as B5-IDLE does.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
 			run(t, c, "h-live", cmd("buckets create"), nil, nil)
@@ -143,7 +116,6 @@ func strictEndRows(t *testing.T) {
 	})
 
 	t.Run("a command stopped after leaving a change: the released restore is refused", func(t *testing.T) {
-		// TN deep's R10-1 third state. Fails as B5-IDLE does.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
 			if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
@@ -157,10 +129,6 @@ func strictEndRows(t *testing.T) {
 	})
 
 	t.Run("B5-STOPPED: a command stopped, abort not yet run: refused; after the README's repair, the abort is admitted", func(t *testing.T) {
-		// Claude's B5-STOPPED. Fails while option A ends the stopped hold, as at 886868daac:
-		// released is stored, and hold abort, the stop's way out, is then refused on the released
-		// row. With the refusal, infra/README.md's repair for an entry from another history
-		// (delete it by gen, restart, restore the row held) leaves the abort admitted.
 		readmeSays(t, logDelete)
 		r, held := b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
@@ -213,12 +181,6 @@ func strictEndRows(t *testing.T) {
 	})
 }
 
-// normalEndRows are TestTheHoldJournal's rows of every normal way a hold ends, with no database
-// writer (Claude's round-10 TestReview4679R10NormalEnds): the row lost after it, the released
-// restore on the same replica with no restart; then a second hold run to its end, the row lost
-// again, a restart, and the released restore again. Each stores. Fails with a rule under which no
-// released entry ends a hold and only a done end does (round 9's option B): the endings cut
-// before their done entry are refused.
 func normalEndRows(t *testing.T) {
 	ctx := context.Background()
 	moveReleased := func(t *testing.T, c *holdrecord.Client, holdID string) {
@@ -330,11 +292,6 @@ func normalEndRows(t *testing.T) {
 	}
 }
 
-// everyEndingRows are TestTheHoldJournal's rows of TN deep's fault matrix (R10-M): every way a
-// hold ends, each followed by a lost row at once, or by hold B run to its end and then a lost row;
-// each lost row tried on the same replica, the second replica and after a restart, with every
-// released and held restore the operator could send. Each leaves a restore that stores, with no
-// hand repair.
 func everyEndingRows(t *testing.T) {
 	ctx := context.Background()
 	must := func(t *testing.T, what string, err error) {
@@ -343,8 +300,6 @@ func everyEndingRows(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// tryRestore restores phase naming holdID through a fresh client at the gen Bootstrap names,
-	// and answers "" when it was stored, or what refused it.
 	tryRestore := func(t *testing.T, r rig, phase natsgrant.OperatorPhase, holdID string) string {
 		t.Helper()
 		c := r.client(t)

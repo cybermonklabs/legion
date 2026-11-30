@@ -53,17 +53,12 @@ import (
 // far more than that. They hold every line and error that names one to the bound and never to the
 // whole.
 
-// boundRunes is how long each GUID, event and action of the tests is, in runes and in bytes alike.
 const boundRunes = 600
 
-// longText is boundRunes bytes of unit over and over, cut where the count runs out. unit is ASCII,
-// so each byte is a rune.
 func longText(unit string) string {
 	return strings.Repeat(unit, boundRunes/len(unit)+1)[:boundRunes]
 }
 
-// gitHubTexts is one delivery's text as GitHub sends it, each of the three boundRunes long and the
-// GUID within nats' key alphabet.
 type gitHubTexts struct{ guid, event, action string }
 
 func textsOf(name string) gitHubTexts {
@@ -76,8 +71,6 @@ func textsOf(name string) gitHubTexts {
 
 func (g gitHubTexts) whole() []string { return []string{g.guid, g.event, g.action} }
 
-// inLine is each of the delivery's texts as line shows it, in the attributes every line about one
-// delivery carries.
 func (g gitHubTexts) inLine(line, what string) []sighting {
 	return []sighting{
 		{where: "the guid of " + what, shown: lineAttr(line, "guid"), text: g.guid, alone: true},
@@ -86,13 +79,10 @@ func (g gitHubTexts) inLine(line, what string) []sighting {
 	}
 }
 
-// failText records a failed attempt GitHub made of the delivery texts names, which the receiver
-// answered with code, ago before now.
 func (h *harness) failText(texts gitHubTexts, code int, ago time.Duration) githubapptest.Delivery {
 	return h.webhook.Record(githubapptest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, code, h.clock.Now().Add(-ago))
 }
 
-// linesOf is every line of the sweep's log that carries msg.
 func (h *harness) linesOf(msg string) []string {
 	var lines []string
 	for _, line := range strings.Split(h.logs.String(), "\n") {
@@ -103,8 +93,6 @@ func (h *harness) linesOf(msg string) []string {
 	return lines
 }
 
-// oneLine is the one line of the sweep's log that carries msg, and fails the test unless there is
-// exactly one.
 func (h *harness) oneLine(msg string) string {
 	h.t.Helper()
 	lines := h.linesOf(msg)
@@ -157,9 +145,6 @@ func inTimeQuotes(text string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(quoted, "parsing time "), ".")
 }
 
-// requireCut fails the test unless s shows its text as githubapp.ShownBody shows it, its first
-// 512 runes and `… (<n> bytes)`, n the size of the text, and never the text whole. Where s.quote
-// is set, s shows that cut as s.quote writes it.
 func requireCut(t *testing.T, s sighting) {
 	t.Helper()
 	cut := githubapp.ShownBody(s.text)
@@ -182,11 +167,8 @@ func requireCut(t *testing.T, s sighting) {
 	}
 }
 
-// shownMost is the longest text githubapp.ShownBody makes: 512 runes of at most utf8.UTFMax bytes
-// each, and `… (<n> bytes)` for the largest n there is.
 var shownMost = 512*utf8.UTFMax + len(fmt.Sprintf("… (%d bytes)", math.MaxInt))
 
-// shownEnd is the end githubapp.ShownBody gives a text it cuts.
 var shownEnd = regexp.MustCompile(`… \(\d+ bytes\)$`)
 
 // requireBounded fails the test unless s shows its text in a cut that ends an error, of a text
@@ -222,7 +204,6 @@ func requireBounded(t *testing.T, s sighting) {
 	}
 }
 
-// requireNoneWhole fails the test if any line the sweep logged holds one of texts whole.
 func (h *harness) requireNoneWhole(texts ...string) {
 	h.t.Helper()
 	logged := h.logs.String()
@@ -233,8 +214,6 @@ func (h *harness) requireNoneWhole(texts ...string) {
 	}
 }
 
-// sweeperOver is a sweeper whose bucket is h's reached through legacy, a handle a test wraps to
-// inject a fault, and the bus.KeyValue it reaches it by.
 func (h *harness) sweeperOver(legacy natsgo.KeyValue) (*redeliver.Sweeper, bus.KeyValue) {
 	kv := bus.NewKeyValue(legacy, h.state.WatchHandle(), h.state.Streams())
 	sweeper := h.sweeper()
@@ -364,8 +343,6 @@ func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	}
 	line := h.oneLine("webhook redelivery index entry not written; the delivery is decided again by the next sweep")
 	requireCut(t, sighting{where: "the guid of the entry-not-written line", shown: lineAttr(line, "guid"), text: texts.guid, alone: true})
-	// The key is pending.<YYYYMMDD>.<HH>.<MM>.<GUID>: its time is read off the line, and the key
-	// it starts is the GUID's.
 	shownKey := lineAttr(line, "key")
 	timed := len(redeliver.PendingKey(h.clock.Now(), ""))
 	if !strings.HasPrefix(shownKey, redeliver.PendingPrefix) || len(shownKey) < timed {
@@ -379,9 +356,6 @@ func TestAnIndexEntryWriteFailureShowsTheGUIDToABound(t *testing.T) {
 	h.requireNoneWhole(texts.whole()...)
 }
 
-// A sweep given a window of its own reads every record, and refuses one stored under one GUID whose
-// delivery names another. Both GUIDs are GitHub's, the key's and the delivery's, so the error shows
-// each to the bound.
 func TestARecordNamingAnotherDeliveryShowsBothGUIDsToABound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -701,12 +675,10 @@ func (h *harness) inFrontOfGitHub(front func(w http.ResponseWriter, r *http.Requ
 	return server.URL
 }
 
-// isListing is whether r is a request for a page of the deliveries listing.
 func isListing(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries"
 }
 
-// refuseLargely answers w as GitHub refuses a request, with status and largeRefusal.
 func refuseLargely(t *testing.T, w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -721,8 +693,6 @@ func refuseLargely(t *testing.T, w http.ResponseWriter, status int) {
 // (githubapp.ShownErr).
 var undecodableDeliveredAt = strings.Repeat("v", 100_000)
 
-// listingOf is a page of the listing, with the fields GitHub writes (githubapptest's Delivery),
-// whose one delivery has deliveredAt as its delivered_at.
 func listingOf(deliveredAt string) string {
 	return `[{"id":17,"guid":"guid-undecodable","delivered_at":"` + deliveredAt +
 		`","redelivery":false,"duration":0.3,"status":"Invalid HTTP Response: 503","status_code":503,` +
@@ -739,8 +709,6 @@ var (
 	extraTextDeliveredAt = "2026-11-20T00:00:00Z" + extraText
 )
 
-// answerListing puts a server in front of the fake that answers each request for a page of the
-// listing 200 with listing, and hands every other request to the fake.
 func (h *harness) answerListing(t *testing.T, listing string) {
 	t.Helper()
 	h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {
@@ -784,9 +752,6 @@ func answerMalformed(t *testing.T, w http.ResponseWriter) {
 	}
 }
 
-// failedListing sweeps once and then runs one sweep of the running loop, each of which fails at
-// the listing (what names why), and answers the places that show text: the error the sweep
-// answered, and the WARN line the running sweep logs its error with (sweepAndReport).
 func (h *harness) failedListing(t *testing.T, what, text string) []sighting {
 	t.Helper()
 	_, err := h.sweeper().Sweep(context.Background(), redeliver.Options{})
@@ -801,10 +766,6 @@ func (h *harness) failedListing(t *testing.T, what, text string) []sighting {
 	}
 }
 
-// refusedRedelivery puts a server in front of the fake that answers each redelivery request by
-// answer, records a failed attempt of the delivery guid, and sweeps once, which must leave the
-// delivery RequestRefused. It answers the place that shows text: the error of the line the sweep
-// logs the refused request with.
 func (h *harness) refusedRedelivery(t *testing.T, guid, text string, answer func(w http.ResponseWriter)) []sighting {
 	t.Helper()
 	h.inFrontOfGitHub(func(w http.ResponseWriter, r *http.Request, fake http.Handler) {

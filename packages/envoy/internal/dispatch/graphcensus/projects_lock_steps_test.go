@@ -312,8 +312,6 @@ func requireTheCommentScopeBatchLockOrder(t *testing.T) {
 	}
 }
 
-// requireScopeFilledUnder fails unless node kind/id names project in its column and holds one
-// project tuple naming it under cause, so the fill the test followed is the one that committed.
 func requireScopeFilledUnder(t *testing.T, database *store.Store, kind, id, project string, cause int64) {
 	t.Helper()
 	var named *string
@@ -333,8 +331,6 @@ func requireScopeFilledUnder(t *testing.T, database *store.Store, kind, id, proj
 	}
 }
 
-// insertIssueEvent appends, at seq of issue, an event of eventType carrying payload, as a build
-// before the node writers recorded it, and answers the event's id.
 func insertIssueEvent(t *testing.T, database *store.Store, issue string, seq int, eventType string, payload map[string]any) int64 {
 	t.Helper()
 	encoded, err := json.Marshal(payload)

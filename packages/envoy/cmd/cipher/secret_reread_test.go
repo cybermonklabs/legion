@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestASecretFormSignsItsRereadAsThisProcesssSession: a form run where this process has a broker
-// identity, here a launcher's key directory, signs its reread with that session's proof, and
-// reads the broker's whole answer: `broker: serving` and exit 0.
 func TestASecretFormSignsItsRereadAsThisProcesssSession(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
@@ -83,10 +80,6 @@ func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
 	})
 }
 
-// requireTypeUnchecked fails t unless a typed write of LOGIN_KEY as google-login, by form, exited 0
-// on its type tag alone: the reread taken with no proof, and exactly one line after the sign-in's
-// saying the broker's view was not checked, why (because), that exit 0 says only that the store
-// holds the tag, and the retag to run where the command has an identity before any key is stored.
 func requireTypeUnchecked(t *testing.T, form, stdout, stderr string, code int, because string) {
 	t.Helper()
 	if code != 0 || !strings.Contains(stdout, "broker: rereading LOGIN_KEY from ") || strings.Count(afterUsing(t, stderr, "secret "+form), "\n") != 1 ||
@@ -118,9 +111,6 @@ func plantType(t *testing.T, store typeStore, found string, planted *int) {
 	})
 }
 
-// typedWrite sets store and the stdin up for form's typed write of LOGIN_KEY as google-login and
-// answers the form's arguments: a create of a new secret, a set of a google-login secret's value,
-// or a retag of a stored secret that holds a login to google-login.
 func typedWrite(t *testing.T, store typeStore, form string) []string {
 	t.Helper()
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
@@ -138,12 +128,6 @@ func typedWrite(t *testing.T, store typeStore, form string) []string {
 	}
 }
 
-// TestATypedWriteReadsItsTypeTagBack: a typed create, set or retag reads the secret's type tag
-// back from the store under the sign-in it wrote with, and exits 1 when the store holds another
-// type, or none, naming the secret, the type it wrote and the tag it found. The broker is asked to
-// reread once all the same, so its view follows the store. Where the store kept the tag, a form
-// with a broker identity reads the broker serving the secret as its type and exits 0, and one with
-// none exits 0 on the tag alone, with the one line that says the broker's view was not checked.
 func TestATypedWriteReadsItsTypeTagBack(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:341); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.typedWrite, main.useStdin, secretStdin set at secret_test.go:388).
 	for _, form := range []string{"create", "set", "retag"} {
@@ -237,12 +221,6 @@ func TestARereadThatRanAndFailedIsNotSentAgainUnsigned(t *testing.T) {
 	}
 }
 
-// TestASignedRereadAnsweredAsUnsignedSaysWhy: a front between the command and the broker that
-// drops the Proof header of the signed reread gets that reread answered 202, as a call with no
-// proof is. The form says the broker's view was not checked and why: the broker answered the
-// signed reread as unsigned, so something dropped its Proof header. It sends no second reread,
-// and the reason is never empty: before, the line printed "(<nil>)". A stored secret's write and a
-// type secret's both exit 0, the type secret's on its tag.
 func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_reread_test.go:264); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	because := errSignedRereadMissingProof.Error()
@@ -331,9 +309,6 @@ func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 	})
 }
 
-// TestASecretWriteWithALapsedMachineCacheSessionNamesTheMachineCure: a secret form never trades a
-// machine identity, even after the broker refuses the cached session. It falls back to the
-// unsigned reread and tells the operator to renew the machine's session with agent-secrets self.
 func TestASecretWriteWithALapsedMachineCacheSessionNamesTheMachineCure(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:341); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
@@ -381,12 +356,6 @@ func seedMachineCache(t *testing.T) string {
 	return dir
 }
 
-// TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked: wherever a typed write cannot
-// have the broker's view checked, it still sends the reread, with no proof, and exits on the type
-// tag the store holds: 0 with the one line saying the broker's view was not checked and why, or 1
-// on another tag. The cases are a process with no broker identity, an identity that cannot sign
-// (a helper that refuses the sign), a broker that cannot check the proof (503), and one that does
-// not accept it (401). Before, each but the first exited 1 with no reread sent at all.
 func TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_reread_test.go:400); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.typedWrite, main.useStdin, secretStdin set at secret_test.go:388).
 	for _, row := range []struct {

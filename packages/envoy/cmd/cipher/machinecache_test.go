@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/machinecache_test.go
-//
-// The machine cache's own guards: a machine whose session would have nowhere to be kept trades
-// nothing, and the first Google exchange audience kept stays the one every writer compares
-// against, with no hard link needed to decide which writer was first.
 package main
 
 import (

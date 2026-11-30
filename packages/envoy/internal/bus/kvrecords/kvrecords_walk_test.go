@@ -36,7 +36,6 @@ func TestLineFieldsAreTheWireStructsFields(t *testing.T) {
 	require.Equal(t, tags, lineFields, "lineFields is not line's JSON fields, in order")
 }
 
-// fakeInfo is one answer of a fake stream's info: its last_seq, and when the stream was made.
 type fakeInfo struct {
 	last    uint64
 	created time.Time

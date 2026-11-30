@@ -24,13 +24,10 @@ var verdictNames = map[verdict]string{verdictIdle: "idle", verdictWait: "wait", 
 // predicates is what the predicates say of a record at one millisecond.
 type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
-// heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
 	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
 }
 
-// stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
-// pass names what holds it.
 func stuck(st State, now int64) bool {
 	return !st.SettledEmitted && !settlementReady(st) && now-st.LastEventAt >= heldAfter.Milliseconds()
 }
@@ -142,7 +139,6 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 			if claim := tc.st.Claim; claim != nil {
 				marks = append(marks, claim.ClaimedAt, claim.ClaimedAt+2*wait+1)
 			}
-			// far is past every mark: an idle or stuck record must stay so there too.
 			far := last + 10*grace
 			row := cachedOf(tc.st, 0)
 			seen := map[verdict]bool{}

@@ -64,7 +64,6 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 	}
 }
 
-// tarZst is a one-entry zstd tar.
 func tarZst(t *testing.T, hdr *tar.Header, body []byte) string {
 	t.Helper()
 	var buf bytes.Buffer

@@ -50,8 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// recordedSource is one secret's sources as a record holds them: the source its store's listing
-// answered, and the one the policy serves it by, which a grant stores.
 type recordedSource struct {
 	Listed string `json:"listed"`
 	Source string `json:"source"`
@@ -163,9 +161,6 @@ func TestSourceFormatRecordedOnMain(t *testing.T) {
 	}
 }
 
-// compareSources fails t for each secret whose sources in got differ from the record want: the
-// secret, which source, the reads that answered it (listedBy, servedBy), and both values, with
-// "absent" for a secret the store answered and the record does not hold, or the reverse.
 func compareSources(t *testing.T, listedBy, servedBy string, got, want map[string]recordedSource) {
 	t.Helper()
 	var names []string
@@ -250,8 +245,6 @@ func awsNameSuffix(name string) string {
 // ARN it answers carries the suffix, and every call it takes one from reads it back.
 type realARNs struct{ aws.SecretsManagerAPI }
 
-// suffixed is an ARN of the fake's form with its secret's suffix on the end; anything else, a
-// secret's bare name among them, is left as it is.
 func suffixed(id, name string) string {
 	if !strings.HasPrefix(id, awstest.ARN("")) {
 		return id
@@ -259,9 +252,6 @@ func suffixed(id, name string) string {
 	return id + awsNameSuffix(name)
 }
 
-// unsuffixed is id with that suffix taken off again, for the fake, which knows none. An id that is
-// no ARN of this form, or whose last seven bytes are not the suffix of the name before them, is
-// left as it is, so the fake answers it as it answers any other id.
 func unsuffixed(id string) string {
 	prefix := awstest.ARN("")
 	if !strings.HasPrefix(id, prefix) {

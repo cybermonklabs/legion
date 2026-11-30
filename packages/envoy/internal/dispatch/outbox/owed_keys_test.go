@@ -244,11 +244,6 @@ func eventRecord(t *testing.T, database *store.Store, id int64) (owed []string, 
 	return owed, next, attempts, version
 }
 
-// An event that is not due is read by every batch of its owner as a blocker, and the record
-// writes what it owes now and nothing else: a stale owed_keys - here a session it no longer goes
-// to - is replaced by its list as this batch read it, while its back-off and attempt count stay as
-// they were. A batch that finds what it owes unchanged writes nothing to it: the row's version is
-// the same after it, which is the control that the test can tell a write from none.
 func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -281,7 +276,6 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	holding(t, deps).scan(ctx, unfenced{})
 	owedAfter, nextAfter, attemptsAfter, version := eventRecord(t, database, earlier.ID)
 	t.Logf("after a batch that read it not due: owed_keys %v, next_attempt_at %v, %d attempts", owedAfter, nextAfter, attemptsAfter)
-	// The route to s1 was reached by the first batch; the topic family alone is still owed.
 	want := []string{model.OwedTopicFamily}
 	if !slices.Equal(owedAfter, want) {
 		t.Fatalf("the earlier event owes %v after a batch read it not due, want %v", owedAfter, want)
@@ -364,7 +358,6 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 	}
 }
 
-// nullable is what a nullable column read holds, "null" for none.
 func nullable[T any](value *T) any {
 	if value == nil {
 		return "null"

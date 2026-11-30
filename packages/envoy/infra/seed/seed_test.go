@@ -28,7 +28,6 @@ const (
 	readmePublicKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
 )
 
-// quiet is an announce that prints nothing, for a test that calls Generate directly.
 func quiet(string) error { return nil }
 
 type version struct {
@@ -36,7 +35,6 @@ type version struct {
 	value []byte
 }
 
-// fakeStore holds the one secret secretName in a chosen state and records every call.
 type fakeStore struct {
 	t       *testing.T
 	exists  bool
@@ -182,7 +180,6 @@ func (f *fakeStore) Current(_ context.Context, name string) (string, []byte, err
 	return "", nil, errors.New("fake: no version is served")
 }
 
-// values is every value the store holds or was handed: none may reach an output or an error.
 func (f *fakeStore) values() []string {
 	var all []string
 	for _, v := range f.versions {
@@ -202,7 +199,6 @@ type opened struct {
 	region, account string
 }
 
-// run runs the command against store as --store fake-store, returning its exit code and output.
 func run(t *testing.T, store *fakeStore, args ...string) (code int, stdout, stderr string, o *opened) {
 	t.Helper()
 	o = &opened{}
@@ -278,7 +274,6 @@ func TestGenerateWritesOneSeedAndReadsBackTheVersionItWrote(t *testing.T) {
 	require.Equal(t, "public key: "+public+"\nversion id: v1\n", out)
 	requireNoValue(t, store, out, errs)
 
-	// A second store gets a seed of its own.
 	again := newStore(t)
 	code, _, errs, _ = run(t, again, mode("generate")...)
 	require.Equal(t, 0, code, errs)
@@ -352,7 +347,6 @@ func TestEveryRefusalExitsTwoAndWritesNothing(t *testing.T) {
 	}
 }
 
-// A refusal of the store's opener (the account check) exits 2 before the store is called.
 func TestARefusedOpenExitsTwoBeforeAnyStoreCall(t *testing.T) {
 	store := newStore(t)
 	stores := seed.Stores{"fake-store": {Open: func(context.Context, string, string) (seed.Store, error) {
@@ -401,10 +395,6 @@ func TestVerify(t *testing.T) {
 	})
 }
 
-// A default version the store names but does not serve gets check's line with its state, which
-// verify fails with, exit 1: a failed check, not a refusal, though nothing was written. When
-// Describe already names it so, verify reads no value; when it stops being served between Describe
-// and Current, Current answers it as an Unserved.
 func TestADefaultVersionTheStoreDoesNotServe(t *testing.T) {
 	for _, state := range []string{"DISABLED", "DESTROYED"} {
 		want := secretName + ": present; AWSCURRENT: version v2 is " + state
@@ -447,7 +437,6 @@ func TestADefaultVersionTheStoreDoesNotServe(t *testing.T) {
 	}
 }
 
-// Any other failed read is the refusal, exit 2, with the read's own error.
 func TestVerifyRefusesAFailedRead(t *testing.T) {
 	store := newStore(t).holding(readmeSeed)
 	store.currentErr = errors.New("get-secret-value " + secretName + " failed: AccessDeniedException")
@@ -568,7 +557,6 @@ func TestGenerateReportsEveryFailureAfterItsWrite(t *testing.T) {
 	}
 }
 
-// publicKeyOfSeed is the public key of a user seed, by nkeys.
 func publicKeyOfSeed(t *testing.T, seed []byte) string {
 	t.Helper()
 	kp, err := nkeys.FromSeed(seed)
@@ -633,8 +621,6 @@ func countOf(calls []string, call string) int {
 	return n
 }
 
-// putRefusal is a store's refusal of a write: another writer's first version, with another value,
-// is already there, so this one wrote nothing.
 type putRefusal struct{}
 
 func (putRefusal) Error() string {
@@ -642,8 +628,6 @@ func (putRefusal) Error() string {
 }
 func (putRefusal) Is(target error) bool { return target == seed.ErrRefused }
 
-// A Put the store refuses wrote nothing: generate exits 2 with the refusal, and after the public key
-// it printed before the write, it prints no version id, since no version holds that key.
 func TestGenerateRefusesWhenTheStoreRefusesItsWrite(t *testing.T) {
 	store := newStore(t)
 	store.putErr = putRefusal{}
@@ -731,8 +715,6 @@ func TestGenerateWritesNothingWhenItCannotPrintThePublicKey(t *testing.T) {
 	require.Equal(t, []string{"describe", "versions"}, store.calls, "Put is never called")
 }
 
-// Once the key is printed and the seed written, a version id that cannot be printed is a failure
-// after the write, exit 1, and adds to any failure the write already had.
 func TestGenerateReportsAVersionIDItCannotPrintAsAFailureAfterItsWrite(t *testing.T) {
 	t.Run("after a write that succeeded", func(t *testing.T) {
 		store := newStore(t)
@@ -894,8 +876,6 @@ func TestUsageErrorsExitTwoWithTheUsageBeforeOpeningTheStore(t *testing.T) {
 	}
 }
 
-// The usage takes each store's help from its StoreType, and names no store the caller did not hand
-// the command.
 func TestHelpExitsZero(t *testing.T) {
 	code, out, errs, o := run(t, newStore(t), "--help")
 	require.Equal(t, 0, code)
@@ -907,7 +887,6 @@ func TestHelpExitsZero(t *testing.T) {
 	require.Zero(t, o.calls)
 }
 
-// A store type's CheckName refuses a --name before the store is opened, exit 2.
 func TestAStoreTypesNameRuleRefusesBeforeTheOpen(t *testing.T) {
 	opened := false
 	stores := seed.Stores{"fake-store": {

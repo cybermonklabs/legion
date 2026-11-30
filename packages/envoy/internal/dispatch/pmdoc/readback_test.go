@@ -123,9 +123,6 @@ func TestRenderKeepsABackslashInsideABareURL(t *testing.T) {
 	}
 }
 
-// A fused delimiter run that reads back is written as the writer before sjawhar/legion#1464
-// writes it: the parser splits it as written, and the browser editor's parser reads the same
-// bytes as the same tree.
 func TestRenderKeepsAFusedRunThatReadsBack(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
@@ -155,9 +152,6 @@ func TestRenderRespellsAFusedRunPlainlyBeforeKeepingMarksOpen(t *testing.T) {
 	})
 }
 
-// A fused run that does not read back is written with no mark the next text still carries closed
-// and opened again between them: open marks stay open, and a text opens first the marks the text
-// after it carries.
 func TestRenderKeepsAMarkOpenWhereAFusedRunDoesNotReadBack(t *testing.T) {
 	t.Parallel()
 	assertRenders(t, []struct{ markdown, want string }{
@@ -211,7 +205,6 @@ func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
 	}
 }
 
-// assertRenders requires each markdown to render as want and to be stored by ParseForWrite.
 func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 	t.Helper()
 	for _, c := range cases {
@@ -256,8 +249,6 @@ func TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T)
 	}
 }
 
-// documentBesideSpannedTable is a paragraph and a table under a header of width cells, each of
-// its rows one cell spanning the header.
 func documentBesideSpannedTable(width, rows int) *Node {
 	header := make([][2]int, width)
 	for index := range header {

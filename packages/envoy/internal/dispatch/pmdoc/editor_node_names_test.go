@@ -50,8 +50,6 @@ func TestEditorNodeAndMarkNamesMatchTheGoLists(t *testing.T) {
 	requireSameNames(t, "mark", editor.Marks, active.Load().marks, editorMarkDifferences)
 }
 
-// requireSameNames fails t for a name editor or own holds alone that declared does not explain,
-// and for a declared name that both sides hold or neither does.
 func requireSameNames(t *testing.T, what string, editor []string, own map[string]bool, declared map[string]string) {
 	t.Helper()
 	held := make(map[string]bool, len(editor))

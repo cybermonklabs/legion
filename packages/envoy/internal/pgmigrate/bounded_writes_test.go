@@ -50,22 +50,15 @@ insert into nodes select 'issue', 'n' || g, 'open', now() from generate_series(1
 insert into ruled select g, 'x' from generate_series(1, 10) g;
 `
 
-// boundedWritesDatabase connects to a database of the test's own, loaded with
-// boundedWritesFixtureSQL (fixtureDatabase).
 func boundedWritesDatabase(t *testing.T, ctx context.Context) *pgx.Conn {
 	t.Helper()
 	return fixtureDatabase(t, ctx, "pgmigrate_bounded", "bounded-write tests", boundedWritesFixtureSQL)
 }
 
-// tupleColumns are the columns of tuples an insert of the tests gives, the rest taking their
-// defaults.
 const tupleColumns = "insert into tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values "
 
-// boundedInsert is an insert into tuples of one literal row, the statement a refused row sets
-// beside what refuses it.
 const boundedInsert = tupleColumns + "('issue', 's1', 'part_of', 'issue', 't1', '2026-11-21T00:00:00Z', '{}', 1)"
 
-// tableNamed is the census of the table name among entry's tables, ok false where it read none.
 func tableNamed(entry MigrationCensus, name string) (TableCensus, bool) {
 	for _, table := range entry.Tables {
 		if table.Name == name && table.Through == "" {
@@ -83,17 +76,6 @@ func tuplesTriggerReviewed() []reviewedTrigger {
 	return append(slices.Clone(reviewedTriggers), reviewedTrigger{table: "tuples", trigger: "tuples_noop", bounded: "it returns null and reads no table"})
 }
 
-// A table above the limit is admitted for bounded writes, of each shape a seed of a large table
-// takes: an insert of literal rows, a constant, a negative one, NULL, a cast of a constant to
-// jsonb, now() and current_timestamp among its values; an insert with ON CONFLICT DO NOTHING and
-// no target, and one whose target is an expression index's elements and predicate; an update by a
-// one-column primary key in (…), by a two-column one (a, b) in ((…), …), by a = … and b = …, and
-// by a key cast to the key's own type; and several bounded writes in one migration beside a SET
-// LOCAL lock_timeout. Each table is above the one-byte limit, the census admits it with no
-// refusal, counts the statements that touch it, names its enabled trigger, which the test reviews
-// for its own census (tuplesTriggerReviewed), and the report prints the admission. Each migration
-// then runs on the fixture, in a transaction the test rolls back, so no shape admitted here is one
-// Postgres refuses.
 func TestCensusAdmitsATableAboveTheLimitForEachBoundedWriteShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -283,17 +265,6 @@ func TestCensusAdmitsABoundedWriteAfterAPendingForeignKeyToItsPrimaryKey(t *test
 	}
 }
 
-// A table above the limit stays refused wherever a statement of the migration that touches it is
-// no bounded write, and the refusal names the shape that refused it: an insert whose rows a query
-// gives, an update with no WHERE, an update by a column outside the primary key, a lock table
-// beside a bounded insert, an insert of one row more than BoundedWriteRows, an update that sets a
-// column of the primary key or one a foreign key references, an insert of a value that is no
-// literal, an upsert, an update by a key compared with a constant that would cast the key, an
-// update of a table with a rule, a bounded insert beside a DO block or after the migration's own
-// SET of search_path, a bounded insert after an earlier pending migration that changes the table,
-// and a bounded insert into a table whose enabled trigger is not on reviewedTriggers. The census
-// reads each table above the one-byte limit; a refusal says the size, the rule and why the
-// migration's writes are not bounded, and the table is not admitted.
 func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

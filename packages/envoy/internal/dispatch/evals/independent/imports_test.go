@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// module is this module's import path, and self this package's: the reading and its command
-// import no package of the module but this one.
 const (
 	module = "github.com/sjawhar/envoy/"
 	self   = module + "internal/dispatch/evals/independent"

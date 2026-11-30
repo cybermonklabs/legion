@@ -1,10 +1,3 @@
-// person_pod_responsible_test.go pins whose Dispatch Inbox lists a request that a person's pod
-// makes for a shared human-tier secret (responsiblePerson). The first step of that order is the
-// person the session acts for. A pod acts for its person only while BROKER_POD_OPERATORS maps its
-// account to that person (requester, unmappedPersonPod). So the request is listed for that person
-// while the setting maps the account. After the setting drops the account, or maps it to another
-// person, the pod acts for no person. A person's pod has no claim, so no later step names a
-// person either, and the pod's next request is listed for everyone.
 package requests
 
 import (
@@ -19,7 +12,6 @@ import (
 // every issue.
 var podInboxes = []string{samisPod.person, alicesPod.person, bob, dave}
 
-// whoseInbox names the Inbox that lists a record whose notify is notify.
 func whoseInbox(notify string) string {
 	if notify == "" {
 		return "every person's Inbox"
@@ -40,8 +32,6 @@ func samisPodWithDispatch(t *testing.T) (*Machine, string, *ecdsa.PrivateKey, *s
 	return m, pod, key, assignees
 }
 
-// requireSamisRow fails t unless enrollment pod records sami as its operator and no claim. when
-// says at which step of the test the row is read.
 func requireSamisRow(t *testing.T, m *Machine, pod, when string) {
 	t.Helper()
 	var operator, claim *string
@@ -53,8 +43,6 @@ func requireSamisRow(t *testing.T, m *Machine, pod, when string) {
 	}
 }
 
-// requireListedForSami fails t unless record recordID, a request of sami's mapped pod for a shared
-// secret, notifies sami and is on sami's PendingForApprover list alone among podInboxes.
 func requireListedForSami(t *testing.T, m *Machine, pod, recordID string) {
 	t.Helper()
 	if got := notifyOf(t, m, recordID); got != samisPod.person {
@@ -71,8 +59,6 @@ func requireListedForSami(t *testing.T, m *Machine, pod, recordID string) {
 	}
 }
 
-// requireListedForEveryone fails t unless record recordID, a request of pod made after change,
-// notifies nobody and is on the PendingForApprover list of every login in podInboxes.
 func requireListedForEveryone(t *testing.T, m *Machine, pod, recordID, change string) {
 	t.Helper()
 	if got := notifyOf(t, m, recordID); got != "" {
@@ -85,7 +71,6 @@ func requireListedForEveryone(t *testing.T, m *Machine, pod, recordID, change st
 	}
 }
 
-// requireNoDispatchRead fails t unless the stand-in Dispatch was asked for no issue.
 func requireNoDispatchRead(t *testing.T, assignees *standInAssignees) {
 	t.Helper()
 	if asked := assignees.keys(); len(asked) != 0 {

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// BenchmarkFindMarks compares one FindMarks walk with the base implementation's FindMark and
-// MarkAttrs pair per key (frozenFindMark, frozenMarkAttrs), the loop a refresh ran before, at 10,
-// 40 and 80 open anchors on real-size documents.
 func BenchmarkFindMarks(b *testing.B) {
 	for _, size := range realSizeDocuments {
 		// Each size is marked once and every count looks up the first refs of the one marked

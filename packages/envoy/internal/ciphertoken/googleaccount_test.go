@@ -1,9 +1,3 @@
-// googleaccount_test.go drives the reader of a Google identity token both ways it reads one. This
-// machine's own, against a stub metadata server: how long it reuses what it read, and what
-// concurrent readers of a cold cache cost, which on a listener is the per-request authentication
-// path (introspect.go). And a named service account's, minted at generateIdToken against
-// ciphertokentest's metadata server and IAM stands-in: the call's shape, the one mint concurrent
-// readers share, and that a mint that fails, redirects or stalls is an error with no fallback.
 package ciphertoken_test
 
 import (
@@ -23,11 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// metadataAudience is the broker audience these reads ask the metadata server to mint for.
 const metadataAudience = "https://broker.test"
 
-// stubMetadata stands up a metadata server at the host GCE_METADATA_HOST names, answering
-// handler, and returns how many requests it was asked.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *atomic.Int64 {
 	t.Helper()
 	var asked atomic.Int64
@@ -40,9 +31,6 @@ func stubMetadata(t *testing.T, handler http.HandlerFunc) *atomic.Int64 {
 	return &asked
 }
 
-// TestGoogleAccountReadsAgainOnceItsCacheLapses: a token read once is answered to every later
-// reader without reaching the metadata server while it is younger than TTL, and a reader past the
-// TTL reads afresh.
 func TestGoogleAccountReadsAgainOnceItsCacheLapses(t *testing.T) {
 	var minted atomic.Int64
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -136,7 +124,6 @@ const (
 	mintPrefix = "brokertoken: mint the Google identity token of " + judgeAccount + " for " + gatewayAudience + " at IAM Service Account Credentials: "
 )
 
-// mintingAccount is a reader of judgeAccount's identity token for gatewayAudience, minted at iam.
 func mintingAccount(iam *ciphertokentest.IAMStand) *ciphertoken.GoogleAccount {
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.ServiceAccount = judgeAccount
@@ -207,10 +194,6 @@ func TestGoogleAccountWithAServiceAccountMintsItsIdentityTokenAtGenerateIdToken(
 	}
 }
 
-// TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders: readers that arrive
-// while a mint is in flight take its token, as they take a metadata read's, rather than each
-// minting in turn. The stand-in holds its answer until the first mint has reached it and the
-// other readers have had a moment to queue behind it.
 func TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders(t *testing.T) {
 	const readers = 8
 	ciphertokentest.NewMetadataStand(t)
@@ -310,9 +293,6 @@ func TestGoogleAccountWithAServiceAccountFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountMintIsBounded: a generateIdToken that holds its answer costs a reader
-// MintTimeout and not the whole hold, and the error names the account, the audience and the
-// deadline.
 func TestGoogleAccountMintIsBounded(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)

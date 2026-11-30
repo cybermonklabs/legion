@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// ───── one owner's writers across the two builds ───────────────────────────
-
 // A build before the owner lock (server_processes.owner_lock_protocol 0) serialises an owner's
 // writers on the owner's row: each takes the row `for no key update` first and holds it to its
 // commit. This tree (store.OwnerLockProtocol) serialises them on the owner's advisory lock, which
@@ -46,8 +44,6 @@ import (
 // owner lock takes, as it arrives: they run beside such a build and skip beside a build at this
 // tree's protocol (gateRowSkip).
 
-// ownerLockPairing is the case the owner lock rows run, by the owner lock protocol the previous
-// build registers (ownerLockPairingOf).
 type ownerLockPairing int
 
 const (
@@ -71,10 +67,6 @@ func (p ownerLockPairing) String() string {
 	return fmt.Sprintf("ownerLockPairing(%d)", int(p))
 }
 
-// ownerLockPairingOf is the pairing of a previous build that registers owner lock protocol
-// protocol: 0 is a build before the owner lock (earlierBuildPairing), store.OwnerLockProtocol a
-// build at this tree's (sameProtocolPairing). No row states a case for any other protocol, so for
-// one it answers an error, which fails the row rather than skipping it.
 func ownerLockPairingOf(protocol int) (ownerLockPairing, error) {
 	switch protocol {
 	case 0:
@@ -98,9 +90,6 @@ func gateRowSkip(pairing ownerLockPairing) (reason string, skip bool) {
 		store.OwnerLockProtocol), true
 }
 
-// skipGateRowBeside skips a row of the owner lock gate when gateRowSkip skips it beside build, by
-// the protocol build registers when it boots alone (previousBuildOwnerLockProtocol), and fails the
-// row when no row states a case for that protocol (ownerLockPairingOf).
 func skipGateRowBeside(t *testing.T, build previousBuild) {
 	t.Helper()
 	pairing, err := ownerLockPairingOf(previousBuildOwnerLockProtocol(t, build))
@@ -166,17 +155,10 @@ const previousRowLock = `select parent_key from issues where key = $1 for no key
 // or update.
 var currentIssueStatement = regexp.MustCompile(`issues|owner_lock`)
 
-// ownerLockStatement matches a statement of a build at this tree's protocol that takes an owner
-// lock: a read phase's call of public.owner_lock, or a write phase's pg_advisory_xact_lock (store's
-// ownersLock and ownerLock).
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
 
-// rowModeLine is what a process of this tree logs once its owner locks take the owner's row too,
-// beside an earlier build in the fleet (store's noteOwnerLockMode).
 const rowModeLine = "owner locks now take the owner's row too"
 
-// startNamed starts a process of the previous build (previous) or of this tree, its connections
-// named application, and returns once it answers /healthz.
 func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
 	t.Helper()
 	options := b.options(nil)
@@ -233,7 +215,6 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 	}
 }
 
-// crossBuildWrite is one HTTP request a race sends.
 type crossBuildWrite struct {
 	process      *dispatchProcess
 	method, path string
@@ -422,12 +403,6 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	}
 }
 
-// ───── the previous build's boot beside a write of this build in flight ─────
-
-// gateWaiter is the backend of the previous build that waits for the owner lock gate behind the
-// backend blocker, exclusively, as an earlier build's arrival takes it (store.OwnerLockGateNamespace,
-// migration 20261115200014_owner_lock_legacy_gate), with the statement it waits in; 0 when none
-// does.
 func gateWaiter(t *testing.T, database *store.Store, blocker uint32) (uint32, string) {
 	t.Helper()
 	var pid uint32
@@ -483,8 +458,6 @@ func pauseLabelWrites(t *testing.T, database *store.Store, application string) p
 	return pause
 }
 
-// currentLabelWrite matches this build's update of an issue's labels, the statement
-// pauseLabelWrites holds.
 var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 
 // The previous build boots, with its web app as the image ships it, while a write of this build
@@ -593,8 +566,6 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 	current.WaitForOutput(t, rowModeLine)
 }
 
-// ───── the previous build's registration beside a write of this build held past its bound ─────
-
 // registrationGateBound bounds an earlier build's registration's wait for the owner lock gate:
 // owner_lock_legacy_registration's lock_timeout (migration 20261115200014_owner_lock_legacy_gate),
 // spelled again here. registrationGateHold is how long the row below holds a write of this build
@@ -604,9 +575,6 @@ const (
 	registrationGateHold  = 8 * time.Second
 )
 
-// heartbeatWatch is what watchHeartbeat saw of one server process's row: each heartbeat_at it read,
-// in order, the oldest the row was at a read by the database's clock, whether a read found no row,
-// and the last read that failed.
 type heartbeatWatch struct {
 	beats  []time.Time
 	oldest time.Duration
@@ -614,7 +582,6 @@ type heartbeatWatch struct {
 	err    error
 }
 
-// gaps is the time between each two heartbeats w saw.
 func (w heartbeatWatch) gaps() []time.Duration {
 	gaps := make([]time.Duration, 0, len(w.beats))
 	for i := 1; i < len(w.beats); i++ {
@@ -623,9 +590,6 @@ func (w heartbeatWatch) gaps() []time.Duration {
 	return gaps
 }
 
-// watchHeartbeat reads the server_processes row of instance every 100 ms until the stop it returns
-// is called, which answers what it saw, or the test ends. The stop fails the test when the watch's
-// read in flight has not returned within answerBound.
 func watchHeartbeat(t *testing.T, database *store.Store, instance string) (stop func() heartbeatWatch) {
 	done := make(chan struct{})
 	seen := make(chan heartbeatWatch, 1)

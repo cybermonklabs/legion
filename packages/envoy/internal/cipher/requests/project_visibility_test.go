@@ -55,9 +55,6 @@ func (f visibilityRewrite) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
-// visibilityFront is a projectaccess.Access whose States answers project with visibility, and
-// passes every other question on: what a client that kept any visibility it was answered would
-// hand the request machine.
 type visibilityFront struct {
 	inner               projectaccess.Access
 	project, visibility string

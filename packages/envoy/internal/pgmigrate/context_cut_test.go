@@ -51,8 +51,6 @@ func newContextCutRig(t *testing.T) *contextCutRig {
 	return rig
 }
 
-// contextCutReading is one answer of the observer's query: whether the fact holds, and the
-// database's clock at that reading.
 type contextCutReading struct {
 	Holds bool
 	At    time.Time
@@ -87,8 +85,6 @@ func (r *contextCutRig) failIfExecReturned(t *testing.T, what string) {
 	}
 }
 
-// runnerWaits waits until the runner's backend waits on a lock it was not granted, and answers the
-// database's clock at that reading.
 func (r *contextCutRig) runnerWaits(t *testing.T) time.Time {
 	t.Helper()
 	return r.until(t, "the runner waits on the holder's lock",

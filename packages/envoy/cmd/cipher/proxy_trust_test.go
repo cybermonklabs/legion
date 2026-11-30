@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
-// proxyTestRoot is a self-signed certificate authority made for one test, in the proxy root's
-// shape, as the PEM a release carries.
 func proxyTestRoot(t *testing.T, name string) string {
 	t.Helper()
 	authority, err := proxyrulestest.NewAuthority(name)
@@ -31,7 +29,6 @@ func proxyTestRoot(t *testing.T, name string) string {
 	return string(authority.CertificatePEM())
 }
 
-// proxyTestPool answers a certificate pool that holds the roots given, standing for a system store.
 func proxyTestPool(t *testing.T, roots ...string) func() *x509.CertPool {
 	t.Helper()
 	pool := x509.NewCertPool()
@@ -67,7 +64,6 @@ func proxyStoreSettings(t *testing.T, file string) []string {
 	return append(environ, "UV_SYSTEM_CERTS=1")
 }
 
-// withoutSetting is environ less every entry for key.
 func withoutSetting(environ []string, key string) []string {
 	return slices.DeleteFunc(slices.Clone(environ), func(e string) bool { return strings.HasPrefix(e, key+"=") })
 }
@@ -468,9 +464,6 @@ func TestProxyRootsTrustedReadsACertificateDirectoryInBounds(t *testing.T) {
 		t.Errorf("a directory of more than %d entries, one holding the root: proxyRootsTrusted = true, want false", proxyCertDirMaxFiles)
 	}
 
-	// Under both bounds above, a directory of files just under proxyCertFileMaxBytes each still
-	// adds up: past proxyCertDirMaxBytes in all, the directory is one this cannot vouch for, in
-	// whichever order it lists the file that holds the root.
 	heavy := t.TempDir()
 	write(heavy, "root.pem", root)
 	filler := strings.Repeat("#", proxyCertFileMaxBytes-1) + "\n"

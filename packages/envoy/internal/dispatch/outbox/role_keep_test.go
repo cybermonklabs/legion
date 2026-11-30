@@ -53,19 +53,12 @@ func keptCopies(t *testing.T, client *bus.Client, role string) []contracts.Envel
 	}
 }
 
-// publisherOn is the rig's dependencies with publisher in the client's place, for a test that
-// answers the outbox's sends itself.
 func (r *roleRig) publisherOn(publisher Publisher) Deps {
 	deps := r.deps()
 	deps.Publisher = publisher
 	return deps
 }
 
-// takenKeeps is a publisher whose first kept publishes are the test's own and whose every other
-// send is the publisher's it wraps: the nth kept publish the outbox makes is handed to the nth
-// taker, to make or to leave unmade, and that taker answers the outbox in its place, which is how
-// one wrapper drives each of the ways a keep can go. A keep past the takers is made as the wrapped
-// publisher makes it. keeps counts the kept publishes the outbox has made.
 type takenKeeps struct {
 	Publisher
 	keeps  atomic.Int32
@@ -105,8 +98,6 @@ func lostKeepAck(publisher Publisher) *takenKeeps {
 	}}
 }
 
-// failedKeep is a publisher whose first kept publish sends nothing and fails: the keep that failed
-// left the stream holding nothing of the copy.
 func failedKeep(publisher Publisher) *takenKeeps {
 	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
 		func(func() <-chan error) <-chan error {
@@ -131,16 +122,12 @@ func claimedUnderTheKeep(publisher Publisher, claims ...func()) *takenKeeps {
 	return &takenKeeps{Publisher: publisher, takers: takers}
 }
 
-// keptPublish is one stored publish a test publisher took, with the subject and the Nats-Msg-Id it
-// was made under.
 type keptPublish struct {
 	subject string
 	msgID   string
 	item    contracts.Envelope
 }
 
-// keepRecorder is a test publisher with no NATS that takes every publish and records the kept
-// publishes among them, so a test can hold what the outbox kept against what it should have.
 type keepRecorder struct {
 	publishOnly
 	mu   sync.Mutex
@@ -297,9 +284,6 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 	}
 }
 
-// A keep that failed stores nothing, so the event stays pending with its attempt counted and the
-// role route unrecorded, and the outbox's own retry keeps it: nothing of the message is lost to a
-// keep NATS did not take.
 func TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -375,9 +359,6 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	publisher := &keepRecorder{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	instance := holding(t, deps).instance
-	// The first batch has no role reader, so it reaches the issue's topic and leaves the role
-	// route pending; the batch under test is the one whose only route left is that role, as
-	// TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder reads its own.
 	if _, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher, Broker: broker}, unfenced{}, instance); err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
@@ -567,8 +548,6 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 	recv := rig.receiver(t, holder)
 	earlier := rig.routedEvent(t, key, role, model.Actor{Kind: "user", ID: "alice"})
 
-	// The issue's earlier event is kept while the role is unheld and stays on the lane: no
-	// claim lands in this scan, so its keep hands nothing over and no drain walks the lane.
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, earlier.ID) == nil {
@@ -750,7 +729,6 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	}
 }
 
-// eventIDs is the event id of each envelope, for a failure that reports what a holder received.
 func eventIDs(received []contracts.Envelope) []string {
 	ids := make([]string, 0, len(received))
 	for _, item := range received {

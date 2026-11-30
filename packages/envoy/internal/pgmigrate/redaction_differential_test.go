@@ -140,8 +140,6 @@ const (
 	markerReplacement = ")))"
 )
 
-// --- what one reading of a text holds ---
-
 // isName reports whether this reading holds [from, to) inside a quoted identifier. What is
 // inside one is a name, and the report keeps the names a statement touches on purpose, so the
 // server answering alike whether that name is spelt one way or another says nothing: it never
@@ -155,8 +153,6 @@ func (r reading) isName(from, to int) bool {
 	return false
 }
 
-// hides reports whether this reading holds any byte of [from, to) inside a literal or a comment,
-// or at or past the byte scan.l refused the text on.
 func (r reading) hides(from, to int) bool {
 	if r.failure >= 0 && r.failure < to {
 		return true
@@ -189,7 +185,6 @@ func (r reading) same(other reading) bool {
 	}
 }
 
-// fromOpaque is tokens from its first literal or comment on, and empty where it holds none.
 func fromOpaque(tokens []sqlToken) []sqlToken {
 	for len(tokens) > 0 && !tokens[0].kind.opaque() {
 		tokens = tokens[1:]
@@ -197,9 +192,6 @@ func fromOpaque(tokens []sqlToken) []sqlToken {
 	return tokens
 }
 
-// --- the redaction loop, over the whole corpus ---
-
-// corpusDepth is how many pieces of the alphabet a text of the corpus holds.
 const corpusDepth = 4
 
 // TestRedactionPrintsNoHiddenByte checks the invariant redactedQuery exists for: no byte a
@@ -260,24 +252,15 @@ func TestRedactionPrintsNoHiddenByte(t *testing.T) {
 	}
 }
 
-// hiddenByteCounts is what TestRedactionPrintsNoHiddenByte counts of a run of the corpus: its
-// texts, and those a reading refuses; those whose marker a reading hides, and how many of them
-// printed it; those both readings read alike, neither refused, whose marker is shape, and how
-// many of them lost it; and the first lines of the two reports.
 type hiddenByteCounts struct {
 	texts, refused, hidden, leaked, agreed, overHidden int
 	leaks, swallowed                                   firstLines
 }
 
-// newHiddenByteCounts is a hiddenByteCounts with nothing counted, which keeps 20 lines of each
-// report.
 func newHiddenByteCounts() *hiddenByteCounts {
 	return &hiddenByteCounts{leaks: firstLines{limit: 20}, swallowed: firstLines{limit: 20}}
 }
 
-// hiddenBytesOfShard counts one shard of the corpus as one pass over the corpus counts it. It
-// reads each text once at each setting, and hands both readings to redactedQuery's loop
-// (redactReadings), which leaves them as they were for the checks after it.
 func hiddenBytesOfShard(shard int) *hiddenByteCounts {
 	c := newHiddenByteCounts()
 	eachShardGap(shard, func(pieces []string, gap int) {
@@ -322,10 +305,6 @@ func (c *hiddenByteCounts) add(shard *hiddenByteCounts) {
 	c.swallowed.addAll(shard.swallowed)
 }
 
-// --- the oracle ---
-
-// answer is what the server said about one statement: an error's SQLSTATE, position and message,
-// or the columns of a success. message is compared only with the word that varies blanked out.
 type answer struct {
 	failed   bool
 	sqlstate string
@@ -364,9 +343,6 @@ type sampleConn struct {
 	frontend *pgproto3.Frontend
 }
 
-// dialSample connects to the database url names with standard_conforming_strings at setting,
-// checks that the server took the setting, and takes the connection off pgconn. The connection
-// is closed when the test ends.
 func dialSample(t *testing.T, ctx context.Context, url, setting string) *sampleConn {
 	t.Helper()
 	config, err := pgconn.ParseConfig(url)
@@ -525,8 +501,6 @@ func askAll(t *testing.T, conns [2]*sampleConn, settings [2]string, statements [
 				read = fmt.Errorf("under standard_conforming_strings=%s: %w", settings[i], err)
 				break
 			}
-			// The window never holds more credits than it began with, since a statement takes
-			// one before it is sent and its answer gives it back, so this never waits.
 			credits[i] <- struct{}{}
 		}
 	}
@@ -543,10 +517,7 @@ func askAll(t *testing.T, conns [2]*sampleConn, settings [2]string, statements [
 	return answers
 }
 
-// verdict is what the server said about one text's marker under one standard_conforming_strings.
 type verdict struct {
-	// token is true where the server's answer changed when the marker was replaced by three
-	// bytes no lexer can read as one token: the server read the marker as a token of its own.
 	token bool
 	// conclusive is false where the server refused the text without placing its refusal after
 	// the marker, and the clause below could not read that refusal as the lexer's own: the
@@ -588,7 +559,6 @@ type verdict struct {
 // lexer owns from one the grammar owns, which no outcome can, the parser stopping the statement
 // either way.
 type scanlError struct {
-	// message is the words the rule raises, with nothing of the position in them.
 	message string
 
 	// yyerror is true where scan.l raises the message through yyerror(). scanner_yyerror puts
@@ -625,8 +595,6 @@ type scanlError struct {
 	// the tally would count it all the same.
 	sample string
 
-	// unformable, where it is set, says why no statement this leg sends can make the server
-	// raise this class, and the tally asks nothing of it.
 	unformable string
 
 	// reaches, where it is set, recognises a text of the corpus that makes the server raise this
@@ -701,9 +669,6 @@ func refusalClass(message string) (*scanlError, bool) {
 	return &scanlErrors[found], scanlErrors[found].raisedByLexer(message)
 }
 
-// raisedByLexer reports whether this answer, in this class's words, is one the lexer raised: the
-// scanner_yyerror suffix where scan.l raises the class through yyerror, and never where the
-// grammar raises the same words in the same form.
 func (e scanlError) raisedByLexer(message string) bool {
 	if e.shared {
 		return false
@@ -732,11 +697,6 @@ func byteOffset(text string, position int32) int {
 	return len(text)
 }
 
-// probe reads the server's answer to text under the setting ours is the reading at. A verdict it
-// returns conclusive is one the comparison with a second answer settles: the server's answer to
-// the same text with the marker replaced by markerReplacement (replacedMarker), which the caller
-// asks for once it has read the first answers of its whole chunk, and from which it sets the
-// verdict's token (askChunk).
 func probe(text string, ours reading, answered answer) verdict {
 	at := strings.Index(text, marker)
 	out := verdict{failed: answered.failed, name: ours.isName(at, at+len(marker)), coversFrom: -1}
@@ -772,8 +732,6 @@ func probe(text string, ours reading, answered answer) verdict {
 	return out
 }
 
-// replacedMarker is text with its marker replaced by markerReplacement: the second statement
-// the oracle asks about a text whose first answer probe leaves conclusive.
 func replacedMarker(text string) string {
 	return strings.Replace(text, marker, markerReplacement, 1)
 }
@@ -982,8 +940,6 @@ func TestRedactionAgainstServerOutcomes(t *testing.T) {
 	}
 }
 
-// raisedWhat says what the server made of one text, for the report of a fixed statement that did
-// not raise the class it stands for.
 func raisedWhat(v verdict) string {
 	switch {
 	case !v.failed:
@@ -1018,9 +974,6 @@ type sampleText struct {
 	class *scanlError
 }
 
-// sampleStride is how far apart the hidden or shape texts are that the sample takes from the
-// corpus: one in sampleStride of the texts whose marker our reading holds hidden, and one in
-// sampleStride of those it holds as shape.
 const sampleStride = 97
 
 // serverSample picks the statements the oracle runs: the fixed statement of each refusal class
@@ -1049,10 +1002,6 @@ func serverSample(t *testing.T) []sampleText {
 			markers[shard] = markShard(shard)
 		})
 	})
-	// starts holds where each shard begins in each stride, hidden or shape: how many statements
-	// of the shards before it hold the marker hidden, and how many as shape. reached holds the
-	// first statement of the corpus each class's reaches test recognises, which is the first
-	// shard's that holds one.
 	starts := make([]markerCounts, corpusShards)
 	reached := make([]string, len(scanlErrors))
 	var before markerCounts
@@ -1135,8 +1084,6 @@ func inParallel(t *testing.T, name string, n int, each func(t *testing.T, i int)
 	})
 }
 
-// corpusShards is how many shards eachShardGap reads the corpus in: one for each pair of pieces
-// of the alphabet.
 var corpusShards = len(alphabet) * len(alphabet)
 
 // eachShardGap calls visit with the pieces of each text of one shard of the corpus and the gap
@@ -1175,8 +1122,6 @@ func eachShardGap(shard int, visit func(pieces []string, gap int)) {
 	build()
 }
 
-// withMarker is the text of pieces with the marker in the gap before pieces[gap], or after the
-// last piece where gap is len(pieces).
 func withMarker(pieces []string, gap int) string {
 	size := len(marker)
 	for _, piece := range pieces {
@@ -1194,33 +1139,20 @@ func withMarker(pieces []string, gap int) string {
 	return text.String()
 }
 
-// sampleStatement is the statement the oracle asks the server about for pieces with the marker
-// in the gap before pieces[gap]: "select " and the text withMarker builds.
 func sampleStatement(pieces []string, gap int) string {
 	return "select " + withMarker(pieces, gap)
 }
 
-// markerCounts is how many statements hold the marker hidden in a reading, and how many hold it
-// as shape.
 type markerCounts struct {
 	hidden, shape int
 }
 
-// shardMarkers is what the first group of serverSample reads of one shard: whether a reading
-// holds the marker of each statement of the shard hidden, in order; how many statements of the
-// shard hold it hidden or as shape; and for each class of scanlErrors, the first statement of the
-// shard its reaches test recognises, or "".
 type shardMarkers struct {
 	hides   []bool
 	markers markerCounts
 	reached []string
 }
 
-// markShard reads each statement of one shard (sampleStatement) at both settings: its marker is
-// hidden where either reading holds it inside a literal, inside a comment or at or past the byte
-// the reading was refused on, and shape otherwise. It keeps no token of either reading, and
-// reads a statement with standard_conforming_strings off only where the reading with it on holds
-// the marker as shape (readingHidesMarker).
 func markShard(shard int) shardMarkers {
 	c := shardMarkers{reached: make([]string, len(scanlErrors))}
 	eachShardGap(shard, func(pieces []string, gap int) {
@@ -1242,10 +1174,6 @@ func markShard(shard int) shardMarkers {
 	return c
 }
 
-// readingHidesMarker reports whether the reading of statement at standardConformingStrings holds
-// any byte of the marker, which starts at byte at, inside a literal or a comment, or at or past
-// the byte scan.l refused the statement on. That is what readingOf(statement,
-// standardConformingStrings).hides(at, at+len(marker)) reports, from a lexing that keeps no token.
 func readingHidesMarker(statement string, at int, standardConformingStrings bool) bool {
 	end := at + len(marker)
 	hidden := false
@@ -1257,20 +1185,11 @@ func readingHidesMarker(statement string, at int, standardConformingStrings bool
 	return hidden || (failure >= 0 && failure < end)
 }
 
-// shardStride is what the second group of serverSample keeps of one shard: the statements the
-// stride takes from it, in order, and for each class of scanlErrors whether the statement its
-// reaches test recognises first in the corpus is one of them.
 type shardStride struct {
 	statements []string
 	took       []bool
 }
 
-// strideOfShard builds the statements of one shard again (sampleStatement), reading none of
-// them, and keeps each whose index among the corpus's statements whose marker is hidden, or among
-// those where it is shape, is a multiple of sampleStride. hides is what markShard read of each
-// statement of the shard, start how many statements of the shards before it hold the marker
-// hidden and how many as shape, and reached each class's first statement its reaches test
-// recognises.
 func strideOfShard(shard int, hides []bool, start markerCounts, reached []string) shardStride {
 	s := shardStride{took: make([]bool, len(reached))}
 	next := 0
@@ -1302,13 +1221,6 @@ func strideOfShard(shard int, hides []bool, start markerCounts, reached []string
 // 0.55 s, and one of 400 took 0.10 to 0.26 s.
 const sampleChunk = 400
 
-// askChunk asks the server about one chunk of the sample, entries, under each setting, on a
-// connection of each to the database url names (dialSample), and counts what the server said of
-// each statement as one pass over the sample counts it (serverCounts.count). It asks in two
-// phases: first every statement of the chunk, then, for each (statement, setting) pair the first
-// answer leaves conclusive (probe), the statement with its marker replaced (replacedMarker). It
-// lexes each statement once at each setting: probe and count read the reading of each setting,
-// and redactedQuery's loop (redactReadings), whose output is redactedQuery's, reads both.
 func askChunk(t *testing.T, url string, settings [2]string, entries []sampleText) *serverCounts {
 	ctx := context.Background()
 	var conns [2]*sampleConn
@@ -1366,10 +1278,6 @@ type serverCounts struct {
 	tally                                        map[*scanlError]*classTally
 }
 
-// newServerCounts is a serverCounts with nothing counted. Its tally has one entry per class of
-// scanlErrors, counted apart: generated from the texts the corpus built, fixed from the class's
-// own fixed statement, raised where that fixed statement was seen to raise its own class, and
-// saw for what it raised instead where it did not.
 func newServerCounts() *serverCounts {
 	c := &serverCounts{
 		ranTexts: map[string]bool{},
@@ -1384,9 +1292,6 @@ func newServerCounts() *serverCounts {
 	return c
 }
 
-// count adds what the server said of one statement of the sample, entry, to c: ours is our
-// reading of the statement at each setting, verdicts what probe made of the server's answers
-// under it, and redacted what redactedQuery makes of it.
 func (c *serverCounts) count(entry sampleText, settings [2]string, ours [2]reading, verdicts [2]verdict, redacted string) {
 	text := entry.text
 	printed := strings.Contains(redacted, marker)
@@ -1459,9 +1364,6 @@ func (c *serverCounts) count(entry sampleText, settings [2]string, ours [2]readi
 	}
 }
 
-// add adds what one chunk counted to c. Called on the chunks in the sample's order, it keeps the
-// first lines of each report, and what each fixed statement raised (classTally.saw), in that
-// order.
 func (c *serverCounts) add(chunk *serverCounts) {
 	c.asked += chunk.asked
 	c.covered += chunk.covered
@@ -1499,14 +1401,12 @@ type firstLines struct {
 	lines []string
 }
 
-// add keeps line where fewer than limit lines are kept and line is not one of them.
 func (f *firstLines) add(line string) {
 	if len(f.lines) < f.limit && !slices.Contains(f.lines, line) {
 		f.lines = append(f.lines, line)
 	}
 }
 
-// addAll adds each line other keeps to f, in the order other keeps them (add).
 func (f *firstLines) addAll(other firstLines) {
 	for _, line := range other.lines {
 		f.add(line)

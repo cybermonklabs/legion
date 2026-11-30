@@ -27,10 +27,8 @@ const (
 	mintedToken   = "minted-directory-token-8a41"
 )
 
-// mintPath is generateAccessToken's path, the account between its fixed parts.
 var mintPath = regexp.MustCompile(`^/v1/projects/-/serviceAccounts/([^/]+):generateAccessToken$`)
 
-// refusal is a Google refusal a stand-in answers: its status and its JSON body.
 type refusal struct {
 	status int
 	body   string
@@ -44,7 +42,6 @@ var (
 	directoryUnauthenticated = refusal{http.StatusUnauthorized, `{"error":{"code":401,"message":"Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.","errors":[{"message":"Invalid Credentials","domain":"global","reason":"authError","location":"Authorization","locationType":"header"}],"status":"UNAUTHENTICATED"}}`}
 )
 
-// mintCall is one generateAccessToken request as the IAM stand-in read it.
 type mintCall struct {
 	method, account, bearer, contentType string
 	scope                                []string
@@ -96,12 +93,10 @@ func newIAM(t *testing.T) *iam {
 	return g
 }
 
-// podToken is the pod's own credential, the bearer every mint carries.
 func podToken() oauth2.TokenSource {
 	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: defaultToken, TokenType: "Bearer"})
 }
 
-// source is the directory token for account over the stand-in, minted with the pod's own token.
 func (g *iam) source(account string) oauth2.TokenSource {
 	return g.sourceWith(account, podToken())
 }
@@ -130,10 +125,6 @@ func (noToken) Token() (*oauth2.Token, error) {
 	return nil, errors.New("google: could not find default credentials, read from " + defaultToken)
 }
 
-// TestTheTokenIsTheReaderAccountsWithTheMemberReadScope pins the directory token: the mint is for
-// the reader account the deployment names, it asks for the one member-read scope for an hour,
-// with the pod's own token as its bearer, and the token answered is the minted one, ending when
-// IAM says it ends.
 func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
 	g := newIAM(t)
 	token, err := g.source(readerAccount).Token()

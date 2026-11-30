@@ -25,8 +25,6 @@ import (
 // holdName is the name every hold test takes; each test runs on a database of its own.
 const holdName = "dispatch-outbox"
 
-// mustTakeHold takes holdName for holder on db and fails the test when it is refused. The hold is
-// released when the test ends.
 func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
 	hold, err := duty.TryHold(context.Background(), db, holdName, holder, opts)
@@ -40,7 +38,6 @@ func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldO
 	return hold
 }
 
-// holdRow reads holdName's row: its holder, token and expiry, on the database's clock.
 func holdRow(t *testing.T, db duty.Holds) (holder uuid.UUID, token string, expiresAt time.Time) {
 	t.Helper()
 	if err := db.QueryRow(context.Background(),
@@ -297,9 +294,6 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
 }
 
-// The test advances the hold's clock to the first renewal after another holder takes the row.
-// The renewal affects no row, logs on the holder's logger, and closes Lost before the old deadline.
-// Deadline moves back to the loss time, and Release leaves the new holder's row alone.
 func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -340,8 +334,6 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 	}
 }
 
-// unansweredRenewal records when each renewal reaches the wrapper on the hold's clock.
-// The second renewal stays unanswered until its context ends. All other statements reach the database.
 type unansweredRenewal struct {
 	duty.Holds
 	clock      *clocktest.Fake
@@ -366,7 +358,6 @@ func (u *unansweredRenewal) Exec(ctx context.Context, sql string, args ...any) (
 	return u.Holds.Exec(ctx, sql, args...)
 }
 
-// requireRenewals checks the send time and count of the renewals so far.
 func (u *unansweredRenewal) requireRenewals(t *testing.T, want ...time.Time) {
 	t.Helper()
 	u.mu.Lock()
@@ -510,8 +501,6 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// lapsedExpiry rewrites holdName's row to a holder that lapsed two seconds ago, as a killed
-// holder's row reads, and checks Expiry reports it held with the negative remainder.
 func lapsedExpiry(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

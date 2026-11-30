@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_decision_test.go
-// The model judge's own decisions against the real database: what an approval of its leaves on
-// the record, the request and the grant, what a verdict that decides nothing leaves, what its
-// keys' judge tags refuse it, and what happens when a person and the judge both answer one request.
 package requests
 
 import (
@@ -18,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// judgeModel is the model deciding in these tests; every judge actor they expect is
-// record.JudgeActor of it.
 const judgeModel = "claude-opus-4-6"
 
 // adminSecretName is the administrator's credential these tests ask for, and adminSecret the
@@ -37,9 +31,6 @@ func adminSecret() memory.Secret {
 	return policytest.Judged(s, 900, "")
 }
 
-// federationSecretName is the operator's human-tier anthropic-federation secret with no admin tag,
-// whose judge tag gives the judge 900 seconds of it, and which a person approves every release of
-// all the same.
 const federationSecretName = "FEDERATION_ADMIN_KEY"
 
 func federationSecret() memory.Secret {
@@ -65,9 +56,6 @@ func newJudgeFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	return m, enrollmentID, key
 }
 
-// signJudgeable signs an agent_secret request object over names with the reason and the lifetime
-// the judge reads: a reason naming a Dispatch issue and a lifetime inside the key's judge tag are
-// two of the three things record.MayJudge asks for, and the tests below move each of them.
 func signJudgeable(t *testing.T, m *Machine, key *ecdsa.PrivateKey, reason string, lifetime int, names ...string) string {
 	t.Helper()
 	details := make([]record.AuthorizationDetail, len(names))
@@ -81,8 +69,6 @@ func signJudgeable(t *testing.T, m *Machine, key *ecdsa.PrivateKey, reason strin
 	return compact
 }
 
-// pendingJudgeable creates one request for names that waits on a person, the state the judge
-// decides from.
 func pendingJudgeable(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, reason string, lifetime int, names ...string) Request {
 	t.Helper()
 	req, err := m.Create(t.Context(), enrollmentID, signJudgeable(t, m, key, reason, lifetime, names...), "")
@@ -92,9 +78,6 @@ func pendingJudgeable(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.
 	return req
 }
 
-// decided is everything one record's decision wrote that a judge's approval must get right: its
-// terminal decision events, the login and actor of the one it has (login nil for the judge), the
-// request's own state and decided_by, and the approver of every grant the request produced.
 type decided struct {
 	events    int
 	login     *string
@@ -128,9 +111,6 @@ func readDecided(t *testing.T, m *Machine, recordID string) decided {
 	return d
 }
 
-// judgedRows is every request.judged audit row of a record's request, as actor, the grant it
-// names (empty for none), the verdict its detail carries and what that detail says the
-// transaction applied ("true", "false", or "" for a row with no such key).
 type judgedRow struct {
 	actor   string
 	grantID string
@@ -156,7 +136,6 @@ func readJudged(t *testing.T, m *Machine, recordID string) []judgedRow {
 	return judged
 }
 
-// auditKinds is the audit kinds one record's request carries, in the order they were written.
 func auditKinds(t *testing.T, m *Machine, recordID string) []string {
 	t.Helper()
 	rows, err := m.Store.Pool.Query(t.Context(),
@@ -171,12 +150,6 @@ func auditKinds(t *testing.T, m *Machine, recordID string) []string {
 	return kinds
 }
 
-// TestTheJudgesApprovalGrantsUnderTheRecordsOwnApprover is D1 at the database: the judge's
-// approval writes one decision event with no login and the judge's actor, records that actor as
-// having decided the request, and mints a grant whose approver is the record's own — the owner's
-// login for an owned secret, record.AnyoneApprover for a shared one — never the judge. The
-// verdict that produced it is in the same transaction (D11), naming the grant it granted, and the
-// chain the release re-checks verifies under the judge's arm.
 func TestTheJudgesApprovalGrantsUnderTheRecordsOwnApprover(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ secret, approver string }{
@@ -257,9 +230,6 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 		t.Fatalf("request.judged rows of a verdict with no detail = %+v; want one by %q, verdict %q", judged, judge, JudgedHandedOver)
 	}
 
-	// A request its person decided before the judge's row says not pending. handOver writes the
-	// hand-over's own row while the request is still pending, which says handed to the person; the
-	// row written after the person's decision is the last.
 	decided := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it decided", 600, "DEEL_API_KEY")
 	handOver(t, m, *decided.RecordID)
 	if _, err := m.ApplyDecision(t.Context(), *decided.RecordID, false, fixtureOperator); err != nil {
@@ -284,11 +254,6 @@ func TestAVerdictThatDecidesNothingWritesOnlyItself(t *testing.T) {
 	}
 }
 
-// TestApplyJudgeDecisionRefusesARecordTheTagsDoNotAdmit drives each reason record.MayJudge
-// refuses the judge's grant of a record — a key carrying no judge tag beside its judge key, and a
-// judge tag that moved under a request the judge holds, past its lifetime or off its key — and
-// each comes back to the caller as a refusal it can test and leaves the request exactly as it
-// found it.
 func TestApplyJudgeDecisionRefusesARecordTheTagsDoNotAdmit(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -331,10 +296,6 @@ func TestApplyJudgeDecisionRefusesARecordTheTagsDoNotAdmit(t *testing.T) {
 	}
 }
 
-// TestOneDecisionBetweenThePersonAndTheJudge: a request is decided once, by the judge while it
-// holds the request or by the person once the judge has handed it over, and whichever decides it
-// leaves the other ErrTerminal. The record keeps exactly one terminal event and one grant, under
-// the actor of whoever decided it (D10).
 func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 	t.Parallel()
 	judge := record.JudgeActor(judgeModel)
@@ -376,8 +337,6 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 			case (got.login == nil) != (wantLogin == nil) || got.login != nil && *got.login != *wantLogin:
 				t.Errorf("the decision event's login = %v; want %v", got.login, wantLogin)
 			}
-			// The judge's verdict is written with its own approval, or with its hand-over, and
-			// with nothing else: the attempt the terminal request refused wrote no row at all.
 			if judged := readJudged(t, m, *req.RecordID); len(judged) != 1 {
 				t.Errorf("request.judged rows = %+v; want 1", judged)
 			}
@@ -396,7 +355,6 @@ func TestOneDecisionBetweenThePersonAndTheJudge(t *testing.T) {
 func TestTheJudgedRowSaysWhatTheTransactionDid(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		// before runs between the pending request and the judge's approval.
 		before      func(t *testing.T, m *Machine, enrollmentID string)
 		wantState   string
 		wantApplied string
@@ -481,8 +439,6 @@ func TestTheJudgeSettlesNoWithheldName(t *testing.T) {
 		t.Errorf("request.judged rows = %+v; want none: the transaction wrote nothing", judged)
 	}
 
-	// The run that met the refusal hands the request to its person, who may grant it, as they
-	// always could.
 	if _, err := m.LogJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant", "not_applied": "withheld"}); err != nil {
 		t.Fatalf("the hand-over: %v", err)
 	}

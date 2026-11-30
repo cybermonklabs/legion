@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// edgeListenerAccount is the ServiceAccount BROKER_NATS_SERVICES lists as the edge listener of
-// PRIV.
 const edgeListenerAccount = "system:serviceaccount:example-ns:example-edge-listener"
 
-// edgeGoogleAccount is the Google service account BROKER_NATS_SERVICES lists as the edge listener
-// of PRIV on a VM.
 const edgeGoogleAccount = "example-edge@example-project.iam.gserviceaccount.com"
 
 // TestTheBrokerBinaryRelaysAnEdgeListenersRepositories: the edge listener BROKER_NATS_SERVICES
@@ -133,8 +129,6 @@ func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T)
 	requirePRIVsRepositories(t, "the Google edge listener of PRIV", status, answer)
 }
 
-// requirePRIVsRepositories fails unless the answer is 200 about PRIV with its list, acme/pub and
-// acme/two in that order; who says whose call it answered.
 func requirePRIVsRepositories(t *testing.T, who string, status int, answer map[string]any) {
 	t.Helper()
 	repositories, _ := answer["repositories"].([]any)
@@ -157,9 +151,6 @@ func edgeIdentityToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key,
 	return google.Mint(t, key, claims)
 }
 
-// edgeRig is what the brokers of these tests read: a stand-in of Dispatch's access routes where
-// PRIV's issues resolve to acme/pub and acme/two, and the cluster issuer whose tokens they take,
-// with its signing key.
 type edgeRig struct {
 	dispatch *projectaccesstest.Server
 	cluster  *oidctest.Issuer
@@ -203,7 +194,6 @@ func newEdgeRig(t *testing.T) edgeRig {
 	return rig
 }
 
-// env is a broker's environment: the rig's base settings, then each of more in turn.
 func (r edgeRig) env(more ...[]string) []string {
 	env := append([]string{}, r.base...)
 	for _, settings := range more {

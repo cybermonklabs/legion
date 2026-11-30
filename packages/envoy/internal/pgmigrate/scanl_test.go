@@ -108,10 +108,6 @@ func lexingWork(text string) int {
 	return scanned
 }
 
-// A reading given one hook and not the other calls the one it was given, and reads as a reading
-// given none: a nil hook is not called. The text holds an operator run and a comment inside it,
-// so both hooks' call sites are reached. Control: drop the nil check on either hook in scanl.go
-// and the row given only the other one panics with a nil func.
 func TestALexingGivenOneHookCallsItAndSkipsTheOther(t *testing.T) {
 	t.Parallel()
 	const text = "select 1 +/* a comment */- 2 -- and a line comment"

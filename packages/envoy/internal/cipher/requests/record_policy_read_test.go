@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/record_policy_read_test.go
-// The post-merge review's second finding on cybermonklabs/legion#4135: the record a person reads
-// is answered on the policy its person rule checked, never on one read after it, and judged on the
-// facts every other route's rule reads.
 package requests
 
 import (
@@ -49,12 +45,6 @@ func (r *retagOnAsk) States(ctx context.Context, projects []string) (map[string]
 	return r.inner.States(ctx, projects)
 }
 
-// TestARecordIsReadOnThePolicyItsPersonRuleChecked: a shared secret's request from a pod naming no
-// person, whose reason names TEAM-1, is read for an outsider, and the policy tags its secret with
-// PRIV while the person rule asks Dispatch about TEAM, after the rule read the secret's tags. The
-// record the outsider is answered is the one the rule checked: it names no project of PRIV's,
-// whose list does not hold them. Read again, the rule reads the tag, hides the record from the
-// outsider, and shows a person PRIV lists the secret's project.
 func TestARecordIsReadOnThePolicyItsPersonRuleChecked(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -89,11 +79,6 @@ func TestARecordIsReadOnThePolicyItsPersonRuleChecked(t *testing.T) {
 	}
 }
 
-// TestAPersonsRecordIsJudgedOnTheFactsHideUnseenReads: the record a person reads (readRecord,
-// under ReadRecordFor) hands its person rule the very facts HideUnseen reads of the record
-// (readRowFacts under recordKey), every field, so a fact the rule comes to read is read for the
-// approval page as for every other route. The request is a session's naming TEAM, whose reason
-// names TEAM-1, and whose record names its approver, so every field the facts hold is set.
 func TestAPersonsRecordIsJudgedOnTheFactsHideUnseenReads(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

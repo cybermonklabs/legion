@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An append of more tuples and nodes than one statement binds (appendCut) is several statements
-// (appendSegments), and its rows land in the order one statement gives them: the caller's
-// relations, its attributes, and the base attributes node by node, visibility before state, at
-// the place the caller's baseAt names; every node moves onto the cause. Both writers are cut
-// mid-relations and mid-nodes, the held one with the base attributes after the caller's own
-// attributes and the one in hand with them before.
-//
-// The test cuts its appends at 64 rows (cutAppendsAt) rather than at production's appendRows,
-// through the same code, and writes 94 nodes and 94 relations besides two titles, 30 more of each
-// than one statement takes. The held writer's 96 tuples stand before its base attributes, so its
-// three statements are relations 0 to 63; relations 64 to 93, both titles and nodes 0 to 31; and
-// nodes 32 to 93. The writer in hand states its base attributes after its relations, so its three
-// are relations 0 to 63; relations 64 to 93 and nodes 0 to 33; and nodes 34 to 93 and both titles.
 func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 	// Not parallel: it writes appendCut, which every append of this package reads.
 	ctx := context.Background()

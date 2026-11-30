@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_printed_test.go
-//
-// What the GCP store forms print about Google's servers and the credentials file
-// GOOGLE_APPLICATION_CREDENTIALS names: the userinfo endpoint's and a token endpoint's status and
-// registered code, never their body or a library's text; the variable, never the file's path or
-// content, except in a command printed for running again, which carries the path of the file the
-// sign-in read. Each test puts a made-up secret where a person or a server could put one, runs the
-// form, and reads its standard error; a control row in each shows the clean case still works and
-// still prints what it did.
 package main
 
 import (
@@ -40,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// roundTripFunc is an http.RoundTripper made of one function.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -64,7 +54,6 @@ func useGoogleAPIsStandIn(t *testing.T, answer func(*http.Request) (*http.Respon
 	return calls
 }
 
-// googleAnswer is an HTTP answer of status carrying body as JSON.
 func googleAnswer(r *http.Request, status int, body string) *http.Response {
 	return &http.Response{
 		StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)),
@@ -268,7 +257,6 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 		// signIn makes the mode's source present and answers the prefix of the agent-secrets
 		// lines and of the gcloud line, built by hand.
 		signIn func(t *testing.T, o *gcp.Options) (agent, gcloud string)
-		// absent are what no line of the mode carries.
 		absent []string
 	}{
 		{"a key file named by a relative path", func(t *testing.T, o *gcp.Options) (string, string) {

@@ -20,17 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin drives the REAL
-// compiled broker on a real Postgres, with a local OIDC issuer standing in for the cluster's
-// service-account token issuer (BROKER_K8S_OIDC_ISSUER), over HTTP alone. The Legion daemon's
-// device-code login is refused; its token login, for the account BROKER_SERVICE_LOGINS names, issues
-// a credential at once, which enrolls a pod whose renewals re-verify its own projected token; a
-// restart's token login answers the same credential on a new key, after which the first key is
-// refused and the new one enrolls; carol, whom no one asked, lists the daemon's login, naming no
-// approver, and revokes it, after which the pod renews no more and the daemon's next login is a new
-// credential. A person's own machine login, naming ada, is refused 403 NOT_APPROVER to carol and approved
-// by ada. Every request and answer is logged, with no proof, bearer or token, as the live run's
-// transcript.
 func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -320,7 +309,6 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	}
 }
 
-// proofKey is a fresh signing key, failing t if none can be made.
 func proofKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := proof.NewKey()

@@ -262,11 +262,6 @@ func TestDeviceSignInWithNoVMServicesIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot drives the real binary: an audience that
-// no Google caller would ever present a token for — no google: entry in BROKER_API_ACCOUNTS, no
-// VM service and no google: edge-listener entry in BROKER_NATS_SERVICES — refuses the boot,
-// naming the audience and all three ways to give it a caller, before the broker reaches its
-// database or binds.
 func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -279,9 +274,6 @@ func TestAGoogleAudienceWithNoGoogleCallerIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
-// TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine drives the real binary with the cluster's
-// issuer and no Google audience: it boots, and its boot log names neither Google's issuer nor a VM
-// identity line.
 func TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)

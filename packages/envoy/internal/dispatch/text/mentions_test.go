@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// mapResolver is a Resolver over fixed sets, as the shared text table's rows name them: the issue
-// keys that exist, the question map of the text's document, and the whole id of every ask,
-// comment, message and block a short id can name.
 type mapResolver struct {
 	issues    map[string]bool
 	questions map[string]Ref
@@ -53,7 +50,6 @@ func (r mapResolver) Items(prefixes []Prefix) (map[int]string, error) {
 	return found, nil
 }
 
-// countingResolver records each call, so a test can hold Mentions to one batch per kind.
 type countingResolver struct {
 	mapResolver
 	issueCalls    [][]string
@@ -96,17 +92,12 @@ var (
 	q3  = Ref{Kind: "ask", IssueKey: "CORE-1", ID: "55555555-5555-4555-8555-555555555555"}
 	q7b = Ref{Kind: "ask", IssueKey: "CORE-1", ID: "66666666-6666-4666-8666-666666666666"}
 
-	// askID is the ask a short id names, and askTwin shares its first 8 characters with another
-	// id, so no short id of it names one item.
 	askID       = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b"
 	specBlockID = "5da04f23-4c71-4d5e-8f60-819a2b3c4d5e"
 	askTwin     = "7e1a9b04-1111-4a11-8a11-111111111111"
 	askOther    = "7e1a9b04-2222-4a22-8a22-222222222222"
 )
 
-// grammarResolver answers the table below: CORE-1, ACME-12 and XCORE-1 exist, the document
-// declares q1, q2, q3 and `1`, one question block carries a uuid and two more share their first 8
-// characters, and four items carry ids a reference can write short.
 func grammarResolver() mapResolver {
 	return mapResolver{
 		issues: map[string]bool{"CORE-1": true, "ACME-12": true, "XCORE-1": true},
@@ -277,8 +268,6 @@ func TestMentionsReadsTheBareAndShortGrammar(t *testing.T) {
 	}
 }
 
-// Every mention keeps the byte offset it is written at, a rewritten id included, and the
-// references of one body come back in the order the body writes them.
 func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 	body := "dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-1."
 	got, err := Mentions(body, NewOrigins("https://dispatch.test"), grammarResolver())
@@ -296,7 +285,6 @@ func TestMentionsReportsEveryMentionAtItsOffsetInBodyOrder(t *testing.T) {
 	}
 }
 
-// A nil resolver reads nothing bare and resolves nothing short, so Mentions is ExtractAt.
 func TestMentionsWithoutAResolverIsExtractAt(t *testing.T) {
 	body := "CORE-1 and #q2 and dispatch://CORE-1/ask/2a7f1c90."
 	got, err := Mentions(body, NewOrigins("https://dispatch.test"), nil)

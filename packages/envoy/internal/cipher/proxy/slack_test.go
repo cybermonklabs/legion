@@ -69,8 +69,6 @@ var (
 // on any method and path.
 const slackKindJSON = `[{"name": "slack", "hosts": ["` + boundHost + `"], "headers": ["authorization"], "ways": ["swap"]}]`
 
-// slackRules is the airlock's rules of that kind with the token's name bound to it, a stored
-// value swapped in.
 func slackRules() proxyrules.Rules {
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{swapKind("slack", []string{boundHost}, "authorization")},
@@ -90,7 +88,6 @@ func (p slackPost) String() string {
 	return fmt.Sprintf("%s %s %v with the body %s", p.method, p.path, p.header, clip(p.body))
 }
 
-// clip is a body as a failure prints it: whole when short, its head and its length when not.
 func clip(body string) string {
 	if len(body) <= 160 {
 		return fmt.Sprintf("%q", body)
@@ -103,7 +100,6 @@ func jsonPost(body string) slackPost {
 	return slackPost{method: http.MethodPost, path: slackPostPath, header: [][2]string{{"Content-Type", slackJSON}}, body: body}
 }
 
-// formPost is body posted to chat.postMessage as a form.
 func formPost(body string) slackPost {
 	return slackPost{method: http.MethodPost, path: slackPostPath, header: [][2]string{{"Content-Type", slackForm}}, body: body}
 }
@@ -113,7 +109,6 @@ func postTo(channel string) string {
 	return `{"channel":"` + channel + `","thread_ts":"` + slackThread + `","text":"the release notes are out"}`
 }
 
-// paddedTo is a post to channelA whose text pads the whole body to exactly size bytes.
 func paddedTo(size int) string {
 	head, tail := `{"channel":"`+channelA+`","text":"`, `"}`
 	return head + strings.Repeat("x", size-len(head)-len(tail)) + tail
@@ -149,14 +144,11 @@ func multipartPost(t *testing.T) slackPost {
 	return slackPost{method: http.MethodPost, path: slackPostPath, header: [][2]string{{"Content-Type", w.FormDataContentType()}}, body: out.String()}
 }
 
-// slackRow is one named request.
 type slackRow struct {
 	name string
 	post slackPost
 }
 
-// servedPosts are the posts a grant limited to channelA and channelB carries: slack-post.ts's own,
-// and the other shapes the rules allow.
 func servedPosts() []slackRow {
 	return []slackRow{
 		{"slack-post.ts's own post to a listed channel", jsonPost(postTo(channelA))},
@@ -167,7 +159,6 @@ func servedPosts() []slackRow {
 	}
 }
 
-// refusedPosts are the posts that grant must not carry, each refused by one rule.
 func refusedPosts(t *testing.T) []slackRow {
 	t.Helper()
 	jsonType := [][2]string{{"Content-Type", slackJSON}}
@@ -204,8 +195,6 @@ func refusedPosts(t *testing.T) []slackRow {
 	}
 }
 
-// slackAnswer is what one request through the proxy came back with: the status and body the
-// command read, what the stand-in service got for it, and what the proxy recorded refusing it.
 type slackAnswer struct {
 	status   int
 	body     string
@@ -232,8 +221,6 @@ func sendSlack(t *testing.T, r *rig, client *http.Client, placeholder string, p 
 	return sendRequest(t, r, client, request)
 }
 
-// sendRequest is request sent through the proxy on client, bounded by the shared wait
-// (testwait.Context), and what came back.
 func sendRequest(t *testing.T, r *rig, client *http.Client, request *http.Request) slackAnswer {
 	t.Helper()
 	seen, refusals := len(r.requests()), len(r.logs.refusals())
@@ -245,8 +232,6 @@ func sendRequest(t *testing.T, r *rig, client *http.Client, request *http.Reques
 	return slackAnswer{status: answer.StatusCode, body: read, seen: r.requests()[seen:], refusals: r.logs.refusals()[refusals:]}
 }
 
-// served fails t unless p reached the stand-in once, as it was sent, with value swapped in as its
-// token.
 func (a slackAnswer) served(t *testing.T, what string, p slackPost, value string) {
 	t.Helper()
 	if a.status != http.StatusOK || len(a.seen) != 1 {
@@ -270,8 +255,6 @@ func (a slackAnswer) served(t *testing.T, what string, p slackPost, value string
 	}
 }
 
-// refused fails t unless p was answered 403 CHANNEL_NOT_ALLOWED, in the proxy's refusal shape and
-// with its one refusal record, and reached no service.
 func (a slackAnswer) refused(t *testing.T, what string, p slackPost) {
 	t.Helper()
 	if a.status != http.StatusForbidden || len(a.seen) != 0 {
@@ -285,7 +268,6 @@ func (a slackAnswer) refused(t *testing.T, what string, p slackPost) {
 	}
 }
 
-// grantSlack makes placeholder the password of a fake grant holding the token, released as secret.
 func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecret) {
 	r.grants.setConnection(placeholder, requests.AirlockConnection{
 		GrantID: grantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
@@ -294,11 +276,6 @@ func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecr
 	r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: secret})
 }
 
-// TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels: a Limited grant of the token carries
-// slack-post.ts's post to a channel on its list and refuses every other request 403
-// CHANNEL_NOT_ALLOWED before any of it reaches Slack; a Limited grant whose list is empty or
-// missing, and a Limited name whose binding is no header swap, carry nothing; an unlimited grant
-// carries every one of those requests as it did before the limit existed.
 func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	r := newRuledRig(t, slackRules(), Options{})
 	value := map[string]string{requests.SlotValue: slackValue}
@@ -339,8 +316,6 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 		sendRequest(t, aws, aws.client(awsKeyPlaceholder), request).refused(t, "a Limited name of way sign", post)
 	})
 
-	// The three ways the broker answers Limited with an empty list, each read from the real
-	// machine: a post to a channel that looks listed is refused in every one.
 	for _, c := range []struct {
 		name     string
 		rows     map[string]projectaccesstest.Row
@@ -368,10 +343,6 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 // Limited or not (requests.airlockProjectRecheck, which that package keeps to itself).
 const ownerChangeHeard = 10 * time.Minute
 
-// TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes: an owner who takes a channel
-// off PRIV's list reaches a proxy already holding the token. Once its clock passes the release's
-// bound less the proxy's own margin (mintAgainBefore), the proxy runs the release checks again,
-// reads the new list, refuses the channel the owner took off and carries the one they kept.
 func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes(t *testing.T) {
 	b := newSlackBroker(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA, channelB}, slackPerson)}, privKey)
 	toA := jsonPost(postTo(channelA))
@@ -443,8 +414,6 @@ const (
 	slackAudience = "broker"
 )
 
-// privateRow is a private project slackOwner owns, whose access list names listed and whose owner
-// named channels.
 func privateRow(channels []string, listed ...string) projectaccesstest.Row {
 	return projectaccesstest.Row{Visibility: "private", Owner: slackOwner, Listed: listed, SlackChannels: channels}
 }
@@ -569,7 +538,6 @@ func replayOnce(st *store.Store) func(context.Context, string, time.Time) (bool,
 // move, as requests' own answerFrom makes it.
 type dispatchAt struct{ projectaccesstest.Swappable }
 
-// serve points the machine at a stand-in Dispatch answering rows, and answers that stand-in.
 func (d *dispatchAt) serve(t *testing.T, rows map[string]projectaccesstest.Row) *projectaccesstest.Server {
 	t.Helper()
 	stand := projectaccesstest.NewServer(t, rows, nil)

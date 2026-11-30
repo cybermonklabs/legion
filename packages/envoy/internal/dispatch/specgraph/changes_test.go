@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// A statement and its checks that move to another file change nothing: the list reads the nodes,
-// not the files that hold them (v-tree).
 func TestAMoveToAnotherFileChangesNothing(t *testing.T) {
 	t.Parallel()
 	base, head := changesPair(t, "move")
@@ -21,7 +19,6 @@ func TestAMoveToAnotherFileChangesNothing(t *testing.T) {
 	}
 }
 
-// One word more in the text of a statement lists that statement, and only it (v-tree).
 func TestOneWordChangesTheText(t *testing.T) {
 	t.Parallel()
 	base, head := changesPair(t, "one-word")
@@ -31,7 +28,6 @@ func TestOneWordChangesTheText(t *testing.T) {
 	}
 }
 
-// A change to the claim of a check is a change of the checks of the statement that it serves.
 func TestACheckChangeIsAChangeOfItsStatement(t *testing.T) {
 	t.Parallel()
 	base, head := changesPair(t, "checks")
@@ -41,9 +37,6 @@ func TestACheckChangeIsAChangeOfItsStatement(t *testing.T) {
 	}
 }
 
-// A new parent, and a new value of kind, serves or about, are changes of the statement. A
-// statement whose child changed is not changed itself, and the parts of one change come in the
-// order text, parent, relations.
 func TestAParentAndARelationChange(t *testing.T) {
 	t.Parallel()
 	base, head := changesPair(t, "relations")
@@ -138,7 +131,6 @@ func changesPair(t *testing.T, name string) (base, head Tree) {
 	return base, head
 }
 
-// with is node after edit, which changes a copy.
 func with[T any](node T, edit func(*T)) T {
 	edit(&node)
 	return node

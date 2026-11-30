@@ -18,9 +18,6 @@ func withResultsAirlock(e map[string]string) map[string]string {
 	return e
 }
 
-// resultsEntry is the proxy block of the profile a result entry's grants are held to,
-// DISPATCH_RESULTS_TOKEN: kind dpop, bound to Dispatch's host, carried in Authorization alone,
-// with an allow list.
 func resultsEntry() proxyrules.Binding {
 	return proxyrules.Binding{
 		Name: "DISPATCH_RESULTS_TOKEN", Way: proxyrules.WayDPoP,
@@ -31,15 +28,10 @@ func resultsEntry() proxyrules.Binding {
 	}
 }
 
-// resultsDestination is the private destination resultsEntry's host goes to: Dispatch's address
-// inside the cluster.
 func resultsDestination() PrivateUpstream {
 	return PrivateUpstream{Host: "dispatch.example", URL: &url.URL{Scheme: "http", Host: "dispatch.dispatch.svc.cluster.local:8766"}}
 }
 
-// resultsStart is the start check of the results capability as cmd/cipherd makes it: the results
-// profile's own rules (ResultsEntryRules), then every dpop block's (ProxyMintedRules) against the
-// private destinations given.
 func resultsStart(rules proxyrules.Rules, upstreams []PrivateUpstream, resultWorkflows bool) error {
 	if err := ResultsEntryRules(rules, resultWorkflows); err != nil {
 		return err

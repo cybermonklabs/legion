@@ -25,8 +25,6 @@ type pollRequest struct {
 	sent        bool
 }
 
-// pollGitHub is a GitHub API stand-in that records every request the conditional reads send and
-// answers each from the handler the test gave it.
 type pollGitHub struct {
 	mu       sync.Mutex
 	requests []pollRequest
@@ -52,7 +50,6 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 	return client, fake
 }
 
-// last is the request GitHub was sent most recently.
 func (f *pollGitHub) last(t *testing.T) pollRequest {
 	t.Helper()
 	f.mu.Lock()
@@ -63,8 +60,6 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
-// checkObjects is a page of check objects as GitHub answers it, under the key its endpoint
-// carries them under.
 func checkObjects(field string, objects []map[string]any) string {
 	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
 	if err != nil {
@@ -73,7 +68,6 @@ func checkObjects(field string, objects []map[string]any) string {
 	return string(body)
 }
 
-// manyObjects is a page of exactly n check objects, enough of each for the page to be decoded.
 func manyObjects(n int) []map[string]any {
 	objects := make([]map[string]any, n)
 	for i := range objects {
@@ -82,9 +76,6 @@ func manyObjects(n int) []map[string]any {
 	return objects
 }
 
-// A conditional read sends the caller's ETag as If-None-Match and hands GitHub's 304 back as
-// that status, with no body and no error; the same read with no ETag sends no such header, so
-// GitHub answers the whole thing.
 func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"v1"`)
@@ -119,8 +110,6 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 }
 
-// CommitCheckRuns asks for every run of the commit, a hundred to a page, and answers the objects
-// GitHub listed with the answer's own ETag. A page short of a hundred is not full.
 func TestCommitCheckRunsReadsThePageWithItsETag(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("ETag", `"runs-1"`)
@@ -164,8 +153,6 @@ func TestCommitCheckRunsAFullPageIsFull(t *testing.T) {
 	}
 }
 
-// CommitCheckSuites reads the commit's suites a hundred to a page, and GitHub's 304 is the page
-// NotModified, with the ETag GitHub repeated and no objects.
 func TestCommitCheckSuitesReadsThePageAndA304(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"suites-1"`)
@@ -304,7 +291,6 @@ func TestOpenPullRequestsReadsTheNumbersAndHeads(t *testing.T) {
 	}
 }
 
-// A page of exactly a hundred pull requests is full.
 func TestOpenPullRequestsAFullPageIsFull(t *testing.T) {
 	pulls := make([]map[string]any, objectsPerPage)
 	for i := range pulls {
@@ -323,8 +309,6 @@ func TestOpenPullRequestsAFullPageIsFull(t *testing.T) {
 	}
 }
 
-// RepositoryIdentity reads the repository itself for the name GitHub gives it and its id, and
-// GitHub's 304 is that answer NotModified.
 func TestRepositoryIdentityReadsTheNameAndID(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"repo-1"`)

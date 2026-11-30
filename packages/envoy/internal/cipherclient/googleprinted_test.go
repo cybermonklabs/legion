@@ -15,11 +15,6 @@ import (
 	"testing"
 )
 
-// TestAGoogleRefusalPrintsItsStatusAndCodeAlone: the security token service's OAuth refusal and
-// IAM Credentials' API refusal each print their status and registered code, never their
-// description or message, even where those repeat the subject token, the federated token or the
-// configured URL's credential. A configured service URL prints only as internal/redact's
-// allow-list does, whole for a plain one (the control: the check sees a URL where one prints).
 func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	const external = "external-hunter2pwSUBJECT"
 	const federated = "federated-hunter2pwACCESS"

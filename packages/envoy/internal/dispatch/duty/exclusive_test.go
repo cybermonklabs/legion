@@ -62,7 +62,6 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 		t.Errorf("the line a tick that ran wrote does not read %q:\n%s", ran, logs.String())
 	}
 
-	// A later tick of the same period, which reads that period served and skips.
 	logs.Reset()
 	if duty.Exclusive(ctx, logger, leases, name, due.Add(20*time.Minute), period, func(context.Context) {
 		t.Error("a tick whose period another pass served ran a pass of its own")
@@ -122,7 +121,6 @@ func TestExclusiveRefusesASecondCallerWhileTheFirstIsInsideItsPass(t *testing.T)
 	}
 }
 
-// The lease is the pass's, not the process's: the next call takes it once the pass returns.
 func TestExclusiveFreesTheLeaseWhenThePassReturns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -344,8 +342,6 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	}
 }
 
-// pidLeases reports the backend PID of each connection it hands out so a test can identify
-// the gate's own read in the lock queue.
 type pidLeases struct {
 	duty.Leases
 	pids chan uint32
@@ -383,8 +379,6 @@ func TestExclusiveWithoutAPeriodRunsWheneverTheLeaseIsFree(t *testing.T) {
 	}
 }
 
-// A period is its own loop's, as the lease is: the record is kept per lease, so the compaction
-// that has just run holds back no sweep.
 func TestExclusiveAPeriodHoldsBackOnlyItsOwnLoop(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -76,7 +76,6 @@ var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments of the issue the document is the spec of", "comments_issue_created"},
 }
 
-// seedArmSeparator is what joins the arms of the seed, and the recursive term after them.
 const seedArmSeparator = "\n\t\tunion\n"
 
 // scopeSourcesWithoutArm is scopeSourcesQuery with arm number n of its seed left out, which is
@@ -130,8 +129,6 @@ func insertSeedIssue(t *testing.T, tx pgx.Tx, key, project string, number int) {
 	}
 }
 
-// seedDocument is one document the equality below reads the sources of, with a name a failure
-// cites it by.
 type seedDocument struct{ name, id string }
 
 // One comment of every shape an arm of the seed can match, including comments two arms match,
@@ -260,8 +257,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		t.Fatalf("close the loose reply cycle: %v", err)
 	}
 
-	// The other issue's own comment, which belongs to its own spec and to no document of this
-	// one, and the messages both statements read the same way.
 	insertScopeRow(t, tx, "the other issue's comment", `
 		insert into comments (issue_key, author, body) values ('ACME-2', '{"kind":"user","id":"alice"}', 'other')
 		returning id::text
@@ -290,8 +285,6 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		if !slices.Equal(arms, one) {
 			t.Errorf("the sources of %s are %v, where the one `or`-ed seed answers %v", document.name, arms, one)
 		}
-		// Each comment the arms answer is one ScopeOf puts in this document: the walk and its
-		// inverse answer the same question.
 		for _, source := range arms {
 			if source.Kind != "comment" {
 				continue

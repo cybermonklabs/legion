@@ -185,7 +185,6 @@ func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumer
 	return owner, consumers
 }
 
-// publishOthers stores n messages on two other sessions' agent subjects, in the old form, in turn.
 func publishOthers(t *testing.T, owner *Client, n int) {
 	t.Helper()
 	for i := range n {
@@ -193,7 +192,6 @@ func publishOthers(t *testing.T, owner *Client, n int) {
 	}
 }
 
-// ownMessage is one message stored for the session: its stream sequence and subject.
 type ownMessage struct {
 	seq     uint64
 	subject string

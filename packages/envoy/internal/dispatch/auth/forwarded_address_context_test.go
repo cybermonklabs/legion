@@ -33,7 +33,6 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	trusted := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
-	// resolved is a request for path from the trusted proxy as the middleware hands it on.
 	resolved := func(t *testing.T, path string) *http.Request {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, path, nil)
@@ -45,7 +44,6 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 		}
 		return request.WithContext(auth.WithForwardedAddress(request.Context(), address))
 	}
-	// loggedAddress is the address of the line message names that the log holds past before lines.
 	loggedAddress := func(t *testing.T, before int, message string) any {
 		t.Helper()
 		line, found := logtest.LineWhere(logtest.JSONLines(t, logged.String())[before:], func(line map[string]any) bool { return line["msg"] == message })

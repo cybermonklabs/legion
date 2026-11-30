@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// reasonNaming is a reason whose issue keys name n distinct projects, P00 to P(n-1).
 func reasonNaming(n int) string {
 	keys := make([]string, n)
 	for i := range keys {

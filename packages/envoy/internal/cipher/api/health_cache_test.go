@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// TestTheEdgesHealthPingsPostgresAtMostOnceASecond: the edge's GET /healthz answers from one
-// Postgres ping for healthCacheFor, so a hundred checks within that second cost one ping and all
-// read its result, a failure included, and a check after it pings again.
-//
-// The named revert: ping on every result (no cache), and the hundred checks cost a hundred pings.
 func TestTheEdgesHealthPingsPostgresAtMostOnceASecond(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1_700_000_000, 0)

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 )
 
-// A project's answering record is stored under project.<legion_project> and read back whole, a
-// rewrite replaces it, a project with none reads as not found, and the agent listings never list it.
 func TestProjectRecordRoundTrips(t *testing.T) {
 	r := openRegistry(t)
 	ctx := context.Background()
@@ -33,8 +31,6 @@ func TestProjectRecordRoundTrips(t *testing.T) {
 	}
 }
 
-// A name that is not a Legion project token, or an updated_at that is not an RFC 3339 UTC time, is
-// refused with ErrInvalid and writes nothing.
 func TestProjectRecordRefusesWhatTheRegistryDoesNotTake(t *testing.T) {
 	r := openRegistry(t)
 	ctx := context.Background()

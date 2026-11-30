@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// projectUnchecked is the broker_project_visibility_unchecked_total sample labelled kept.
 func (p keptProcess) projectUnchecked(t *testing.T, kept string) int {
 	t.Helper()
 	return p.sample(t, "broker_project_visibility_unchecked_total", kept)

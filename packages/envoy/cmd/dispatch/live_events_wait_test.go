@@ -36,8 +36,6 @@ func (p *dispatchProcess) waitEventsStart(t *testing.T, conn *gws.Conn, sub stri
 	}
 }
 
-// stallWarnings answers the stall warnings the process has written so far, oldest first: what a
-// wait on work behind its event horizon keys on (horizontest.Wait, horizontest.NewWatch).
 func (p *dispatchProcess) stallWarnings() func() []horizontest.Warning {
 	return horizontest.Lines(func() []string { return p.logLines(events.StallWarning) })
 }

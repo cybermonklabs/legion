@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// grantUsedDetails reads the whole detail of each grant.used audit row of grantID, oldest first.
 func grantUsedDetails(t *testing.T, m *Machine, grantID string) []map[string]any {
 	t.Helper()
 	rows, err := m.Store.Pool.Query(t.Context(), `select detail from audit where kind='grant.used' and grant_id=$1 order by id`, grantID)

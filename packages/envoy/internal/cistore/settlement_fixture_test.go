@@ -81,7 +81,6 @@ type settlementFixture struct {
 	} `json:"settlement"`
 }
 
-// readSettlementFixture reads the named file of packages/contracts/fixtures/checks-settlement.
 func readSettlementFixture(t *testing.T, file string) settlementFixture {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", file))
@@ -95,7 +94,6 @@ func readSettlementFixture(t *testing.T, file string) settlementFixture {
 	return fixture
 }
 
-// fixtureHead is the pull request head a fixture's check runs and statuses are delivered on.
 type fixtureHead struct {
 	owner, repo, number, sha string
 }

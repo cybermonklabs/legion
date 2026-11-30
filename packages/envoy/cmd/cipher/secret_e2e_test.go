@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/secret_e2e_test.go
-//
-// The secret forms against the real broker (ciphertest.NewRig: real handlers, real Postgres) on
-// two stores: AWS, over the awstest.Local standing in for Secrets Manager as the CLI's AWS, and
-// the memory store, a file the rig's broker follows and the CLI writes. They skip without
-// BROKER_TEST_DATABASE_URL, as every rig test does.
 package main
 
 import (
@@ -28,9 +22,6 @@ import (
 // rigOperator is the person ciphertest's rig enrolls sessions for and whose secrets it holds.
 const rigOperator = "ada@example.com"
 
-// awsRig is a ciphertest rig whose broker reads the AWS store over an awstest.Local, its settings
-// naming that store on awstest.KeyARN, and the Local, which holds fixtures and is the store the
-// CLI's AWS writes here once a test points the CLI's AWS clients at it.
 func awsRig(t *testing.T, options ...ciphertest.Option) (*ciphertest.Rig, *awstest.Local) {
 	t.Helper()
 	local := awstest.NewLocal()
@@ -42,7 +33,6 @@ func awsRig(t *testing.T, options ...ciphertest.Option) (*ciphertest.Rig, *awste
 	return ciphertest.NewRig(t, append(options, ciphertest.WithSecretStore(awsstore.Name, store, fields))...), local
 }
 
-// e2eFixtures are the rig's two fixtures, which every e2e store holds.
 func e2eFixtures() []memory.Secret {
 	return []memory.Secret{
 		policytest.Secret("TEST_SECRET", rigOperator, policy.TierHuman, "test-secret-v1"),
@@ -50,9 +40,6 @@ func e2eFixtures() []memory.Secret {
 	}
 }
 
-// e2eRig is a ciphertest rig whose broker reads store ("aws" or "memory"), holding the rig's two
-// fixtures, with the CLI's writer of that store pointed at the same secrets, and put, which holds
-// one more secret there as a writer other than the CLI.
 func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciphertest.Rig, put func(memory.Secret), stores *testStores) {
 	t.Helper()
 	stores = newTestStores(t)
@@ -78,7 +65,6 @@ func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciph
 	return nil, nil, nil
 }
 
-// onE2EStores runs test on the stores the e2e tests cover, aws and memory, by name.
 func onE2EStores(t *testing.T, test func(t *testing.T, store string)) {
 	for _, store := range []string{"aws", "memory"} {
 		t.Run(store, func(t *testing.T) { test(t, store) })
@@ -94,8 +80,6 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 	t.Setenv("AGENT_SECRETS_KEY_DIR", writeKeyDir(t, key, enrollmentID))
 }
 
-// TestSecretCreateIsServedByTheBrokerAtOnce drives a create end to end: the CLI writes to the
-// store and the broker serves the secret on its very next read, no reload.
 func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:103); it signals the test process or changes its signal handling ((*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (secretStdin set at secret_e2e_test.go:106).
 	onE2EStores(t, func(t *testing.T, store string) {
@@ -115,9 +99,6 @@ func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
 	})
 }
 
-// TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce: the broker stops serving a secret the
-// moment the CLI deletes it, and serves it again the moment the CLI restores it, each on the
-// CLI's own reread; a retag the broker would refuse is reported, and exits 1.
 func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:125); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onE2EStores(t, func(t *testing.T, store string) {
@@ -138,8 +119,6 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 				t.Fatalf("secret %s: exit %d, stdout %q, stderr %q; want %d with %q", strings.Join(step.args, " "), code, stdout, stderr, step.code, step.want)
 			}
 		}
-		// A secret the store holds with no value is one the broker refuses: the CLI's write stands
-		// and the broker's refusal is reported, exit 1.
 		put(policytest.Secret("NO_VALUE_KEY", rig.Operator, policy.TierAgent, ""))
 		stdout, stderr, code := runSecretOn(t, stores, "retag", "NO_VALUE_KEY", "--tier", "human")
 		if code != 1 || !strings.Contains(stdout, "broker: refusing NO_VALUE_KEY from ") || !strings.Contains(stdout, "(reason=no-current-value)") {

@@ -32,9 +32,6 @@ func TestLoadNonTransactionalMigration(t *testing.T) {
 	}
 }
 
-// The marker's words inside a literal, or in prose of a longer comment, are text: the file is an
-// ordinary migration. The marker as a comment of its own on any line but the first is refused
-// (TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine).
 func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
 	t.Parallel()
 	for _, sql := range []string{
@@ -48,12 +45,6 @@ func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
 	}
 }
 
-// A replaces line, or any other line, written above the non-transactional marker leaves the marker
-// where nonTransactionalHeader does not read it, so the file would run in a transaction; the
-// loader refuses it, naming the file and the marker's line. Before this rule the first case loaded
-// as a transactional migration, and an earlier version of the test above accepted the second. The
-// control is the same file with the marker first and the replaces line after it, which loads as
-// non-transactional and declares the line.
 func TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine(t *testing.T) {
 	t.Parallel()
 	index := "create index concurrently if not exists things_kind on things (kind);\n"
@@ -112,8 +103,6 @@ func TestLoadRefusesUniqueConcurrentIndex(t *testing.T) {
 	}
 }
 
-// LoadBuilt keeps every check of Load's that reads no statement: a marker below the first line is
-// refused there too, and a marker on the first line selects execution outside a transaction.
 func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
 	t.Parallel()
 	index := "create index concurrently if not exists things_kind on things (kind);\n"
@@ -137,7 +126,6 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, sql string
-		// relations are the relations the statement would make if it ran.
 		relations []string
 	}{
 		{"two statements", "create index concurrently if not exists things_kind on things (kind); create table leaked (id integer);", []string{"things_kind", "leaked"}},
@@ -337,8 +325,6 @@ type relation struct {
 	Table string
 }
 
-// indexState reads the one relation of the given name in the public schema, the zero relation
-// when there is none.
 func indexState(t *testing.T, ctx context.Context, conn *pgx.Conn, name string) relation {
 	t.Helper()
 	var got relation
@@ -435,7 +421,6 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 		t.Fatalf("attempts before the pause = %d, want 1", len(errs))
 	}
 	got := indexState(t, ctx, conn, "things_kind")
-	// The oid is the leftover's, read here and compared after the rebuild.
 	if want := (relation{OID: got.OID, Index: true, Table: "things"}); got != want {
 		t.Fatalf("after attempt 1: things_kind = %+v, want %+v", got, want)
 	}
@@ -488,7 +473,6 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 // that relation leaves: another table's index can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
-	// Every refusal names the relation; the remedy is each case's own, so the subtest brings it.
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
 		err := ExecNonTransactional(context.Background(), conn, indexMigration(), nil)

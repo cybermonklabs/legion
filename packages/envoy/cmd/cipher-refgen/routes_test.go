@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// TestTheApprovalPagesRoutesAreReadInTheirOwnPackage reads the broker's own source, as the docs
-// build does. A route whose handler is a method of *approval.Page is read in the approval package,
-// where it answers HTML pages and redirects by status and no JSON; and the account approve route's
-// DECIDE_ON_BROKER_PAGE refusal names the body it answers, which carries approve_url.
 func TestTheApprovalPagesRoutesAreReadInTheirOwnPackage(t *testing.T) {
 	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
 	if err != nil {

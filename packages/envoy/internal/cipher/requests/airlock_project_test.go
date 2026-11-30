@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// TestTheAirlockRefusesAConnectionOfALostProject: a proxy connection with the placeholder of a
-// grant of TEAM's secret opens while TEAM is public; once TEAM is private and the session's
-// enrollment does not name it, the next connection is refused ErrGrantNotLive and the grant is
-// ended for good.
 func TestTheAirlockRefusesAConnectionOfALostProject(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("TEAM_TOKEN", "example")), publicTeam)
@@ -69,9 +65,6 @@ func TestTheAirlockStopsServingAPrivateSecretAfterAccessIsLost(t *testing.T) {
 	}
 }
 
-// TestTheAirlockOfAnUntaggedGrantKeepsItsValues: the same steps for an untagged secret keep
-// serving, leave a stored value's Expires zero, and ask Dispatch nothing of a project; what they
-// ask is the session's person's member kind (restrictedOperator).
 func TestTheAirlockOfAnUntaggedGrantKeepsItsValues(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("AUTO_TOKEN", "example")), publicTeam)

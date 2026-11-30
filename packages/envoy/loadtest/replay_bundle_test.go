@@ -45,7 +45,6 @@ func TestKeepIssueDeterministicAndProportional(t *testing.T) {
 	}
 }
 
-// writeTestBundle writes a small synthetic bundle into dir.
 func writeTestBundle(t *testing.T, dir string) {
 	t.Helper()
 	ev := mkEvent(t, 5, "PRJ-1", "message.created", mins(1), sess("s1"), map[string]any{"id": "m1", "body": "synthetic"})
@@ -105,8 +104,6 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 	}
 }
 
-// TestReplayDecodePayloadNamesTheEvent: a payload its handler cannot read is refused by event id
-// and type.
 func TestReplayDecodePayloadNamesTheEvent(t *testing.T) {
 	if _, err := decodePayload[struct {
 		N int `json:"n"`
@@ -116,10 +113,6 @@ func TestReplayDecodePayloadNamesTheEvent(t *testing.T) {
 	}
 }
 
-// TestReplayPlannerHandlesEveryTypeItNames sends one event of every type planWrite handles through
-// planReplay and requires each to be planned, none counted unhandled. It builds the events from the
-// same constants the planner switches on, so it does not catch a constant spelt otherwise than
-// Dispatch's log spells it; the tests whose fixtures carry the literal types do.
 func TestReplayPlannerHandlesEveryTypeItNames(t *testing.T) {
 	size := len(rpDocText) + 16
 	payloads := []struct {

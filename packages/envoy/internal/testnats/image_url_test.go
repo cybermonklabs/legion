@@ -10,7 +10,6 @@ import (
 	"github.com/docker/go-connections/nat"
 )
 
-// publishedAt is a container whose client port Docker published at hostIP, on a daemon at host.
 type publishedAt struct{ hostIP, host string }
 
 func (p publishedAt) Inspect(context.Context) (*container.InspectResponse, error) {

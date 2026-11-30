@@ -98,14 +98,12 @@ func (ts *testServer) grantLog(t *testing.T, bearer string, params url.Values) (
 	return ts.req(t, http.MethodGet, "/v1/grant-log?"+params.Encode(), map[string]string{"Authorization": "Bearer " + bearer}, nil)
 }
 
-// grantLogPeriod is the closed period the review reads, and the query that names it.
 type grantLogPeriod struct{ since, until time.Time }
 
 func (p grantLogPeriod) params() url.Values {
 	return url.Values{"since": {p.since.Format(time.RFC3339)}, "until": {p.until.Format(time.RFC3339)}}
 }
 
-// grantLogFlow is what the flow below wrote, so each assertion names the thing it is about.
 type grantLogFlow struct {
 	enrollmentID, runtimeID string
 	podEnrollmentID, podUID string
@@ -117,11 +115,6 @@ type grantLogFlow struct {
 	reason                  string
 }
 
-// driveGrantLogFlow writes, over real HTTP, every kind of thing a review has to be able to read:
-// a machine login and the session it enrolls, a request the policy grants at once, one it refuses
-// because the secret lists who may ask for it, one a person approves on the broker's own page,
-// that grant's release and its revocation, and a pod enrolled by a service login whose claimed
-// service the broker does not verify.
 func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 	t.Helper()
 	flow := grantLogFlow{runtimeID: "box-grant-log", podUID: uuid.NewString(), reason: "close the quarter"}
@@ -203,8 +196,6 @@ func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 	return flow
 }
 
-// auditRow is one row of the audit table as this test reads it back, to hold the route's answer
-// against the table it answers from.
 type auditRow struct {
 	id                   int64
 	kind, request, grant string
@@ -249,8 +240,6 @@ func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
 }
 
-// eventFor is the one event of the page naming kind and request, failing t when the page holds no
-// such event or more than one.
 func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string) store.GrantLogEvent {
 	t.Helper()
 	var found []store.GrantLogEvent
@@ -265,14 +254,6 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 	return found[0]
 }
 
-// TestGrantLog pins what the quarterly access review reads: the caller named access-review reads
-// every audit row of a closed period, in the order the broker wrote them, each naming the session
-// that wrote it, that session's person, the service the broker verified and the one its
-// credential merely claimed, the secrets, the decision and who decided; it pages by audit id, its
-// page is held at a thousand rows, and a period that has not closed is refused. The broker logs
-// one line per decision and grant end beside those rows, and none per row of this read. The two
-// callers that reach every other named-caller route — Dispatch's server and the Envoy listener —
-// read nothing here at all.
 func TestGrantLog(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
@@ -329,8 +310,6 @@ func TestGrantLog(t *testing.T) {
 		if ev.Reason != flow.reason || ev.LifetimeSeconds != 3600 {
 			t.Errorf("the approved request = reason %q lifetime %d, want %q and 3600", ev.Reason, ev.LifetimeSeconds, flow.reason)
 		}
-		// The person's own session proves no service, so the pair below says exactly that: the
-		// broker verified none and the machine's credential claimed none either.
 		if ev.Service != "" || ev.ClaimedService != "" {
 			t.Errorf("the approved request = service %q claimed_service %q, want neither: a person's own machine acts for no service", ev.Service, ev.ClaimedService)
 		}
@@ -525,7 +504,6 @@ func TestGrantLog(t *testing.T) {
 	})
 }
 
-// withParam is params with one more parameter set, so a table of refusals reads as one line each.
 func withParam(params url.Values, name, value string) url.Values {
 	out := url.Values{}
 	for k, v := range params {

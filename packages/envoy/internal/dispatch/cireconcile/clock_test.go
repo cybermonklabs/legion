@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// advancingPaceClock executes the production waits on a fake clock. Each wait advances exactly
-// the duration requested by production, including any pass deadline crossed along the way.
-// The test checks the requested gaps, not a second copy of the pacing arithmetic.
 type advancingPaceClock struct {
 	*clocktest.Fake
 	mu    sync.Mutex

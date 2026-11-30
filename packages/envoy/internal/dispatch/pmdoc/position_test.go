@@ -26,10 +26,6 @@ const (
 	pairD = "\U0001FA0A" // D83E DE0A
 )
 
-// simpleDiff's span replaces whole characters: applied to current's UTF-16 units it yields want,
-// with neither end of it inside a surrogate pair, over every pair of texts of up to three
-// characters drawn from the pairs above, an ASCII character and a non-ASCII character of one UTF-16
-// unit.
 func TestSimpleDiffNeverCutsAPair(t *testing.T) {
 	t.Parallel()
 	alphabet := []string{pairA, pairB, pairC, pairD, "x", "\u26A1"}
@@ -67,7 +63,6 @@ func TestSimpleDiffNeverCutsAPair(t *testing.T) {
 	}
 }
 
-// The diff still keeps what both texts share: only the characters they disagree on are rewritten.
 func TestSimpleDiffKeepsWhatTheTextsShare(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -126,7 +121,6 @@ func TestSlice16RefusesARangeInsideAPair(t *testing.T) {
 	}
 }
 
-// A quote's context is cut at positions in UTF-16 units; a cut inside a pair keeps the whole pair.
 func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	t.Parallel()
 	value := "a" + pairA + "b" // a, D83D, DCCA, b
@@ -147,8 +141,6 @@ func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	}
 }
 
-// len16Cases are strings whose UTF-16 length is easy to get wrong: characters of every UTF-8 width,
-// the edges of the Basic Multilingual Plane and of Unicode, and bytes that are not UTF-8 at all.
 var len16Cases = []string{
 	"",
 	"abc",
@@ -174,7 +166,6 @@ var len16Cases = []string{
 	pairD + "\xc3" + "\U0010FFFF" + "\xed\xa0\x80",
 }
 
-// referenceLen16 is the UTF-16 length by definition: the units utf16.Encode writes.
 func referenceLen16(value string) int {
 	return len(utf16.Encode([]rune(value)))
 }

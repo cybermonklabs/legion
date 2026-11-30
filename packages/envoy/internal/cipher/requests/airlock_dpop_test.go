@@ -27,8 +27,6 @@ const (
 	otherEntryDigest = "2222222222222222222222222222222222222222222222222222222222222222"
 )
 
-// mintedTokens is a Machine.MintedTokens that mints a token naming the grant and the key it was
-// asked for, and counts its mints.
 type mintedTokens struct {
 	mu    sync.Mutex
 	mints []string
@@ -74,8 +72,6 @@ func (g *memoryGrants) MintedByID(_ context.Context, id string) (oauthstore.Mint
 	return g.live(func(grant oauthstore.MintedGrant) bool { return grant.ID == id })
 }
 
-// grant writes one grant of the test kind, made under digest, that ends at expires, and answers
-// its placeholder and the grant.
 func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (string, oauthstore.MintedGrant) {
 	t.Helper()
 	held, err := placeholder.Mint(placeholder.MintedPrefix(testMintedWord))
@@ -97,8 +93,6 @@ func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (st
 	return held, grant
 }
 
-// withMintedKind is m serving the test kind from grants under the entry digest testEntryDigest,
-// minting through tokens with the pod key podThumbprint names.
 func withMintedKind(m *Machine, grants *memoryGrants, tokens *mintedTokens) *Machine {
 	m.Minted = []MintedKind{{Name: testMintedName, Word: testMintedWord, Grants: grants, EntryDigest: testEntryDigest}}
 	m.MintedTokens, m.MintedKey = tokens, podThumbprint
@@ -145,10 +139,6 @@ func TestAStoredSecretUnderADPoPEntryIsNeverReleased(t *testing.T) {
 	}
 }
 
-// TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder: a minted kind's placeholder is
-// answered from its kind's grants alone. Once its grant has ended it opens nothing, even where a
-// row of airlock_placeholders holds the same hash for a live secret grant: the connection read
-// never falls through to the secret store's placeholders.
 func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -167,9 +157,6 @@ func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderOfNoMintedKindOpensNothing: a placeholder that holds a kind's word and hyphen is
-// a minted grant's, so one whose word no kind of this broker serves opens nothing and is never
-// read as a secret grant's placeholder, even where airlock_placeholders holds its hash.
 func TestAPlaceholderOfNoMintedKindOpensNothing(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -231,10 +218,6 @@ func TestAMintedPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	}
 }
 
-// TestAMintedGrantOfAnotherEntryIsNotLive: a grant made under another entry or private
-// destination than this broker's (its EntryDigest is not the kind's) opens no connection and has
-// no values, and no token is minted for it; nor does any grant on a broker whose kind serves under
-// no digest at all.
 func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
@@ -256,8 +239,6 @@ func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	if _, _, err := m.AirlockValues(t.Context(), testMintedWord+":"+own.ID); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("AirlockValues on a broker that serves the kind under no digest = %v; want ErrGrantNotLive", err)
 	}
-	// A grant whose own digest is empty too: a broker with no digest for the kind serves none of
-	// its grants, whatever the row says, so an empty digest never matches an empty one.
 	blankHeld, blank := grants.grant(t, "", time.Now().Add(15*time.Minute))
 	if conn, err := m.AirlockConnection(t.Context(), blankHeld); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
 		t.Fatalf("AirlockConnection of a grant of no digest on a broker of no digest = %+v, %v; want ErrGrantNotLive", conn, err)

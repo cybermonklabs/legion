@@ -15,11 +15,6 @@ import (
 	"testing"
 )
 
-// ciFilesThatCompare names each line of the CI files that names the command that compares the
-// files with the approved spec (R2: "No CI job compares the files"). The clean fixture runs
-// spec-check tree and print, and says in a comment that no step compares the files: no line is
-// named. The planted fixture runs the comparison once from a job step, once from a composite
-// action and once from a script: each of the three lines is named.
 func TestCIFilesThatCompare(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -44,11 +39,6 @@ func TestCIFilesThatCompare(t *testing.T) {
 	}
 }
 
-// The text of each file is read whole, not line by line: a backslash and the line break after it
-// go, so the command goes on in the next line, and the line named is the one that holds
-// spec-check. The word compare is named only as a whole word, a CRLF file is read as an LF file, a
-// line that holds the command twice is named once, and the hits are in path and line order, the
-// line as a number.
 func TestCIFilesThatCompareReadsEachFileAsText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -88,7 +78,6 @@ func TestCIFilesThatCompareReadsEachFileAsText(t *testing.T) {
 	}
 }
 
-// workflowSteps is the head of a workflow whose one job's steps follow it, from line 4 on.
 const workflowSteps = "jobs:\n  spec:\n    steps:\n"
 
 // A quote character and each backslash are ignored, and so is a line break between the two words,
@@ -224,13 +213,6 @@ func TestCIFilesThatCompareJoinsALineThatABackslashEnds(t *testing.T) {
 	}
 }
 
-// The inputs that found a fault in the shell readers of earlier rounds, each with the line, from
-// 1, of each comparison that Bash runs. The audit's F3 pair hides a split comparison behind a
-// double quote in a comment or a here-document, F4 opens two subshells with ((, and the review's
-// forms put a brace in ${…} and a space between the two closing parentheses. A quote that a comment,
-// a here-document body or a quoted word leaves open, and one that an earlier line opens, changes
-// nothing for a rule that reads text. The same comment or here-document before spec-check tree is
-// not named.
 func TestCIFilesThatCompareNamesTheInputsOfEarlierRounds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -320,9 +302,6 @@ func TestCIFilesThatCompareNamesAListOfArguments(t *testing.T) {
 	}
 }
 
-// wordsThatOnlyHoldTheName is each line whose word only holds the command's name, as a job, a key,
-// a tool, a possessive with the ASCII apostrophe or a plural does, before compare: none names the
-// command.
 var wordsThatOnlyHoldTheName = []string{
 	"needs: [envoy-spec-check, compare-baselines]",
 	"myspec-check compare --dir a",
@@ -610,7 +589,6 @@ func TestCIFilesThatCompareLeavesAFormOutsideTheClaim(t *testing.T) {
 			"scripts/compose.yaml": "services:\n  spec:\n    image: debian:bookworm-slim\n    command:\n      - spec-check\n      - compare\n      - --dir\n      - .dispatch/spec\n",
 		}, nil)
 	})
-	// A binary built under another name is not the command's name.
 	t.Run("a binary built under another name", func(t *testing.T) {
 		t.Parallel()
 		expectScriptAndBlock(t, "go build -o /tmp/sc ./cmd/spec-check && /tmp/sc compare --dir a", nil)
@@ -628,15 +606,11 @@ var limitPlaces = []string{
 	filepath.Join("..", "..", ".changes", "unreleased", "pr4183-Added-20261116-091606.yaml"),
 }
 
-// limitSentences is the start of each sentence that states the limits of the rule.
 var limitSentences = []string{
 	"The rule reads the file's bytes and runs no shell expansion,",
 	"Before the name, only ",
 }
 
-// The sentences that state the limits of the rule are one text in each place that states them
-// (limitPlaces): each place holds each sentence once, in the same words, read without the comment
-// markers of Go, the code spans of Markdown and the doubled quote of YAML (limitText).
 func TestTheLimitsOfTheRuleAreOneTextInEachPlace(t *testing.T) {
 	t.Parallel()
 	texts := make([]string, len(limitPlaces))
@@ -663,9 +637,6 @@ func TestTheLimitsOfTheRuleAreOneTextInEachPlace(t *testing.T) {
 	}
 }
 
-// limitText is the prose of a place as one line: in a Go file its comment lines alone, each without
-// its //, and in another file each line, with the blanks that start it gone; then without the code
-// spans of Markdown and, in a YAML file, with a doubled quote read as one.
 func limitText(place, content string) string {
 	var lines []string
 	for _, line := range strings.Split(content, "\n") {
@@ -686,9 +657,6 @@ func limitText(place, content string) string {
 	return strings.NewReplacer("`` ", "", " ``", "", "`", "").Replace(text)
 }
 
-// sentencesFrom is each sentence of text that starts with start, up to its full stop, or up to the
-// end of text for one that no full stop and blank end, such as a sentence at the end of a fragment's
-// body, before its closing quote.
 func sentencesFrom(text, start string) []string {
 	var found []string
 	for rest := text + " "; ; {
@@ -705,10 +673,6 @@ func sentencesFrom(text, start string) []string {
 	}
 }
 
-// sentencesFrom reads a sentence that no ". " follows: the first sentence of the limits, as #4183's
-// changelog fragment holds it, moved to the end of a fragment's body, before the quote that closes
-// the body. It reads the sentence up to the end of the text, so the test of the places names the
-// place whose sentence differs, where it read no sentence there and looped for ever.
 func TestSentencesFromReadsASentenceThatNoFullStopAndBlankEnd(t *testing.T) {
 	t.Parallel()
 	place := limitPlaces[len(limitPlaces)-1]
@@ -790,7 +754,6 @@ func TestCIFilesThatCompareReadsAFileInLinearMemory(t *testing.T) {
 	}
 }
 
-// expectFiles checks that ciFilesThatCompare names want over files.
 func expectFiles(t *testing.T, files map[string]string, want []string) {
 	t.Helper()
 	read := map[string][]byte{}
@@ -802,8 +765,6 @@ func expectFiles(t *testing.T, files map[string]string, want []string) {
 	}
 }
 
-// expectScriptAndBlock checks that ciFilesThatCompare names the lines at (from 1) of text, both as
-// a script and as the literal block of a workflow step, whose first line is line 5.
 func expectScriptAndBlock(t *testing.T, text string, at []int) {
 	t.Helper()
 	var want []string
@@ -819,8 +780,6 @@ func expectScriptAndBlock(t *testing.T, text string, at []int) {
 	}, want)
 }
 
-// readCIFiles reads every regular file under dir, keyed by its path from dir with "/", as spec-check
-// guard reads a repository.
 func readCIFiles(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	files := map[string][]byte{}

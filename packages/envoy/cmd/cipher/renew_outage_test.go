@@ -60,7 +60,6 @@ func (r *outageRig) RoundTrip(*http.Request) (*http.Response, error) {
 	defer r.mu.Unlock()
 	at := r.now
 	if r.firstWait == 0 {
-		// The renewal that grants the lease, before the outage and before any wait.
 		return r.granted(), nil
 	}
 	i := len(r.attempts)

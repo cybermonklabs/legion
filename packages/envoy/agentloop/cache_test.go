@@ -28,7 +28,6 @@ func countKey(v any, key string) int {
 	return n
 }
 
-// marked are the indexes of the messages whose last block carries a cache mark.
 func marked(t *testing.T, r recorded) []int {
 	t.Helper()
 	var out []int
@@ -123,9 +122,6 @@ func TestAnthropicMarksTheCacheMovesTheNewestMarkAndForcesTheReplyOnTheLastCall(
 	}
 }
 
-// anthropicCarriedOn is a conversation on Anthropic that already ends in the question to
-// answer, as the history of a caller that carries every turn it has and asks for nothing new
-// does.
 func anthropicCarriedOn() []Message {
 	return append(anthropicHistory(), Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}})
 }
@@ -231,10 +227,6 @@ func cacheFiller(turn string) string {
 	return turn + " " + strings.Repeat("The migration runs before the release. ", 64)
 }
 
-// anthropicAnswered is a conversation on Anthropic, long enough to cache, that a run has
-// already answered once: a question and the model's turn, then the question an earlier run was
-// given and the answer it wrote back, as a caller that appends every exchange it makes carries
-// the conversation.
 func anthropicAnswered() []Message {
 	return []Message{
 		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: cacheFiller("Write the plan.")}}},
@@ -323,8 +315,6 @@ func TestASecondRunMarksTheBoundariesTheRunBeforeItWrote(t *testing.T) {
 	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
 		t.Fatalf("the first run: %+v, %v", result, err)
 	}
-	// The caller appends the exchange the first run made and asks the next question, which
-	// is what the answer loop does with a second question to the same agent.
 	f.req.History = append(anthropicAnswered(), question, Message{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: answer}}})
 	f.req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "And what does other.txt say?"}}}}
 	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
@@ -334,10 +324,6 @@ func TestASecondRunMarksTheBoundariesTheRunBeforeItWrote(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%d model calls, want 2", len(got))
 	}
-	// The first call's messages on the wire: the conversation's two exchanges (0, 1, 2, 3)
-	// and the new question (4), marked at the end of the exchange before the last (1), on
-	// the question the earlier run answered (2), at the history's end (3) and on the newest
-	// message (4). The second call carries the same four marks two messages on.
 	wantMarks := [][]int{{1, 2, 3, 4}, {3, 4, 5, 6}}
 	for i, r := range got {
 		if n := countKey(r.decoded(t), "cache_control"); n > 4 || n != len(wantMarks[i]) {
@@ -403,8 +389,6 @@ func TestABreakpointOnAToolResultHoldingAnImageReachesTheWire(t *testing.T) {
 	}
 }
 
-// cacheCall makes a one-call run on kind with that protocol's replayed history, opting out of
-// the cache, and is the request the provider was given.
 func cacheCall(t *testing.T, kind Kind) recorded {
 	t.Helper()
 	var s *standIn
@@ -430,10 +414,6 @@ func cacheCall(t *testing.T, kind Kind) recorded {
 	return got[0]
 }
 
-// A request that sets NoCache carries none of the marks this package places: on the kinds
-// Anthropic serves no cache_control, at the history's end or on the newest message, and on
-// openai-responses no explicit prompt cache breakpoint. Each kind is asked for its own
-// protocol's mark, the only one the package would ever put on it.
 func TestOptingOutOfTheCacheSendsNoMark(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses} {

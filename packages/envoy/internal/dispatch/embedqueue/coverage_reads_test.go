@@ -26,16 +26,12 @@ type coverageReadBuffers struct {
 	planning, execution float64
 }
 
-// buffers is every shared block the run touched, hit or read.
 func (b coverageReadBuffers) buffers() int64 { return b.hit + b.read }
 
-// String is the run as the test's lines print it.
 func (b coverageReadBuffers) String() string {
 	return fmt.Sprintf("shared hit %d read %d, %d buffers; planning %.3f ms, execution %.3f ms", b.hit, b.read, b.buffers(), b.planning, b.execution)
 }
 
-// coverageReadSide is one side of the comparison: its name in the lines, the statement, and what
-// its transaction sets before it.
 type coverageReadSide struct {
 	name      string
 	statement string

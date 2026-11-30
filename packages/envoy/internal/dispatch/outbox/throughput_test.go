@@ -210,7 +210,6 @@ type loadComment struct {
 	root *string
 }
 
-// seedLoadComments inserts the load's comments in one round trip, in event order.
 func seedLoadComments(t *testing.T, database *store.Store, author []byte, comments []loadComment) []string {
 	t.Helper()
 	var batch pgx.Batch
@@ -352,8 +351,6 @@ func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 	return messages
 }
 
-// streamOrder is streamMessages read as the dispatch event id each message carries, grouped by
-// subject, and the ids of all of them in stream order.
 func streamOrder(t *testing.T, conn *natsgo.Conn) (map[string][]int64, []int64) {
 	t.Helper()
 	bySubject := map[string][]int64{}
@@ -366,7 +363,6 @@ func streamOrder(t *testing.T, conn *natsgo.Conn) (map[string][]int64, []int64) 
 	return bySubject, all
 }
 
-// envelopeEventID is the dispatch event id data's envelope carries (sourceEventID).
 func envelopeEventID(t *testing.T, data []byte) int64 {
 	t.Helper()
 	var envelope contracts.Envelope
@@ -376,8 +372,6 @@ func envelopeEventID(t *testing.T, data []byte) int64 {
 	return sourceEventID(t, envelope)
 }
 
-// sourceEventID is the dispatch event id envelope was made of, for a caller that has decoded it
-// already.
 func sourceEventID(t *testing.T, envelope contracts.Envelope) int64 {
 	t.Helper()
 	id, err := strconv.ParseInt(envelope.SourceEventID, 10, 64)
@@ -387,7 +381,6 @@ func sourceEventID(t *testing.T, envelope contracts.Envelope) int64 {
 	return id
 }
 
-// ascending reports the first position at which ids decreases, or -1.
 func firstDescent(ids []int64) int {
 	for index := 1; index < len(ids); index++ {
 		if ids[index] < ids[index-1] {
@@ -401,10 +394,6 @@ func firstDescent(ids []int64) int {
 // throughput rig.
 const throughputHolder = "ses_reviewer"
 
-// throughputRig is a real NATS server with its notification stream, the deployed bus client
-// reaching it through a latency proxy, a direct connection that reads what arrived and on which
-// role:reviewer's self-subscribed holder takes every forward and answers none, and a migrated
-// database whose shared pool is kept busy.
 type throughputRig struct {
 	database *store.Store
 	client   *bus.Client
@@ -448,14 +437,12 @@ func (c *outstandingSends) began() {
 	}
 }
 
-// answered counts one fewer send outstanding.
 func (c *outstandingSends) answered() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.outstanding--
 }
 
-// peakOutstanding is the most sends that were outstanding at any one moment so far.
 func (c *outstandingSends) peakOutstanding() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -523,8 +510,6 @@ func (c proxyChunkClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// runProxyClock drains the armed chunk delays whenever the proxy signals, with the
-// shared wait's poll as a fallback. The test goroutine joins the driver at cleanup.
 func runProxyClock(t *testing.T, c proxyChunkClock) {
 	t.Helper()
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -833,9 +818,6 @@ func logDestinations(t *testing.T, name string, seeded []model.Event, stream []i
 	}
 }
 
-// runOutbox runs the outbox as cmd/dispatch wires it, on database's outbox pool, publishing through
-// client and resolving role routes from the role and session buckets on client's connection, until
-// the returned func stops it.
 func runOutbox(t *testing.T, database *store.Store, client *bus.Client, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, wiredOutbox(t, database, client, client, broker))

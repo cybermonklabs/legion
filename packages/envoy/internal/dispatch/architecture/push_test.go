@@ -43,7 +43,6 @@ func waitForPushWorkers(t *testing.T, importer *Importer) {
 	testwait.Receive(t, "every push worker and flight to return", idle)
 }
 
-// pendingPushes counts the sources whose push worker importer still holds an entry for.
 func pendingPushes(importer *Importer) int {
 	importer.pushMu.Lock()
 	defer importer.pushMu.Unlock()
@@ -59,8 +58,6 @@ func capturePushLogs(t *testing.T) *logtest.Buffer {
 	return logged
 }
 
-// pushWarning is the one WARN line of logged whose message is msg, with want's fields as want
-// holds them, and fails the test where the log holds no such line or more than one.
 func pushWarning(t *testing.T, logged *logtest.Buffer, msg string, want map[string]any) {
 	t.Helper()
 	var found []map[string]any
@@ -114,11 +111,6 @@ func (c *headClock) latestLookup() time.Time {
 	return c.latest
 }
 
-// One push imports every enabled source of every project on its repository and branch: the
-// repository as GitHub's case names it matches the lower-cased stored one, and the branch matches
-// exactly. A disabled source, a source on another branch (one only its case tells apart
-// included) and a source on another repository do not import; the fake would answer each of
-// them, so it is the match that leaves them out.
 func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -228,7 +220,6 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	if _, heads := fake.lookups(); heads-before != 1 {
 		t.Fatalf("the push's import held in its blob read cost %d head lookups; want 1: it looked the head up before the hold", heads-before)
 	}
-	// Close ends the held read by cancelling its request, and waits for the worker.
 	closed := make(chan struct{})
 	go func() {
 		importer.Close()
@@ -292,9 +283,6 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	}
 }
 
-// seedPush records one push of main against CORE's source from archRepo on importer, at at, as
-// recordPush records the push that starts a worker, but starts none: the test plays the worker's
-// part. It answers the source's key.
 func seedPush(importer *Importer, at time.Time) string {
 	key := syncKey("CORE", archRepo)
 	importer.pushMu.Lock()
@@ -391,7 +379,6 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 
 	const rounds, pushers, pushesEach = 10, 8, 20
 	for round := range rounds {
-		// asked[p] is when pusher p last asked for a push: no earlier than that push's record.
 		asked := make([]time.Time, pushers)
 		var group sync.WaitGroup
 		for p := range pushers {
@@ -419,7 +406,6 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 	}
 }
 
-// pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 // pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
@@ -535,7 +521,6 @@ func (b *pushBus) awaitHandedOver(t *testing.T) {
 	})
 }
 
-// durable says what the NATS server holds of the delivery intake's durable, for a failure's text.
 func (b *pushBus) durable() string {
 	info, err := b.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
@@ -545,8 +530,6 @@ func (b *pushBus) durable() string {
 		info.PushBound, info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
 }
 
-// recordedImport is what CORE's source from archRepo last recorded: its commit, or "never
-// imported", and its error, when it holds one.
 func recordedImport(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var recorded string
@@ -646,8 +629,6 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		for range 3 {
 			pushes.push(t, "legion", "arch", "refs/heads/main")
 		}
-		// Every one of the three has reached the importer while the import the first push
-		// started is still held.
 		pushes.awaitHandedOver(t)
 		if _, heads := fake.lookups(); heads-before != 1 {
 			t.Fatalf("while the first push's import is held, four pushes cost %d head lookups; want 1: the held import's", heads-before)
@@ -672,7 +653,6 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		for range 3 {
 			pushes.push(t, "legion", "arch", "refs/heads/main")
 		}
-		// Every one of the three has reached the importer while the five-minute import is held.
 		pushes.awaitHandedOver(t)
 		if _, heads := fake.lookups(); heads-before != 1 {
 			t.Fatalf("while the five-minute import is held, three pushes cost %d head lookups; want 1: the held import's", heads-before)

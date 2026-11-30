@@ -120,8 +120,6 @@ func sameVisit(left, right walkVisit) bool {
 	return left.node == right.node && slices.Equal(left.path, right.path) && left.nilPath == right.nilPath && left.pos == right.pos && left.end == right.end
 }
 
-// firstVisitMismatch describes the first difference between two recorded walks, or is empty when
-// they agree visit for visit and both panicked or neither did.
 func firstVisitMismatch(got, want []walkVisit, gotPanicked, wantPanicked bool) string {
 	shared := min(len(got), len(want))
 	for index := range shared {
@@ -140,7 +138,6 @@ func firstVisitMismatch(got, want []walkVisit, gotPanicked, wantPanicked bool) s
 	return ""
 }
 
-// compareVisits reports the first difference between two recorded walks of the tree named name.
 func compareVisits(t *testing.T, name string, got, want []walkVisit, gotPanicked, wantPanicked bool) bool {
 	t.Helper()
 	if mismatch := firstVisitMismatch(got, want, gotPanicked, wantPanicked); mismatch != "" {
@@ -150,8 +147,6 @@ func compareVisits(t *testing.T, name string, got, want []walkVisit, gotPanicked
 	return true
 }
 
-// stopPoints are the visits at which a walk of n visits is stopped: the first two, the last, and
-// eight spread between, each once and each a visit the walk makes.
 func stopPoints(n int) []int {
 	candidates := []int{1, 2, n}
 	for i := 1; i <= 8; i++ {
@@ -167,8 +162,6 @@ func stopPoints(n int) []int {
 	return points
 }
 
-// treeDepth is how many levels below node its deepest descendant stands, counting as Children do,
-// leaves' and texts' children included.
 func treeDepth(node *Node) int {
 	if node == nil {
 		return 0
@@ -187,8 +180,6 @@ type namedTree struct {
 	tree *Node
 }
 
-// walkTestTrees are every tree TestWalkMatchesTheReferenceWalk holds the walk to: the
-// shipped corpus and fixtures, the synthetic edges of the size rule, and the generated document.
 func walkTestTrees(t *testing.T) []namedTree {
 	t.Helper()
 	var trees []namedTree
@@ -328,8 +319,6 @@ func syntheticWalkTrees(t *testing.T) []namedTree {
 	}
 }
 
-// walk visits what referenceWalk visits, with the same paths and ranges, and stops where it stops;
-// Size agrees with referenceNodeSize.
 func TestWalkMatchesTheReferenceWalk(t *testing.T) {
 	t.Parallel()
 	for _, named := range walkTestTrees(t) {
@@ -396,7 +385,6 @@ func walkParagraph(b *strings.Builder, r *rand.Rand) {
 	b.WriteString("\n\n")
 }
 
-// walkNestedList writes a bullet list depth lists deep: each level's first item holds the next.
 func walkNestedList(b *strings.Builder, r *rand.Rand, indent string, depth int) {
 	for item := range 2 {
 		b.WriteString(indent + "- " + walkSentence(r) + "\n")
@@ -406,7 +394,6 @@ func walkNestedList(b *strings.Builder, r *rand.Rand, indent string, depth int) 
 	}
 }
 
-// walkQuotedOrderedList writes, inside a blockquote, an ordered list depth lists deep.
 func walkQuotedOrderedList(b *strings.Builder, r *rand.Rand, indent string, depth int) {
 	for item := 1; item <= 2; item++ {
 		fmt.Fprintf(b, "> %s%d. %s\n", indent, item, walkSentence(r))
@@ -444,9 +431,6 @@ func generatedMarkdown() string {
 	return b.String()
 }
 
-// blockquoteChains is a document of exactly nodes nodes, itself included: chains of depth
-// blockquotes, each ending in a paragraph holding a text, and a shorter chain, or an empty
-// paragraph, making up what is left.
 func blockquoteChains(depth, nodes int) *Node {
 	doc := &Node{Type: "doc"}
 	for count := 1; count < nodes; {
@@ -470,9 +454,6 @@ func blockquoteChains(depth, nodes int) *Node {
 // positionedWalkSink keeps the benchmark's count alive so the walk cannot be dropped.
 var positionedWalkSink int
 
-// The positioned walk on a real-size spec, and on two documents of the same node count that differ
-// only in depth: before the walk measured each subtree once, its cost grew with the depth as well
-// as the node count.
 func BenchmarkPositionedWalk(b *testing.B) {
 	generated, err := Parse(LineFeeds(generatedMarkdown()))
 	if err != nil {

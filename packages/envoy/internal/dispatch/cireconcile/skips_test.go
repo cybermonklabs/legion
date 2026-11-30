@@ -22,8 +22,6 @@ const renamedAwayRow = "acme/widgets-before"
 // reads it first and has to go on from it.
 const uninstalledRow = "acme/elsewhere"
 
-// installationPath is the lookup a pass asks GitHub whether the App is installed on a
-// repository with.
 func installationPath(repository string) string {
 	return "/repos/" + repository + "/installation"
 }

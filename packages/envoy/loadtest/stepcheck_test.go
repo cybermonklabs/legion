@@ -37,7 +37,6 @@ type stepFixture struct {
 	profile    []byte
 }
 
-// newStepFixture is a step that meets every clause of the check.
 func newStepFixture() *stepFixture {
 	return &stepFixture{
 		sum:      fixtureLoopSummary(),
@@ -59,8 +58,6 @@ func newStepFixture() *stepFixture {
 	}
 }
 
-// fixtureLoopSummary is the conforming step's summary.json: both populations at R5's rates for
-// factor 2, every rate met, every latency measured, nothing lost and no container near its limit.
 func fixtureLoopSummary() summary {
 	ev, req := r5BaselineEventsPerS+fixLoopWrite, r5BaselineRequestsPerS+fixLoopRead
 	offered, sent := int(ev*fixDurationS), int(req*fixDurationS)
@@ -165,7 +162,6 @@ func fixtureLoopCgroup() *cgroupFile {
 	}}
 }
 
-// write leaves the fixture in a step directory of its own and answers it.
 func (f *stepFixture) write(t *testing.T, name string) string {
 	t.Helper()
 	dir := curveFixture(t, t.TempDir(), name, f.sum, f.cgroup)
@@ -185,8 +181,6 @@ func (f *stepFixture) write(t *testing.T, name string) string {
 	return dir
 }
 
-// check runs the check over the written step, as the command does, and answers its output and
-// the clauses that failed.
 func (f *stepFixture) check(t *testing.T, name string) (string, int) {
 	t.Helper()
 	sc, err := readStepCheck(f.write(t, name))
@@ -211,7 +205,6 @@ func clauseLine(t *testing.T, out, name string) string {
 	return ""
 }
 
-// wantClause is the named clause's line, which must hold each of want and end in verdict.
 func wantClause(t *testing.T, out, name, verdict string, want ...string) {
 	t.Helper()
 	line := clauseLine(t, out, name)
@@ -225,9 +218,6 @@ func wantClause(t *testing.T, out, name, verdict string, want ...string) {
 	}
 }
 
-// TestStepCheckPassesAConformingStep: the 2x step as A3 asks for it - every offered rate within
-// 5% of its target, no proposal past the bound, every measurement of R6 recorded and a pass or a
-// fail for each criterion of R8 - fails no clause, and the command exits 0 on it.
 func TestStepCheckPassesAConformingStep(t *testing.T) {
 	f := newStepFixture()
 	dir := f.write(t, "2x")
@@ -266,8 +256,6 @@ func TestStepCheckPassesAConformingStep(t *testing.T) {
 func TestStepCheckRatesMatchSchedule(t *testing.T) {
 	f := newStepFixture()
 	s := &f.sum
-	// The 2x segment runs three times as long as the 1x segment. The run sends 1.75 times the
-	// base rates across the window, and records the scaled target for reads only.
 	s.Config.Schedule = schedule{{Factor: 1, DurationS: 900}, {Factor: 2, DurationS: 2700}}
 	const mean = 1.75
 	s.Events.OfferedPerS *= mean
@@ -396,8 +384,6 @@ func TestStepCheckFailsTheCriterionTheMissingPoolSampleIsJudgedOn(t *testing.T) 
 	}
 }
 
-// TestStepCheckFlagsAProposalOverTheBound: R5 holds a proposal to 30 unit sessions at once, so a
-// step whose placement went past it fails that clause and no other.
 func TestStepCheckFlagsAProposalOverTheBound(t *testing.T) {
 	f := newStepFixture()
 	f.sum.LoopSessions.MostOnOneProposal = unitCapPerProposal + 1

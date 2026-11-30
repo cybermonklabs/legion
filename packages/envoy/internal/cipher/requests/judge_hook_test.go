@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_hook_test.go
-// The two seams the broker's model judge reaches the request machine through, against the real
-// database: Machine.Judge, the hook Create hands a request it has just written pending, and
-// Machine.JudgePolicy, the policy question a run asks again before it decides.
 package requests
 
 import (
@@ -20,7 +16,6 @@ import (
 // Create, on the caller's own goroutine, so a plain slice is the whole of what it needs.
 type judged struct{ handed []PendingRequest }
 
-// watchJudge sets m.Judge to a hook that records what it is handed, and answers the record.
 func watchJudge(m *Machine) *judged {
 	j := &judged{}
 	m.Judge = func(p PendingRequest) { j.handed = append(j.handed, p) }
@@ -31,11 +26,6 @@ func watchJudge(m *Machine) *judged {
 // --session-id writes one, so the hook's SessionID is read rather than empty either way.
 const judgedSession = "legion-1353"
 
-// TestCreateHandsAPendingRequestToTheJudgeOnce: the one request for a judge key Create wrote
-// pending reaches the hook exactly once, and every field of it is the one the request it just
-// wrote carries — the record and request ids it returned, the enrollment that asked and the
-// session that enrollment recorded, the names in the request's own order, the lifetime the
-// requester signed, that requester's signed reason, and the approver the record names.
 func TestCreateHandsAPendingRequestToTheJudgeOnce(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -133,9 +123,6 @@ func TestTheJudgeIsNotHandedARequestThePolicyDecided(t *testing.T) {
 	}
 }
 
-// TestANilJudgeIsNoJudge: the hook is unset in every test and in every deployment that
-// configures no judge, and such a broker writes the pending request and its record exactly as
-// before rather than faulting on a nil call.
 func TestANilJudgeIsNoJudge(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -148,10 +135,6 @@ func TestANilJudgeIsNoJudge(t *testing.T) {
 	}
 }
 
-// TestJudgePolicyAnswersTheLivePolicy: the decision the judge's third check reads is the one the
-// policy makes for the enrollment that asked, right now — an approval for a human-tier secret
-// that is still the operator's, and the deny the policy gives a service's secret to a session
-// that is not that service's.
 func TestJudgePolicyAnswersTheLivePolicy(t *testing.T) {
 	t.Parallel()
 	m, enr, _, approver := newFixture(t)
@@ -179,21 +162,14 @@ func TestJudgePolicyReportsAnAdminSecret(t *testing.T) {
 	if err != nil || decision.Outcome != policy.Approval || decision.Approver != approver || withheld || !admin {
 		t.Fatalf("JudgePolicy(%s) = %+v, withheld %v, admin %v, %v; want an approval by %s that says the secret is an administrator's", adminSecretName, decision, withheld, admin, err, approver)
 	}
-	// The flag is the secret's own: the human-tier secret the fixture has always served, whose
-	// decision reads the same, is not an administrator's.
 	if decision, _, admin, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || decision.Outcome != policy.Approval || admin {
 		t.Fatalf("JudgePolicy(DEEL_API_KEY) beside an admin secret = %+v, admin %v, %v; want the same approval and admin false", decision, admin, err)
 	}
-	// A name the policy does not serve is no administrator's secret either, and says so rather
-	// than reading the zero value of a secret that is not there as anything else.
 	if _, _, admin, err := m.JudgePolicy(t.Context(), enr, "NO_SUCH_KEY"); !errors.Is(err, policy.ErrUnknownSecret) || admin {
 		t.Fatalf("JudgePolicy(NO_SUCH_KEY) = admin %v, %v; want policy.ErrUnknownSecret and admin false", admin, err)
 	}
 }
 
-// TestJudgePolicyReportsAFederationSecret: JudgePolicy's third answer is whether a person approves
-// every release of the secret, and an Anthropic federation secret with no admin tag is one, so the
-// judge's own check refuses it as it refuses an administrator's.
 func TestJudgePolicyReportsAFederationSecret(t *testing.T) {
 	t.Parallel()
 	m, enr, _, approver := newFixture(t)
@@ -225,7 +201,6 @@ func TestJudgePolicyReportsAWithheldName(t *testing.T) {
 	if err != nil || !withheld || decision.Outcome != policy.Approval {
 		t.Fatalf("JudgePolicy(AUTO_TOKEN) after the operator took it back = %+v, withheld %v, %v; want withheld, and an approval", decision, withheld, err)
 	}
-	// Another name of the same session is untouched: the flag is per name, not per session.
 	if _, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || withheld {
 		t.Fatalf("JudgePolicy(DEEL_API_KEY) after AUTO_TOKEN was withheld = withheld %v, %v; want it not withheld", withheld, err)
 	}

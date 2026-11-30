@@ -59,8 +59,6 @@ func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
 	if err != nil || n != 15 {
 		t.Fatalf("expected 15 tables, got %d (%v)", n, err)
 	}
-	// Migration 0006: approval by Dispatch login keeps no approver keys, seeds or ceremonies;
-	// migration 0017: the machine login's device grant keeps no poll table.
 	err = s.Pool.QueryRow(ctx, `select count(*) from information_schema.tables where table_schema='public' and table_name in
 		('approver_keys','approver_key_seeds','webauthn_ceremonies','machine_login_polls')`).Scan(&n)
 	if err != nil || n != 0 {
@@ -229,11 +227,6 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 	}
 }
 
-// TestMigrationSevenKeysLiveEnrollmentsBySlot applies 0001-0006 by hand inside an isolated schema
-// (dropped on rollback, as TestMigrationFiveHandlesPreexistingLauncherCredentialsRow does), writes
-// a live box and a live pod enrollment the way a broker before slots did, then runs 0007: both
-// rows keep their identity with the empty slot, a second slot of the same pod is a live row of its
-// own, and a second live row in one slot is still refused, by the new index and not the old one.
 func TestMigrationSevenKeysLiveEnrollmentsBySlot(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(ctx, testDatabaseURL(t))
@@ -352,9 +345,6 @@ func TestMigrationSevenKeysLiveEnrollmentsBySlot(t *testing.T) {
 	}
 }
 
-// migrationSchema opens a transaction with search_path set to a fresh schema of its own, dropped
-// on rollback, and applies to it every embedded migration before version below, as a broker of
-// that time left the database; apply then applies one more by its file name.
 func migrationSchema(t *testing.T, schema string, below int) (tx pgx.Tx, apply func(file string)) {
 	t.Helper()
 	ctx := context.Background()
@@ -396,9 +386,6 @@ func migrationSchema(t *testing.T, schema string, below int) (tx pgx.Tx, apply f
 	return tx, apply
 }
 
-// TestMigrationTwelveMakesEveryMachineSessionOneKind writes a live box, host and pod enrollment
-// the way a broker before 0012 did, then runs 0012: the box and host rows read as kind session,
-// the pod row stays pod, and box and host are refused from then on.
 func TestMigrationTwelveMakesEveryMachineSessionOneKind(t *testing.T) {
 	ctx := context.Background()
 	tx, apply := migrationSchema(t, "migration_twelve_kind", 12)
@@ -452,9 +439,6 @@ func TestMigrationTwelveMakesEveryMachineSessionOneKind(t *testing.T) {
 	}
 }
 
-// TestMigrationThirteenLetsAGrantLastUntilItsSessionEnds runs 0013 over a database 0012 left: a
-// request may name no lifetime and its grant no expiry, the shape of a grant that lasts until its
-// session ends, while a grant written with an expiry keeps it.
 func TestMigrationThirteenLetsAGrantLastUntilItsSessionEnds(t *testing.T) {
 	ctx := context.Background()
 	tx, apply := migrationSchema(t, "migration_thirteen_lifetime", 13)
@@ -493,9 +477,6 @@ func TestMigrationThirteenLetsAGrantLastUntilItsSessionEnds(t *testing.T) {
 	}
 }
 
-// TestMigrationTwentyAdmitsAVMEnrollment runs 0020 over a database 0019 left: a vm enrollment is
-// refused before it and accepted after it, and enrollments_kind_check, under that name, admits
-// exactly session, pod and vm, so box, host and any other kind stay refused.
 func TestMigrationTwentyAdmitsAVMEnrollment(t *testing.T) {
 	ctx := context.Background()
 	tx, apply := migrationSchema(t, "migration_twenty_vm_kind", 20)
@@ -699,9 +680,6 @@ func TestMigrationThirtyThreeDismissesWhatTheSweepAlreadyTookOut(t *testing.T) {
 		values ($1, 'session', 'session-1', 'tp-session', $2, now() + interval '1 hour')`, enrollment, credential); err != nil {
 		t.Fatalf("insert enrollment: %v", err)
 	}
-	// Each time is minutes from the transaction's now(): deadline is the record's and its request's
-	// pending_expires_at, decided the request's decided_at (nil for one still pending), and event
-	// the record's terminal event ("" for none).
 	event := func(recordID, name string) {
 		t.Helper()
 		if name == "" {

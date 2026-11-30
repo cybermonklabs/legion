@@ -37,7 +37,6 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 		t.Run(loop.name, func(t *testing.T) {
 			for _, tc := range []struct {
 				name string
-				// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
 				draw func(n time.Duration) time.Duration
 			}{
 				{"control_no_jitter", func(time.Duration) time.Duration { return 0 }},

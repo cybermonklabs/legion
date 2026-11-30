@@ -15,8 +15,6 @@ const (
 	awsKeyARN  = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 )
 
-// storeEnv is one store's configuration in these tests, by its registry ID: its prefix, the
-// variables its registry entry parses, and the settings field that names its key or file.
 type storeEnv struct {
 	prefix        string
 	env           map[string]string
@@ -52,7 +50,6 @@ func storeDeps(t *testing.T, id string) api.Deps {
 	return api.Deps{}
 }
 
-// awsSettings is the AWS store's settings fields on the test key (storeDeps).
 func awsSettings(t *testing.T) map[string]string {
 	t.Helper()
 	return storeDeps(t, "aws").SettingsFields

@@ -213,8 +213,6 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 		go func() {
 			defer readers.Done()
 			for reading.Err() == nil {
-				// The whole-value read: one load answers the version and the types, and
-				// the two must agree.
 				var value pmdoc.BlockSchema
 				if err := json.Unmarshal(pmdoc.SchemaJSON(), &value); err != nil {
 					t.Errorf("decode the installed schema: %v", err)
@@ -274,8 +272,6 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 	if len(seen) < 2 {
 		t.Errorf("the readers saw the versions %v; the test proves nothing unless the schema was reinstalled under them", seen)
 	}
-	// The store as the cases after this one start from: this build's version, every element of
-	// it live, and the claim type retired.
 	flip(built, "gone")
 	if err := InstallFromStore(ctx, pool); err != nil {
 		t.Fatalf("install the store's schema at this build's version: %v", err)
@@ -356,16 +352,8 @@ func runInstaller(t *testing.T, ctx context.Context, installer *Installer, check
 	testwait.Receive(t, "the installer's Run to return once its context ended", done)
 }
 
-// readsAgain is how many times requireReadAgainAfter has an installer read a store again: about
-// as many as these rows held when they ran the installer on the wall clock, for 300 ms at a 20 ms
-// retry, each read again at least the retry interval after the one before.
 const readsAgain = 15
 
-// requireReadAgainAfter holds an installer that could not install from a store to reading it
-// again readsAgain times, each once retry has passed on its clock since the read before, and not
-// before: after each read the retry is armed for retry after that read, no read comes while the
-// retry is pending, and the next read comes once the clock reaches it. reads carries the moment
-// of each read on that clock.
 func requireReadAgainAfter(t *testing.T, what string, fake *clocktest.Fake, reads <-chan time.Time, retry time.Duration) {
 	t.Helper()
 	last := testwait.Receive(t, what+" to be read", reads)
@@ -534,8 +522,6 @@ func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {
 // not recorded rather than blocking the installer, and the reads kept already name the defect.
 const storeReadsKept = 8
 
-// unreachableStore is a store no read reaches, which sends the moment of each read of it, on
-// clock, to reads. Run reads it on a goroutine of its own.
 type unreachableStore struct {
 	clock *clocktest.Fake
 	reads chan time.Time
@@ -548,8 +534,6 @@ func (s *unreachableStore) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, erro
 	return nil, errUnreachable
 }
 
-// countedStore is the store's pool, which sends the moment each read of it began, on clock, to
-// reads. Run reads it on a goroutine of its own.
 type countedStore struct {
 	pool  *store.Pool
 	clock *clocktest.Fake
@@ -561,7 +545,6 @@ func (s *countedStore) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return s.pool.BeginTx(ctx, options)
 }
 
-// recordRead sends at to reads, or records nothing once reads holds storeReadsKept unread.
 func recordRead(reads chan<- time.Time, at time.Time) {
 	select {
 	case reads <- at:

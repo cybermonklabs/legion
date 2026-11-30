@@ -29,8 +29,6 @@ const (
 	payloadsDirectory = "testdata/payloads"
 )
 
-// shapeReaders seed a captured event of each type whose payload a shadow reads, with the rows the
-// shadow reads beside it, and hold each field the shadow takes from the payload to the payload.
 var shapeReaders = map[string]func(*shapeSeed){
 	"issue.created":            readIssueState,
 	"issue.updated":            readIssueState,
@@ -137,11 +135,8 @@ type payloadShape struct {
 	keys string
 }
 
-// name is the name of the shape's captured event in payloadsDirectory, less .json.
 func (s payloadShape) name() string { return s.eventType + "-" + strconv.FormatInt(s.firstID, 10) }
 
-// readPayloadShapes reads the shape list: a TSV with the columns type, first_id, first_at, events
-// and payload_keys, under a header that names them.
 func readPayloadShapes(t *testing.T) []payloadShape {
 	t.Helper()
 	raw, err := os.ReadFile(payloadShapesFile)
@@ -167,7 +162,6 @@ func readPayloadShapes(t *testing.T) []payloadShape {
 	return shapes
 }
 
-// payloadFixtureNames are the names of the captured events in payloadsDirectory, less .json.
 func payloadFixtureNames(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(payloadsDirectory, "*.json"))
@@ -196,8 +190,6 @@ type capturedEvent struct {
 	payload map[string]any
 }
 
-// readCapturedEvent reads the captured event of shape, and fails unless it is the shape's first
-// event and its payload holds the shape's keys.
 func readCapturedEvent(t *testing.T, shape payloadShape) capturedEvent {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(payloadsDirectory, shape.name()+".json"))
@@ -245,8 +237,6 @@ type shapeSeed struct {
 	seq                      int
 }
 
-// seedShape opens the captured event's world: the project ACME and the row of the event's owner,
-// with values that are not the payload's.
 func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEvent) *shapeSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -289,10 +279,6 @@ func (s *shapeSeed) exec(sql string, args ...any) {
 	}
 }
 
-// appendEvent appends an event of the captured event's owner and actor, next in the owner's
-// sequence, offset seconds and ids after the captured event: 0 is the captured event itself, a
-// negative offset an event before it, and an offset above 1 an event after the cut. payload is
-// the captured payload's raw JSON or a value to encode.
 func (s *shapeSeed) appendEvent(offset int64, eventType string, payload any) {
 	s.t.Helper()
 	encoded, ok := payload.(json.RawMessage)
@@ -313,16 +299,13 @@ func (s *shapeSeed) appendEvent(offset int64, eventType string, payload any) {
 		s.event.CreatedAt.Add(time.Duration(offset)*time.Second))
 }
 
-// appendCaptured appends the captured event as it was captured.
 func (s *shapeSeed) appendCaptured() { s.appendEvent(0, s.event.Type, s.event.Payload) }
 
-// read runs sql at the cut, bound to the shadows as the store binds a statement under a cut.
 func (s *shapeSeed) read(sql string, args ...any) []map[string]any {
 	s.t.Helper()
 	return s.readAt(s.cut, sql, args...)
 }
 
-// readAt runs sql at cut, bound to the shadows.
 func (s *shapeSeed) readAt(cut asof.Cut, sql string, args ...any) []map[string]any {
 	s.t.Helper()
 	bound, err := asof.Bind(sql, cut)
@@ -333,7 +316,6 @@ func (s *shapeSeed) readAt(cut asof.Cut, sql string, args ...any) []map[string]a
 	return scanAll(s.t, rows, err)
 }
 
-// value runs sql at the cut, a statement that answers one row of one jsonb column v, and decodes v.
 func (s *shapeSeed) value(sql string, args ...any) any {
 	s.t.Helper()
 	rows := s.read(sql, args...)
@@ -347,7 +329,6 @@ func (s *shapeSeed) value(sql string, args ...any) any {
 	return decoded
 }
 
-// payloadString is the payload's string member key; the test fails without one.
 func (s *shapeSeed) payloadString(key string) string {
 	s.t.Helper()
 	value, ok := s.payload[key].(string)
@@ -357,14 +338,11 @@ func (s *shapeSeed) payloadString(key string) string {
 	return value
 }
 
-// optionalString is the payload's string member key, or "" when it holds none.
 func (s *shapeSeed) optionalString(key string) string {
 	value, _ := s.payload[key].(string)
 	return value
 }
 
-// payloadField is a column that a shadow takes from its event's payload, and the payload member
-// that it takes it from.
 type payloadField struct {
 	column string
 	member []string
@@ -375,8 +353,6 @@ func field(column string, kind valueKind, member ...string) payloadField {
 	return payloadField{column: column, member: member, kind: kind}
 }
 
-// valueKind is how a field is compared: the column rendered as a JSON value in SQL, and the
-// payload's member as the same JSON value in Go.
 type valueKind int
 
 const (
@@ -390,7 +366,6 @@ const (
 
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
-// render is expr as a jsonb value of the kind.
 func (k valueKind) render(expr string) string {
 	switch k {
 	case textValue, nonEmptyTextValue:
@@ -404,8 +379,6 @@ func (k valueKind) render(expr string) string {
 	}
 }
 
-// fromPayload is the JSON value that a column of the kind holds when the shadow reads it from
-// value, a payload member that is not null.
 func (k valueKind) fromPayload(value any) (any, error) {
 	switch k {
 	case textValue, nonEmptyTextValue:
@@ -445,8 +418,6 @@ func (k valueKind) fromPayload(value any) (any, error) {
 	}
 }
 
-// member is the payload's member at path: a null on the way reads as a null member, and a member
-// missing on the way reads as one the payload lacks.
 func member(payload map[string]any, path []string) (value any, present bool) {
 	value = payload
 	for _, key := range path {
@@ -489,7 +460,6 @@ func (s *shapeSeed) checkFields(table string, fields []payloadField, where strin
 	}
 }
 
-// expected is the value that field takes from the payload, and where that value comes from.
 func (s *shapeSeed) expected(table string, field payloadField) (any, string) {
 	s.t.Helper()
 	path := strings.Join(field.member, ".")
@@ -512,8 +482,6 @@ func show(value any) string {
 	return abbreviate(string(raw))
 }
 
-// columnDefaults are the defaults of the shadowed tables' columns, each rendered as a value of the
-// kind it is compared as, read once from the migrated database. A column with no default has null.
 type columnDefaults struct {
 	w      world
 	values map[string]any
@@ -545,8 +513,6 @@ func (d *columnDefaults) of(t *testing.T, table string, field payloadField) any 
 	return value
 }
 
-// otherThan is the first of values that is not value: what a seeded row holds where it must hold
-// a word of a closed set other than the payload's.
 func otherThan(values []string, value string) string {
 	for _, candidate := range values {
 		if candidate != value {
@@ -567,8 +533,6 @@ func (s *shapeSeed) requireAbsent(why string, routes [][2]string) {
 	}
 }
 
-// ownerIssue is the key of the issue that owns the captured event; the test fails for an event
-// that no issue owns.
 func (s *shapeSeed) ownerIssue() string {
 	s.t.Helper()
 	if s.issue == nil {
@@ -577,8 +541,6 @@ func (s *shapeSeed) ownerIssue() string {
 	return *s.issue
 }
 
-// issueStateFields are the columns of issues that the shadow takes from the newest whole-issue
-// payload at the cut (model.IssueEventPayload).
 var issueStateFields = []payloadField{
 	field("title", textValue, "title"),
 	field("status", textValue, "status"),
@@ -689,9 +651,6 @@ func readIssueState(s *shapeSeed) {
 	}
 }
 
-// readIssueClaim: an issue.claimed or issue.released payload holds the issue's claim alone
-// (model.IssueClaimEventPayload), and the shadow takes the claim from it when it is newer by seq
-// than the newest whole-issue payload. The issue's creation before it holds another claim.
 func readIssueClaim(s *shapeSeed) {
 	key := s.ownerIssue()
 	s.appendEvent(-1, "issue.created", map[string]any{
@@ -705,8 +664,6 @@ func readIssueClaim(s *shapeSeed) {
 	}, "key = $1", key)
 }
 
-// insertAsk inserts the row of an open ask of kind, owned as the captured event is owned. Its
-// question, options and approval are not the payload's.
 func (s *shapeSeed) insertAsk(id, kind string) {
 	s.t.Helper()
 	var approval any
@@ -740,8 +697,6 @@ var askStateFields = []payloadField{
 	field("asked_of_at", timeValue, "asked_of_at"),
 }
 
-// askRoutesApprovalDocuments are the routes that answer an ask's approval, each with the pointer of
-// its documents.
 var askRoutesApprovalDocuments = [][2]string{
 	{"GET /api/v1/issues/{key}", "/open_asks/*/approval/documents"},
 	{"GET /api/v1/issues/{key}/asks", "/*/approval/documents"},
@@ -768,8 +723,6 @@ func readAskState(s *shapeSeed) {
 	}
 }
 
-// authorFollows is the follower that the payload's author makes of an ask in its thread: a
-// session author follows from the event's time, and any other author follows not.
 func (s *shapeSeed) authorFollows() []any {
 	author, _ := s.payload["author"].(map[string]any)
 	if id, _ := author["id"].(string); author["kind"] == "session" && id != "" {
@@ -778,7 +731,6 @@ func (s *shapeSeed) authorFollows() []any {
 	return []any{}
 }
 
-// checkFollowers holds the followers of the ask at the cut, each [session_id, since], to want.
 func (s *shapeSeed) checkFollowers(askID string, want []any, source string) {
 	s.t.Helper()
 	got := s.value(`select coalesce(jsonb_agg(jsonb_build_array(session_id, `+timeValue.render("since")+`) order by session_id),
@@ -788,8 +740,6 @@ func (s *shapeSeed) checkFollowers(askID string, want []any, source string) {
 	}
 }
 
-// readAskFollower: a follower event names the ask and the session (ask_id, session_id). A follow
-// makes the session a follower from the event's time; an unfollow ends the follow before it.
 func readAskFollower(s *shapeSeed) {
 	askID, session := s.payloadString("ask_id"), s.payloadString("session_id")
 	s.insertAsk(askID, "question")
@@ -802,8 +752,6 @@ func readAskFollower(s *shapeSeed) {
 	s.checkFollowers(askID, want, "the payload's session_id")
 }
 
-// commentStateFields are the columns of comments that the shadow takes from the newest comment.*
-// payload at the cut (model.CommentEventPayload).
 var commentStateFields = []payloadField{
 	field("anchor", jsonbValue, "anchor"),
 	field("resolved", scalarValue, "resolved"),
@@ -828,10 +776,6 @@ var (
 	}
 )
 
-// readCommentState: the payload of each event of a comment's state is the whole comment. A
-// comment exists at the cut from its creating event (comment.created, comment.answered), which the
-// seed writes before an event of any other type. A reply in an ask's thread by a session makes the
-// session a follower of the ask. checkLegacyBody holds the comment's body at the cut.
 func readCommentState(s *shapeSeed) {
 	id := s.payloadString("id")
 	askID := s.optionalString("ask_id")
@@ -911,9 +855,6 @@ var (
 	deliveryModes  = []string{"btw", "aside", "steer"}
 )
 
-// readCommentDelivery: a comment.delivery receipt dates an attempt's state
-// (model.CommentDeliveryEventPayload). The shadow takes the attempt's state and what the send
-// settled with it from the newest receipt at the cut. The seeded attempt holds other values.
 func readCommentDelivery(s *shapeSeed) {
 	commentID, target := s.payloadString("comment_id"), s.payloadString("target")
 	attempt, _ := s.payload["attempt"].(float64)
@@ -936,9 +877,6 @@ func readCommentDelivery(s *shapeSeed) {
 	}, "comment_id = $1 and target = $2 and attempt = $3", commentID, target, int(attempt))
 }
 
-// readMessageDelivery: a message.delivery receipt dates an attempt's state
-// (model.MessageDeliveryEventPayload), as readCommentDelivery says. A direct message's receipt is
-// an event of no owner.
 func readMessageDelivery(s *shapeSeed) {
 	messageID := s.payloadString("message_id")
 	attempt, _ := s.payload["attempt"].(float64)
@@ -958,23 +896,16 @@ func readMessageDelivery(s *shapeSeed) {
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
-// readProjectSteps: a project.created or project.updated payload is the project
-// (api/project_gated_steps.go), and the shadow takes its gated steps from the newest at the cut.
 func readProjectSteps(s *shapeSeed) {
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("gated_steps", textsValue, "gated_steps")}, "key = $1", "ACME")
 }
 
-// readProjectDefault: a settings.project_default_assignee.updated payload names the project's
-// default assignee, which the shadow takes from the newest at the cut.
 func readProjectDefault(s *shapeSeed) {
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("default_assignee", textValue, "assignee")}, "key = $1", "ACME")
 }
 
-// readRepoProject: a settings.repo_project.updated payload is a repository's mapping
-// ({"mapping": model.RepoProject, "deleted"}), which the shadow takes from the newest of the
-// repository's at the cut. A deleted mapping is no row.
 func readRepoProject(s *shapeSeed) {
 	s.appendCaptured()
 	mapping, _ := s.payload["mapping"].(map[string]any)

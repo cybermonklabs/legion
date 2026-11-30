@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// retagDuringRead is a secretstore.Reader that runs during once, after Values has checked its policy
-// and before the store read it wraps answers, then reads the store as it stands after during.
 type retagDuringRead struct {
 	secretstore.Reader
 	once   *sync.Once
@@ -27,12 +25,6 @@ func (r retagDuringRead) Read(ctx context.Context, source string, _ secretstore.
 	return r.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
-// TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores: a grant made while its secret was
-// plain releases the secret's stored value. When a retag to a type is reread while a release is
-// reading the store, and the type's long-lived credential is stored once the broker serves the
-// type, that release returns nothing the store holds: its values are discarded and the grant ends
-// for good, as a type change found before the read ends it. Each route to a grant is held to it: a
-// grant made at once, the same grant a later request reuses, and one a person approved.
 func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T) {
 	t.Parallel()
 	const canary = "refresh-token-canary-9f3c"

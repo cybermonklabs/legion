@@ -225,9 +225,6 @@ const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
 
-// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
-// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
-// comments' ids, as text.
 const mainLoadCommentNodes = `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
@@ -238,9 +235,6 @@ const mainLoadCommentNodes = `
 		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
 		where c.id::text = any($1)`
 
-// mainLoadAskNodes is loadAskNodes' statement, which resolveNodes sends for every ask at the
-// other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the asks' ids, as
-// text.
 const mainLoadAskNodes = `
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
@@ -277,19 +271,12 @@ const mainLoadAskNodes = `
 	) first on true
 		where k.id::text = any($1)`
 
-// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
-// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
-// ids, as text.
 const mainLoadMessageNodes = `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
 		from messages m
 		left join issues i on i.key = m.issue_key
 		where m.id::text = any($1)`
 
-// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
-// document at the other end of an edge, and for the blocks a document's read lists edges at
-// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
-// '<document ref_key>#<block id>'.
 const mainLoadBlockNodes = `
 		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
@@ -459,9 +446,6 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	})
 
 	t.Run("tables", func(t *testing.T) {
-		// Every relation a plan of the test scanned, in a scan that ran, holds at least
-		// edgesOutsideNodes rows as the planner counts them: pg_class.reltuples, which the
-		// fixture's analyze wrote.
 		relations := map[string]bool{}
 		for _, read := range every {
 			for _, plan := range read.plans {
@@ -494,8 +478,6 @@ const edgesOutsideNodes = 10000
 // text and in two of its blocks.
 const edgesProbeDocuments = 100
 
-// edgesWholeDocumentRead names, in the kinds case, the in read of a document with WholeDocuments
-// true, which runs no probe.
 const edgesWholeDocumentRead = "whole document"
 
 // edgesProbeCarryingReads is the list "The in reads that carry heldByABlock's probe" of the plan of
@@ -663,8 +645,6 @@ func (key edgeKey) String() string {
 	return fmt.Sprintf("%s from %s %s%s (%s)", key.kind, key.otherKind, key.otherID, at, time.UnixMicro(key.createdAt).UTC().Format(time.RFC3339Nano))
 }
 
-// edgeAt is the key of the edge kind from otherKind otherID, at block atBlock, of a fixture row
-// written at `at`, which carries no source_seq.
 func edgeAt(kind, otherKind, otherID, atBlock string, at time.Time) edgeKey {
 	return edgeKey{kind: kind, otherKind: otherKind, otherID: otherID, atBlock: atBlock, createdAt: at.UnixMicro(), sourceSeq: -1}
 }
@@ -677,12 +657,9 @@ func sortedEdgeKeys(keys []edgeKey) []edgeKey {
 	return sorted
 }
 
-// edgesProbes is what the probe rule asks of how many of heldByABlock's probes of block_refs a
-// plan ran.
 type edgesProbes int
 
 const (
-	// probesAnyNumber: the rule holds of each probe that ran.
 	probesAnyNumber edgesProbes = iota
 	// probesAtLeastOne: the read's rows show a probe hid a mention, so one ran.
 	probesAtLeastOne
@@ -748,8 +725,6 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []e
 	return keys
 }
 
-// requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
-// and none of read.hidden, and the head's rows are main's, in order.
 func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
 	t.Helper()
 	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
@@ -772,8 +747,6 @@ func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
 	}
 }
 
-// edgeRowsDifference names how got differs from want: the rows only one of them answered, or,
-// when both answered the same rows, the first place their orders part.
 func edgeRowsDifference(got, want []edgeKey) string {
 	count := map[edgeKey]int{}
 	for _, key := range got {
@@ -976,10 +949,6 @@ func isIndexProbe(t *testing.T, keys *explaintest.IndexKeys, scan edgesPlanTree)
 	return false
 }
 
-// bitmapIndexScans appends to indexes the Bitmap Index Scans that the bitmap of node, a Bitmap Heap
-// Scan, is built from: its child of parent relationship Outer, and through a BitmapOr or a
-// BitmapAnd their children of parent relationship Member, as explaintest.BitmapHeapScans reads
-// them.
 func bitmapIndexScans(node edgesPlanTree, indexes []edgesPlanTree) []edgesPlanTree {
 	for _, child := range node.Plans {
 		switch {
@@ -1021,7 +990,6 @@ func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]i
 			t.Helper()
 			switch {
 			case scanLoops == 0:
-				// A scan the executor never ran.
 			case source != nil && source.MatchString(cond):
 				if scanRows > 1.005 {
 					fail("%s (loops %g, Index Cond %q) is heldByABlock's probe of %s and read %g rows a loop; want at most one", scan, scanLoops, cond, table, scanRows)
@@ -1057,11 +1025,6 @@ func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]i
 	}
 }
 
-// edgesTargetCounts is, for each link table, how many of its rows the fixture holds that end at
-// the node query reads or at one of its current blocks, by one count(*) of each table: the rows
-// the in read must read of it. A document's current blocks are its document_blocks rows; an
-// item's are its blocks that hold a position. Each count must be above 0, since the fixture
-// writes a link of each table into each read node's blocks, and a count of 0 would judge nothing.
 func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 	t.Helper()
 	blockKind, blocks := "block", `select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $4`
@@ -1090,11 +1053,6 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 	return counts
 }
 
-// graphViewBlockArms is every arm of graph_edges that can end at a block, as the view's own text
-// declares it (edgesBlockArm.String), sorted: each arm parseGraphViewArms reads whose to_kind is a
-// column or one of blockNodeKinds, with its FROM clause. parseGraphViewArms splits the view's text
-// at each top-level UNION ALL; the same split gives each arm's text, whose FROM clause runs from
-// its FROM line to its end.
 func graphViewBlockArms(t *testing.T, q Queryer) []string {
 	t.Helper()
 	var definition string
@@ -1218,9 +1176,6 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 	return lines.String()
 }
 
-// requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
-// the B-tree on (to_kind, to_id, ((artifact_id)::text)), and no other index of block_refs starts
-// with to_kind, so block_refs keeps one index of targets.
 func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1257,10 +1212,6 @@ func requireBlockRefsTargetIndex(t *testing.T, q Queryer) {
 	}
 }
 
-// blockLinkCounts is, for each table that stores a link that can end at a block (each link table,
-// and comments and messages, whose replies_to_block names a block), how many links of it the
-// fixture holds into the blocks of subject, current or not, and how many into other blocks of the
-// same kind.
 func blockLinkCounts(t *testing.T, q Queryer, subject edgesSubject) map[string][2]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1296,9 +1247,6 @@ func blockLinkCounts(t *testing.T, q Queryer, subject edgesSubject) map[string][
 	return counts
 }
 
-// edgesFixture is the data the test reads: the outside graph, the four nodes of the five reads
-// with the links written around each, the issue of the probe case and the nodes of the kinds
-// case, committed and analyzed, with each read the test makes of them.
 type edgesFixture struct {
 	database *store.Store
 	subjects []edgesSubject
@@ -1307,7 +1255,6 @@ type edgesFixture struct {
 	kinds    []edgesRead
 }
 
-// edgesFixtureActor is the actor every row of the fixture names.
 const edgesFixtureActor = `{"kind":"user","id":"alice"}`
 
 // edgesFixtureEpoch is the time of the fixture's first row; each later row is a millisecond
@@ -1587,10 +1534,6 @@ func (w *edgesFixtureWriter) outsideGraph() {
 	}
 }
 
-// edgesSubject is a node of the five reads as the fixture wrote it: the target it is read as, the
-// kind its blocks are stored under, its two current blocks, a block no read lists (one its item
-// removed, or one no current version of its document holds), and the edges main's statement
-// lists and must not list of the rows written around it, before a read's kind filters.
 type edgesSubject struct {
 	node           Target
 	blockKind      string
@@ -1603,9 +1546,6 @@ func (s *edgesSubject) block(index int) Target {
 	return Target{Kind: s.blockKind, ID: s.blocks[index]}
 }
 
-// read is the subject read by query: main's statement with mainArgs, and what it lists and must
-// not list once query's Kinds and ExcludeKinds have dropped the edges of the kinds they drop. A
-// read of whole documents writes no probe (probesNone).
 func (s *edgesSubject) read(name string, query Query, main string, mainArgs ...any) edgesRead {
 	read := edgesRead{name: name, query: query, main: main, mainArgs: mainArgs, hidden: slices.Clone(s.hidden)}
 	if query.WholeDocuments {
@@ -1621,9 +1561,6 @@ func (s *edgesSubject) read(name string, query Query, main string, mainArgs ...a
 	return read
 }
 
-// edgesCiter is a document, an ask, a comment or a message of CORE-2 that cites a subject, with
-// two current blocks, b1 and b2, and, for an item, a block b3 a later revision removed, which has
-// no position.
 type edgesCiter struct {
 	kind, id, blockKind string
 	document            edgesDocument
@@ -1644,8 +1581,6 @@ func (w *edgesFixtureWriter) citer(kind string) edgesCiter {
 	return edgesCiter{kind: kind, id: id, blockKind: item.BlockKind()}
 }
 
-// blockLink writes a mention from block blockID of citer, in its kind's block link table, and
-// answers its source node id and its time.
 func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Target) (string, time.Time) {
 	if citer.kind == "artifact" {
 		return w.blockRef(citer.document, blockID, "mentions", to, nil)
@@ -1653,16 +1588,6 @@ func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Targ
 	return w.itemBlockRef(ItemKind(citer.kind), citer.id, blockID, to)
 }
 
-// cite writes the links of two citers of each kind into subject, one row for each arm of the in
-// statement that can end at a block, and records in whole what a whole-document read lists of
-// them, which for an item is thrown away. The first citer mentions the node in its text alone;
-// the first current block in its text and from its block b1, so its own mention is hidden behind
-// the block's (heldByABlock); the second current block in its text alone; and the gone block in
-// its text and from its block b2, which no read lists. An item's removed block b3 mentions the
-// first current block too, which no read lists from b3: the item no longer holds it. The second
-// citer mentions the node in its text and from its block b1, so its own mention is hidden behind
-// the block's. A whole-document read lists each citer by its own mentions, held or not, and an
-// ask by the mentions of its current parts (asksCitingTheDocument), and no block.
 func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	gone := Target{Kind: subject.blockKind, ID: subject.gone}
 	for _, kind := range []string{"artifact", "comment", "message", "ask"} {
@@ -1823,9 +1748,6 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	return subject
 }
 
-// probeCase writes the issue of the probe case, CORE-3, and edgesProbeDocuments documents that
-// mention it in their own text and in two of their blocks each: the in read lists each block's
-// mention, and hides each document's own behind them (heldByABlock).
 func (w *edgesFixtureWriter) probeCase() edgesRead {
 	issue := Target{Kind: "issue", ID: "CORE-3"}
 	read := edgesRead{
@@ -1844,8 +1766,6 @@ func (w *edgesFixtureWriter) probeCase() edgesRead {
 	return read
 }
 
-// kindsComponent writes the component of the kinds case, which no package helper writes, as
-// backlink_counts_test.go inserts one: under an architecture source and a snapshot of CORE's.
 func (w *edgesFixtureWriter) kindsComponent() Target {
 	w.add("architecture_sources", 2, "CORE", "sjawhar/core", "main", 1, edgesFixtureActor, w.at())
 	w.add("architecture_snapshots", edgesOutsideNodes+1, "CORE", "abc123", "{}", w.at())

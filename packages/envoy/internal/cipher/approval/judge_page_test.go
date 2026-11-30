@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/approval/judge_page_test.go
-// What the approval page says about a record of a judge key: read-only while the model judge
-// holds it, an ordinary card once the judge has handed it to its person, and, once the judge has
-// decided it, who the page names as its decider.
 package approval_test
 
 import (
@@ -24,11 +20,6 @@ import (
 // `agent-secrets status` prints under decided_by.
 const judgeModel = "claude-opus-4-6"
 
-// judgeable tags TEST_SECRET, ada's own human-tier secret, with a judge of 900 seconds and its
-// guidance, as its owner's retag writes them, and wires a judge, a hook that does nothing, so a
-// request for TEST_SECRET is held for the judge from the moment it is written. The chain verifier
-// reads the same live policy (requests.NewChainVerifier), so it holds the judge's approvals to
-// that tag.
 func judgeable(t *testing.T, r *rig) {
 	t.Helper()
 	local := r.machine.Secrets.(*memory.Store)
@@ -82,8 +73,6 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
-	// TEST_SECRET lists ben, whose machine asks for it, so the request waits on ada as before, and
-	// keeps the judge tag judgeable gave it.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, ben, "test-v1"), 900, "grant for the billing job"))
 	enrollmentID, key := r.benSession(t, "ben-box")
 	lifetime := 600
@@ -113,11 +102,6 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 	}
 }
 
-// TestThePageOffersNoDecisionWhileTheJudgeHolds: while the judge holds a record, its page —
-// opened by ada herself, who decides any other request for TEST_SECRET — prints it read-only,
-// saying the judge is deciding it, with no Approve and no Deny. A POST naming it, sent with the
-// form of a card ada does decide, decides nothing, and the machine refuses ada's decision of it
-// outright. Once the judge hands it over, the same page offers ada the ordinary card.
 func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)

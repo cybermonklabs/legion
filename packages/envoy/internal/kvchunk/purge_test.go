@@ -69,7 +69,6 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 		}
 	}
 
-	// The control: the marker a well-formed chunk key's delete leaves is purged.
 	replaced := written.Layout.Keys()[0]
 	if err := kv.Delete(replaced); err != nil {
 		t.Fatalf("delete a chunk: %v", err)

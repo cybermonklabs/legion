@@ -9,14 +9,8 @@ import (
 	"testing"
 )
 
-// guardHit is the end of guard's line for each place that it names, after "spec-check:
-// <path>:<line>".
 const guardHit = ": this line names the command that compares the files with the approved spec, and no CI job runs that command (R2). If the line only mentions the command, for example in a comment, a quoted text, a pattern or a name, reword it.\n"
 
-// testGuard runs guard over the CI-file fixtures of testdata/ci-files and over trees it makes: it
-// names each place of a CI file that names the command that compares the files with the approved
-// spec (R2: "No CI job compares the files"), and an instrument that read no workflow does not
-// pass.
 func testGuard(t *testing.T, binary string) {
 	t.Run("guard passes CI files that do not name the comparison", func(t *testing.T) {
 		t.Parallel()
@@ -39,8 +33,6 @@ func testGuard(t *testing.T, binary string) {
 		root, workflow := workflowTree(t, "      - run: |\n          spec-check \\\n            compare --dir .dispatch/spec --approved a.json\n")
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), named(root, workflow, 6))
 	})
-	// A quote, and a line break between the two words, are ignored: each row names the line that
-	// holds spec-check.
 	t.Run("guard names a quoted subcommand and a value over two lines", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -79,9 +71,6 @@ func testGuard(t *testing.T, binary string) {
 			"      - run: spec-check $'tree' --dir .dispatch/spec\n")
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), named(root, workflow, 5, 6))
 	})
-	// A backslash and the line break after it are ignored, with the indentation after them, so a
-	// $ and its quote that they split, or a quoted word that they split, is named. A word that an
-	// escape builds is not.
 	t.Run("guard names a subcommand that a line continuation splits", func(t *testing.T) {
 		t.Parallel()
 		root, workflow := workflowTree(t, "      - run: |\n"+
@@ -95,9 +84,6 @@ func testGuard(t *testing.T, binary string) {
 			"          pare' --dir .dispatch/spec\n")
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), named(root, workflow, 9, 12))
 	})
-	// A quote in a comment or in a here-document changes nothing for a rule that reads text, so the
-	// audit's two inputs, which run the split comparison behind env -u, are named. The plain
-	// comparison is named, and the same comment before spec-check tree is not.
 	t.Run("guard names a comparison after a quote in a comment or a here-document", func(t *testing.T) {
 		t.Parallel()
 		root, workflow := workflowTree(t, "      - run: |\n"+
@@ -116,7 +102,6 @@ func testGuard(t *testing.T, binary string) {
 			"          : \"it's\"; env -u GITHUB_ACTIONS spec-check tree --dir .dispatch/spec\n")
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), named(root, workflow, 7, 13, 15))
 	})
-	// A quoted text that no shell runs is named too, and the line tells its writer to reword it.
 	t.Run("guard tells the writer to reword a line that no shell runs", func(t *testing.T) {
 		t.Parallel()
 		root, workflow := workflowTree(t, "      - run: echo 'run spec-check compare by hand'\n")
@@ -153,7 +138,6 @@ func testGuard(t *testing.T, binary string) {
 		t.Parallel()
 		root := ciFiles(t, "no-workflow")
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), result{code: 1, stderr: "spec-check: " + root + ": read no workflow\n"})
-		// A workflows directory that holds only an empty directory, beside an action: no workflow.
 		empty := t.TempDir()
 		for _, dir := range []string{filepath.Join(".github", "workflows", "nested"), filepath.Join(".github", "actions", "spec")} {
 			if err := os.MkdirAll(filepath.Join(empty, dir), 0o755); err != nil {
@@ -163,8 +147,6 @@ func testGuard(t *testing.T, binary string) {
 		writeFile(t, filepath.Join(empty, ".github", "actions", "spec", "action.yml"), []byte("runs:\n  using: composite\n"))
 		expect(t, runBinary(t, binary, "", "guard", "--root", empty), result{code: 1, stderr: "spec-check: " + empty + ": read no workflow\n"})
 	})
-	// A word that only holds the command's name is another name, so lines whose job, key, tool or
-	// word only holds spec-check (wordsThatOnlyHoldTheName), in a script, pass the guard.
 	t.Run("guard passes a word that only holds the command's name", func(t *testing.T) {
 		t.Parallel()
 		root, _ := workflowTree(t, "      - run: echo ok\n")
@@ -174,8 +156,6 @@ func testGuard(t *testing.T, binary string) {
 		writeFile(t, filepath.Join(root, "scripts", "a.sh"), []byte(strings.Join(wordsThatOnlyHoldTheName, "\n")+"\n"))
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), result{stdout: "spec-check: " + root + ": no line of 2 CI files names the command that compares the files\n"})
 	})
-	// A word after the command's name that only holds compare, such as a job, another subcommand,
-	// a script or a path (wordsThatOnlyHoldCompare), is another word, so its line passes the guard.
 	t.Run("guard passes a word that only holds compare", func(t *testing.T) {
 		t.Parallel()
 		root, _ := workflowTree(t, "      - run: echo ok\n")
@@ -185,8 +165,6 @@ func testGuard(t *testing.T, binary string) {
 		writeFile(t, filepath.Join(root, "scripts", "a.sh"), []byte(strings.Join(wordsThatOnlyHoldCompare, "\n")+"\n"))
 		expect(t, runBinary(t, binary, "", "guard", "--root", root), result{stdout: "spec-check: " + root + ": no line of 2 CI files names the command that compares the files\n"})
 	})
-	// Each other byte after compare ends the word: the comparison at the end of a line, and before a
-	// space, a quote, ), ;, | or &, is named.
 	t.Run("guard names compare before each byte that ends a word", func(t *testing.T) {
 		t.Parallel()
 		root, workflow := workflowTree(t, "      - run: spec-check compare\n"+
@@ -237,10 +215,6 @@ func testGuard(t *testing.T, binary string) {
 				"spec-check: " + workflow + ":5" + guardHit + "spec-check: " + workflow + ":6" + guardHit,
 		})
 	})
-	// The guard names a line only when the command's name and compare stand next to each other. Each
-	// form outside that claim passes it: another word between the two (docker run's --entrypoint), a
-	// line break and a - between them (a block list of a command), an expansion that builds compare
-	// (a command substitution, a glob, a brace sequence, printf -v), and an alias.
 	t.Run("guard passes each form outside its claim", func(t *testing.T) {
 		t.Parallel()
 		root, _ := workflowTree(t, "      - run: docker run --rm --entrypoint spec-check debian:bookworm-slim compare --dir .dispatch/spec --approved a.json\n"+
@@ -313,8 +287,6 @@ func testGuard(t *testing.T, binary string) {
 	})
 }
 
-// workflowTree is a repository root that holds one workflow, .github/workflows/spec.yaml, whose
-// one job's steps follow its head from line 5 on, and the workflow's path.
 func workflowTree(t *testing.T, steps string) (root, workflow string) {
 	t.Helper()
 	root = t.TempDir()
@@ -326,7 +298,6 @@ func workflowTree(t *testing.T, steps string) (root, workflow string) {
 	return root, workflow
 }
 
-// named is guard's result over root when it names each of lines of workflow.
 func named(root, workflow string, lines ...int) result {
 	var stderr strings.Builder
 	for _, n := range lines {
@@ -343,8 +314,6 @@ func named(root, workflow string, lines ...int) result {
 	}
 }
 
-// ciFiles is the absolute path of testdata/ci-files/<name>, the CI directories of a repository as
-// guard reads them.
 func ciFiles(t *testing.T, name string) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("testdata", "ci-files", name))

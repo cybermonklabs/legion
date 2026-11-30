@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// recordingBus is a Bus that records every envelope it was handed, in the order it was handed
-// them, and fails the nth publish when failOn is n: the order of the two publishes and which of
-// them failed are what every test here reads.
 type recordingBus struct {
 	published []contracts.Envelope
 	calls     int
@@ -51,7 +48,6 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 	return nil
 }
 
-// topics are the topics the bus was handed, in order, which is what a fan-out case states.
 func (b *recordingBus) topics() []string {
 	var topics []string
 	for _, item := range b.published {
@@ -99,7 +95,6 @@ func testEnvelope(topic string) contracts.Envelope {
 	}
 }
 
-// mustParse is renames from value, or a failed test: a case's value is a constant of the test.
 func mustParse(t *testing.T, value string) Renames {
 	t.Helper()
 	renames, err := Parse(value)
@@ -174,9 +169,6 @@ func TestPublisherReportsEachTopicWithItsOwnAnswer(t *testing.T) {
 	}
 }
 
-// TestPublisherFansOutToTheFormerName covers which topics a publish puts on the bus and in which
-// order: the envelope's own topic always first, its copy under the former name after it, and
-// nothing at all beyond the one publish when no pair names the repository the topic names.
 func TestPublisherFansOutToTheFormerName(t *testing.T) {
 	const pair = "sjawhar/legion=cybermonklabs/legion"
 

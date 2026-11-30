@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/private_upstream_test.go
-//
-// The rows of the private destination (Options.PrivateUpstream, BROKER_PROXY_PRIVATE_UPSTREAM):
-// the one bound host whose allowed requests go to an address inside the broker's own cluster, in
-// place of the host's public address. The rig is rig_test.go's with no DialAllow: the destination's
-// name resolves to an address the proxy refuses to every other request, and the rig sends a dial of
-// that address to a stand-in of Dispatch on loopback, a plain-HTTP server that checks each write's
-// token and proof with the verifier Dispatch itself runs (ciphertoken.Verifier), for Dispatch's
-// public origin.
 package proxy
 
 import (
@@ -38,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The private destination of every row here: Dispatch's public host, which the rules bind, and
-// the address it has inside the cluster, the URL's host and port.
 const (
 	privateHost = "dispatch.test"
 	privateName = "dispatch.internal.example"
@@ -54,23 +43,16 @@ var privateAddress = netip.MustParseAddr("10.0.0.5")
 // dials (100.64.0.0/10), as Dispatch's public name resolves inside the tailnet.
 var publicAddress = netip.MustParseAddr("100.100.1.1")
 
-// privateDestination is BROKER_PROXY_PRIVATE_UPSTREAM=dispatch.test=http://dispatch.internal.example:8766.
 func privateDestination() PrivateUpstream {
 	return PrivateUpstream{Host: privateHost, URL: &url.URL{Scheme: "http", Host: net.JoinHostPort(privateName, privatePort)}}
 }
 
-// privateRules is the rig's rules with TEST_MINTED_TOKEN beside its WORKER_TOKEN: a dpop block's
-// inline binding, on the destination's host, carried in Authorization alone, allowing POST under
-// the projects route.
 func privateRules() proxyrules.Rules {
 	rules := testRules()
 	rules.Names = append(rules.Names, dpopBinding(mintedName, privateHost))
 	return rules
 }
 
-// dispatchWrite is one request the stand-in of Dispatch received: the Host it was sent with, its
-// Authorization headers, how many DPoP headers it carried, the person Dispatch's verifier read
-// from the token, and what that verifier answered.
 type dispatchWrite struct {
 	host          string
 	authorization []string
@@ -79,8 +61,6 @@ type dispatchWrite struct {
 	verified      error
 }
 
-// String is the write as a failure message reads it, with the verifier's own words for a token or
-// proof it refused.
 func (w dispatchWrite) String() string {
 	verdict := "accepted"
 	if w.verified != nil {
@@ -89,10 +69,6 @@ func (w dispatchWrite) String() string {
 	return fmt.Sprintf("{Host %s, Authorization %q, %d DPoP header(s), person %q, the verifier: %s}", w.host, w.authorization, w.proofs, w.person, verdict)
 }
 
-// dispatchStandIn is Dispatch behind its in-cluster address: plain HTTP, the verifier Dispatch runs
-// with Dispatch's public origin, and the broker's introspection answering the grant's token as a
-// token acting for its person, bound to the pod's key. It answers 201 to a write the verifier
-// accepts and 401 to any other, and keeps what it received.
 type dispatchStandIn struct {
 	addr string
 	mu   sync.Mutex
@@ -105,7 +81,6 @@ func (d *dispatchStandIn) writes() []dispatchWrite {
 	return append([]dispatchWrite(nil), d.seen...)
 }
 
-// spentProofs is the verifier's replay store, in memory: each proof is taken once.
 type spentProofs struct {
 	mu    sync.Mutex
 	spent map[string]bool
@@ -122,8 +97,6 @@ func (s *spentProofs) CheckAndSetDPoPProofUsed(_ context.Context, jti, jkt, _, h
 	return false, nil
 }
 
-// newDispatchStandIn serves the stand-in until the test ends. key is the pod's: the broker binds
-// the grant's token to its thumbprint.
 func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&key.PublicKey)
@@ -170,10 +143,6 @@ func newDispatchStandIn(t *testing.T, key *ecdsa.PrivateKey) *dispatchStandIn {
 	return d
 }
 
-// newPrivateRig is the rig with the private destination set and the pod's key, holding the one
-// minted grant and the token minted for it beside the rig's own grant, with ranges as its cluster
-// ranges. The destination's name resolves to at, whose dial on the destination's port reaches the
-// stand-in of Dispatch; the destination's bound host resolves to its tailnet address alone.
 func newPrivateRig(t *testing.T, at netip.Addr, ranges []netip.Prefix) (*rig, *dispatchStandIn) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -208,12 +177,6 @@ func (r *rig) writeMinted() (*http.Response, string, error) {
 	return answer, bodyOf(r.t, answer), nil
 }
 
-// writeRefusedAtConnect fails t unless the allowed write is refused at its CONNECT: the command's
-// client gets the proxy's 403, the proxy's refusal line names the destination's bound host, the
-// code ADDRESS_REFUSED and a reason holding want, and nothing is dialled or reaches Dispatch. What
-// the command reads names the rule and never the destination's in-cluster name or the address it
-// resolved to (at): the refusal line's reason, which is the command's answer, holds neither, and
-// the broker's line of the dial that did not happen holds both.
 func writeRefusedAtConnect(t *testing.T, r *rig, standIn *dispatchStandIn, at netip.Addr, want string) {
 	t.Helper()
 	answer, body, err := r.writeMinted()
@@ -251,8 +214,6 @@ func writeRefusedAtConnect(t *testing.T, r *rig, standIn *dispatchStandIn, at ne
 	}
 }
 
-// connectRefused fails t unless a CONNECT to target with password as the proxy's password is
-// refused 403 with nothing dialled, and answers the refusal's Cipher-Proxy-Code and body.
 func connectRefused(t *testing.T, r *rig, target, password string) (string, string) {
 	t.Helper()
 	before := r.dials.Load()
@@ -334,9 +295,6 @@ func TestThePrivateUpstreamTakesTheBoundRouteAlone(t *testing.T) {
 		}
 	}
 
-	// The rig's own grant, whose one name binds example.com: dispatch.test is no host of it, so
-	// its CONNECT is read as any other host's, by dispatch.test's own address, which the proxy
-	// never dials.
 	before = r.dials.Load()
 	other, _, _ := r.connectRaw(net.JoinHostPort(privateHost, "443"), basic(workerPlaceholder))
 	if other.StatusCode != http.StatusForbidden {
@@ -437,8 +395,6 @@ func TestAnUpstreamAtAnAddressThatCarriesAnIPv4AddressIsRefused(t *testing.T) {
 	}
 }
 
-// The second private destination of TestEachPrivateDestinationTakesItsOwnHostAlone: a second bound
-// host, its in-cluster name and address, and the minted grant whose dpop block binds it.
 const (
 	secondHost    = "results.test"
 	secondName    = "results.internal.example"
@@ -451,11 +407,6 @@ var (
 	secondPlaceholder = placeholder.MintedPrefix("secondkind") + "AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPp"
 )
 
-// TestEachPrivateDestinationTakesItsOwnHostAlone: with two private destinations, each bound host's
-// allowed write goes to its own destination's address and to no other: the first host's write
-// reaches the first stand-in alone, with the first host as its Host, and the second's reaches the
-// second alone. Each destination's transport resolves and dials only its own name, so a write to
-// one host never reaches the other's service whatever the order of the writes.
 func TestEachPrivateDestinationTakesItsOwnHostAlone(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -504,12 +455,6 @@ func TestEachPrivateDestinationTakesItsOwnHostAlone(t *testing.T) {
 	}
 }
 
-// TestAnUpstreamThatRebindsAfterItsConnectIsRefusedAtTheDial: the destination's name resolves to
-// a private address when the CONNECT is checked, and to a loopback or link-local address when the
-// write is dialled - a name rebound between the two lookups. The dial checks the addresses it is
-// about to open again (dialUpstream, upstreamAddresses), so the write fails 502 with nothing
-// dialled at the rebound address and nothing reaching Dispatch, though a dial there would reach it,
-// and the broker's line of the refused dial names the rebound address.
 func TestAnUpstreamThatRebindsAfterItsConnectIsRefusedAtTheDial(t *testing.T) {
 	for _, addr := range []string{"127.0.0.1", "169.254.169.254"} {
 		rebound := netip.MustParseAddr(addr)

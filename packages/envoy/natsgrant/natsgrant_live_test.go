@@ -851,9 +851,6 @@ var edgeOwnLanes = []string{
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
 }
 
-// edgeRefusedLanes are notification topics the edge's grant does not publish: the kept role lane
-// and its drain cursors, a role of another project, a role in the form that names no project, the
-// Legion wake topic, a Slack topic, and the exception lane of a GitHub topic.
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch stored-order exits 2 on a usage error, 0 when every document's stored history
-// replays and 1 once one does not, names a mismatch without the document's text, and counts a
-// named document whose versions all record updates below its compaction base as unchecked.
 func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -50,8 +47,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	`).Scan(&artifactID); err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}
-	// The document's one stored update is its base, a paragraph; its first version predates it and
-	// is skipped.
 	tree, err := pmdoc.Parse("Before.\n")
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
@@ -99,8 +94,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 		t.Fatalf("stored-order on a document that does not replay: exit %d, want 1 naming version 3 without its text:\n%s", code, out)
 	}
 
-	// A document a compaction left with its base above every version it holds: update 3 after the
-	// base is checked, no version is compared with the fold, and the run that names it fails.
 	var compactedID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)

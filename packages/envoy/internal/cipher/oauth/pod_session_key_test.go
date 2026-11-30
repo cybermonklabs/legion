@@ -36,15 +36,11 @@ func (f *exchangeFixture) registersBound(t *testing.T, of, uid, session, jkt str
 	}
 }
 
-// podTrade is the issue pod's trade for session, presenting a fresh projected token.
 func (f *exchangeFixture) podTrade(t *testing.T, session string) url.Values {
 	t.Helper()
 	return exchangeForm(f.podToken(t, issuePod, nil), oauthwire.SubjectTokenTypeKubernetes, session)
 }
 
-// TestASiblingRoleCannotTradeForAnotherRolesSession: pod P is registered for A with A's key and
-// for B with B's. A trade presenting P's token for B, proved with A's key, is refused
-// invalid_grant naming B; the same trade proved with B's key is admitted, as is A's own with A's.
 func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	kA, kB := newKey(t), newKey(t)

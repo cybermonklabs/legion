@@ -64,8 +64,6 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 		{"hard breaks", fill("a  \n"), ErrTooManyElements},
 		{"headings", fill("# a\n"), ErrTooManyElements},
 		{"a two-column table", table, ErrTooManyElements},
-		// Escaped syntax, which weighed four elements before an escape weighed one, while the
-		// parse that read it whole allocated 330 to 720 MiB (escapeWeight).
 		{`\~a`, fill(`\~a`), ErrTooManyElements},
 		{`)\_`, fill(`)\_`), ErrTooManyElements},
 		{`\)\_`, fill(`\)\_`), ErrTooManyElements},
@@ -129,8 +127,6 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 	}
 }
 
-// One write's markdown spends one budget, however many operations carry it: two fragments and an
-// inline replacement that each fit the limit alone are refused together once they pass it.
 func TestAWritesFragmentsShareOneElementBudget(t *testing.T) {
 	t.Parallel()
 	half := strings.Repeat("# a\n", MaxDocumentElements/4/2)
@@ -155,9 +151,6 @@ func TestAReadBackCountsNoElements(t *testing.T) {
 	}
 }
 
-// MeasureDocument counts a document as an upload's parse does: for each shape, the most units an
-// upload takes measure within the element limit, and one unit more measures past it. Front matter
-// is counted by neither, so it and 16,384 headings fit, as the headings alone do.
 func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 	t.Parallel()
 	repeated := func(unit string) func(int) string {
@@ -255,11 +248,6 @@ func TestATableRowInsertIsChargedItsRowsAlone(t *testing.T) {
 	}
 }
 
-// An escape weighs an element as the syntax it spells does: the document and its paragraph weigh
-// four, so 32,766 units of `\)\_`, two escapes each, weigh the limit exactly and are read, one unit
-// more is refused, and MeasureDocument counts the same. A backslash inside a code span is no
-// escape, and the text a plain-text write sends is weighed before it is made into markdown: an
-// element for each character its markdown escapes or reads as syntax, two for each line feed.
 func TestAnEscapeWeighsAnElement(t *testing.T) {
 	t.Parallel()
 	units := (MaxDocumentElements - 4) / 2
@@ -286,9 +274,6 @@ func TestAnEscapeWeighsAnElement(t *testing.T) {
 	}
 }
 
-// A piece of inline HTML weighs two elements: the paragraph weighs three, and each `<b>a</b>` five,
-// its two tags and its text, so 13,106 spans weigh 65,533 and are read, 13,107 weigh 65,538 and are
-// refused, and MeasureDocument counts the same.
 func TestInlineHTMLWeighsTwoElements(t *testing.T) {
 	t.Parallel()
 	spans := (MaxDocumentElements - 3) / 5
@@ -303,9 +288,6 @@ func TestInlineHTMLWeighsTwoElements(t *testing.T) {
 	}
 }
 
-// Markdown an upload's parse refuses for its tables' padding measures past the limit rather than as
-// the paragraph the refused table is left as: a 101-column header over 200 one-cell rows, which
-// would pad 20,000 cells, measured 407 elements, where it weighs 82,111 written whole.
 func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	t.Parallel()
 	table := strings.Repeat("| h ", 101) + "|\n" + strings.Repeat("| - ", 101) + "|\n" + strings.Repeat("| x |\n", 200)
@@ -388,8 +370,6 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 			t.Errorf("the schema's node type %s has no spelling here: give it its cheapest markdown, and weigh the elements it makes", typeName)
 		}
 		for index, spelling := range spellings[typeName] {
-			// measure is what units of the spelling weigh, the elements and texts their tree
-			// holds, and how many of its nodes are of the type spelled.
 			measure := func(units int) (weight, elements, texts, spelled int) {
 				markdown := spelling(units)
 				size := MeasureDocument(markdown)

@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// rotationRows are TestTheHoldJournal's rows of infra/README.md's key rotation followed as
-// written: a routine rotation on a history signed partly by the old key and partly by the new one
-// (Claude's round-10 probe ROT4), a leaked key's repair while a hold is live, which ends that hold
-// with the new key before step 4, and a leaked key that signed the row itself.
 func rotationRows(t *testing.T) {
 	ctx := context.Background()
-	// afterStep4 asserts what step 4 leaves: the view reads released, known, Cutovers reads, and a
-	// later lost row restores released after a restart.
 	afterStep4 := func(t *testing.T, r rig) {
 		t.Helper()
 		if p, known := r.HoldView(false).State(ctx); !known || p != natsgrant.OperatorPhaseReleased {
@@ -37,10 +31,6 @@ func rotationRows(t *testing.T) {
 	keepAll := func(string, string) bool { return true }
 
 	t.Run("ROT4: a routine rotation on a mixed history, step 4 as written: the row restored only when the read listed it", func(t *testing.T) {
-		// h-old ran under the old key; steps 1 and 2 moved signing to the new key, and h-new ran
-		// under it, so the hold row is the new key's and step 3's read lists only h-old's rows.
-		// Fails while step 4 restores the row whatever the read listed, as at 886868daac's README:
-		// Bootstrap answers 409 row_exists.
 		readmeSays(t, restoreWhenListed)
 		r := newRig(t)
 		c := r.client(t)
@@ -104,9 +94,6 @@ func rotationRows(t *testing.T) {
 	})
 
 	t.Run("a leaked key that signed the live row: step 4 deletes the row, and every client but the operator is refused until the restore", func(t *testing.T) {
-		// TN deep's Minor 2: when the read lists the hold row, deleting it leaves the auth
-		// service's view unknown until the row is restored. Fails while the README does not say
-		// so in step 4.
 		readmeSays(t, "every client but the operator is refused from that delete until the restore")
 		r := newRig(t)
 		c := r.client(t)
@@ -134,9 +121,6 @@ func rotationRows(t *testing.T) {
 	})
 }
 
-// listingClient is the operator's client after step 1 rolled the new key out to every command that
-// verifies the hold's rows: it signs with the rig's key, the new one, and verifies against it and
-// old.
 func listingClient(t *testing.T, r rig, old ed25519.PublicKey) *holdrecord.Client {
 	t.Helper()
 	cfg := r.Config()

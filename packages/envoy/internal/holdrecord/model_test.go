@@ -93,8 +93,6 @@ type modelRules struct {
 	PrepareRowLoss bool
 }
 
-// currentModel is the current rules as the model runs them: the package's currentRules and every
-// choice of the model's own.
 var currentModel = modelRules{rules: currentRules, Name: "v63", Step1Recorded: true, AbortMoveBeforeDone: true,
 	AtomicAdmit: true, Step1Whole: true, ExpectedMap: true, PrepareMarksUnresolved: true, CompletionSurvivesRowRestore: true,
 	DiskGoneRestore: true, RestoreBack: true, PrepareRowLoss: true}
@@ -245,9 +243,6 @@ func modelProfiles() []modelProfile {
 		modelProfile{modelRules: ownRun, Want: []string{classEveryRun}, Fail: true, OwnRunOnly: true})
 }
 
-// modelTable is what the model's transitions ask of a rule set's table. For the current rules it
-// is the package's own Decide, Final and Stoppable, which is what the hold's commands call; for an
-// earlier rule set or a control it is that set's table.
 type modelTable struct {
 	decide    func(d Done, req modelRequest) error
 	final     func(w Workflow, command string) bool
@@ -264,8 +259,6 @@ type modelDecided struct {
 	answers   *modelAnswers
 }
 
-// modelAnswers is decide's answer to each request on one journal's record, by modelAsk.index:
-// 0 while not asked, then answerAdmitted or answerRefused.
 type modelAnswers [numCmds << 3]uint8
 
 const (
@@ -273,7 +266,6 @@ const (
 	answerRefused
 )
 
-// index is the request's place in a modelAnswers: its command, and a bit for each of its flags.
 func (a modelAsk) index() int {
 	i := int(a.cmd) << 3
 	if a.disksMoved {
@@ -333,8 +325,6 @@ func tableOf(r modelRules) modelTable {
 	return modelTable{decide: t.Decide, final: t.Final, stoppable: t.Stoppable}
 }
 
-// ---------------------------------------------------------------- exploration
-
 func startLabel(sc modelScenario, s modelState) string {
 	l := "start: prepare"
 	switch {
@@ -348,7 +338,6 @@ func startLabel(sc modelScenario, s modelState) string {
 	return l
 }
 
-// stateSeed is the seed of the visited set's state hash.
 var stateSeed = maphash.MakeSeed()
 
 // modelVisited is a walk's visited set: each state's node, under a 64-bit hash of the state. A
@@ -359,8 +348,6 @@ type modelVisited struct {
 	hash func(modelState) uint64
 }
 
-// find returns the node that holds s, or false and the key a node of s goes under. stateOf is a
-// node's state.
 func (v modelVisited) find(s modelState, stateOf func(int32) *modelState) (int32, uint64, bool) {
 	for h := v.hash(s); ; h++ {
 		j, ok := v.node[h]
@@ -373,19 +360,16 @@ func (v modelVisited) find(s modelState, stateOf func(int32) *modelState) (int32
 	}
 }
 
-// modelReading is what disagreement reads of a state: its journal and its disks.
 type modelReading struct {
 	journal modelJournal
 	cur     [2]modelDisk
 }
 
-// modelUnsafe is one unsafe step's kind and the node it reaches, each counted once.
 type modelUnsafe struct {
 	kind string
 	to   int32
 }
 
-// nodeChunk is how many nodes a chunk of a walk's nodes holds.
 const nodeChunk = 1 << 14
 
 // nodeList is a walk's nodes, held in chunks of nodeChunk, so a walk that grows to hundreds of
@@ -396,7 +380,6 @@ type nodeList[T any] struct {
 	n      int32
 }
 
-// add appends v and returns its index.
 func (l *nodeList[T]) add(v T) int32 {
 	last := len(l.chunks) - 1
 	if last < 0 || len(l.chunks[last]) == nodeChunk {
@@ -439,8 +422,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	visited := modelVisited{node: map[uint64]int32{}, hash: func(s modelState) uint64 { return maphash.Comparable(stateSeed, s) }}
 	stateOf := func(j int32) *modelState { return &nodes.at(j).s }
-	// reach returns the node of s, which it adds, reached from parent by the step label, when s is
-	// new.
 	reach := func(s modelState, parent int32, label string) int32 {
 		j, h, ok := visited.find(s, stateOf)
 		if !ok {
@@ -519,8 +500,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	opFrom = append(opFrom, len(opTo))
 	n := nodes.n
-	// The operator steps reversed, in one list too: the steps into node j come from the nodes
-	// revFrom[revStart[j]:revStart[j+1]], in node order.
 	revStart := make([]int, n+1)
 	for _, j := range opTo {
 		revStart[j+1]++
@@ -562,9 +541,6 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	return int(n), viol, differ
 }
 
-// modelRun is one rule set's run at one bound: its states and counterexamples in all, by
-// workflow, and by class, the workflows each class was found in, the shortest trace of each class,
-// and where the package's readings differed from the model's.
 type modelRun struct {
 	states, total int
 	byWorkflow    map[string]int
@@ -610,8 +586,6 @@ func (m modelRun) found(want string) int {
 	return n
 }
 
-// modelCount is a rule set's run as the frozen model counted it at bound 2: its states and its
-// counterexamples, and, for a control, how many it found of each class it names.
 type modelCount struct {
 	states, counterexamples int
 	classes                 map[string]int
@@ -673,8 +647,6 @@ var pinnedBound2 = map[string]modelCount{
 	"v63-OwnRunOnly":             {1459879, 144, map[string]int{classEveryRun: 144}},
 }
 
-// The current rules' runs by workflow, pinned from this model at bound 2. Bound 3 is not pinned:
-// see TestTheHoldJournalModel's bound-3 comment.
 var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701, "buckets-create": 1208,
 	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019}
 
@@ -693,8 +665,6 @@ func TestTheModelCommandSetCanBeRangedTwice(t *testing.T) {
 	}
 }
 
-// The visited set keeps states whose hashes collide apart: with one hash for every state, each new
-// state goes under the next free key, and each state already added finds its own node.
 func TestTheVisitedSetKeepsStatesWithOneHashApart(t *testing.T) {
 	var states []modelState
 	v := modelVisited{node: map[uint64]int32{}, hash: func(modelState) uint64 { return 7 }}
@@ -715,24 +685,6 @@ func TestTheVisitedSetKeepsStatesWithOneHashApart(t *testing.T) {
 	}
 }
 
-// The model of the hold's workflows, run on this package's journal and table. The frozen bundle's
-// profiles reproduce its counts: v62 finds no counterexample at two crashes and restores per run
-// (31,948 states) and at three (139,812), and every earlier rule set and every rule set with one of
-// v62's fixes removed is a control that finds a counterexample of each class it names, asserted by
-// the class's name, with the bundle's counts. The current rules add WayOut, EveryCommandStoppable,
-// EndIsFinal, BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort and
-// ReleasedNoJournalAbort, and are run with a command that fails for good after its intent (in
-// hub-restore the census, or a prove after a done prove, after which a done prove's disk may be
-// lost) and a row lost in prepare and restored released: they find no counterexample at bound 2 by
-// default, and at bound 3 with HOLDRECORD_MODEL_BOUND3=1, with pinned state counts. Their controls
-// without WayOut, without EveryCommandStoppable, without HubAbortAfterStop, without DiskGoneRestore
-// and without RestoreBack find the stranded hold (classWayOut): the first in every workflow but
-// hub-restore, the second in every workflow that runs no buckets command, the last three in
-// hub-restore. Their controls without ReleasedPrepareAbort and without ReleasedNoJournalAbort each
-// find the hold a row lost in prepare orphans (classOrphan), with its journal and with none. Their
-// control in which a stop records its own run alone (OwnRunOnly) finds hold release moving the row
-// over an earlier run's change (classEveryRun). At every hub-restore state of the current rules the
-// package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
 	// A soft memory limit keeps the heap near its live size if the model grows. The default run at
 	// parallelism 4 peaks below 1 GiB RSS (pinnedBound2). Cleanup restores the limit after the

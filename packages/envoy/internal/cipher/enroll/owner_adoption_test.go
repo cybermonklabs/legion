@@ -1,7 +1,3 @@
-// owner_adoption_test.go drives the principal an enrollment's requests belong to (ownerKey) and
-// the one move it adds to the carry: the next enrollment of a Legion claim takes what a dormant
-// enrollment of that claim still holds, after the session carry, and nothing else moves by owner
-// beyond that. The session carry itself is session_adoption_test.go's.
 package enroll
 
 import (
@@ -40,7 +36,6 @@ func claimPod(t *testing.T, r podRig, launcher Credential, claim, session, podUI
 	return enr
 }
 
-// ownerAndClaimOf are the owner and the claim an enrollment records, "" for a null.
 func ownerAndClaimOf(t *testing.T, svc *Service, id uuid.UUID) (owner, claim string) {
 	t.Helper()
 	if err := svc.Store.Pool.QueryRow(context.Background(), `select coalesce(owner,''), coalesce(claim,'') from enrollments where id=$1`, id).
@@ -50,7 +45,6 @@ func ownerAndClaimOf(t *testing.T, svc *Service, id uuid.UUID) (owner, claim str
 	return owner, claim
 }
 
-// requestHolder is the enrollment a request hangs off now.
 func requestHolder(t *testing.T, svc *Service, request string) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -163,12 +157,6 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	}
 }
 
-// TestTheNextPodOfAClaimTakesWhatTheLastOneLeft is the case this change exists for: a role's pod asks for a
-// secret and its box ends before a person answers; the person approves it while no pod of the
-// role is up; the role's next pod comes up under a session of its own, which the session carry
-// cannot follow. It takes the grant and the request off the dormant pod because it states the
-// same claim, and another role of the same service, which enrols first, takes nothing. The value
-// reaching that next pod over HTTP is api's TestTheNextPodOfAClaimReceivesTheValueAPersonApprovedForTheLastOne.
 func TestTheNextPodOfAClaimTakesWhatTheLastOneLeft(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -238,11 +226,6 @@ func TestAResumedSessionGetsItsOwnGrantBackAfterAnotherSessionOfThePersonEnrolle
 	}
 }
 
-// TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants: the claim rule takes only from a dormant
-// enrollment, whose box has ended, and the person's and the machine's rows move by the session
-// carry alone. A live enrollment of the same owner keeps what it holds when another enrollment of
-// that owner comes up: a person signing in on a second box, and a second pod of one claim beside a
-// first that is still running.
 func TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants(t *testing.T) {
 	ctx := context.Background()
 	t.Run("a person's sign-in on another box", func(t *testing.T) {
@@ -277,10 +260,6 @@ func TestALiveEnrollmentOfTheSameOwnerKeepsItsGrants(t *testing.T) {
 	})
 }
 
-// TestAnEnrollmentWithNoOwnerKeepsTodaysRule: every enrollment live when migration 0035 applies
-// records no owner, and a null owner is owned by its own enrollment alone. A dormant pod of a claim
-// whose row records none is taken by no later pod of the claim: its grant waits for its own
-// session's next enrollment, or for the carry sweep, as before.
 func TestAnEnrollmentWithNoOwnerKeepsTodaysRule(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
@@ -381,7 +360,6 @@ func TestAClaimIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	})
 }
 
-// requestSessionOf is the session a request names for its wake (requests.session_id), "" for none.
 func requestSessionOf(t *testing.T, svc *Service, request string) string {
 	t.Helper()
 	var session string
@@ -391,7 +369,6 @@ func requestSessionOf(t *testing.T, svc *Service, request string) string {
 	return session
 }
 
-// adoptedFrom is the predecessor and the rule of the one enrollment.adopted row on enrollment to.
 func adoptedFrom(t *testing.T, svc *Service, to uuid.UUID) (from uuid.UUID, rule string, dormant bool) {
 	t.Helper()
 	if err := svc.Store.Pool.QueryRow(context.Background(), `select (detail->>'from')::uuid, coalesce(detail->>'rule',''), (detail->>'dormant')::boolean
@@ -696,16 +673,6 @@ func holdEnrollment(t *testing.T, svc *Service, id uuid.UUID) (release func()) {
 	return release
 }
 
-// TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged: a paired account's pod takes
-// what the other account's enrollments of its session name hold by the session rule, and nothing
-// more than that rule gives; the claim rule beside it reads the owner alone and is as it was.
-// Three pods of one claim ran as the first account: one of the session name the next pod states,
-// one of another name, both ended dormant holding a grant, a pending request and a withheld
-// name, and one of a third name still up and holding a grant. The claim's next pod, running as
-// the paired account, takes all three things from the first by the session rule, although the
-// claim rule finds that row too; only the grant and the request from the second, by the claim
-// rule, which leaves a withheld name where it is because a withhold binds a session name; and
-// nothing from the live third.
 func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)

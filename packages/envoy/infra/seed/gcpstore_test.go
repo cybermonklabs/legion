@@ -105,8 +105,6 @@ func TestGCPStoreKeepsTheStoreContract(t *testing.T) {
 	testStoreContract(t, func(t *testing.T) (Store, string) { return gcpStoreOn(t, newFakeGCP(t)), gcpSecret })
 }
 
-// A failed read of version 1 just before the add wrote nothing, so Put refuses: ErrRefused, no
-// version id, no AddSecretVersion.
 func TestGCPPutRefusesWhenItCannotReadVersionOne(t *testing.T) {
 	f := newFakeGCP(t)
 	f.failures = map[string]codes.Code{"AccessSecretVersion 1": codes.PermissionDenied}
@@ -162,8 +160,6 @@ func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
 			f.unlisted = 1
 			return f.with(seedValue, enabled)
 		}, "already serves version 1 by default (latest)", 0},
-		// The listing counts what latest does not name yet, destroyed versions included, across
-		// every page.
 		{"a destroyed version only the listing shows", func(f *fakeGCP) *fakeGCP {
 			f.unnamed = 1
 			return f.with("", destroyed)
@@ -428,9 +424,6 @@ func TestGCPVerify(t *testing.T) {
 			require.Equal(t, []string{"GetSecret", "GetSecretVersion"}, f.recorded(), "verify reads no value of a version Secret Manager does not serve")
 		})
 	}
-	// The newest version can stop being served after GetSecretVersion reported it: here a disabled
-	// version lands just before AccessSecretVersion reads, which Secret Manager then refuses, and the
-	// store names that version with one more GetSecretVersion.
 	t.Run("a latest version disabled between describe and access", func(t *testing.T) {
 		f := newFakeGCP(t).with(seedValue, enabled)
 		f.lateWriter = &gcpVersion{value: seedValue, state: disabled}
@@ -610,10 +603,8 @@ func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
 	}
 }
 
-// whole is a configuration value that is the seed itself.
 func whole(seed string) string { return seed }
 
-// split is seed with sep between its halves.
 func split(seed, sep string) string { return seed[:len(seed)/2] + sep + seed[len(seed)/2:] }
 
 // serviceAccount writes a service account key, as Application Default Credentials find one through
@@ -725,7 +716,6 @@ func TestGCPEndpoint(t *testing.T) {
 	require.Empty(t, f.recorded())
 }
 
-// captureStderr runs run with the process's stderr pointed at a file and returns what it wrote.
 func captureStderr(t *testing.T, run func()) string {
 	t.Helper()
 	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
@@ -765,7 +755,6 @@ func TestGCPClientLogsNothing(t *testing.T) {
 	})
 	require.Empty(t, written, "the client library wrote to stderr")
 
-	// The control: the same library with no logger of the store's prints the request it sends.
 	f.setMode("check")
 	written = captureStderr(t, func() {
 		client, err := secretmanager.NewClient(ctx, option.WithEndpoint(addr),
@@ -821,8 +810,6 @@ func TestGCPNoSeedReachesAnOutput(t *testing.T) {
 	}
 }
 
-// The fake fails a test on any call the store does not make: a call outside the mode's, a request
-// with a field it does not expect, or a call without the test's bearer token.
 func TestTheGCPFakeRecordsEveryCallItDoesNotExpect(t *testing.T) {
 	f := newFakeGCP(t)
 	addr := serveGCP(t, f)
@@ -881,7 +868,6 @@ func TestTheGCPFakeRecordsEveryCallItDoesNotExpect(t *testing.T) {
 	f.unexpected = nil
 	f.mu.Unlock()
 
-	// The same calls, as the store makes them in their mode, are answered.
 	f.setMode("generate")
 	_, err = client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: gcpSecret})
 	require.NoError(t, err)

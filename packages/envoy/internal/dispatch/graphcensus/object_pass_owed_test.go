@@ -25,8 +25,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 		values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`)
 	writeEveryOwedNode(t, database)
-	// removedRef is the address of the document the "a document" case makes and the removal case
-	// removes.
 	var removedRef string
 	for _, event := range []struct {
 		name string
@@ -110,7 +108,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 			`)
 		}},
 		{name: "a removed document whose node stands", owed: true, write: func(t *testing.T) {
-			// The document the "a document" case made holds its node by now.
 			if err := database.Pool.QueryRow(context.Background(), `
 				with removed as (
 					delete from artifacts where issue_key = 'CORE-1' and slug = 'notes' returning id, ref_key
@@ -170,7 +167,6 @@ func writeEveryOwedNode(t *testing.T, database *store.Store) {
 	}
 }
 
-// newestEventID is the id of the newest event the log holds, 0 where it holds none.
 func newestEventID(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var newest int64
@@ -180,7 +176,6 @@ func newestEventID(t *testing.T, database *store.Store) int64 {
 	return newest
 }
 
-// requireObjectPassOwed fails unless EventsOweObjectPass over (after, through] answers want.
 func requireObjectPassOwed(t *testing.T, database *store.Store, after, through int64, want bool, when string) {
 	t.Helper()
 	owed, err := EventsOweObjectPass(context.Background(), database.Pool, after, through)

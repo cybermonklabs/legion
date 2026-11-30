@@ -149,9 +149,7 @@ func TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations(t *te
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(9)).
 		statusAt(hour(0), "in_progress").
 		statusAt(hour(2), "testing").
-		// The first review.
 		statusAt(hour(3), "needs_review").
-		// Sent back: two hours of implementing and one of testing follow it.
 		statusAt(hour(4), "in_progress").
 		statusAt(hour(6), "testing").
 		statusAt(hour(7), "needs_review").

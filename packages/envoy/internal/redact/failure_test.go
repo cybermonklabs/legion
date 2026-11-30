@@ -142,9 +142,6 @@ func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 	}
 }
 
-// TestMaskedPrintsItsTextAndUnwrapsToTheError: a failure a caller has put in words of its own - a
-// status the transport recorded, fixed text - prints those words alone and none of the error's
-// text, and still unwraps to the error, so errors.Is and errors.As classify it as before.
 func TestMaskedPrintsItsTextAndUnwrapsToTheError(t *testing.T) {
 	cause := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	err := fmt.Errorf("get https://%s@issuer.example: %w", failureSecret, cause)

@@ -68,8 +68,6 @@ func motoIAM(t *testing.T, endpoint string, keys motoKeys, params url.Values) []
 	return answer
 }
 
-// motoUser creates the IAM user name in moto, with policy as its one inline policy when it is not
-// empty, and an access key, which it answers.
 func motoUser(t *testing.T, endpoint string, root motoKeys, name, policy string) motoKeys {
 	t.Helper()
 	motoIAM(t, endpoint, root, url.Values{"Action": {"CreateUser"}, "UserName": {name}})

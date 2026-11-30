@@ -7,17 +7,6 @@ import (
 	"time"
 )
 
-// UntilChanged reads at its start, at each change its reading's source signals and once more at
-// its end, and nowhere else, and gives up the margin before the test binary's deadline with its
-// line on stderr and the same failure, naming its last reading. The child's waits read a clock the
-// child moves (stepClock), which fires a wait's timer only once the wait waits on it (waitFrames),
-// and the child reads which timers they armed. The wait begun an hour before the margin is handed a
-// change after its first reading, reads again, then waits with no change coming: it must have armed
-// one timer, for the margin, take its tick there, read once more and give up naming that reading.
-// The wait begun at the margin must read once, arm nothing and give up. A wait that reads again with
-// no change before its end, one whose timer is for another moment than the margin or is never
-// waited on, one that does not read again at the margin, and one that reads twice or arms a timer
-// past it, each fails a row of the child by name, at whatever speed the machine runs the child.
 func TestUntilChangedReadsAtEachChangeAndGivesUpAtTheMargin(t *testing.T) {
 	stdout, stderr := runChildMeantToFail(t, "TestUntilChangedChild")
 	name := "TestUntilChangedChild/"
@@ -33,12 +22,6 @@ func TestUntilChangedReadsAtEachChangeAndGivesUpAtTheMargin(t *testing.T) {
 	}
 }
 
-// TestUntilChangedChild is the child of TestUntilChangedReadsAtEachChangeAndGivesUpAtTheMargin. Its
-// waits read a stepClock an hour before the margin. The first wait's first reading hands it a
-// channel already closed, a change that came after that reading, and its second a channel nothing
-// closes; a third reading before the margin fails the row and ends the wait. The wait's timer, once
-// it waits on it, moves the clock to the margin, so the second wait begins there. It runs only when
-// the parent re-executes this binary.
 func TestUntilChangedChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestUntilChangedReadsAtEachChangeAndGivesUpAtTheMargin")

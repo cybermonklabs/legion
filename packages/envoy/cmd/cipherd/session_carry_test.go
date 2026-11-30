@@ -72,15 +72,6 @@ const (
 	carryStranger       = "carry-stranger"
 )
 
-// TestASessionsGrantFollowsItToANewBox is the live measurement of the carry: in each of the three
-// shapes a new box takes, a session enrols, asks for the secret a person owns, has that person
-// approve it on the broker's own page, reads the value, and then enrols the same session name on
-// the new box — where it must read the same value from the same grant, with no second request and
-// no second grant. Beside them: the old box's session ending before the new one enrols, a request
-// left pending across the move, and the refusal that must stand, another session name reaching
-// for that grant.
-//
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -195,8 +186,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 					grant, held.GrantEnrollment, moved.enrollmentID)
 			}
 
-			// The old box stops last: its helper ends the session it enrolled once the new box is
-			// up. That end must take nothing the session still holds.
 			rig.endSession(first.key, first.credential, old)
 			rig.requireValue(moved, grant, shape.secret, shape.value,
 				"ending the enrollment the session moved off takes nothing from the session: that enrollment holds no grant any more")
@@ -231,9 +220,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 
 	t.Run("a request left pending across the move is granted to the moved session", func(t *testing.T) {
-		// The pending half. The person is asked while the session runs on the first box and
-		// answers after it has moved, which is minutes later and a box later: the approval has to
-		// land on the session as it stands then, not on the row that asked.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryPendingSession)
@@ -272,9 +258,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 
 	t.Run("another session name is refused the grant on either box", func(t *testing.T) {
-		// The rule the carry must not weaken, and the one arm here that holds at this head too:
-		// what follows a session is that session's name under one principal, so a second session
-		// of the very same fleet, on the very same box or on the new one, reaches none of it.
 		rig := newRig(t)
 		firstKey, secondKey := proofKey(t), proofKey(t)
 		firstCredential := rig.machineCredential(firstKey, carryStrangerOwner)
@@ -300,8 +283,6 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	})
 }
 
-// enrollmentTookName is the line the broker logs once an enrollment that took its session name
-// from the account paired with its own has committed.
 const enrollmentTookName = "broker: an enrollment took a session name from the account paired with its own"
 
 // TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant is the carry across
@@ -321,8 +302,6 @@ const enrollmentTookName = "broker: an enrollment took a session name from the a
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T) {
 	t.Parallel()
-	// One issuer stands in for the cluster's ServiceAccount token issuer and for the approval
-	// page's provider, as approval_page_test.go's fixture has one serve both.
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "pod-key")
 	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -348,9 +327,6 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		old      pod
 		grant    string
 	}
-	// start starts a broker with env on a database of its own and drives it to that state: the
-	// service logs in once, its credential enrols the old account's pod under the name, and that
-	// pod asks for fleetPerson's secret, which she approves on the broker's own page.
 	start := func(t *testing.T, env ...string) moving {
 		t.Helper()
 		databaseURL := storetest.URL(t)
@@ -420,8 +396,6 @@ type box struct {
 	credential string
 }
 
-// carryRig is the one running broker this test drives, everything it needs to reach it, and the
-// database handle it counts rows with. Each arm builds one holding its own t.
 type carryRig struct {
 	t    *testing.T
 	ctx  context.Context
@@ -444,9 +418,6 @@ func (r carryRig) pods() podBroker {
 	return podBroker{t: r.t, base: r.base}
 }
 
-// machineCredential trades a machine's own Google identity token, with a DPoP proof of key, for
-// the launcher credential the exchange mints for it: the whole of what a machine does before it
-// enrols anything. The machine is the pinned fleet's, on the instance its entry allows.
 func (r carryRig) machineCredential(key *ecdsa.PrivateKey, session string) string {
 	r.t.Helper()
 	status, body := newLiveBroker(r.addr, key).exchange(r.t, machineForm(
@@ -503,8 +474,6 @@ func (r carryRig) enrol(launcherKey *ecdsa.PrivateKey, credentialID, runtimeID, 
 	return pod{runtimeID: runtimeID, key: key, enrollmentID: enrolled.EnrollmentID}
 }
 
-// grantOn is the state every arm starts from: a session of the name sessionID enrols on the box b
-// and is granted secret (grantedTo). It answers the session and the grant id it now holds.
 func (r carryRig) grantOn(b box, sessionID, runtimeID, secret, value, approver string) (pod, string) {
 	r.t.Helper()
 	session := r.enrol(b.key, b.credential, runtimeID, sessionID)
@@ -532,25 +501,17 @@ func (r carryRig) grantedTo(session pod, sessionID, secret, value, approver stri
 	return held.Grant
 }
 
-// pairedGrant is the state a move across BROKER_SESSION_ACCOUNT_PAIRS starts from: by's
-// credential enrols podAccount's pod runtimeID under pairedSession through pods, and that pod is
-// granted fleetPerson's secret (grantedTo). It answers the pod and the grant id it now holds.
 func (r carryRig) pairedGrant(pods podBroker, by launcher, runtimeID string) (pod, string) {
 	r.t.Helper()
 	old := pods.enroll(by, runtimeID, podAccount, pairedSession)
 	return old, r.grantedTo(old, pairedSession, personSecret, personSecretValue, fleetPerson)
 }
 
-// readValues has p release grantID's values and answers what the broker said, refusal and all: the
-// one call every carry arm turns on.
 func (r carryRig) readValues(p pod, grantID string) (int, []byte) {
 	r.t.Helper()
 	return r.pods().signed(p, "/v1/grants/"+grantID+"/values", nil)
 }
 
-// requireValue fails unless p reads secret=value from grantID, quoting the broker's own answer and
-// saying what that read proves. proves is the sentence the arm is making, so a failure says which
-// of them the broker refused.
 func (r carryRig) requireValue(p pod, grantID, secret, value, proves string) {
 	r.t.Helper()
 	status, answer := r.readValues(p, grantID)

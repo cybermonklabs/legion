@@ -41,9 +41,6 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-// publishOnly completes Publisher and bus.Sender for a test publisher the outbox only publishes
-// through: a Request answers that it is not served, and the publisher is always connected, so its
-// connection never changes. A test publisher that takes role forwards serves Request itself.
 type publishOnly struct{}
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
@@ -788,8 +785,6 @@ func TestRunPublishesADeletedCommentsCreateAsRecordedAndItsDeleteAfterIt(t *test
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Author: alice, Body: body}},
 	})
-	// The delete, before the outbox has run: the row's body cleared and marked, as
-	// clearDeletedPostBody leaves it, and the delete's own event appended.
 	var deletedAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
 		update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
@@ -1836,10 +1831,6 @@ func TestRunRetriesFailedIssuePublication(t *testing.T) {
 	}
 }
 
-// A full batch of events that fail every attempt holds back only their own issue: the event that
-// failed first is backed off, every later one of its issue is held behind it on the issue's topic
-// family without an attempt of its own, and an event of another issue is published by the same
-// scan, which returns rather than read the failing batch again and again.
 func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2033,8 +2024,6 @@ func TestRunMarksIssueLessTargetedMessagesPublishedWithoutRepublishing(t *testin
 	}
 }
 
-// A priority's write appends an event with no owner (api/priorities.go priorityEvent): the outbox
-// finds no destination for it, sends nothing, and settles it published.
 func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2102,7 +2091,6 @@ func runOn(t *testing.T, outbox *Outbox) func() {
 	}
 }
 
-// runResting installs the timer clock and rest reader before starting Run.
 func runResting(t *testing.T, outbox *Outbox, timers *clocktest.Fake) (stop func(), atRest func(string)) {
 	t.Helper()
 	outbox.clock = timers
@@ -2110,7 +2098,6 @@ func runResting(t *testing.T, outbox *Outbox, timers *clocktest.Fake) (stop func
 	return runOn(t, outbox), atRest
 }
 
-// notify coalesces hook calls while a wake is already buffered.
 func notify(wake chan<- struct{}) func() {
 	return func() {
 		select {
@@ -2165,8 +2152,6 @@ func seedIssue(t *testing.T, database *store.Store, key string, route *string) {
 	}
 }
 
-// seedAsk inserts an ask the way every insert site does: the row plus its author as
-// a follower when the author is a session.
 func seedAsk(t *testing.T, database *store.Store, issueKey string, author model.Actor, question string) string {
 	t.Helper()
 	authorJSON, err := json.Marshal(author)

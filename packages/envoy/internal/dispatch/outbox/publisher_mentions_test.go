@@ -38,8 +38,6 @@ func mentionsOf(sessionIDs ...string) []any {
 	return mentions
 }
 
-// seedMentionDelivery records an attempt of commentID's mention of sessionID, pinned to it
-// (seedDelivery).
 func seedMentionDelivery(t *testing.T, database *store.Store, commentID, sessionID, outcome string) {
 	t.Helper()
 	seedDelivery(t, database, commentID, "session:"+sessionID, sessionID, outcome)
@@ -302,12 +300,6 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 	}
 }
 
-// TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames: a session:<id> mention whose
-// lookup went unanswered is unpinned in the payload, and its attempt names no session until the
-// sender resolves it. Its <id> is still the session it can reach, so the author and route copies
-// its creation suppressed for that session follow its attempt as a pinned mention's do: held back
-// while it is pending or queued, skipped once it was sent, published once it failed or its
-// unclaimed attempt waited past the claim lease.
 func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -344,7 +336,6 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 			if tc.copy == "author" {
 				payload["reply_to"] = rootID
 			} else {
-				// role:reviewer's own lookup found s1, which the unanswered mention names.
 				route = new("role:reviewer")
 				payload["suppress_route"] = true
 				payload["suppressed_route"] = "role:reviewer"
@@ -367,13 +358,6 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 	}
 }
 
-// TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention: a route whose string is the
-// target of a mention whose lookup went unanswered is suppressed by that string alone, with no
-// session known. Its copy follows that target's attempt: held back while it is pending, skipped
-// once it was sent, published once it failed. A route moved to another string since carries no
-// create-time suppression of its own and is published to whatever the mention did - unless it
-// names the very session that mention's sender pinned on its attempt row, every copy bound for
-// whose own topic is left to that mention (destinations.addSession, destinations.leftToMention).
 func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testing.T) {
 	t.Parallel()
 	const (
@@ -426,7 +410,6 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 	}
 }
 
-// nextAttempt reads an event's attempt count and when it is next due, nil when it is due now.
 func nextAttempt(t *testing.T, database *store.Store, eventID int64) (attempts int, due *time.Time) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -662,12 +645,6 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 	}
 }
 
-// TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere drives the scan itself: a new
-// comment whose claimant copy is held back for its mention still being sent is deferred only when
-// that is all that kept the attempt from finishing. When NATS denies another destination of the
-// same event, the attempt is backed off like any denied one - counted, its retry.Delay waited, the
-// destinations it reached recorded - rather than retried every mentionPendingDelay uncounted. When
-// the connection fails, the event is released for the next scan as any event that met it is.
 func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 	t.Parallel()
 	const (
@@ -701,8 +678,6 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 			seedIssue(t, database, "T-1", &route)
 			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
 			alice := model.Actor{Kind: "user", ID: "alice"}
-			// A reply to a session's comment: its destinations are the issue topic, the role
-			// route, the claimant route and then the author route.
 			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
 			commentID := seedComment(t, database, "T-1", alice, "@session-claimant ship it.", &root)
 			event := appendEvent(t, database, broker, model.Event{
@@ -746,8 +721,6 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 	}
 }
 
-// TestARetryReachesTheClaimantTheScanReads: the claimant comes from the scan's read of the issue,
-// so an attempt after the claim moved reaches the new holder, and a person's claim reaches no one.
 func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	t.Parallel()
 	const issueTopic = "notifications.dispatch.issue.T-1.message.created"
@@ -992,12 +965,6 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 	}
 }
 
-// TestAResumedMentionsHeldCopyFollowsItsResend: a comment.created whose mention the delivery sweep
-// resends is published without that session's copy and marked published like any other event.
-// When the resend fails, the event's own publish still never sends the copy, and the fallback
-// pass publishes it once, to the session's own topic only, under the mention's dedupe key,
-// changing nothing of the event's row; a second pass sends nothing. When the resend is sent
-// instead, the pass publishes no copy and settles what it held.
 func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1047,8 +1014,6 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 				commentID, tc.resend); err != nil {
 				t.Fatalf("settle the resend %s: %v", tc.resend, err)
 			}
-			// The event's own publish, as a retry of it runs, reads the resend's outcome now and
-			// still leaves s1's topic to what the outbox held for it.
 			var decoded model.Event
 			raw, err := json.Marshal(event)
 			if err != nil {
@@ -1098,8 +1063,6 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 	}
 }
 
-// failingPublisher is a NATS that answers every publish to topic with answer - a grant's denial,
-// or NATS being unreachable - and accepts the rest.
 type failingPublisher struct {
 	publishOnly
 	mu       sync.Mutex
@@ -1122,31 +1085,24 @@ func (p *failingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(nil)
 }
 
-// allow lifts the failure: every later publish is accepted.
 func (p *failingPublisher) allow() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.topic = ""
 }
 
-// seen is how many publishes to topic failed, and the topics of those accepted.
 func (p *failingPublisher) seen() (int, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.failures, topicsOf(p.accepted)
 }
 
-// all is every envelope NATS accepted, in the order it took them.
 func (p *failingPublisher) all() []contracts.Envelope {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]contracts.Envelope(nil), p.accepted...)
 }
 
-// seedHeldFallbackCopy writes a comment on issue T-1, routed to session:s1, that mentions s1, whose
-// attempt the delivery sweep resends; scans its comment.created event through deps, which holds
-// s1's copy as a fallback row on s1's own topic; and fails the resend, so the next fallback pass
-// publishes that copy. It returns the comment's id.
 func seedHeldFallbackCopy(ctx context.Context, t *testing.T, deps Deps) string {
 	t.Helper()
 	route := "session:s1"
@@ -1170,7 +1126,6 @@ func seedHeldFallbackCopy(ctx context.Context, t *testing.T, deps Deps) string {
 	return commentID
 }
 
-// heldCopyRow is a comment_fallback_copies row as a test reads it.
 type heldCopyRow struct {
 	attempts  int
 	settled   bool
@@ -1178,7 +1133,6 @@ type heldCopyRow struct {
 	due       *time.Time
 }
 
-// readHeldCopy reads commentID's fallback row at destination.
 func readHeldCopy(t *testing.T, database *store.Store, commentID, destination string) heldCopyRow {
 	t.Helper()
 	var row heldCopyRow
@@ -1208,9 +1162,6 @@ func TestAFallbackCopyWhoseMentionIsStillBeingSentIsClaimedAgainOnlyOnceItsWaitH
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	// The mention is being sent again: a sender claimed its attempt just now, and that attempt was
-	// created a lease ago, so the pass reads it as a send it waits no longer on
-	// (model.MentionResumedSQL) and leaves the row to a later pass.
 	if _, err := database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'pending', claimed_at = now() where comment_id = $1
 	`, commentID); err != nil {
@@ -1251,8 +1202,6 @@ func TestAFallbackCopyWhoseMentionIsStillBeingSentIsClaimedAgainOnlyOnceItsWaitH
 		t.Fatalf("the passes published %#v, want the scan's issue topic alone while the mention is in flight", published)
 	}
 
-	// Once the mention has failed and the wait has passed, the next pass claims the row and
-	// publishes the copy.
 	if _, err := database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed' where comment_id = $1
 	`, commentID); err != nil {
@@ -1275,12 +1224,6 @@ func TestAFallbackCopyWhoseMentionIsStillBeingSentIsClaimedAgainOnlyOnceItsWaitH
 	}
 }
 
-// TestAFallbackCopyNATSDeniesIsRetriedPastTheDeadLetterThresholdUntilItIsPublished: a held copy
-// whose publish NATS denies counts each denial on its row and waits retry.Delay of its count before
-// it is decided again, the schedule an event backs off by: a pass before that is due neither
-// publishes nor counts it. The denial that brings the count to retry.DeadLetterAttempts, the
-// threshold the event scan logs at, is logged at Error once, and the row is retried past it, never
-// settled. Once NATS accepts the copy, the next pass publishes it, once, and settles the row.
 func TestAFallbackCopyNATSDeniesIsRetriedPastTheDeadLetterThresholdUntilItIsPublished(t *testing.T) {
 	const (
 		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
@@ -1295,7 +1238,6 @@ func TestAFallbackCopyNATSDeniesIsRetriedPastTheDeadLetterThresholdUntilItIsPubl
 	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrPublishDenied}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	// pass runs a fallback pass once the held copy's backoff has passed.
 	pass := func() {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -1398,8 +1340,6 @@ func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *tes
 	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrUnavailable}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	// pass runs a fallback pass with whatever wait the held copy sits behind - the retry.BaseDelay
-	// a pass that could not reach NATS releases it for - moved into the past rather than waited out.
 	pass := func() {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -1451,8 +1391,6 @@ func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *tes
 	}
 }
 
-// takeoverPublisher is a NATS that answers every publish to topic with answer, after takeOver
-// runs: a second process claims the row while the pass waits on NATS.
 type takeoverPublisher struct {
 	publishOnly
 	topic    string
@@ -1470,9 +1408,6 @@ func (p *takeoverPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.answer)
 }
 
-// TestAFallbackPassWritesNothingToARowClaimedSinceItsClaim: a pass that outlasts its claim on a
-// held copy, which a second process's pass then claims, writes nothing of what it came to - a
-// publish, a denial or a release - to that row: the row stays as the second claim left it.
 func TestAFallbackPassWritesNothingToARowClaimedSinceItsClaim(t *testing.T) {
 	t.Parallel()
 	const sessionTopic = "notifications.agent.s1"

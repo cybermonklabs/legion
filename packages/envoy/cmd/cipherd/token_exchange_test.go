@@ -1,11 +1,3 @@
-// token_exchange_test.go drives the REAL compiled broker's RFC 8693 token exchange and its RFC
-// 7662 introspection route over HTTP, on a real Postgres, against a local OpenID issuer standing
-// in for the cluster's: a pod carrying nothing but its projected service-account token and a key
-// of its own is answered a Dispatch access token; a listed service account reads that token back;
-// a role whose token's life has passed renews with the standing token it still holds; and each
-// way in that must not work is refused. Nothing here is a unit test — the binary is the one
-// cmd/cipherd builds, the schema is a fresh one on the test server, and every request crosses a
-// socket.
 package main
 
 import (
@@ -148,14 +140,6 @@ func fakeSecret(path, owner, value string) string {
 		owner + `", "tier": "agent"}, "value": "` + value + `"}`
 }
 
-// TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
-// real binary on a fresh schema, a pod's projected token exchanged with a DPoP proof of a key this
-// test generates and no client credential at all, the minted token read back by the listed API
-// account, a second pod of the same account writing under the first's session name once its
-// deployment has registered it too, a lapsed token
-// renewed from the same standing pod token, and the eight refusals that
-// keep the credential-less path from being a way in for anyone else. It skips when
-// BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -165,8 +149,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 
-	// The key the caller itself holds: every token the exchange mints here is bound to it, and an
-	// introspection answers its thumbprint.
 	key := proofKey(t)
 	jkt, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
@@ -438,8 +420,6 @@ func TestAPodWritesOnlyUnderASessionRegisteredForIt(t *testing.T) {
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
-	// Each pod's two tokens: the enrolment-audience one its registration names it by, and the
-	// exchange-audience one it presents itself, both bound to the one pod uid.
 	enrolment := func(uid string) string {
 		return mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid)
 	}
@@ -487,8 +467,6 @@ const (
 	pairedSession    = "example-paired-session"
 )
 
-// exchangeTookName is the line the broker logs once a token exchange that took its session name
-// from the account paired with its own has committed.
 const exchangeTookName = "broker: the token exchange took a session name from the account paired with its own"
 
 // pairedExchangeEnv is exchangeEnv with pairedPodAccount listed for the exchange beside
@@ -503,11 +481,6 @@ func pairedExchangeEnv(t *testing.T, databaseURL string, cluster, github *oidcte
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount+" "+registrarAccount+"="+pairedPodAccount+" "+registrarAccount+"="+listedAccount)
 }
 
-// pairedRegistrar is a broker serving pairedExchangeEnv with podAccount and pairedPodAccount
-// paired (BROKER_SESSION_ACCOUNT_PAIRS) and both bound to registrarService (BROKER_SERVICES), so
-// the registrar's one login enrols the pods of both: the broker's process, the test's own
-// connection to its database, the podBroker that enrols its pods with the cluster's tokens, and
-// the registrar's launcher credential.
 type pairedRegistrar struct {
 	broker   *brokerProcess
 	db       *pgx.Conn
@@ -515,9 +488,6 @@ type pairedRegistrar struct {
 	launcher launcher
 }
 
-// startPairedRegistrar starts that broker on databaseURL, with env beside its own settings, waits
-// for its "session account pairs" line to say on, and logs registrarService in as
-// registrarAccount.
 func startPairedRegistrar(t *testing.T, databaseURL string, cluster, github *oidctest.Issuer, clusterKey *oidctest.Key, env ...string) pairedRegistrar {
 	t.Helper()
 	broker := startBroker(t, brokerOptions{Env: append(append(pairedExchangeEnv(t, databaseURL, cluster, github),
@@ -618,23 +588,12 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	}
 }
 
-// TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant is the other order a Legion
-// pod may name its session in: it trades a token under the name before it enrols under it. One
-// service login enrols the pods of podAccount and pairedPodAccount, which BROKER_SERVICES binds to
-// its service, BROKER_SESSION_ACCOUNT_PAIRS pairs and the exchange lists. podAccount's pod enrols
-// the name and asks for a secret a person owns, which that person approves on the broker's own
-// page. pairedPodAccount's pod then trades under the name, which takes the name for its account,
-// and enrols under it: it is enrolled, it reads the same value from the same grant, and the broker
-// holds one grant and one request for the name, on the moved pod's enrollment, so the grant
-// followed the name across the pair rather than the person being asked again.
 func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
-	// The cluster's issuer serves the approval page's provider too, as session_carry_test.go's
-	// does, which is what lets a person sign in and press Approve against this broker.
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 	paired := startPairedRegistrar(t, databaseURL, cluster, github, clusterKey, "BROKER_SIGNIN_ISSUER="+cluster.URL())
 	rig := carryRig{t: t, ctx: context.Background(), addr: paired.broker.Addr, base: paired.pods.base, db: paired.db, signIn: cluster}
@@ -703,14 +662,6 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 	}
 }
 
-// TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads is the live proof of the read
-// entry, on the real binary and a fresh schema: a pod of the account BROKER_EXCHANGE_READ_ACCOUNTS
-// lists presents its projected token with a DPoP proof of its own key and no client credential,
-// naming no session and no scope, and is answered a token the listed API account reads back as
-// exactly the read entry's: the scope read, the project scope none, the entry's service and the
-// session it fixes, no person and no project, and this test's own key. Nothing was registered for
-// the pod, since the entry fixes the session. A trade that asks for read is
-// TestTheBinaryNarrowsATradeOnRequest's.
 func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -880,18 +831,6 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 	})
 }
 
-// TestTheBinaryExchangesAPersonlessAccountEntrysPodToken is the live proof of an account entry
-// that names no person and no project (<service account>===<session>), on the real binary and a
-// fresh schema: the broker boots with it beside two entries naming a person, a pod of the account
-// presenting its projected token with a DPoP proof of its own key and no client credential is
-// answered a token, and the listed API account reads that token back as the account's own: the
-// project scope named, the account as its service, the session the entry fixes, no person, no
-// project and no scope, and this test's own key. That very answer is a session's credential to
-// the rule every resource server reads (ciphertoken.SessionCaller), so the verifier admits what
-// the broker mints. The same pod asking for read is answered the narrowed token the golden file
-// holds for that kind, which the same rule refuses, as every read-only token is refused to a
-// verifier that serves none. The same pod naming a project is refused, as under any entry naming
-// none, and a broker whose entry names a project and no person refuses to start, naming the rule.
 func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1006,14 +945,10 @@ func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, work
 	})
 }
 
-// runForm is the exchange request of a workflow run presenting subjectToken and naming session.
 func runForm(subjectToken, session string) url.Values {
 	return with(exchangeForm(subjectToken, session), "subject_token_type", oauthwire.SubjectTokenTypeGitHub)
 }
 
-// introspected is the answer the listed API account reads token back as, failing the test on
-// any status but 200. It is decoded through the one declaration both ends of the route share, so
-// a caller compares the answer whole.
 func introspected(t *testing.T, live *liveBroker, token, apiToken string) oauthwire.Introspection {
 	t.Helper()
 	status, body := live.introspect(t, token, apiToken)
@@ -1031,10 +966,6 @@ func introspected(t *testing.T, live *liveBroker, token, apiToken string) oauthw
 	return answer
 }
 
-// TestAnExactWorkflowTokenCarriesNoCI is the live proof that a workflow listed exactly
-// (BROKER_EXCHANGE_WORKFLOWS) mints the token it did before result entries existed, on the real
-// binary: the project scope named, its project and person, the session the run names, no OAuth
-// scope and no run.
 func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -1089,8 +1020,6 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	// Three issuers the test controls: the cluster's, GitHub's, and the one standing in for
-	// Google, which BROKER_GOOGLE_OIDC_ISSUER points the broker at.
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")
 	clusterKey := cluster.PublishKey(t, "cluster-key")
@@ -1360,7 +1289,6 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 		}
 	})
 
-	// The negative controls on the machine grant, each the request that works but for one thing.
 	for _, refusal := range []struct {
 		name   string
 		form   url.Values
@@ -1451,7 +1379,6 @@ const (
 	fullMember     = "erin@example.com"
 )
 
-// projectAccessStandIn serves Dispatch's two project-access routes over those rows.
 func projectAccessStandIn(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -1472,8 +1399,6 @@ func projectAccessEnv(t *testing.T, databaseURL string, cluster, github *oidctes
 		"BROKER_PROJECT_ACCESS_URL="+server.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE="+tokenFile)
 }
 
-// devBoxSession logs who's machine host in through the real binary under a key of its own, and
-// answers that machine's broker client and its login's access token.
 func devBoxSession(t *testing.T, addr, apiToken, who, host string) (*liveBroker, string) {
 	t.Helper()
 	key := proofKey(t)
@@ -1482,8 +1407,6 @@ func devBoxSession(t *testing.T, addr, apiToken, who, host string) (*liveBroker,
 	return live, access
 }
 
-// machineTrade is a dev box session's trade of its machine login's access token: the session it
-// writes under and, when projects is not empty, the projects it names.
 func machineTrade(accessToken, session, projects string) url.Values {
 	form := exchangeForm(accessToken, session)
 	form.Set("subject_token_type", oauthwire.SubjectTokenTypeAccessToken)
@@ -1493,7 +1416,6 @@ func machineTrade(accessToken, session, projects string) url.Values {
 	return form
 }
 
-// projectsOf is an introspection answer's projects, nil when it names none.
 func projectsOf(t *testing.T, answer map[string]any) []string {
 	t.Helper()
 	raw, present := answer["projects"]
@@ -1702,12 +1624,6 @@ func exchangeEnv(t *testing.T, databaseURL string, cluster, github *oidctest.Iss
 	}
 }
 
-// TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson is the credential the production path
-// makes for a private project: a pod's account listed in BROKER_EXCHANGE_ACCOUNTS with the
-// project PRIV and the person it acts for. Against a Dispatch stand-in that says the entry's
-// person sees PRIV, the pod's trade is answered a token whose introspection names exactly [PRIV]
-// under the named scope; against one that says they do not, the same trade is refused naming the
-// project and the person.
 func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1800,9 +1716,6 @@ func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, 
 	return google.Mint(t, key, claims)
 }
 
-// machineForm is a complete RFC 8693 token exchange request as a machine makes it: the exchange
-// client with no credential of its own, the Google identity token it presents, and the session
-// name it asks to write under.
 func machineForm(subjectToken, session string) url.Values {
 	form := exchangeForm(subjectToken, session)
 	form.Set("subject_token_type", oauthwire.SubjectTokenTypeGoogle)
@@ -1831,9 +1744,6 @@ func accountToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, acc
 	return cluster.Mint(t, key, claims)
 }
 
-// exchangeForm is a complete RFC 8693 token exchange request as a pod makes it: the exchange
-// client with no credential of its own, the projected token it presents, and the session name it
-// asks to write under.
 func exchangeForm(subjectToken, session string) url.Values {
 	return url.Values{
 		"grant_type":         {exchangeGrantType},
@@ -1844,8 +1754,6 @@ func exchangeForm(subjectToken, session string) url.Values {
 	}
 }
 
-// with is form with one field set, for a control that differs from the request that works by
-// exactly that field.
 func with(form url.Values, name, value string) url.Values {
 	changed := url.Values{}
 	maps.Copy(changed, form)
@@ -1863,29 +1771,21 @@ type liveBroker struct {
 	plain *http.Client
 }
 
-// newPlainBroker drives the broker listening at addr with no key: the routes a listed caller
-// reaches present that caller's ServiceAccount token and sign no proof.
 func newPlainBroker(addr string) *liveBroker {
 	return &liveBroker{base: "http://" + addr, plain: &http.Client{}}
 }
 
-// newLiveBroker drives the broker listening at addr, signing a proof of key for every request the
-// exchange judges a credential-less caller on.
 func newLiveBroker(addr string, key *ecdsa.PrivateKey) *liveBroker {
 	live := newPlainBroker(addr)
 	live.dpop = &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 	return live
 }
 
-// exchange posts an RFC 8693 token exchange, with a DPoP proof of the caller's key, and answers
-// the status and the body the broker gave.
 func (l *liveBroker) exchange(t *testing.T, form url.Values) (int, map[string]any) {
 	t.Helper()
 	return l.post(t, l.dpop, "/v1/oauth/token", form, "")
 }
 
-// introspect reads token back the way a listed caller does: its own ServiceAccount token on the
-// Authorization header, no proof, the token in the form. An empty bearer sends no header at all.
 func (l *liveBroker) introspect(t *testing.T, token, bearer string) (int, map[string]any) {
 	t.Helper()
 	return l.post(t, l.plain, "/v1/oauth/introspect", url.Values{"token": {token}}, bearer)
@@ -1916,16 +1816,11 @@ func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.
 	return answer
 }
 
-// registerPodSession records that the pod podToken names may exchange under session, the way a
-// deployment's daemon does: its own ServiceAccount login token on the Authorization header, the
-// pod's enrolment-audience token and the name in a JSON body. An empty bearer sends no header.
 func (l *liveBroker) registerPodSession(t *testing.T, podToken, session, bearer string) (int, map[string]any) {
 	t.Helper()
 	return l.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{"pod_token": podToken, "session": session}, bearer)
 }
 
-// registered registers the pod for session and fails the test unless the broker took it: a step
-// a test makes on the way to an exchange, not the thing it is proving.
 func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) {
 	t.Helper()
 	if status, body := l.registerPodSession(t, podToken, session, bearer); status != http.StatusOK || body["session"] != session {
@@ -2036,10 +1931,6 @@ func shownForm(form url.Values) string {
 	return shown.Encode()
 }
 
-// shownAnswer is the broker's answer as the transcript shows it: what it sent, with the access
-// token a token answer carries named rather than repeated. An answer that is not a JSON object —
-// a revocation's empty body, or a refusal in some other form — is shown as it came, since it
-// carries no token to name.
 func shownAnswer(answer []byte) string {
 	shown := strings.TrimSpace(string(answer))
 	var body map[string]any

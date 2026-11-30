@@ -59,7 +59,6 @@ func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {
 		undeclared bool
 		want       int
 	}{
-		// A body of exactly the cap is read whole and reaches the JSON decode, which refuses it.
 		{name: "at the cap", size: 25 << 20, want: http.StatusBadRequest},
 		{name: "one byte over the cap", size: 25<<20 + 1, want: http.StatusRequestEntityTooLarge},
 		{name: "at the cap, length undeclared", size: 25 << 20, undeclared: true, want: http.StatusBadRequest},
@@ -95,10 +94,6 @@ func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {
 	}
 }
 
-// testBody is a request body of remaining bytes. It yields the first stallAfter bytes as fast as
-// they are read and then waits for stall to close before failing, as a sender that stops sending
-// does; a negative stallAfter never stalls. wait, when set, is closed before the first byte is
-// yielded.
 type testBody struct {
 	remaining  int
 	stallAfter int

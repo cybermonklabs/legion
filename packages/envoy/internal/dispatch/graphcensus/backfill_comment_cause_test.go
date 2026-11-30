@@ -76,8 +76,6 @@ func TestTheBackfillCausesACommentByTheEventThatStoredIt(t *testing.T) {
 	requireCommentCause(t, writes.database, unstored, graphstore.NoEvent)
 }
 
-// requireCommentCause fails unless the comment's node and every tuple out of it - its two base
-// attributes and its authored_by at least - are caused by cause.
 func requireCommentCause(t *testing.T, database *store.Store, comment string, cause int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -196,8 +194,6 @@ func TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor(t *testing.T) {
 	}
 }
 
-// addedByAuthored runs graphstore.QueueAuthored over one comment, as a batch of its own in a
-// transaction it rolls back, and answers every node and tuple that write added.
 func addedByAuthored(t *testing.T, database *store.Store, id string, author model.Actor, at time.Time, event int64) []string {
 	t.Helper()
 	ctx := context.Background()

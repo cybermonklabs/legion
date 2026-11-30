@@ -6,16 +6,6 @@ import (
 	"time"
 )
 
-// A result counts only at the commit that it read, and a run of a CI job only at the commit that
-// the job tested (R8). So a run of a check of the code
-// counts at its own commit alone, and not at a later commit, even where no file that the check's
-// tie covers changed; a run of the check's job that ended there with no result of the check is no
-// fault of CI at the later commit; and a program, a query and an agent of the code each read their
-// runs so. Each row is TestCheckState's base, a pass of C's job at c1 and a failing example planted
-// on c1, with the row's change at the subject c2, whose tree is c1's with docs/x.md changed, a file
-// that no tie covers. Each control holds a record of c2 itself, which counts there, and the step
-// planted C's fault again at c2 (faultAgainAt), since no failing example counts at another commit
-// either (R9).
 func TestARunCountsOnlyAtTheCommitItRead(t *testing.T) {
 	t.Parallel()
 	atC2 := func(change func(c *checkCase)) func(c *checkCase) {
@@ -90,12 +80,6 @@ func TestARunCountsOnlyAtTheCommitItRead(t *testing.T) {
 	}
 }
 
-// R9: "Dispatch carries no failing example to another commit, as it carries no result (R8). At each
-// new commit, the test runs on its fault again, and only what it finds there counts." The
-// failing-example control of v-state: the test failed on its fault at c1, the merge to c2 changes
-// no file that the test reads, and the test does not run on its fault at c2, so C reads unknown
-// there. The second row is the control for the other direction, where the step plants the fault at
-// c2 and the test fails on it.
 func TestACaughtFailingExampleDoesNotCarryToANewCommit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -126,14 +110,6 @@ func TestACaughtFailingExampleDoesNotCarryToANewCommit(t *testing.T) {
 	}
 }
 
-// R9 and R8: a failing example counts at the commit that it read and nowhere else, and a record
-// that the judge cannot place is no exception: it counts where the commit it names is the
-// subject's, and there it keeps the check from true. The commit it names is its planted_on where
-// the history holds that commit, and its own commit otherwise. Each row is TestCheckState's base
-// at the subject c2, with a pass of C and a caught failing example planted on c2, a commit the
-// history holds, and the row's record after them, which the judge cannot place. Each control
-// reads a record that names c2, where it counts and the check reads unknown; drop the record and
-// the control reads true, so each control can fail.
 func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
 	t.Parallel()
 	passed := CheckState{State: "true", Reason: "passed", From: "c2"}
@@ -157,11 +133,6 @@ func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
 		{name: "no planted_on, and its own commit is not the subject's", change: func(r *Result) { r.PlantedOn = "" }, want: passed},
 		{name: "control: no planted_on, and its own commit is the subject's", change: func(r *Result) { r.PlantedOn, r.Commit = "", "c2" },
 			want: CheckState{State: "unknown", Reason: "no_planted_on"}},
-		// A planted_on added to that record moves no state toward true. One that names c9, which the
-		// history does not hold, leaves the record at c2, and the check still reads unknown there
-		// (the second row above). One that names c1, which the history holds, moves the record to c1,
-		// so the subject's own records decide: that move is the right that
-		// TestAddingAMemberMovesNoStateTowardTrue grants such a member (plantedOnElsewhere).
 		{name: "a planted_on that names c1, which the history holds, moves the record away from c2",
 			change: func(r *Result) { r.Commit, r.PlantedOn = "c2", "c1" }, want: passed},
 	} {
@@ -178,8 +149,6 @@ func TestAnUnplaceableFailingExampleCountsAtItsOwnCommitAlone(t *testing.T) {
 	}
 }
 
-// unplaceableCase is TestCheckState's base at the subject c2, with a pass of C and a caught
-// failing example planted on c2, and after them one more failing example, which change makes.
 func unplaceableCase(t *testing.T, change func(r *Result)) *checkCase {
 	t.Helper()
 	s := newCheckCase(t)

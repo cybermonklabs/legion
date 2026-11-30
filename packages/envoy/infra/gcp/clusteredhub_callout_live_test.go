@@ -84,9 +84,6 @@ func TestClusteredNatsHubReloadRefusesACalloutChange(t *testing.T) {
 	})
 }
 
-// collectingConn connects to uri as the nkey user whose seed is seed, or with no credential when
-// seed is "", and returns the connection with the server's asynchronous errors, a permissions
-// violation among them, in the order the server sent them.
 func collectingConn(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
@@ -311,7 +308,6 @@ func hubConnections(t *testing.T, server *testnats.Server, state string) []hubCo
 	return connz.Connections
 }
 
-// authorizedAs is how many of connections the server authorized as user.
 func authorizedAs(connections []hubConnection, user string) int {
 	n := 0
 	for _, c := range connections {
@@ -322,7 +318,6 @@ func authorizedAs(connections []hubConnection, user string) int {
 	return n
 }
 
-// requireRunning fails the test with the process's output when it has exited.
 func requireRunning(t *testing.T, process *cmdtest.Process, name string) {
 	t.Helper()
 	select {
@@ -390,9 +385,6 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
-	// start runs the listener in the rendered environment, on a port reserved for it, against the
-	// server at natsURL, presenting the token presented holds from a file of the test's, or no NATS
-	// credential at all when presented is "".
 	start := func(t *testing.T, name, natsURL, presented string) *cmdtest.Process {
 		t.Helper()
 		file := ""

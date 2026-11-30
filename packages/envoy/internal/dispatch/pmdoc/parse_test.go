@@ -281,8 +281,6 @@ func TestParseUnclosedFrontmatterOpenerIsAThematicBreak(t *testing.T) {
 	}
 }
 
-// Reading an unclosed `---` as a rule must not cost a closed front-matter block, which stays the
-// document's own first node.
 func TestParseKeepsClosedFrontmatter(t *testing.T) {
 	t.Parallel()
 	const markdown = "---\ntitle: x\n---\n\nBody.\n"
@@ -667,10 +665,6 @@ func TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode(t *testing.T) {
 	}
 }
 
-// Each top-level block starts where its own markdown does: front matter at 0, a heading at its
-// marker, a paragraph at its first line, a fenced code block at its opening fence, a table at its
-// header row and a callout at its opener. The tree is the one Parse reads, and the empty paragraph
-// of a document with no blocks starts nowhere.
 func TestParseWithSourceStartsPlacesEveryTopLevelBlock(t *testing.T) {
 	t.Parallel()
 	openings := []string{
@@ -715,22 +709,7 @@ func TestParseWithSourceStartsPlacesEveryTopLevelBlock(t *testing.T) {
 	}
 }
 
-// RenderingOutline places each heading and typed block where the parser does: an ATX heading the
-// document holds, or a typed block holds at the document's level, with its line and its `#` both
-// at the start of its line, naming the innermost typed block that holds it by its index among the
-// typed blocks, and a typed block from its opening line to the end of its closing line, past front
-// matter, naming the innermost typed block that holds it so too. A heading in fenced code is none,
-// nor is a setext heading, and a typed block in a list item is none. A heading that a quote, a list
-// or a footnote definition holds at either level, a list in a quote and a typed block in a list
-// item included, is placed with its line from its start and its `#` past their markers, and names
-// where the outermost of them ends; no other heading names one. A list item that opens with fenced
-// code ends its code at its own indented closing line, so the callout after it, and a heading in
-// the callout and after it, are the document's. A typed block no line of its own closes ends where
-// the typed block holding it ends, and holds the heading after its opening line.
 func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.T) {
-	// heading is a heading as the test writes it: what its line holds ahead of its `#`, the
-	// markdown from its LineStart to its Start; its line from its Start; the markdown from its
-	// Start to its ContainerEnd, "" where that is -1; and its Within.
 	type heading struct {
 		prefix, line, container string
 		within                  int
@@ -819,8 +798,6 @@ func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.
 	}
 }
 
-// Markdown the parser refuses has no outline: RenderingOutline answers the refusal, as
-// ParseRendering does, here a typed block unclosed at the document's level.
 func TestRenderingOutlineAnswersTheParsersRefusal(t *testing.T) {
 	const markdown = ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"
 	outline, err := RenderingOutline(markdown)

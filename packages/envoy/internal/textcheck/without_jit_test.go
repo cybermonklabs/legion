@@ -14,8 +14,6 @@ import (
 	"testing"
 )
 
-// createdWithoutJITExempt names the functions that create a database and leave JIT as the server
-// has it, by file and function, each with why.
 var createdWithoutJITExempt = map[string]string{}
 
 // Every database a Go file of this module creates runs with JIT off, as production's does
@@ -34,10 +32,6 @@ func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 	}
 }
 
-// creationsWithJIT names, as file:line function, every function under root whose body holds a
-// string literal opening a database's creation and no call of a function named WithoutJIT,
-// leaving out builders (a body of one return statement) and the exempt functions, keyed by their
-// file relative to root and their name. Comments are not literals, so prose is not read.
 func creationsWithJIT(t *testing.T, root string, exempt map[string]string) []string {
 	t.Helper()
 	opening := "create" + " database" // written apart so this file holds no opening of its own

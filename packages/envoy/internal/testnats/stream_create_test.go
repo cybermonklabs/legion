@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cutStream is the three-copy stream the create rows make.
 func cutStream(name string) natsgo.StreamConfig {
 	return natsgo.StreamConfig{Name: name, Subjects: []string{strings.ToLower(name) + ".>"}, Replicas: 3, Storage: natsgo.FileStorage, MaxAge: time.Hour}
 }
@@ -108,8 +107,6 @@ func streamAnswered(cluster *Cluster, stream string) bool {
 	return led
 }
 
-// holdsStream reports whether srv's global account holds stream, read from the server's own state
-// (Jsz) with no connection to it.
 func holdsStream(srv *natsserver.Server, stream string) bool {
 	info, err := srv.Jsz(&natsserver.JSzOptions{Account: natsserver.DEFAULT_GLOBAL_ACCOUNT, Streams: true})
 	if err != nil {
@@ -125,10 +122,6 @@ func holdsStream(srv *natsserver.Server, stream string) bool {
 	return false
 }
 
-// heldStreams names, member by member, the streams each member's global account holds, read
-// from the server's own state (Jsz) as holdsStream reads it: a wait's reading of what the members
-// held while the stream it waits for was not yet answered. A member with no name of its own (a
-// cluster's single server) is named by its place among the members.
 func heldStreams(cluster *Cluster) string {
 	var members []string
 	for i, member := range cluster.Servers {
@@ -281,8 +274,6 @@ func TestACreateWhoseFirstDialsDrawNoHandshakeWaitsForTheConnection(t *testing.T
 		defer close(done)
 		cluster.CreateStream(recorder, natsgo.StreamConfig{Name: "LATE", Subjects: []string{"late.>"}, Storage: natsgo.FileStorage})
 	}()
-	// The reading is how many dials the relay has joined; the wait ends at the second, or at the
-	// create's end.
 	testwait.Until(t, "the create's connection to dial the frozen server twice, or the create to end", func() (int, bool) {
 		select {
 		case <-done:
@@ -336,9 +327,6 @@ func dialsSince(server *Server) func() int {
 }
 
 const (
-	// unansweredBucketChildEnv has TestAnUnansweredBucketCreateFailsByNameBeforeTheTestBinarysDeadline
-	// run as its own child (testwait.RunChild), which makes the create on the server the parent
-	// started, whose URL the variable holds.
 	unansweredBucketChildEnv = "TESTNATS_UNANSWERED_BUCKET_CHILD"
 
 	// unansweredBucketGuard is the child's -timeout (testwait.RunChild): a hang guard only, which a
@@ -348,10 +336,6 @@ const (
 	// setup held 25 s still passes inside it.
 	unansweredBucketGuard = 2 * time.Minute
 
-	// accountInfoDelay is how late the child's stand-in for JetStream answers the account
-	// information a bucket's create reads first, on the clock the waits read (testwait.Pause),
-	// when the stand-in reads that request before the send's bound has passed on the child's step
-	// clock.
 	accountInfoDelay = 8 * time.Second
 )
 
@@ -390,12 +374,6 @@ func TestAnUnansweredBucketCreateFailsByNameBeforeTheTestBinarysDeadline(t *test
 	}
 }
 
-// createUnansweredBucket is the child of
-// TestAnUnansweredBucketCreateFailsByNameBeforeTheTestBinarysDeadline: a bucket create on the server
-// without JetStream the parent started at uri, whose stand-in answers a read of the account's
-// JetStream information accountInfoDelay late when it reads that request in time, and never
-// answers the create of the bucket's stream.
-// Everything before the create is its setup, and the give-up is its next step (testwait.SetUpDone).
 func createUnansweredBucket(t *testing.T, uri string) {
 	standIn := connectWithoutJetStream(t, uri, "the stand-in for JetStream")
 	if _, err := standIn.Subscribe("$JS.API.INFO", func(msg *natsgo.Msg) {

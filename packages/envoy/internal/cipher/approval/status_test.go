@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// signInStatus is GET /signin/status's answer, as a caller with no credential reads it.
 type signInStatus struct {
 	ClientCheck            *string    `json:"client_check"`
 	ClientCheckedAt        *time.Time `json:"client_checked_at"`
@@ -49,10 +48,6 @@ func (r *rig) signInStatus(t *testing.T) (signInStatus, string) {
 	return status, string(body)
 }
 
-// TestSignInStatusReportsWhatHappenedOnThePage drives the public route through everything that
-// writes it: before anything has happened every fact is null, a sign-in that completes sets its
-// own time and nothing else, a decision sets the decision's time, and a sign-in that fails sets
-// a coded reason. No answer carries the person's login or the record they decided.
 func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -89,7 +84,6 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 		t.Fatalf("the decision moved the last sign-in's time: %s", body)
 	}
 
-	// A failure now: a code the provider will not exchange. The facts already written stay.
 	b2 := r.browser(t)
 	callback := b2.Authorize(t, b2.StartSignIn(t, "/approve/"+p.recordID), person(ada))
 	u, err := url.Parse(callback)
@@ -112,7 +106,6 @@ func TestSignInStatusReportsWhatHappenedOnThePage(t *testing.T) {
 		t.Fatalf("the failure lost an earlier fact: %s", body)
 	}
 
-	// Nothing in the answer names a person, a record or a secret.
 	for _, forbidden := range []string{ada, ben, p.recordID, p.requestID, "TEST_SECRET", "forged-code"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("the public status carries %q: %s", forbidden, body)
@@ -206,8 +199,6 @@ func TestSignInStatusWritesAFailedSignInWithACodeFromTheClosedSet(t *testing.T) 
 	}
 }
 
-// failSignIn takes one sign-in at the provider as claims and sends its callback back to the
-// broker, which must refuse it (signInCallback).
 func (r *rig) failSignIn(t *testing.T, recordID string, claims map[string]any, foreignKey bool, spoilCallback func(*url.URL)) {
 	t.Helper()
 	if res := r.signInCallback(t, recordID, claims, foreignKey, spoilCallback); res.Status != http.StatusForbidden {
@@ -215,10 +206,6 @@ func (r *rig) failSignIn(t *testing.T, recordID string, claims map[string]any, f
 	}
 }
 
-// signInCallback takes one sign-in at the provider as claims, person(ada) when nil, sends its
-// callback back to the broker and answers what the broker answered. foreignKey re-arms the
-// provider's client with a key of the same id that it does not publish, so its ID tokens do not
-// verify; spoilCallback, when given, changes the callback URL before the browser follows it.
 func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]any, foreignKey bool, spoilCallback func(*url.URL)) ciphertest.Response {
 	t.Helper()
 	if claims == nil {
@@ -242,13 +229,6 @@ func (r *rig) signInCallback(t *testing.T, recordID string, claims map[string]an
 	return b.Get(t, u.String())
 }
 
-// TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503: a callback whose code exchange the
-// provider's token endpoint cannot answer (a 5xx, a 408 or a 429, whatever error its body names,
-// or no answer at all) is the provider unreachable. The person is answered 503 "Sign-in
-// unavailable", no session is made, and the status writes issuer_unreachable. Every other answer is
-// the token endpoint answering, refused 403 as before: a 400 or 403 naming invalid_grant writes
-// invalid_grant, and a 4xx naming no OAuth error, a 200 naming one and a 3xx write nothing (want
-// empty).
 func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -344,8 +324,6 @@ func TestSignInCallbackBoundsItsCodeBeforeTheExchange(t *testing.T) {
 	}
 }
 
-// TestSignInStatusWritesIssuerUnreachableWhenTheProviderCannotBeReached: a callback is a sign-in
-// holding a code, so a provider that cannot be read there is an exchange that could not be made.
 func TestSignInStatusWritesIssuerUnreachableWhenTheProviderCannotBeReached(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")

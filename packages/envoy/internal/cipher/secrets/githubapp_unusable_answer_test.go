@@ -32,7 +32,6 @@ import (
 type tokenAnswerFault string
 
 const (
-	// answerWhole is the stand-in's own answer, unbroken.
 	answerWhole tokenAnswerFault = ""
 	// answerLost closes the connection before any of the answer arrives.
 	answerLost tokenAnswerFault = "lost"
@@ -198,7 +197,6 @@ func (g *breakingGitHub) next() tokenAnswerFault {
 	return answerWhole
 }
 
-// peek is the fault the next token request will get, without counting it.
 func (g *breakingGitHub) peek() tokenAnswerFault {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -233,8 +231,6 @@ func (u unreachableFirst) RoundTrip(request *http.Request) (*http.Response, erro
 	case answerUntrusted:
 		failed = &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
 	case answerBadRecord, answerAlert:
-		// The stand-in takes this fault itself (next), mints and answers whole; the answer
-		// never reaches the minter.
 		response, err := u.next.RoundTrip(request)
 		if err == nil {
 			_ = response.Body.Close()
@@ -299,7 +295,6 @@ func (p partialTrace) RoundTrip(request *http.Request) (*http.Response, error) {
 	return p.next.RoundTrip(request.WithContext(httptrace.WithClientTrace(withoutTrace{request.Context()}, forwarded)))
 }
 
-// withoutTrace is a context that hides the trace its parent carries, and nothing else.
 type withoutTrace struct{ context.Context }
 
 func (c withoutTrace) Value(key any) any {
@@ -312,7 +307,6 @@ func (c withoutTrace) Value(key any) any {
 	return nil
 }
 
-// closingBody closes its connection once the answer's body is closed.
 type closingBody struct {
 	io.ReadCloser
 	connection net.Conn
@@ -435,8 +429,6 @@ func breakAnswer(bound context.Context, w http.ResponseWriter, fault tokenAnswer
 	}
 }
 
-// writeCut sends an answer of status whose body is announced whole and cut off after its first
-// cut bytes, then closes the connection.
 func writeCut(w http.ResponseWriter, status string, body []byte, cut int) {
 	connection, buffered, err := w.(http.Hijacker).Hijack()
 	if err != nil {
@@ -467,14 +459,12 @@ func orderedAnswer(members map[string]json.RawMessage, order ...string) []byte {
 	return answer.Bytes()
 }
 
-// tokens is every token the stand-in minted, one for each token request it served.
 func (g *breakingGitHub) tokens() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.minted...)
 }
 
-// revoked is how many revokes the stand-in was sent, answered or refused.
 func (g *breakingGitHub) revoked() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -727,7 +717,6 @@ func TestATokenWhoseAnswerTheMinterCannotUseIsGivenBack(t *testing.T) {
 	}
 }
 
-// indexOf is where token stands in tokens, and -1 where it is none of them.
 func indexOf(tokens []string, token string) int {
 	for i, minted := range tokens {
 		if minted == token {

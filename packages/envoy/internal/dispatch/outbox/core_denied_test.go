@@ -54,8 +54,6 @@ func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *tes
 	return client, subscriber, grant
 }
 
-// subscribe delivers every message on subject to the returned channel, once the server has the
-// subscription.
 func subscribe(t *testing.T, conn *natsgo.Conn, subject string) <-chan *natsgo.Msg {
 	t.Helper()
 	received := make(chan *natsgo.Msg, 8)
@@ -242,10 +240,6 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	}
 }
 
-// With the holder's subject granted, the role route is forwarded once, as a listener's role forward
-// carries it - the role's topic, the forward's dedupe key - recorded as its role topic, and the
-// event marked published on the stream's acknowledgement of the stored copy. Nothing crosses the
-// role's topic.
 func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	t.Parallel()
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", holderSubject, "_INBOX.>", "$JS.API.>")
@@ -501,8 +495,6 @@ func (h *holdPassingDuringAcknowledgement) WindowUntil(deadline func() time.Time
 	return passingWindow{Sender: h.Client.WindowUntil(deadline), hold: h}
 }
 
-// passingWindow is the hold's window: each send goes out through the client's own window, and the
-// hold's deadline passes once the batch has written every send it was told to expect.
 type passingWindow struct {
 	bus.Sender
 	hold *holdPassingDuringAcknowledgement
@@ -542,7 +534,6 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	// The second issue goes in beside the first, in the project seedIssue created with it.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('T-2', 'TT', 2, 'Another issue', '{"kind":"user","id":"alice"}', 'V')
@@ -609,9 +600,6 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	}
 }
 
-// A destination NATS is unreachable for is counted, once: it is the outage the metric exists
-// for. Its send stops the batch, so the event's other destinations are not attempted and count
-// nothing, and the event is released for the next batch rather than backed off.
 func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

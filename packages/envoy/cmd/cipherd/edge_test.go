@@ -1,7 +1,3 @@
-// edge_test.go holds the broker's edge (BROKER_EDGE_LISTEN_ADDR) to its place in the boot and the
-// stop, and drives the REAL compiled broker with the edge and without it, over HTTP on a real
-// Postgres: the edge is a fourth socket the boot binds and the stop drains beside the API, and a
-// broker with none of its settings binds exactly the sockets it bound before the edge existed.
 package main
 
 import (
@@ -33,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The steps the edge's boot and stop rows record, beside ordering_test.go's.
 const (
 	theEdgeBind             = "the edge's bind"
 	theEdgeShutdownBegan    = "the edge's shutdown began"
@@ -151,8 +146,6 @@ func TestTheEdgeBindRefusalClosesEverySocketBoundBefore(t *testing.T) {
 	}
 }
 
-// closeWatched is a bound socket of a boot row: its Close first runs closing, so a row reads when
-// the boot closed it.
 type closeWatched struct {
 	net.Listener
 	closing func()
@@ -320,7 +313,6 @@ func listeningPorts(t *testing.T, pid int) []int {
 	return ports
 }
 
-// portOf is addr's port.
 func portOf(t *testing.T, addr string) int {
 	t.Helper()
 	_, port, err := net.SplitHostPort(addr)
@@ -334,9 +326,6 @@ func portOf(t *testing.T, addr string) int {
 	return n
 }
 
-// postDeviceAuthorization posts a device authorization to base, its request object signed for
-// audience by a key of its own and naming person, with headers, and answers the status and the
-// OAuth body.
 func postDeviceAuthorization(t *testing.T, base, audience, person string, headers map[string]string) (int, map[string]any) {
 	t.Helper()
 	key := proofKey(t)
@@ -376,7 +365,6 @@ func postDeviceAuthorization(t *testing.T, base, audience, person string, header
 	return response.StatusCode, body
 }
 
-// statusOf is the status target answers a request of method with no body.
 func statusOf(t *testing.T, method, target string) int {
 	t.Helper()
 	req, err := http.NewRequest(method, target, nil)
@@ -395,7 +383,6 @@ func statusOf(t *testing.T, method, target string) int {
 // it counts, since the edge's server counts its answers on the counter the API port's does.
 const answersHelpPrefix = "Answers of the broker's API port, its edge and its airlock's proxy port, "
 
-// metricsScrape is what GET /metrics on the metrics port at addr answers, which must be 200.
 func metricsScrape(t *testing.T, addr string) string {
 	t.Helper()
 	response, err := http.Get("http://" + addr + "/metrics")
@@ -443,7 +430,6 @@ func TestTheEdgeIsAbsentFromABrokerWithoutItsSettings(t *testing.T) {
 	}
 }
 
-// sortedInts is ints sorted.
 func sortedInts(ints []int) []int {
 	slices.Sort(ints)
 	return ints
@@ -520,10 +506,6 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 			}
 		}
 	}
-	// The edge's answers count in broker_answers_total beside the API port's, labelled
-	// port="edge", and the metric's HELP says so: the two EDGE_WORKSPACE_LOGIN refusals above are
-	// samples of it on the metrics port, and the binary records the edge through
-	// answer.EdgeMiddleware.
 	scrape := metricsScrape(t, broker.MetricsAddr(t))
 	if !strings.Contains(scrape, "# HELP broker_answers_total "+answersHelpPrefix) {
 		t.Errorf("the metrics port's HELP for broker_answers_total does not begin %q:\n%s", answersHelpPrefix, scrape)
@@ -619,8 +601,6 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 	}
 }
 
-// postEdgeToken posts form to the edge's token route at base as a body of contentType, with
-// headers, and answers the status and the JSON body.
 func postEdgeToken(t *testing.T, base, contentType string, form url.Values, headers map[string]string) (int, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()))

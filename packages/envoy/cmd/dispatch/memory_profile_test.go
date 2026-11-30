@@ -42,9 +42,6 @@ func init() {
 	go sampleLiveHeap(dir)
 }
 
-// sampleLiveHeap writes timeline.tsv, the live heap after a forced collection each time the heap
-// grows a step past what the last one left, and peak-<phase>.pb.gz, the heap profile at the most
-// live heap each phase reached.
 func sampleLiveHeap(dir string) {
 	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/heap/live:bytes"}}
 	timeline, err := os.Create(filepath.Join(dir, "timeline.tsv"))

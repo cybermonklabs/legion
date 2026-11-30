@@ -1,12 +1,5 @@
 package api_test
 
-// request_owner_test.go drives who may read and cancel a request over the routes a session calls:
-// any enrollment of the principal that made it — the same person, the same Legion claim within
-// the launcher's service, the same machine — and, for an enrollment that records no owner, that
-// enrollment alone. It also drives what the claim rule hands the next pod
-// of a claim over HTTP: the value a person approved for the pod before it, and the one pending
-// request an equal ask joins.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -29,13 +22,11 @@ const (
 	implementerClaim = "legion-acme-acme-12-implementer"
 )
 
-// launcherLogin is one launcher credential and the key its proofs are signed with.
 type launcherLogin struct {
 	id  string
 	key *ecdsa.PrivateKey
 }
 
-// enrolled is one enrollment and the key its session proofs are signed with.
 type enrolled struct {
 	id  string
 	key *ecdsa.PrivateKey
@@ -48,14 +39,10 @@ func (ts *testServer) enrolPod(t *testing.T, launcher launcherLogin, claim, sess
 	return ts.enrolPodWith(t, launcher, podEnrolment{account: workerAccount, podUID: uuid.NewString(), claim: claim, session: session})
 }
 
-// podEnrolment is what a launcher states for one role process of a pod: the account the pod runs
-// as, its uid, the slot of the process ("" for none), its claim ("" for none) and its session.
 type podEnrolment struct {
 	account, podUID, slot, claim, session string
 }
 
-// enrolPodWith enrols the role process p describes under launcher, with the pod's projected token,
-// failing t on anything but 201.
 func (ts *testServer) enrolPodWith(t *testing.T, launcher launcherLogin, p podEnrolment) enrolled {
 	t.Helper()
 	status, body, e := ts.postPodEnrolment(t, launcher, p)
@@ -65,9 +52,6 @@ func (ts *testServer) enrolPodWith(t *testing.T, launcher launcherLogin, p podEn
 	return e
 }
 
-// postPodEnrolment has launcher enrol the role process p describes, with the pod's projected
-// token, and answers the broker's status and body beside the enrollment: its key, and on a 201 the
-// id the broker named. It is enrolPodWith for a caller that drives a refusal as well.
 func (ts *testServer) postPodEnrolment(t *testing.T, launcher launcherLogin, p podEnrolment) (int, []byte, enrolled) {
 	t.Helper()
 	key := newSigningKey(t)
@@ -82,7 +66,6 @@ func (ts *testServer) postPodEnrolment(t *testing.T, launcher launcherLogin, p p
 	return status, body, e
 }
 
-// enrolSession enrols a session on a machine under launcher, naming session ("" for none).
 func (ts *testServer) enrolSession(t *testing.T, launcher launcherLogin, session string) enrolled {
 	t.Helper()
 	key := newSigningKey(t)
@@ -97,7 +80,6 @@ func (ts *testServer) enrolSession(t *testing.T, launcher launcherLogin, session
 	return enrolled{id: decode[wireEnrolled](t, answer).EnrollmentID, key: key}
 }
 
-// askAs asks for names as e and answers the broker's reply.
 func (ts *testServer) askAs(t *testing.T, e enrolled, names ...string) wireCreateRequestResponse {
 	t.Helper()
 	status, body := ts.session(t, e.key, e.id, http.MethodPost, "/v1/requests",
@@ -108,7 +90,6 @@ func (ts *testServer) askAs(t *testing.T, e enrolled, names ...string) wireCreat
 	return decode[wireCreateRequestResponse](t, body)
 }
 
-// askPending is askAs, failing t unless the broker left the request pending on a record.
 func (ts *testServer) askPending(t *testing.T, e enrolled, names ...string) wireCreateRequestResponse {
 	t.Helper()
 	created := ts.askAs(t, e, names...)
@@ -118,19 +99,16 @@ func (ts *testServer) askPending(t *testing.T, e enrolled, names ...string) wire
 	return created
 }
 
-// readAs is GET /v1/requests/{id} as e.
 func (ts *testServer) readAs(t *testing.T, e enrolled, request string) (int, []byte) {
 	t.Helper()
 	return ts.session(t, e.key, e.id, http.MethodGet, "/v1/requests/"+request, nil)
 }
 
-// cancelAs is POST /v1/requests/{id}/cancel as e.
 func (ts *testServer) cancelAs(t *testing.T, e enrolled, request string) (int, []byte) {
 	t.Helper()
 	return ts.session(t, e.key, e.id, http.MethodPost, "/v1/requests/"+request+"/cancel", nil)
 }
 
-// wantState fails t unless e reads request in state.
 func (ts *testServer) wantState(t *testing.T, e enrolled, request, state string) wireRequestStatus {
 	t.Helper()
 	status, body := ts.readAs(t, e, request)
@@ -141,7 +119,6 @@ func (ts *testServer) wantState(t *testing.T, e enrolled, request, state string)
 	return read
 }
 
-// wantNotYours fails t unless e is refused both reading and cancelling request 403 NOT_YOURS.
 func (ts *testServer) wantNotYours(t *testing.T, e enrolled, request string) {
 	t.Helper()
 	for route, call := range map[string]func(*testing.T, enrolled, string) (int, []byte){
@@ -154,7 +131,6 @@ func (ts *testServer) wantNotYours(t *testing.T, e enrolled, request string) {
 	}
 }
 
-// wantCancelled fails t unless e cancels request.
 func (ts *testServer) wantCancelled(t *testing.T, e enrolled, request string) {
 	t.Helper()
 	status, body := ts.cancelAs(t, e, request)
@@ -172,9 +148,6 @@ func (ts *testServer) serviceLogin(t *testing.T) launcherLogin {
 	return launcherLogin{id: id, key: key}
 }
 
-// TestALaterEnrollmentOfTheSameClaimReadsAndCancels: a request a pod of a claim made is the
-// claim's, so another pod of the claim, under a session of its own, reads it and cancels it while
-// the first pod is still running and holds it, and the first pod reads the cancel.
 func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -203,9 +176,6 @@ func TestAnotherClaimOfTheSameServiceCannotCancel(t *testing.T) {
 	ts.wantState(t, planner, created.RequestID, "pending")
 }
 
-// TestAPersonReadsAndCancelsTheirRequestFromAnotherBox: a request a person's session made is the
-// person's, so their session on another box, under a machine login of its own, reads and cancels
-// it, and another person's session is refused.
 func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -222,7 +192,6 @@ func TestAPersonReadsAndCancelsTheirRequestFromAnotherBox(t *testing.T) {
 	ts.wantState(t, asker, created.RequestID, "cancelled")
 }
 
-// vmAccount is the fleet account the VM test lists for vmFleet.
 const (
 	vmAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 	vmFleet   = "example-fleet"
@@ -263,10 +232,6 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 	ts.wantState(t, ts.enrolSession(t, first, ""), created.RequestID, "pending")
 }
 
-// TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne: a pod's box ends while its
-// request is pending, and the next pod of its claim, under a session of its own, takes the request
-// with it. Asking for the same names again joins that request: one pending request, and one card
-// in the approver's Inbox.
 func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -294,10 +259,6 @@ func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) 
 	}
 }
 
-// TestTheNextPodOfAClaimReceivesTheValueAPersonApprovedForTheLastOne is this change end to end: a
-// pod asks, its box ends, the approver approves on the broker's page while no pod of the claim is
-// up, and the claim's next pod, under a session of its own, reads the request granted and
-// releases the value.
 func TestTheNextPodOfAClaimReceivesTheValueAPersonApprovedForTheLastOne(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

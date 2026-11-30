@@ -55,23 +55,6 @@ const (
 	restrictedPublicURL = "http://broker-restricted.test"
 )
 
-// TestARestrictedMembersMachineLoginEnrollsNothing drives two broker processes on one database
-// and one BROKER_PUBLIC_URL: one with no project-access check, as every broker ran before this
-// change and as one runs while BROKER_PROJECT_ACCESS_URL is unset, and one that asks the Dispatch
-// stand-in what kind of member each person is. It proves, through the binary's own routes:
-//
-//   - a full member's machine login enrolls a session that is given and released the shared
-//     agent-tier secret at once, as it was before (the control);
-//   - a restricted member approves their own machine login, and the broker that asks refuses
-//     every enrollment under it 403 RESTRICTED_MEMBER_ENROLLS_NOTHING;
-//   - a restricted member's session enrolled on the broker that did not ask, with the shared
-//     secret granted there, is released nothing by the broker that asks, and its next ask for the
-//     secret is denied restricted-member, while a full member's session enrolled the same way is
-//     released its grant;
-//   - while Dispatch cannot be asked, the broker that asks refuses an enrollment under a person's
-//     machine login, a session's ask and the release of a grant it already holds, each 503
-//     MEMBER_KIND_UNCHECKABLE with nothing written and nothing released; once Dispatch answers,
-//     the same release and the same enrollment go through (the control).
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
@@ -138,7 +121,6 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 			t.Fatalf("%s's session's next ask for %s = %d %s, want 200 denied naming %s: %s", outsideMember, sharedSecret, answer.Status, answer.Body, sharedSecret, restrictedMemberDenial)
 		}
 
-		// The control: a full member's session enrolled the same way is released its grant.
 		key, credential = machineLogin(t, before, insideMember, "ines-laptop")
 		enrollment, sessionKey = before.EnrollSession(t, key, credential, "ines-laptop-1")
 		grant = before.RequestAgentSecret(t, sessionKey, enrollment, "the control", sharedSecret)
@@ -193,9 +175,6 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	})
 }
 
-// restrictedMemberEnv is what both brokers of the test run with: the one database, the one public
-// URL, a store holding the shared agent-tier secret alone, the device grant, and cluster as the
-// issuer of the account the routes Dispatch's server calls take (BROKER_API_ACCOUNTS).
 func restrictedMemberEnv(t *testing.T, databaseURL string, cluster *oidctest.Issuer) []string {
 	t.Helper()
 	secretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -217,8 +196,6 @@ func restrictedMemberEnv(t *testing.T, databaseURL string, cluster *oidctest.Iss
 	}
 }
 
-// restrictedMemberClient drives the broker at addr as restrictedPublicURL, presenting uiToken on
-// the routes Dispatch's server calls and signing its OAuth steps' DPoP proofs as the helper does.
 func restrictedMemberClient(t *testing.T, addr, uiToken string) *ciphertest.Client {
 	t.Helper()
 	client := ciphertest.NewClient(t, restrictedPublicURL, addr)
@@ -238,8 +215,6 @@ func projectAccessSettings(t *testing.T, server *projectaccesstest.Server) []str
 	return []string{"BROKER_PROJECT_ACCESS_URL=" + server.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile}
 }
 
-// machineLogin is person's machine login on host through client, approved by that person as
-// Dispatch relays an approval: the machine's key and the launcher credential the approval minted.
 func machineLogin(t *testing.T, client *ciphertest.Client, person, host string) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
@@ -260,8 +235,6 @@ func enrollSessionKey(t *testing.T, client *ciphertest.Client, machineKey *ecdsa
 		map[string]any{"kind": "session", "runtime_id": runtimeID, "thumbprint": thumbprint})
 }
 
-// requestDetail is the detail POST /v1/requests answered, which names each denied secret and the
-// rule that denied it; "" for an answer that carries none.
 func requestDetail(t *testing.T, answer ciphertest.AgentSecretAnswer) string {
 	t.Helper()
 	var created struct {

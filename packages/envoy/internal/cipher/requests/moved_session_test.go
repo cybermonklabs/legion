@@ -1,7 +1,3 @@
-// moved_session_test.go holds what a session's move to another box asks of this package: every
-// surface keyed by an enrollment answers for the enrollment the rows name now, so a grant, its
-// request and the names withheld from the session follow it to the box it enrols on next
-// (dispatch://INFRA-1167).
 package requests
 
 import (
@@ -38,8 +34,6 @@ func moveSession(t *testing.T, m *Machine, from, to string) {
 	}
 }
 
-// nextBox is the enrollment the session moves to: another live box of the same person, with a
-// signing key of its own, which is what its next request object is signed with.
 func nextBox(t *testing.T, m *Machine) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
@@ -57,7 +51,6 @@ func heldRows(t *testing.T, m *Machine) (requests, grants, records int) {
 	return requests, grants, records
 }
 
-// auditedEnrollment reads the enrollment one audit row of kind names for grantID.
 func auditedEnrollment(t *testing.T, m *Machine, kind, grantID string) string {
 	t.Helper()
 	var enrollment string
@@ -84,8 +77,6 @@ func TestAnApprovalAfterTheMoveGrantsToTheEnrollmentTheRequestNamesNow(t *testin
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
 
-	// The move, as enroll.Create makes it: the request hangs off the enrollment the second box
-	// made, and the first box's enrollment has ended holding nothing.
 	second, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set enrollment_id=$2 where id=$1`, req.ID, second); err != nil {
 		t.Fatalf("move the request to the second box: %v", err)
@@ -117,12 +108,6 @@ func TestAnApprovalAfterTheMoveGrantsToTheEnrollmentTheRequestNamesNow(t *testin
 	}
 }
 
-// TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack is what the issue's own incident comes to
-// here: a session approved on one box asks for the same names, for the same lifetime, from the box
-// it moved to, and reuseLiveGrant hands back the grant it already holds. Its lookup reads the
-// requests row's own enrollment_id, which the move rewrote, so the broker is left holding exactly
-// one request row, one grant row and one record for the session — no second card for a person to
-// answer and no second grant to revoke.
 func TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack(t *testing.T) {
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
@@ -151,9 +136,6 @@ func TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack(t *testing.T) {
 	}
 }
 
-// TestSelfListsTheMovedGrantUnderTheEnrollmentThatHoldsItNow pins what GET /v1/enrollments/self
-// answers after a move: LiveGrants reads the grants row's own enrollment_id, which the move
-// rewrote, so the session's new box lists the moved grant and the box it left lists nothing.
 func TestSelfListsTheMovedGrantUnderTheEnrollmentThatHoldsItNow(t *testing.T) {
 	t.Parallel()
 	m, first, key, _ := newFixture(t)
@@ -178,11 +160,6 @@ func TestSelfListsTheMovedGrantUnderTheEnrollmentThatHoldsItNow(t *testing.T) {
 	}
 }
 
-// TestTheMovedSessionFindsItsPendingRequestAndTheBoxItLeftDoesNot pins both halves of what a
-// moved card does: pendingRequests reads the requests row's own enrollment_id, so the moved
-// session's next ask for the same name coalesces onto the request a person is already holding
-// rather than opening a second card, and the box it left, which holds nothing now, is refused
-// nothing and opens a card of its own. The approver's list shows each card once.
 func TestTheMovedSessionFindsItsPendingRequestAndTheBoxItLeftDoesNot(t *testing.T) {
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
@@ -241,9 +218,6 @@ func TestTheMovedSessionCancelsItsMovedPendingRequestAndTheBoxItLeftCannot(t *te
 	}
 }
 
-// TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot pins RevokeGrant's owner check
-// after a move: it reads the grants row's own enrollment_id, which the move rewrote, so the
-// session ends its own grant from the box it runs on now and the box it left is ErrNotYours.
 func TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot(t *testing.T) {
 	t.Parallel()
 	m, first, key, _ := newFixture(t)
@@ -270,11 +244,6 @@ func TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot(t *testing.T) 
 	}
 }
 
-// TestTheApproversRevokeReachesTheMovedGrant pins the person's side of a move: the grant alice
-// approved on one box is on her Live grants list under the box the session runs on now, because
-// GrantsForApprover joins the enrollment on the grants row's own enrollment_id, and her revoke of
-// it ends it. She is the approver and not the session's operator, so it withholds nothing
-// (mayRevoke).
 func TestTheApproversRevokeReachesTheMovedGrant(t *testing.T) {
 	t.Parallel()
 	m, first, key, _ := newFixture(t)
@@ -312,10 +281,6 @@ func TestTheApproversRevokeReachesTheMovedGrant(t *testing.T) {
 	}
 }
 
-// TestTheOperatorsRevokeAfterTheMoveWithholdsAgainstTheBoxTheGrantHangsOffNow pins where an
-// operator's withhold lands once a session has moved: RevokeByApprover reads the operator off the
-// enrollment the grants row names now, and withhold writes against that same enrollment, so the
-// name is withheld from the box the session runs on and its next ask for it waits on a person.
 func TestTheOperatorsRevokeAfterTheMoveWithholdsAgainstTheBoxTheGrantHangsOffNow(t *testing.T) {
 	t.Parallel()
 	m, first, key, operator := newFixture(t)
@@ -343,11 +308,6 @@ func TestTheOperatorsRevokeAfterTheMoveWithholdsAgainstTheBoxTheGrantHangsOffNow
 	}
 }
 
-// TestAWithholdMadeBeforeTheMoveStillWithholdsAfterIt pins the other order, which is the one the
-// move itself must not undo: the operator takes the name back while the session is on one box, the
-// session moves, and its ask from the new box is an approval request rather than the secret.
-// requester reads the withheld names by the enrollment's own id, and the move carried the rows
-// there.
 func TestAWithholdMadeBeforeTheMoveStillWithholdsAfterIt(t *testing.T) {
 	t.Parallel()
 	m, first, key, operator := newFixture(t)

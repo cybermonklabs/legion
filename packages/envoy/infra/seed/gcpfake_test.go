@@ -44,18 +44,12 @@ type gcpVersion struct {
 	state  secretmanagerpb.SecretVersion_State
 }
 
-// gcpModeCalls are the calls each mode makes: check reads metadata alone, verify also reads the
-// value, and only generate lists versions and adds one.
 var gcpModeCalls = map[string][]string{
 	"check":    {"GetSecret", "GetSecretVersion"},
 	"verify":   {"GetSecret", "GetSecretVersion", "AccessSecretVersion"},
 	"generate": {"GetSecret", "GetSecretVersion", "ListSecretVersions", "AddSecretVersion", "AccessSecretVersion"},
 }
 
-// fakeGCP is Secret Manager's gRPC service, over TLS, holding the one secret gcpSecret. It answers
-// only the calls the mode under test makes, each request compared whole with the one the store
-// should send, and only with a bearer token that bearer accepts: any other call, a request with a
-// field it does not expect, or a call without that token, is recorded and fails the test that made it.
 type fakeGCP struct {
 	secretmanagerpb.UnimplementedSecretManagerServiceServer
 	t  *testing.T
@@ -114,7 +108,6 @@ func newFakeGCP(t *testing.T) *fakeGCP {
 	return f
 }
 
-// with adds a version holding value in state.
 func (f *fakeGCP) with(value string, state secretmanagerpb.SecretVersion_State) *fakeGCP {
 	f.versions = append(f.versions, gcpVersion{number: len(f.versions) + 1, value: value, state: state})
 	return f
@@ -167,7 +160,6 @@ func (f *fakeGCP) intercept(ctx context.Context, req any, info *grpc.UnaryServer
 	return resp, err
 }
 
-// reject records a call the store should never make and answers it with an error.
 func (f *fakeGCP) reject(what string) error {
 	f.unexpected = append(f.unexpected, what)
 	return status.Error(codes.Unimplemented, "the fake does not answer this call")
@@ -394,7 +386,6 @@ func serveGCP(t *testing.T, f *fakeGCP) string {
 	return listener.Addr().String()
 }
 
-// runGCP runs the command with the Secret Manager store, against f, for gcpSecret.
 func runGCP(t *testing.T, f *fakeGCP, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	return runGCPAs(t, f, gcpSecret, args...)

@@ -287,9 +287,6 @@ func TestASignInTradeNamesTheProjectsItsSessionWorksOn(t *testing.T) {
 	t.Logf("the refusal: %s", description)
 }
 
-// mintPersonToken is a person's own Google identity token as the device grant answers one: the
-// account it was minted for, the audience of the device-flow client, whether Google holds the
-// address verified, and the Workspace domain in `hd`.
 func mintPersonToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, login, audience string, verified any, domain string) string {
 	t.Helper()
 	claims := google.Claims("109"+login, audience)
@@ -301,9 +298,6 @@ func mintPersonToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, l
 	return google.Mint(t, key, claims)
 }
 
-// signInForm is a complete RFC 8693 token exchange request as a signed-in person's client makes
-// one: the exchange client with no credential of its own, the person's own Google identity token
-// as the subject, the machine's as the actor, and the session name the box asks to write under.
 func signInForm(personToken, machineToken, session string) url.Values {
 	form := exchangeForm(personToken, session)
 	form.Set("subject_token_type", oauthwire.SubjectTokenTypePerson)

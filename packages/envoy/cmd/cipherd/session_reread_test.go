@@ -72,7 +72,6 @@ func (p *brokerProcess) sessionReread(t *testing.T, databaseURL, name string) (i
 	return resp.StatusCode, resp.Header, body
 }
 
-// failReread fails t on err, which ended sessionReread's wait for what, with the broker's log.
 func (p *brokerProcess) failReread(t *testing.T, ctx context.Context, what string, err error) {
 	t.Helper()
 	if line := p.gaveUp(t, ctx, what, err); line != "" {

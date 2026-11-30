@@ -69,13 +69,6 @@ func TestTheProjectCensusNamesALiveNodeWhoseRowIsGone(t *testing.T) {
 	}
 }
 
-// An orphaned node's line names the node by its address as it stands and ends with its cure, which
-// is none in band. A conversation's file belongs to no project and is addressed by its session's
-// id, which the session names, here one holding a quote and a dollar sign: the line names it
-// whole, `artifact <address>: orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
-//
-// Its control is the cure taken off the orphaned class's line (orphanedCure): the line then ends
-// at its class.
 func TestAnOrphanedNodesLineNamesItsAddressWhole(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

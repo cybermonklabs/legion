@@ -30,8 +30,6 @@ var lowerSeed = strings.ToLower(testSeed)
 
 func splitSeed(sep string) string { return testSeed[:29] + sep + testSeed[29:] }
 
-// holdsTestSeed reports whether text holds twelve letters of testSeed in a row, in either case and
-// with '.', '-', '_', '/' and whitespace removed, as a reader joins a seed split over them.
 func holdsTestSeed(text string) bool {
 	joined := strings.Map(func(r rune) rune {
 		if strings.ContainsRune(".-_/ \t\r\n", r) {
@@ -97,7 +95,6 @@ type seedRow[A any] struct {
 	orders bool
 }
 
-// pick returns seed or clean.
 func pick(seeded bool, seed, clean string) string {
 	if seeded {
 		return seed
@@ -105,11 +102,6 @@ func pick(seeded bool, seed, clean string) string {
 	return clean
 }
 
-// requireSeedRefused constructs the component named name, through the plugin's Construct, from
-// each row's args with the input holding a seed, and requires the run to fail naming the input by
-// its path, with no registration, output or error carrying the seed in any spelling. It then
-// constructs it with the row's clean value, which succeeds and, unless the input only orders,
-// reaches what the run carries.
 func requireSeedRefused[A any](t *testing.T, typ, name string, rows []seedRow[A], example func() *A,
 	in func(t *testing.T, a *A) map[string]property.Value,
 ) {
@@ -137,8 +129,6 @@ func requireSeedRefused[A any](t *testing.T, typ, name string, rows []seedRow[A]
 	}
 }
 
-// requireNameRefused requires a component named with a seed, in each spelling, to be refused
-// naming its name and never the value, with nothing carrying it; a clean name constructs.
 func requireNameRefused(t *testing.T, typ string, in func(t *testing.T) map[string]property.Value) {
 	t.Helper()
 	for _, name := range []string{"example-" + testSeed, lowerSeed, splitSeed("-")} {
@@ -272,7 +262,6 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.MetricFilterLogicalNamePrefix = pick(s, splitSeed("-"), "example-other-bus")
 			return a.MetricFilterLogicalNamePrefix
 		}},
-		// Inputs, refused once they resolve.
 		{input: "tailnetClientSecretArn", set: func(a *A, s bool) string {
 			v := secretArn + pick(s, testSeed, "-other")
 			a.TailnetClientSecretArn = pulumi.String(v)
@@ -378,7 +367,6 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			a.MetricNamespace = "example/" + pick(s, testSeed, "Listener-other")
 			return a.MetricNamespace
 		}},
-		// Inputs, refused once they resolve.
 		{input: "natsUrls[0]", set: func(a *A, s bool) string {
 			v := "nats://" + pick(s, splitSeed("."), "other") + ".internal.example:4222"
 			a.NatsUrls = pulumi.ToStringArray([]string{v})
@@ -467,10 +455,6 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 	}
 }
 
-// A seed in any of NatsService's string inputs, or in its name, is refused naming the input by its
-// path, before anything carries it: a plain input as the component resolves its inputs, an Input
-// once it resolves, so no child is registered with it. Each row has a clean value of the same
-// shape, which the component accepts and the run carries.
 func TestNatsServiceRefusesASeedInAnyInput(t *testing.T) {
 	requireSeedRefused(t, natsServiceType, "example-nats", natsSeedRows(), exampleArgs,
 		func(t *testing.T, a *envoyaws.NatsServiceArgs) map[string]property.Value {
@@ -479,7 +463,6 @@ func TestNatsServiceRefusesASeedInAnyInput(t *testing.T) {
 	requireNameRefused(t, natsServiceType, func(t *testing.T) map[string]property.Value { return inputs(t, exampleArgs(), fromUpstream) })
 }
 
-// The same for WebhookListener.
 func TestWebhookListenerRefusesASeedInAnyInput(t *testing.T) {
 	requireSeedRefused(t, webhookListenerType, "example-listener", listenerSeedRows(), exampleListenerArgs,
 		func(t *testing.T, a *envoyaws.WebhookListenerArgs) map[string]property.Value {
@@ -488,9 +471,6 @@ func TestWebhookListenerRefusesASeedInAnyInput(t *testing.T) {
 	requireNameRefused(t, webhookListenerType, func(t *testing.T) map[string]property.Value { return listenerInputs(t, fromUpstream) })
 }
 
-// Every input of both components' schemas that can carry a string has a row in the tables above,
-// so a new input cannot go unchecked: each table's top-level names are exactly those fields'
-// pulumi names.
 func TestEveryStringInputHasASeedRow(t *testing.T) {
 	stringFields := func(typ reflect.Type) []string {
 		var names []string

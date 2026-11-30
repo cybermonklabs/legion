@@ -85,9 +85,6 @@ var agentSecretsModules = []string{
 	"google.golang.org/protobuf",
 }
 
-// agentSecretsModulesWithoutAWS is every module agent-secrets built with cipher_no_aws links,
-// read as agentSecretsModules is, for linux: agentSecretsModules less every github.com/aws module,
-// smithy-go among them.
 var agentSecretsModulesWithoutAWS = []string{
 	"cloud.google.com/go/auth",
 	"cloud.google.com/go/auth/oauth2adapt",
@@ -261,10 +258,6 @@ func TestTheBrokerBinaryLinksItsListedModules(t *testing.T) {
 	requireModules(t, "the broker for linux", filepath.Join("..", "cipherd"), brokerModules, "CGO_ENABLED=0", "GOOS=linux")
 }
 
-// TestABuildWithoutAStoreLinksNoneOfItsSDK builds agent-secrets for linux once per registered
-// store with that store's tag (cipher_no_<id>), which leaves its registry file out, and holds that
-// no module the binary links is or lies under one of the store's ServiceSDKs: a deployment that
-// leaves a store out ships none of its SDK. Control: the default build links each store's SDK.
 func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	defaultBuild := cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")})
 	for _, b := range backends.All() {
@@ -280,7 +273,6 @@ func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	}
 }
 
-// sdkModules is each module the binary links that is or lies under one of sdks.
 func sdkModules(t *testing.T, binary string, sdks []string) []string {
 	t.Helper()
 	info, err := buildinfo.ReadFile(binary)
@@ -298,9 +290,6 @@ func sdkModules(t *testing.T, binary string, sdks []string) []string {
 	return linked
 }
 
-// TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules holds the cipher_no_aws build of
-// agent-secrets for linux to agentSecretsModulesWithoutAWS. It reads the modules as every other
-// row here does, with go list -deps under the tag, and compiles nothing.
 func TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules(t *testing.T) {
 	t.Parallel()
 	requireModules(t, "agent-secrets for linux without AWS", ".", agentSecretsModulesWithoutAWS, "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=-tags=cipher_no_aws")

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// judgedRow is one stored document: each finding of its texts as "<kind> <node> <rule>", in
-// order, and, when node is set, the body of the text of that node and kind, or of the definition
-// of the term of that name (kind definition).
 type judgedRow struct {
 	name, markdown string
 	want           []string
@@ -20,8 +17,6 @@ type judgedRow struct {
 	body           string
 }
 
-// requireJudged stores each row's markdown as Dispatch stores a version, reads it and judges it,
-// with the person ada.lovelace@example.com signed in.
 func requireJudged(t *testing.T, rows []judgedRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -53,9 +48,6 @@ func requireJudged(t *testing.T, rows []judgedRow) {
 	}
 }
 
-// heldWords is body and the words of each footnote that notes holds, directly or in turn, once
-// and in the order of the first reference, each on a line: the words of a text that a person
-// reads.
 func heldWords(body string, notes []*Footnote) string {
 	var lines []string
 	if body != "" {
@@ -77,7 +69,6 @@ func heldWords(body string, notes []*Footnote) string {
 	return strings.Join(lines, "\n")
 }
 
-// requirement is a requirement block of id that holds body.
 func requirement(id, body string) string {
 	return ":::requirement{#" + id + "}\n" + body + "\n:::\n"
 }
@@ -413,20 +404,9 @@ func TestAnAddressIsReadAgainstThePageOfItsDocumentToo(t *testing.T) {
 	}
 }
 
-// A footnote is part of each text that refers to it, directly or through another footnote, and
-// Check judges it once: each of its findings is given once, to the first text that holds it and
-// whose kind the rule judges, and its words name the footnote and how many other texts refer to
-// it. One footnote that breaks two rules gives two findings, and two footnotes that break one rule
-// give two. The sentences of a footnote count in each statement that holds it, and the finding
-// names each footnote whose sentences it counts, with how many it adds. Two verbs for one action
-// (synonym-rotation) are one finding of the one text or footnote whose words hold them both, or
-// with what it refers to holds them both where no one footnote of that holds them all: so a
-// footnote of two such verbs gives one finding however many texts refer to it, and a verb of a
-// text with its synonym in a footnote of that text gives the text's finding.
 func TestAFootnoteIsJudgedOnceAndGivesEachFindingOnce(t *testing.T) {
 	shared := requirement("first", "Dispatch stores each record.[^n]") + "\n" + requirement("second", "Dispatch shows each record.[^n]") +
 		"\n[^n]: Ada Lovelace wrote it.\n"
-	// claims is count claims that refer to the footnote [^n], and then note, its words.
 	claims := func(count int, note string) string {
 		var markdown strings.Builder
 		for index := 1; index <= count; index++ {
@@ -566,7 +546,6 @@ func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 		if len(statement.Notes) != 1 || statement.Notes[0].Label != test.linked {
 			t.Errorf("%s: the reference reads %d footnotes, want the one that the parser links, [^%s]", test.name, len(statement.Notes), test.linked)
 		}
-		// held is each footnote that the statement holds, in the order of a walk from it, once.
 		var held []string
 		seen := map[*Footnote]bool{}
 		for walk := slices.Clone(statement.Notes); len(walk) > 0; walk = walk[1:] {
@@ -589,9 +568,6 @@ func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 	}
 }
 
-// The red team's two inputs of a part of Terms and a container, with their controls: a heading in
-// a block quote does not close the part of Terms around the quote, and a part of Terms in a block
-// quote or a callout ends with the quote or the callout.
 func TestAPartOfTermsEndsWithItsContainer(t *testing.T) {
 	const bad = "- **bad**: Dispatch performs a validation of each upload.\n"
 	const control = ":::requirement{#control}\nDispatch stores each comment.\n:::\n\n"
@@ -614,12 +590,10 @@ func TestAPartOfTermsEndsWithItsContainer(t *testing.T) {
 	})
 }
 
-// quoted writes prefix before each line of text.
 func quoted(prefix, text string) string {
 	return prefix + strings.ReplaceAll(text, "\n", "\n"+prefix)
 }
 
-// indented is text with each line after the first indented by indent, as a list item's content.
 func indented(indent, text string) string {
 	return strings.ReplaceAll(text, "\n", "\n"+indent)
 }
@@ -644,11 +618,6 @@ var sectionContainers = []struct {
 	{"a block quote in a callout", func(text string) string { return callout(quoted("> ", text)) }},
 }
 
-// A section belongs to its container: a heading opens and closes one only among the blocks of its
-// own container. For each kind of section that the form knows (a part of Terms, a component
-// heading with its purpose, the components table), in each container that the parser lets hold a
-// heading, with a heading in a container before the section, inside it and after it, the form
-// reads the same texts in every container.
 func TestASectionBelongsToItsContainer(t *testing.T) {
 	const bad = "Dispatch performs a validation of each upload."
 	const terms = "## Terms\n\n- **lease**: One record of a claim."
@@ -811,9 +780,6 @@ func TestTheReferenceRulesJudgeTheWordsThatThePageShows(t *testing.T) {
 	}
 }
 
-// The address of a pull request has a host of its own: github.com in any case, or its www
-// subdomain, which no letter, digit, dot or hyphen comes before, so github.com that ends another
-// host names no pull request. A scheme and the address of a record of Dispatch have no case either.
 func TestTheAddressOfAPullRequestHasAHostOfItsOwn(t *testing.T) {
 	for _, test := range []struct {
 		address string
@@ -855,8 +821,6 @@ func TestTheAddressOfAPullRequestHasAHostOfItsOwn(t *testing.T) {
 	})
 }
 
-// A definition can stand wholly in its footnote: the footnote is part of the definition before the
-// line is read as a term line, and its words are judged as the definition.
 func TestADefinitionCanStandWhollyInItsFootnote(t *testing.T) {
 	requireJudged(t, []judgedRow{
 		{"a definition wholly in its footnote", "## Terms\n\n- **lease**: [^a]\n\n[^a]: One record of a claim.\n",
@@ -868,9 +832,6 @@ func TestADefinitionCanStandWhollyInItsFootnote(t *testing.T) {
 	})
 }
 
-// An address that the words show, such as https://example.com/Web.Config, is one word for the
-// rules of a sentence, as the address of a link is no text of a sentence: no stop in it breaks
-// the rule stop-no-space, and a stop after it still ends the sentence.
 func TestABareAddressIsOneWordForTheRulesOfASentence(t *testing.T) {
 	requireJudged(t, []judgedRow{
 		{"an address in a sentence", requirement("url", "Dispatch opens https://example.com/Web.Config."),

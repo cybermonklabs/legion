@@ -267,7 +267,6 @@ func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 	}`, code), "d1")
-	// The handoff head replaces the code head while its run is still going, and starts none.
 	pullRequest("synchronize", handoff, "2026-09-07T03:00:30Z", "d2")
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",

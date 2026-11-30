@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/brokercall_linux_test.go
 //go:build linux
 
 // `agent-secrets enroll --helper` and `unenroll --helper` when the outcome of the broker call is
@@ -116,10 +115,6 @@ func hangUpHelper(t *testing.T) string {
 	return sock
 }
 
-// TestEnrollAndUnenrollSayTheOutcomeIsUnknownWhenTheHelperGivesNoAnswer: a helper that takes the
-// request and closes without an answer leaves the client not knowing what the broker did. `enroll
-// --helper` exits 1 saying it is not known if the broker made the enrollment, and `unenroll
-// --helper` exits 1 saying it is not known if the broker revoked it.
 func TestEnrollAndUnenrollSayTheOutcomeIsUnknownWhenTheHelperGivesNoAnswer(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

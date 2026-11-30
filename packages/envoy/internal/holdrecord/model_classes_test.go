@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// ---------------------------------------------------------------- invariants and classes
-
 // pendingAtCompletion is the intents that may not be pending at completion: all but hold
 // release's own lock, hold abort's after a done prove while the row is held, and hold set's on a
 // row lost in prepare whose hold abort on the released row completed the record (PrepLost 'E'):
@@ -23,14 +21,11 @@ func pendingAtCompletion(s modelState) modelCmds {
 	return out
 }
 
-// modelViolation is one counterexample: the state's workflow, the invariant it breaks, its class,
-// and the shortest trace to it.
 type modelViolation struct {
 	Workflow, Kind, Class string
 	Trace                 []string
 }
 
-// journalWrite reports whether a trace step writes the journal or the row.
 func journalWrite(label string) bool {
 	for _, w := range []string{"intent written", ": done", "stop entry", ": PUT", "row released", "record inserted", "row moved to held"} {
 		if strings.Contains(label, w) {
@@ -40,8 +35,6 @@ func journalWrite(label string) bool {
 	return false
 }
 
-// raced reports whether a command was admitted by a read, and another write came before its
-// intent's write: the two-write admission's race.
 func raced(trace []string) bool {
 	admittedAt := map[string]int{}
 	for i, tl := range trace {
@@ -138,8 +131,6 @@ func setRuns(s modelState) bool {
 	return false
 }
 
-// classifyR28 names the classes of round 28, which the earlier rules carry by construction, and ""
-// for any other.
 func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trace []string) string {
 	switch {
 	case kind == "a disk judged against a target the step-1 map lacks":
@@ -209,7 +200,6 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 		}
 		return classPending
 	}
-	// liveness
 	finalDone, reopened, admittedEarly, keyDone, stopMissing := false, false, false, false, false
 	pendingAdmission := map[string]bool{}
 	for _, tl := range trace {
@@ -283,8 +273,6 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 	}
 	return "UNCLASSIFIED (liveness)"
 }
-
-// ---------------------------------------------------------------- the package's readings
 
 // disagreement checks, at a hub-restore state of the current rules, that the package's own
 // readings of the record the state stands for are the model's: Step1, Proven, Epoch, Expected and

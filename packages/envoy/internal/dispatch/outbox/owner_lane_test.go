@@ -424,7 +424,6 @@ func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	}
 }
 
-// backendPID records the backend that starts a matching statement, including one in a batch.
 type backendPID struct {
 	matches func(string) bool
 	pid     atomic.Uint32

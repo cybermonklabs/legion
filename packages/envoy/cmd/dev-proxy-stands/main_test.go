@@ -110,7 +110,6 @@ func TestTheStandsServeTheirRecordsAndStopOnASignal(t *testing.T) {
 		t.Fatalf("the S stand answered %d; want 200", answer.StatusCode)
 	}
 
-	// Every stand's recording route answers, and S's holds the call just made.
 	for _, name := range stands {
 		records := recordsOf(t, out.Stands[name].Records)
 		if name == standS {

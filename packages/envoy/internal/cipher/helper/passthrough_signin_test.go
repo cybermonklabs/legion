@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/passthrough_signin_test.go
 //go:build linux
 
 package helper
@@ -28,10 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// signedInPerson is the person signedInBox signs in on the box.
 const signedInPerson = "ada@example.com"
 
-// boxMachine is this machine's own identity, the actor token of a person's trade on it.
 type boxMachine struct{}
 
 func (boxMachine) Token(context.Context) (string, string, error) {
@@ -147,8 +144,6 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testi
 	// Registered after the rig and the token server, so the trade is let go before their Close.
 	t.Cleanup(releaseTrade)
 
-	// A session the helper registered for itself enrols, as enrollLoop does, and its trade for
-	// the person's token is the one held.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -182,8 +177,6 @@ func TestAPassThroughOpAnswersInsideItsBoundWhileTheBoxsSignInIsTrading(t *testi
 		t.Errorf("the fake received %d POST /v1/enrollments while enroll-session-key waited for the sign-in; want none", arrivals)
 	}
 
-	// The trade the op stood behind goes on to its own answer, and the registered session enrols
-	// under the person's credential.
 	releaseTrade()
 	if err := testwait.Receive(t, "the registered session's enrollment to end once its trade was let go", registered); err != nil {
 		t.Fatalf("the registered session's enrollment, once its trade ended: %v", err)

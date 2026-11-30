@@ -27,8 +27,6 @@ import (
 // second instruction.
 func TestAProcedureGivesOneInstructionInEachSentenceOfTwentyWordsAtMost(t *testing.T) {
 	procedure := func(body string) Text { return Text{Node: "v-run", Kind: KindProcedure, Body: body, Where: where} }
-	// twoInstructions is the detail of a sentence that gives two instructions: it quotes the first
-	// words of the second one.
 	twoInstructions := func(second string) string {
 		return `a sentence gives two instructions, and a sentence of a procedure gives one: "` + second + `"`
 	}
@@ -145,7 +143,6 @@ func TestAProcedureGivesOneInstructionInEachSentenceOfTwentyWordsAtMost(t *testi
 // with no "that"), so the word is a noun there. Each of these procedures gives one instruction.
 func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *testing.T) {
 	for _, body := range []string{
-		// The deep audit's ten.
 		"Read the log, especially the last line.",
 		"Check the output, particularly the last row.",
 		"Read the log, mainly the errors.",
@@ -156,7 +153,6 @@ func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *
 		"Record the date and time the run ends.",
 		"Note the version and size the server reports.",
 		"Read the log, though the trace has more detail.",
-		// The review's.
 		"Read the log, especially the last lines.",
 		"Run the test on a clean machine, ideally a new one.",
 		"Check the output, particularly the first line.",
@@ -172,12 +168,10 @@ func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *
 		"Read the logs of the client and server each day.",
 		"Measure the time and memory each run takes.",
 		"Read the input and output the tool writes.",
-		// The acceptance's four, each a relative clause with no "that".
 		"Record the date and time each request opens.",
 		"Read the name and version this request holds.",
 		"Measure the memory and time it uses.",
 		"Compare the size and hash this build writes.",
-		// And the same four with "that" before the clause, the acceptance's control.
 		"Record the date and time that each request opens.",
 		"Read the name and version that this request holds.",
 		"Measure the memory and time that it uses.",
@@ -232,7 +226,6 @@ func TestADescriptionInAProcedureHasTwentyFiveWordsAndAnInstructionTwenty(t *tes
 // sentence with its object in words, and a sentence that describes, which keeps 25.
 func TestAnInstructionWhoseObjectIsInCodeFontHasTwentyWordsAtMost(t *testing.T) {
 	tail := strings.Fields("with the flag that the team uses for each package of the module in the main tree of the repository on each work day")
-	// coded is an instruction of words words outside code font: "Run", the span, and the tail.
 	coded := func(words int) string { return "Run `go test` " + strings.Join(tail[:words-1], " ") + "." }
 	over := func(words int) string {
 		return fmt.Sprintf(`a sentence has %d words, and an instruction has at most 20: "Run with the flag that the team uses"`, words)

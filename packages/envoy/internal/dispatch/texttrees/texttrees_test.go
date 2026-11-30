@@ -51,8 +51,6 @@ func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	}
 }
 
-// A text's tree is stored once and read back as the bytes pmdoc.DisplayJSON answers, which is what
-// a response carries: a read serves the stored bytes rather than reading the markdown again.
 func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 	ctx := context.Background()
 	table := texttrees.New(storetest.Open(t).Pool)
@@ -84,8 +82,6 @@ func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 	}
 }
 
-// A text stored again keeps the row it has: the key is the reading, so a second store of the same
-// text writes nothing and refuses nothing.
 func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -102,7 +98,6 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 		`select created_at::text from text_trees where sum = $1`, sum[:]).Scan(&created); err != nil {
 		t.Fatalf("read the row's time: %v", err)
 	}
-	// The same text twice in one batch, and then a batch of its own: neither writes a second row.
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body, body); err != nil {
 		t.Fatalf("store the text twice over: %v", err)
 	}
@@ -123,8 +118,6 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	}
 }
 
-// The two display modes of one text are two trees (pmdoc.ReadForDisplay), so they are two rows,
-// and a read in one mode never answers the other's.
 func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -176,7 +169,6 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 		t.Fatalf("the read at version %d answered the tree stored at %d",
 			pmdoc.DisplayTreeVersionNow(), pmdoc.DisplayTreeVersion)
 	}
-	// The next version stores its own reading beside the one before it, which stays where it is.
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at the next version: %v", err)
 	}
@@ -195,10 +187,6 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	}
 }
 
-// A tree stored at display parser version 4, which read an address written after `](` on past its
-// `)` and so held an email typed straight after that `)` as text, is not served at this build's
-// version: the text is read again, and the email is the link this build's reading makes of it
-// (text.DispatchSpans ends such an address at its `)`).
 func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testing.T) {
 	ctx := context.Background()
 	table := texttrees.New(storetest.Open(t).Pool)
@@ -234,7 +222,6 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	}
 }
 
-// An empty text has no tree and no row: a write that stored nothing leaves the table as it was.
 func TestAnEmptyTextStoresNothing(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

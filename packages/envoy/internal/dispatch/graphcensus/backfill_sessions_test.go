@@ -14,18 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// The sessions a database written before the store existed names and no write of the store
-// recorded: the session that opened an ask, a second session that follows it, and a session an
-// ask.follower_added event named and that no longer follows.
 const (
 	preStoreAsker    = "ses_backfill_asker"
 	preStoreFollower = "ses_backfill_follower"
 	preStoreLeft     = "ses_backfill_left"
 )
 
-// seedPreStoreFollowers writes, as a build of the release before the store writes them, an ask a
-// session opened on CENS-1, its two follower rows and the event of a follower since removed, and
-// answers that event.
 func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -51,13 +45,6 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 	})
 }
 
-// TestTheBackfillGivesEverySessionTheCensusNamesItsNode is R14's backfill of the sessions an
-// existing ask names. The store census holds every session a row of the store names, or an
-// ask.follower_added event ever named, to a node (recordedSessions), and a session that only
-// asked or followed before the store existed was recorded by no write of the store, so the census
-// reports each of them before the backfill. The backfill's session pass reads the same definition
-// and writes each one's node, so the census reads zero after it, the node of a session an event
-// named carries that event as its cause, and a second run writes nothing.
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
 	left := seedPreStoreFollowers(t, writes)

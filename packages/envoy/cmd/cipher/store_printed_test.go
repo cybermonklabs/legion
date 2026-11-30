@@ -33,8 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// echoingList is a Secrets Manager whose ListSecrets refuses with code and message, which
-// whoever answers at the store's address writes.
 type echoingList struct {
 	*awstest.Local
 	code, message string
@@ -296,8 +294,6 @@ func TestTheBrokersRereadAnswerPrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 	}
 }
 
-// brokerURLFromEnv is the AGENT_SECRETS_URL startSecretBrokerWith set, which must be a plain
-// http URL the test can add a user and password to.
 func brokerURLFromEnv(t *testing.T) string {
 	t.Helper()
 	raw := brokerBaseURL().Raw()

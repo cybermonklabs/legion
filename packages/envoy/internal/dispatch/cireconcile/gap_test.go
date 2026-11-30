@@ -17,9 +17,6 @@ func unfinished(run object) object {
 	return run
 }
 
-// unansweringWriter is a CI record writer whose writes that carry one named check fail, as a
-// write fails while the bus does not answer, until failures of them have failed. Every other call
-// goes to the writer it wraps, which is the listener's own bucket.
 type unansweringWriter struct {
 	Writer
 	check string
@@ -237,7 +234,6 @@ func TestAPassWritesAnUnfinishedRunOnlyWhereItIsGitHubsNewest(t *testing.T) {
 		h.settlement(settlements, "on the completion webhook")
 		_, before := h.settledRecord()
 
-		// A listing older than the webhook: GitHub's answer still shows the run queued.
 		h.github.setCheckRuns(gitHubRepository, headSHA,
 			unfinished(checkRun(1, "ci-ok", "queued", "", otherApp, "2026-11-22T00:04:00Z")),
 		)
@@ -267,7 +263,6 @@ func TestAPassWritesAnUnfinishedRunOnlyWhereItIsGitHubsNewest(t *testing.T) {
 		h.settlement(settlements, "on the newer run's webhook")
 		_, before := h.settledRecord()
 
-		// Every attempt of the name: an earlier one GitHub left queued, and the newer one.
 		h.github.setCheckRuns(gitHubRepository, headSHA,
 			unfinished(checkRun(3, "ci-ok", "queued", "", otherApp, "2026-11-22T00:01:00Z")),
 			newer,
@@ -300,7 +295,6 @@ func TestAPassWritesAnUnfinishedRunOnlyWhereItIsGitHubsNewest(t *testing.T) {
 		}
 		h.settledRecord()
 
-		// GitHub re-runs ci-ok; the re-run's webhooks never reached the listener.
 		h.github.setCheckRuns(gitHubRepository, headSHA,
 			first,
 			unfinished(checkRun(7, "ci-ok", "in_progress", "", otherApp, "2026-11-22T00:06:00Z")),

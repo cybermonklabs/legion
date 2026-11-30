@@ -210,10 +210,6 @@ func TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T)
 	}
 }
 
-// A private comment is no candidate another person's prefix names: a prefix it alone carries
-// names nothing, and one it shares names the public comment alone, so neither its id nor its
-// first line is answered. A private block is no candidate either. Its author reads both, the
-// shared prefix as the two comments it names.
 func TestResolvePrefixAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -317,7 +313,6 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 			if want := slices.Contains(read.ambiguous, index); ambiguous[id] != want {
 				t.Errorf("ResolvePrefixes as %s marks the %s prefix %q in %+v ambiguous %t; want %t", who.ID, id.Kind, id.Prefix, id.Scope, ambiguous[id], want)
 			}
-			// The same id through ResolvePrefix, as the same reader, names the same item.
 			single, err := ResolvePrefix(ctx, tx, who, id.Kind, id.Scope, id.Prefix, Viewer{Human: true})
 			var many *ErrPrefixAmbiguous
 			switch {
@@ -340,8 +335,6 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 	}
 }
 
-// A private comment belongs to no document another person reads, and nor does a public comment
-// whose document is private. Its author reads both scopes.
 func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -377,8 +370,6 @@ func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) 
 	}
 }
 
-// A private ask is no question another person reads in its document's question map, and a
-// private document has no question map to them at all. Its author reads both.
 func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -412,8 +403,6 @@ func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing
 	}
 }
 
-// A private document's stored excerpt, and an excerpt that is a private block, are no excerpt
-// another person reads. Their author reads both.
 func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)

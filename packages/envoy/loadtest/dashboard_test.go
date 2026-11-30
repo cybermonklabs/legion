@@ -67,9 +67,6 @@ func sseOnlyServer(t *testing.T, event string) *httptest.Server {
 	return srv
 }
 
-// TestDashboardChoice probes two builds and opens the dashboard's streams on each: one that serves
-// /ws/live gets live sockets, and one that answers 404 there gets SSE streams on GET
-// /api/v1/events. Each build's frame arrives and carries the run's marker.
 func TestDashboardChoice(t *testing.T) {
 	const nonce = 42
 	event := `{"id":41,"type":"comment.created","created_at":"2026-10-27T05:00:00Z","payload":{"body":"` + markerTag(nonce, 1234) + `"}}`

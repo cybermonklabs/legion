@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// stubSMAPI answers GetSecretValue with out and err; its other Secrets Manager calls are an empty
-// Local's, which a Read never makes.
 type stubSMAPI struct {
 	*awstest.Local
 	out *secretsmanager.GetSecretValueOutput
@@ -28,9 +26,6 @@ func (s stubSMAPI) GetSecretValue(_ context.Context, _ *secretsmanager.GetSecret
 	return s.out, s.err
 }
 
-// TestHasCurrentVersionIsTheRuleListServesBy pins the exported rule both the AWS store's
-// HasCurrentValue and the agent-secrets CLI's VALUE column read: a secret has a value while one of
-// its versions carries AWSCURRENT, and not otherwise.
 func TestHasCurrentVersionIsTheRuleListServesBy(t *testing.T) {
 	for _, tc := range []struct {
 		stages map[string][]string
@@ -49,8 +44,6 @@ func TestHasCurrentVersionIsTheRuleListServesBy(t *testing.T) {
 	}
 }
 
-// stagedSecrets answers ListSecrets and DescribeSecret with one secret, dev/key, whose versions
-// carry stages; its other calls are an empty Local's.
 type stagedSecrets struct {
 	*awstest.Local
 	stages map[string][]string
@@ -64,10 +57,6 @@ func (s stagedSecrets) DescribeSecret(context.Context, *secretsmanager.DescribeS
 	return &secretsmanager.DescribeSecretOutput{Name: aws.String("dev/key"), ARN: aws.String(awstest.ARN("dev/key")), VersionIdsToStages: s.stages}, nil
 }
 
-// TestAWSListingNamesTheVersionGetSecretValueReads: List and Describe answer, as a Listing's
-// Version, the id of the version labelled AWSCURRENT in the stages each call already carries
-// (ListSecrets' SecretVersionsToStages, DescribeSecret's VersionIdsToStages), and "" for a secret
-// no version of which carries it.
 func TestAWSListingNamesTheVersionGetSecretValueReads(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {

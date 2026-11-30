@@ -1,5 +1,3 @@
-// packages/envoy/cmd/cipher/machine_test.go
-
 package main
 
 import (
@@ -10,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
-// TestMachineAndGrantUsage: each command names its forms when given none or an unknown one, and a
-// revoke takes exactly one id; none of them reaches a helper.
 func TestMachineAndGrantUsage(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -36,9 +32,6 @@ func TestMachineAndGrantUsage(t *testing.T) {
 	}
 }
 
-// TestLauncherIsNoLongerACommand: the machine login commands moved to `machine`, with no alias, so
-// `launcher login` is read as the form that runs a command and refused for want of one. The socket
-// and runtime dir point nowhere, so a binary that still knew `launcher login` could reach no helper.
 func TestLauncherIsNoLongerACommand(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -48,9 +41,6 @@ func TestLauncherIsNoLongerACommand(t *testing.T) {
 	}
 }
 
-// TestMachineAndGrantCommandsNeedTheHelper: a machine with no helper has no machine login to act
-// as, so the commands refuse before calling anything, naming the socket they looked for; and they
-// need the broker's address.
 func TestMachineAndGrantCommandsNeedTheHelper(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -88,8 +78,6 @@ func TestMachineAndGrantCommandsOnAnOlderHelper(t *testing.T) {
 	}
 }
 
-// TestMachineAndGrantHelpListsEachForm: `machine -h` and `grant -h` print each form's own help,
-// in usage's order, exactly as that form's -h does.
 func TestMachineAndGrantHelpListsEachForm(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

@@ -105,18 +105,12 @@ func TestTheOutboxLoadSteps(t *testing.T) {
 	}
 }
 
-// ───── the results ─────────────────────────────────────────────────────────
-
-// loadReport is every step's and every burst's results, and the machine's core count.
 type loadReport struct {
 	CPUs   int               `json:"cpus"`
 	Steps  []loadStepResult  `json:"steps"`
 	Bursts []loadBurstResult `json:"bursts"`
 }
 
-// loadStepResult is one step's results. Received counts the written events that reached every
-// destination they are addressed to by the end of the delivery wait; PublishRate counts the
-// distinct written events first received while the step was writing, per second of writing.
 type loadStepResult struct {
 	Processes    int     `json:"processes"`
 	TargetRate   int     `json:"target_events_per_second"`
@@ -133,8 +127,6 @@ type loadStepResult struct {
 	LatencyP99   float64 `json:"latency_p99_ms"`
 }
 
-// loadBurstResult is one burst's results. Drain is from the burst's first write to the last
-// arrival of any of its events on any of their destinations.
 type loadBurstResult struct {
 	Processes   int     `json:"processes"`
 	Written     int     `json:"written"`
@@ -146,7 +138,6 @@ type loadBurstResult struct {
 	LatencyP99  float64 `json:"latency_p99_ms"`
 }
 
-// table is the report as one aligned table, a row per step and per burst.
 func (r loadReport) table() string {
 	var out strings.Builder
 	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
@@ -165,8 +156,6 @@ func (r loadReport) table() string {
 	return out.String()
 }
 
-// loadTarget is the project one step or burst writes to: its issues, the first of which is routed
-// to role, whose holder is the test session, and the recorder of what the session received.
 type loadTarget struct {
 	issues   []string
 	role     string
@@ -174,9 +163,6 @@ type loadTarget struct {
 	subs     []*natsgo.Subscription
 }
 
-// prepare creates a fresh project with issues issues through writer, subscribes the test session
-// to their topic families and to the holder's agent subject, registers the holder, routes the
-// first issue to the role, and returns once the setup's own events are published.
 func (r *sessionRig) prepare(t *testing.T, writer *dispatchProcess, issues int) *loadTarget {
 	t.Helper()
 	project := uniqueProjectKey(t, "LS")
@@ -212,15 +198,12 @@ func (r *sessionRig) prepare(t *testing.T, writer *dispatchProcess, issues int) 
 	return target
 }
 
-// unsubscribe ends the target's subscriptions; a step's session stops receiving once it is done.
 func (target *loadTarget) unsubscribe() {
 	for _, sub := range target.subs {
 		_ = sub.Unsubscribe()
 	}
 	target.subs = nil
 }
-
-// ───── a step and a burst ──────────────────────────────────────────────────
 
 // step writes comments at rate a second for loadStepLength on a fresh project's issues, round
 // robin, through writers in turn: consecutive writes go to different processes, and with two
@@ -296,8 +279,6 @@ func (r *sessionRig) step(t *testing.T, writers []*dispatchProcess, rate int) lo
 	return result
 }
 
-// burst writes loadBurstComments comments on one fresh, role-routed issue, one after another as
-// fast as the first of writers answers, while every process of writers runs.
 func (r *sessionRig) burst(t *testing.T, writers []*dispatchProcess) loadBurstResult {
 	t.Helper()
 	what := fmt.Sprintf("burst of %d comments on one issue with %d processes", loadBurstComments, len(writers))
@@ -332,8 +313,6 @@ func (r *sessionRig) burst(t *testing.T, writers []*dispatchProcess) loadBurstRe
 	return result
 }
 
-// ───── what the test session received ──────────────────────────────────────
-
 // loadDestination is which of an event's destinations a message arrived on: its issue's topic
 // family, or the role holder's agent subject.
 type loadDestination int
@@ -343,7 +322,6 @@ const (
 	loadRole
 )
 
-// loadArrival is one comment.created event as the test session received it.
 type loadArrival struct {
 	commentID string
 	issue     string
@@ -352,8 +330,6 @@ type loadArrival struct {
 	first, topic, role time.Time
 }
 
-// reached is when the event had reached every destination it is addressed to, and whether it
-// has: its issue's topic family, and the role holder too for the role-routed issue's events.
 func (a *loadArrival) reached(roleIssue string) (time.Time, bool) {
 	if a.topic.IsZero() {
 		return time.Time{}, false
@@ -370,8 +346,6 @@ func (a *loadArrival) reached(roleIssue string) (time.Time, bool) {
 	return a.topic, true
 }
 
-// loadRecorder keeps every comment.created event the test session received, by envelope event
-// id, and which (issue, event type) pairs it has received at all.
 type loadRecorder struct {
 	roleIssue string
 
@@ -471,16 +445,11 @@ func (r *loadRecorder) waitForDelivery(t *testing.T, ids []string) {
 		})
 }
 
-// deliveryCounts is waitForDelivery's reading of the written comments: how many reached every
-// destination they are addressed to, how many arrived anywhere, and how many of those reached
-// their issue's topic family but not the role holder.
 type deliveryCounts struct {
 	Delivered, Arrived, RoleShort int
 }
 
-// loadOutcome is what the test session received of a step's or a burst's written comments.
 type loadOutcome struct {
-	// delivered is every written comment whose event reached every destination it is addressed to.
 	delivered map[string]bool
 	// firstInWindow counts the written comments whose event first arrived between the first write
 	// and the last write's answer.
@@ -523,7 +492,6 @@ func (r *loadRecorder) outcome(ids []string, started, finished time.Time) loadOu
 	return outcome
 }
 
-// percentileMS is the nearest-rank p-th percentile of sorted, in milliseconds, or 0 for none.
 func percentileMS(sorted []time.Duration, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0

@@ -206,9 +206,6 @@ func TestARepositoryReadOverRESTIsTakenUpAtTheNumberTheCursorNames(t *testing.T)
 	}
 }
 
-// pullsPath is where the stand-in lists the harness's repository's open pull requests, which is
-// the read a test answers with a rate limit to end a pass in the listing a refused query sent
-// it to.
 const pullsPath = "/repos/" + gitHubRepository + "/pulls"
 
 // The page a query was refused for is named by a number like every other page, and the pass
@@ -223,7 +220,6 @@ func TestAPageAQueryWasRefusedForIsTakenUpAtItsNumber(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	h.seedProjectDefault(rowRepository)
-	// Forty-five heads are three pages of a query, and three windows of the REST listing.
 	all := heads(45)
 	h.listHeads(all...)
 	for _, pull := range all {
@@ -231,9 +227,6 @@ func TestAPageAQueryWasRefusedForIsTakenUpAtItsNumber(t *testing.T) {
 			atHead(gitHubRepository, pull.sha, checkRun(100+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")),
 		)
 	}
-	// GitHub refuses the query for the second page and answers the listing the pass falls back
-	// to with a rate limit, so the pass ends having read the first page and no head of the
-	// second, and leaves the cursor at the page the refusal fell on.
 	h.github.refusePage(gitHubRepository, 1)
 	h.github.rateLimitNext(pullsPath)
 
@@ -248,9 +241,6 @@ func TestAPageAQueryWasRefusedForIsTakenUpAtItsNumber(t *testing.T) {
 			got, want, first)
 	}
 
-	// The limit is cleared as its reset clears it, and five pull requests below the refused
-	// page are merged between the two passes: every head left to read sits five places earlier
-	// in the listing than it did, and carries the number it always had.
 	scope := githubapp.InstallationScope(h.github.installationID())
 	limit, found, err := h.reconciler.Limits.Get(h.ctx, scope)
 	if err != nil || !found {
@@ -300,7 +290,6 @@ func TestARefusedPageIsReadFromItsNumberWithinOnePass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	h.seedProjectDefault(rowRepository)
-	// Forty-five heads are three pages of a query, and three windows of the REST listing.
 	all := heads(45)
 	h.listHeads(all...)
 	for _, pull := range all {
@@ -308,13 +297,7 @@ func TestARefusedPageIsReadFromItsNumberWithinOnePass(t *testing.T) {
 			atHead(gitHubRepository, pull.sha, checkRun(100+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")),
 		)
 	}
-	// GitHub refuses the query for the second page, so the pass reads the first from a query
-	// and everything from the second on from the REST listing.
 	h.github.refusePage(gitHubRepository, 1)
-	// Five pull requests below the refused page are merged as the last head of the first page
-	// is recorded, which is after the query that answered that page and before the query
-	// GitHub refuses: the listing read next holds forty heads where the query's pages held
-	// forty-five.
 	h.mergeWhenRecorded(head(pullsPerQuery), all[5:])
 	askedBefore := len(h.github.received())
 
@@ -364,10 +347,6 @@ func TestAMergeBelowAQueryCursorMovesNoPageOfTheQuery(t *testing.T) {
 			atHead(gitHubRepository, pull.sha, checkRun(100+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")),
 		)
 	}
-	// Five pull requests below the second page are merged as the last head of the first page is
-	// recorded, which is after the query that answered that page and before the query that asks
-	// for the one after it: GitHub answers that second query from forty open pull requests where
-	// the first was answered from forty-five.
 	h.mergeWhenRecorded(head(pullsPerQuery), all[5:])
 
 	h.pass()
@@ -407,8 +386,6 @@ func (h *harness) mergeWhenRecorded(at fakePull, left []fakePull) {
 	}
 }
 
-// mergingWriter is the CI record writer with merge run after the check runs of one head are
-// recorded (mergeWhenRecorded).
 type mergingWriter struct {
 	Writer
 	at    string

@@ -28,14 +28,10 @@ func claimIssue(t *testing.T, database *store.Store, issueKey string, holder mod
 	}
 }
 
-// mentionOf is a comment's mention of a session that resolved to it.
 func mentionOf(sessionID string) []model.Mention {
 	return []model.Mention{{Target: "session:" + sessionID, Delivery: "steer", SessionID: new(sessionID)}}
 }
 
-// TestClaimantRouteReachesTheSessionHoldingTheIssue publishes each event as the scan would - its
-// Notify decided by the broker's own rule when it was written, its payload decoded from JSON - and
-// reads every topic it reached, in order.
 func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -77,7 +73,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		route *string
-		// claim is the issue's claim holder, nil for an unclaimed issue.
 		claim *model.Actor
 		// arrange seeds what the event is about and returns it with the slug of its document
 		// owner, empty for an issue's event.
@@ -506,7 +501,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each row has its own database and publisher, and reads the test's actors only.
 			t.Parallel()
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", tc.route)
@@ -528,7 +522,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
 			}
-			// The claimant as the scan reads it: a session's claim, never a person's.
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {
 				holder = tc.claim.ID
@@ -548,9 +541,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	}
 }
 
-// TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt: the claimant's topic is one of the
-// event's recorded destinations, so an attempt that fails at a later destination is retried
-// without publishing to the claimant a second time.
 func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	t.Parallel()
 	const (

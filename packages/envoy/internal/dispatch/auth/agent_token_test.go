@@ -125,8 +125,6 @@ func TestParseSharedAgentTokensRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 	}
 }
 
-// warnings routes the default logger into a buffer until the test ends, and returns the lines
-// logged so far, decoded.
 func warnings(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer bytes.Buffer

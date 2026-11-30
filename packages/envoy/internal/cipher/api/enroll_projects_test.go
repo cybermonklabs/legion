@@ -1,6 +1,3 @@
-// enroll_projects_test.go pins the enrollment route's projects on the real broker api_test.go
-// mounts: POST /v1/enrollments takes a session's projects and answers each of the project
-// refusals by its own code, and GET /v1/enrollments/self answers the projects the session named.
 package api_test
 
 import (
@@ -20,15 +17,6 @@ import (
 // TestSelfAnswersTheProjects.
 const signInMachineAccount = "example-machine@example-project.iam.gserviceaccount.com"
 
-// TestSelfAnswersTheProjects: a session enrolled naming PUB and PRIV, which its person may see,
-// reads them back sorted from GET /v1/enrollments/self, and a session naming none reads an empty
-// list; a session naming a project its person cannot see is refused 403 PROJECT_NOT_VISIBLE, one
-// naming a key that is no project key 400 PROJECTS_INVALID, and one naming a project while
-// Dispatch cannot answer for it 503 PROJECTS_UNCHECKED. A restricted member's machine login
-// enrolls nothing, 403 RESTRICTED_MEMBER_ENROLLS_NOTHING, naming projects or not; a session under
-// that member's sign-in, which the member-kind check does not hold, naming no project is refused
-// 403 PROJECTS_REQUIRED and naming PRIV, whose list names them, enrolls. A service's pod, which
-// acts for no person, naming a project is refused 400 PROJECTS_NEED_A_PERSON.
 func TestSelfAnswersTheProjects(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t,
@@ -78,10 +66,6 @@ func TestSelfAnswersTheProjects(t *testing.T) {
 			t.Fatalf("GET /v1/enrollments/self of a session naming %v = %d %s; want projects %q", c.projects, status, raw, c.want)
 		}
 	}
-	// approverSession enrols a session of testApprover naming projects. restrictedSession enrols
-	// one of restrictedMember, whom Dispatch shows only the projects whose access list names them.
-	// servicePod enrols a worker pod under the Legion daemon's own token login, which acts for no
-	// person. Each answers the broker's status and body.
 	approverSession := func(projects []string) (int, []byte) {
 		status, raw, _ := enrol("session-refused-"+uuid.NewString(), projects)
 		return status, raw
@@ -143,5 +127,4 @@ func TestSelfAnswersTheProjects(t *testing.T) {
 	}
 }
 
-// restrictedMember is a person Dispatch calls a restricted member in TestSelfAnswersTheProjects.
 const restrictedMember = "rita@example.com"

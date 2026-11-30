@@ -23,7 +23,6 @@ import (
 	"testing"
 )
 
-// diffSide is what one revision does with one document.
 type diffSide struct {
 	dump diffDump
 	// stores: the write is taken and the tree renders, with nothing panicking.
@@ -40,7 +39,6 @@ type diffSide struct {
 	ReadsAsEngine, EngineReadsBack bool
 }
 
-// diffRenderings is the engine's reading of one revision's two renderings of a document.
 type diffRenderings struct {
 	ID           string       `json:"id"`
 	Render       *diffReading `json:"render"`
@@ -64,7 +62,6 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 	return side
 }
 
-// differs reports whether two renderings differ, one missing counting as a difference.
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
 }

@@ -344,9 +344,6 @@ func (h *harness) seedRenamePair(repository, renamedTo string) {
 	h.reconciler.Renames = refs.NewRenames(pairs)
 }
 
-// seedProject makes the project CIR, which holds the issues issueInRepository records and the
-// rename pairs seedRenamePair records. It names no default repository, so no repository is
-// covered through it. It does nothing where the project is made already.
 func (h *harness) seedProject() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `
@@ -373,24 +370,16 @@ func (h *harness) issueInRepository(repository string) {
 	}
 }
 
-// listHead makes the stand-in answer with one open pull request at one head, of the repository
-// the row names and of the name GitHub gives it.
 func (h *harness) listHead() {
 	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
 	h.github.setPullRequests(gitHubRepository, fakePull{number: 7, sha: headSHA})
 }
 
-// listHeads makes the stand-in answer with these open pull requests of the harness's repository,
-// as listHead does for the one head most tests reconcile. The pass reads a repository's heads
-// in pull request number order whatever order they are given in here, which is what a test of
-// the cursor reads back out of the stand-in's own log of the requests it was sent.
 func (h *harness) listHeads(pulls ...fakePull) {
 	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
 	h.github.setPullRequests(gitHubRepository, pulls...)
 }
 
-// queriesFor is how many GraphQL queries the stand-in was asked about one repository, however
-// many pages those queries covered.
 func (h *harness) queriesFor(repository string) int {
 	asked := 0
 	for _, query := range h.github.queriesAsked() {
@@ -401,8 +390,6 @@ func (h *harness) queriesFor(repository string) int {
 	return asked
 }
 
-// pagesAsked is the pages of one repository the stand-in was queried for since the query at
-// from, in the order it was asked: the slice of the one order a pass took.
 func (h *harness) pagesAsked(from int, repository string) []int {
 	var asked []int
 	for _, query := range h.github.queriesAsked()[from:] {
@@ -511,8 +498,6 @@ func (h *harness) stateAt(repository string, number int64, sha string) *cistore.
 	return state
 }
 
-// recordAt is stateAt with the record's revision beside it, which is what a test comparing a
-// record across a pass reads.
 func (h *harness) recordAt(repository string, number int64, sha string) (*cistore.State, uint64) {
 	h.t.Helper()
 	owner, name, ok := strings.Cut(repository, "/")
@@ -534,8 +519,6 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 	return &state, entry.Revision()
 }
 
-// post sends the listener's real webhook handler one GitHub event, as GitHub sends it, and fails
-// the test unless the handler answers 200.
 func (h *harness) post(event, body, delivery string) {
 	h.t.Helper()
 	if code, answer := h.serve(event, body, delivery); code != http.StatusOK {
@@ -587,7 +570,6 @@ func (h *harness) passLine() map[string]any {
 	return lines[len(lines)-1]
 }
 
-// logged reports whether any line the pass logged carries text.
 func (h *harness) logged(text string) bool {
 	return strings.Contains(h.logs.String(), text)
 }

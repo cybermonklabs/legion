@@ -25,8 +25,6 @@ func recordOnce(t *testing.T, database *store.Store) int64 {
 	return recorded
 }
 
-// repairOnce runs the pass's repair of stale issue rows (repairStaleIssues) to completion, as
-// coverPass does, and answers how many rows it repaired.
 func repairOnce(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var repaired int64
@@ -37,10 +35,6 @@ func repairOnce(t *testing.T, database *store.Store) int64 {
 	return repaired
 }
 
-// sourceMatches reports whether the refresh of key's state row (search_coverage_issue_refresh)
-// reads key's hash from the issue's row rather than building its text: whether the source
-// recorded for it is its current one, in the very expressions the refresh compares
-// (issueSourceFrom, issueSource).
 func sourceMatches(t *testing.T, database *store.Store, key string) bool {
 	t.Helper()
 	var matches bool
@@ -52,7 +46,6 @@ func sourceMatches(t *testing.T, database *store.Store, key string) bool {
 	return matches
 }
 
-// recordedSource is the source recorded for key and its row's xmin, both empty when none is.
 func recordedSource(t *testing.T, database *store.Store, key string) (source, xmin string) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(),
@@ -63,9 +56,6 @@ func recordedSource(t *testing.T, database *store.Store, key string) (source, xm
 	return source, xmin
 }
 
-// An issue whose row holds the hash of its current text is recorded once, and the refresh then
-// reads its hash from the row rather than building its text (sourceMatches). A second run records
-// nothing and rewrites nothing: the source row keeps its xmin.
 func TestTheRecordStepRecordsAnIssueThatHoldsItsTextOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -91,9 +81,6 @@ func TestTheRecordStepRecordsAnIssueThatHoldsItsTextOnce(t *testing.T) {
 	}
 }
 
-// An issue whose row is stale - its title changed with its trigger off, so the row's content_hash
-// is not the hash of the issue's text - is not recorded: the refresh must build and hash its text.
-// The pass's repair points the row at the current text, and the run after the repair records it.
 func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -119,17 +106,6 @@ func TestTheRecordStepLeavesAStaleIssueUntilTheRepair(t *testing.T) {
 	}
 }
 
-// Every edit of an input an issue's text is built from makes its recorded source stop matching
-// its current one, so its hash is built from its text again until the record step's next run
-// records the issue again, and the counts follow the edit: at once where it fires its triggers,
-// and at the counts loop's next recount where it fires none.
-// Then the report answers what main's statements answer (requireMainsAnswer). The edits are a new
-// spec version and a title edit, each with its trigger on and read at once, and the latest
-// version's markdown rewritten in place with the triggers off, once as it was (which changes the
-// row version alone) and once to a new text (which leaves the row stale, so the repair comes
-// before the record), each read after one recount (CountsDeps.recount). Before each edit the row is
-// embedded at its current text, so a report that trusted the source past the edit would count a
-// vector of the old text current.
 func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -142,8 +118,6 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	}
 	requireMainsAnswer(t, database, "once recorded")
 
-	// rewriteLatest rewrites the latest version's markdown in place with the triggers off: to
-	// markdown, or as it was when markdown is empty.
 	rewriteLatest := func(markdown string) func() {
 		return func() {
 			withTableTriggersOff(t, database, "artifact_versions", func(q querier) {
@@ -206,11 +180,6 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	}
 }
 
-// The record step writes embedding_issue_sources alone, so a pass over a database the triggers
-// keep current still writes no embeddings row with the step in it - the premise of
-// TestCoverChangesNothingTheTriggersAlreadyEnqueued, whose snapshot compares each row's xmin. Both
-// of the step's writes are held to it: the insert of a first source, and the update of a source
-// whose issue was edited since.
 func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -240,7 +209,6 @@ func TestTheRecordStepWritesNoEmbeddingsRow(t *testing.T) {
 	requireNoRowWritten("the record step's run after an edit")
 }
 
-// passRecords is every record the pass logged at level with message, in the order it logged them.
 func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
 	var matched []slog.Record
 	for _, record := range records.Records() {
@@ -251,7 +219,6 @@ func passRecords(records *logtest.Recorder, level slog.Level, message string) []
 	return matched
 }
 
-// attrsOf is record's attributes by key.
 func attrsOf(record slog.Record) map[string]slog.Value {
 	attrs := map[string]slog.Value{}
 	record.Attrs(func(attr slog.Attr) bool {

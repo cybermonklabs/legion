@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
-// ReadSet over what a checkout holds: a valid set, a set holding a broken note, and a set beside
-// entries that are not notes.
 func TestReadSetOverTestdata(t *testing.T) {
 	t.Parallel()
 	t.Run("a valid set", func(t *testing.T) {
@@ -97,8 +95,6 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 }
 
-// ReadSet over in-memory directories: the two sets a checkout cannot hold or this module must not
-// commit, which Parse refuses, and the kinds of entry the predicate decides by mode alone.
 func TestReadSetOverMemory(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/architecture"
@@ -182,8 +178,6 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsRead(t *testing.T) {
 	}
 }
 
-// The bound checks each note again once it is read, so a note that grew between the listing and
-// the read is refused as one the listing showed too large is.
 func TestTheBoundRefusesANoteThatGrewAfterItsSizeWasRead(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/architecture"
@@ -197,9 +191,6 @@ func TestTheBoundRefusesANoteThatGrewAfterItsSizeWasRead(t *testing.T) {
 	}
 }
 
-// The two bounds of the set refuse a set from its listing, with one finding, before ReadSet reads
-// any note: one note more than MaxFiles, and notes whose sizes sum to one byte more than
-// MaxSetSize, though each note is within MaxFileSize. A set at each bound is read whole.
 func TestTheSetBoundsRefuseTheSetBeforeAnyNoteIsRead(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/spec"
@@ -245,9 +236,6 @@ func TestTheSetBoundsRefuseTheSetBeforeAnyNoteIsRead(t *testing.T) {
 	}
 }
 
-// The set's bounds are checked again once the notes are read, so a set that grew between the
-// listing and the read past MaxSetSize is refused as one whose listing showed it is: its listing
-// sums MaxSetSize, and one note listed empty answers one byte.
 func TestTheSetBoundsRefuseASetThatGrewAfterItsSizesWereRead(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/spec"
@@ -277,8 +265,6 @@ func TestReadSetNamesANoteItCannotReadByItsAbsolutePath(t *testing.T) {
 	}
 }
 
-// ReadSet keeps the entries that its rule takes, and rejects each other one: the same directory
-// read with IsNote keeps the note, and read with a rule of .yaml files keeps the spec file.
 func TestReadSetKeepsTheEntriesItsRuleTakes(t *testing.T) {
 	t.Parallel()
 	const dir = "/checkout/.dispatch/spec"
@@ -303,8 +289,6 @@ func TestReadSetKeepsTheEntriesItsRuleTakes(t *testing.T) {
 	}
 }
 
-// parseProblems splits Parse's refusal into its problems: the errors.Join it answers holds one
-// error for each.
 func parseProblems(err error) []error {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		return joined.Unwrap()
@@ -312,7 +296,6 @@ func parseProblems(err error) []error {
 	return []error{err}
 }
 
-// testdataDir is the absolute path of name under this package's testdata directory.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("testdata", name))
@@ -322,12 +305,10 @@ func testdataDir(t *testing.T, name string) string {
 	return dir
 }
 
-// names is the names of files, sorted.
 func names(files map[string][]byte) []string {
 	return slices.Sorted(maps.Keys(files))
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -348,8 +329,6 @@ func (r *openRecorder) Open(name string) (fs.File, error) {
 	return r.fsys.Open(name)
 }
 
-// grownFS is a directory whose every note grew after it was listed: its listing gives the size
-// the MapFS holds, and a read answers MaxFileSize + 1 bytes.
 type grownFS struct{ fstest.MapFS }
 
 func (grownFS) ReadFile(string) ([]byte, error) {
@@ -374,8 +353,6 @@ func notesOfSize(count, size int) fstest.MapFS {
 	return fsys
 }
 
-// notesSumming is a directory of notes of MaxFileSize bytes each and one of the rest, whose sizes
-// sum to total.
 func notesSumming(total int) fstest.MapFS {
 	fsys := notesOfSize(total/MaxFileSize, MaxFileSize)
 	if rest := total % MaxFileSize; rest > 0 {
@@ -384,8 +361,6 @@ func notesSumming(total int) fstest.MapFS {
 	return fsys
 }
 
-// oneByteMoreFS is a directory whose note name grew by one byte after it was listed: its listing
-// gives the size the MapFS holds, and a read of it answers one byte more.
 type oneByteMoreFS struct {
 	fstest.MapFS
 	name string

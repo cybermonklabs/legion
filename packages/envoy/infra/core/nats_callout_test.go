@@ -49,9 +49,6 @@ func privateOnly() core.Authorization {
 	}
 }
 
-// The callout block sits inside the authorization block after its users: auth_callout naming the
-// issuer, every keyed user's key in users' order (the pending user has none, so it is not there),
-// and the curve key.
 func TestAuthCalloutRendersTheCalloutBlock(t *testing.T) {
 	text, err := withCallout().Render(hubHeader)
 	require.NoError(t, err)
@@ -152,7 +149,6 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 		input  string
 		err    string
 	}{
-		// A seed is refused before anything quotes the field, and never echoed.
 		{"an account seed for the issuer", withCallout, issuer(string(accountSeed)), seedRow, "callout.issuer holds an nkey seed (not echoed)"},
 		{"a curve seed for the xkey", withCallout, xkey(string(curveSeed)), seedRow, "callout.xkey holds an nkey seed (not echoed)"},
 		{"a seed for the service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = string(userSeed) }, seedRow, "callout.serviceUser holds an nkey seed (not echoed)"},
@@ -165,13 +161,10 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 		{"a user key for the xkey", withCallout, xkey(userKey), callouts, "callout.xkey is not a curve public key"},
 		{"an account key for the xkey", withCallout, xkey(calloutIssuer), callouts, "callout.xkey is not a curve public key"},
 		{"an xkey of another length", withCallout, xkey(calloutXKey[:55]), callouts, "callout.xkey is not a curve public key"},
-		// Without an xkey nats-server sends each client's token to the service unsealed.
 		{"no xkey", withCallout, xkey(""), callouts, "callout.xkey is required: without it nats-server sends each connecting client's token to the auth service unsealed, on $SYS.REQ.USER.AUTH"},
 		{"no service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "" }, callouts, `callout.serviceUser "" names no keyed user`},
 		{"a service user naming nobody", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "example-nobody" }, callouts, `callout.serviceUser "example-nobody" names no keyed user`},
 		{"a pending service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "example-pending" }, callouts, `callout.serviceUser "example-pending" names no keyed user`},
-		// A client presenting no credential would hold the service's grant and answer every
-		// connection's authorization itself.
 		{"the session user as the service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "example-sessions" }, callouts,
 			`callout.serviceUser "example-sessions" is noAuthUser: a client presenting no credential would become the auth service`},
 

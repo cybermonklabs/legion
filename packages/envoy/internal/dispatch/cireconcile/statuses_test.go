@@ -67,7 +67,6 @@ var (
 	tokenWithoutStatuses = map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
 )
 
-// headKey is what the pass keeps the harness's one head under (pullHead.key).
 const headKey = gitHubRepository + "#" + pullNumber + "@" + headSHA
 
 // commitStatus is one commit status as GitHub's REST listing of a commit's combined status
@@ -84,9 +83,6 @@ func commitStatus(id int64, context, state, createdAt string) object {
 	}
 }
 
-// headWithStatuses makes the harness's repository a project's default and gives its one head a
-// completed check run under a completed check suite and these commit statuses, and every token the
-// stand-in mints these permissions.
 func (h *harness) headWithStatuses(permissions map[string]string, statuses ...object) {
 	h.t.Helper()
 	h.seedProjectDefault(rowRepository)
@@ -101,7 +97,6 @@ func (h *harness) headWithStatuses(permissions map[string]string, statuses ...ob
 	h.github.setStatuses(gitHubRepository, headSHA, statuses...)
 }
 
-// statesOf is the context and the state of each commit status a record holds.
 func statesOf(state *cistore.State) map[string]string {
 	states := map[string]string{}
 	for context, status := range state.Statuses {
@@ -122,8 +117,6 @@ func (h *harness) settlementNaming(sub *nats.Subscription, why string, want []ci
 	})
 }
 
-// requestsFor is every request since index from whose URL names the commit sha, oldest first,
-// each with its index in the stand-in's log.
 func (h *harness) requestsFor(from int, sha string) []int {
 	var found []int
 	for index, request := range h.github.received()[from:] {
@@ -228,7 +221,6 @@ func TestReconcileRecordsAStatusThatAloneChanged(t *testing.T) {
 			h.settlementNaming(settlements, "after the first pass", []cistore.StatusRef{{Context: "ci/build", State: "failure", CreatedAt: "2026-11-17T05:01:00Z"}})
 			before := h.reconciler.heads[headKey]
 			counted := h.countWrites()
-			// The build runs again and passes: the status is all that changed on GitHub.
 			h.github.setStatuses(gitHubRepository, headSHA, commitStatus(102, "ci/build", "success", "2026-11-17T05:09:00Z"))
 			sentBefore := h.github.count()
 
@@ -252,13 +244,10 @@ func TestReconcileRecordsAStatusThatAloneChanged(t *testing.T) {
 				if before.fingerprint == 0 || after.fingerprint == before.fingerprint {
 					t.Fatalf("the head's fingerprint went from %d to %d, want it moved by the status alone", before.fingerprint, after.fingerprint)
 				}
-				// The fingerprint moved, so the head is written whole: its run, its suite and
-				// its status.
 				if updates != 3 {
 					t.Errorf("the second pass made %d updates, want the head's run, suite and status", updates)
 				}
 
-				// A pending context alone moves no fingerprint: the pass records no pending status.
 				h.github.setStatuses(gitHubRepository, headSHA,
 					commitStatus(102, "ci/build", "success", "2026-11-17T05:09:00Z"),
 					commitStatus(103, "ci/deploy", "pending", "2026-11-17T05:10:00Z"),
@@ -409,7 +398,6 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 			)
 			h.github.setStatuses(gitHubRepository, pull.sha, commitStatus(100+pull.number, "ci/build", "failure", "2026-11-17T05:01:00Z"))
 		}
-		// GitHub refuses the query for the repository's page, so both heads are read over REST.
 		h.github.refusePage(gitHubRepository, 0)
 		h.github.refuseStatuses(gitHubRepository, refused.sha)
 
@@ -438,8 +426,6 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 			t.Fatalf("the pass read %d heads, want both", got)
 		}
 
-		// The refused head kept the ETags of its check runs and suites, which no failed read of
-		// the head would: the next pass reads both conditionally.
 		sentBefore := h.github.count()
 
 		h.pass()

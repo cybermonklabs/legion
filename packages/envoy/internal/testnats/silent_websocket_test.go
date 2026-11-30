@@ -16,8 +16,6 @@ import (
 )
 
 const (
-	// silentWebSocketChildEnv has TestAConnectToASilentWebSocketServerFailsByNameAtTheWaitsEnd run
-	// as its own child, which connects under a deadline of silentWebSocketDeadline.
 	silentWebSocketChildEnv = "TESTNATS_SILENT_WEBSOCKET_CHILD"
 
 	// silentWebSocketDeadline is the child's go test -timeout. Connect's wait ends halfway to it
@@ -28,9 +26,6 @@ const (
 	silentWebSocketDeadline = 20 * time.Second
 )
 
-// silentWebSocketEnd is the child's failure: the end of Connect's wait (testDeadline) naming the
-// connection it waited for, whose last dial ended on the deadline the dial set (endDial), an i/o
-// timeout.
 var silentWebSocketEnd = regexp.MustCompile(`gave up waiting for a connection to the NATS server at wss://\S+ at \S+, short of the test binary's deadline \(testDeadline\); last read: [^\n]*i/o timeout`)
 
 // A connect to a wss:// URL whose server accepts the connection and sends nothing fails the test at
@@ -54,8 +49,6 @@ func TestAConnectToASilentWebSocketServerFailsByNameAtTheWaitsEnd(t *testing.T) 
 	}
 }
 
-// silentServer listens on a loopback address of its own, holds every connection it accepts open
-// without sending a byte until the test ends, and returns the address.
 func silentServer(t *testing.T) string {
 	t.Helper()
 	listener, err := testport.ListenLoopback()

@@ -31,7 +31,6 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 	// every sweep loop draws its waits from.
 	for _, tc := range []struct {
 		name string
-		// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
 		draw func(n time.Duration) time.Duration
 	}{
 		{"control_no_jitter", func(time.Duration) time.Duration { return 0 }},

@@ -32,9 +32,6 @@ import (
 //go:embed testdata/main_coverage_query.sql
 var mainCoverageQuery string
 
-// coverageRow is one row of a coverage statement, all six of its columns: the kind, whether the
-// report covers it, its items, how many are current and how many failed, and its oldest lacking
-// age in seconds (null when nothing of it lacks).
 type coverageRow struct {
 	kind                   string
 	indexed                bool
@@ -158,7 +155,6 @@ func mainRouteRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []strin
 	return rendered, byKind
 }
 
-// The three sides every comparison of the report's answers reads, as its failures name them.
 const (
 	headSide      = "Coverage's read (coverageRead)"
 	mainRouteSide = "main's route statement (mainRouteCoverageStatement)"
@@ -229,8 +225,6 @@ func requireMainsAnswerFor(t *testing.T, database *store.Store, stage, identity 
 	return mains, heads
 }
 
-// updateRow sets set (whose arguments are $3 on) on the embeddings row of kind and id ($1 and
-// $2), failing unless it wrote exactly that one row.
 func updateRow(t *testing.T, q querier, kind, id, set string, args ...any) {
 	t.Helper()
 	tag, err := q.Exec(context.Background(), `update embeddings set `+set+` where kind = $1 and id = $2`, append([]any{kind, id}, args...)...)
@@ -239,8 +233,6 @@ func updateRow(t *testing.T, q querier, kind, id, set string, args ...any) {
 	}
 }
 
-// embedRowAs commits to the row of kind and id a vector of identity at the row's current text,
-// as commitEmbeddings commits one.
 func embedRowAs(t *testing.T, q querier, kind, id, identity string) {
 	t.Helper()
 	updateRow(t, q, kind, id, `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
@@ -283,25 +275,13 @@ func seedWindowStates(t *testing.T, q querier) {
 	}
 }
 
-// coverageStates names what seedEveryCoverageState wrote that changeInputsAfterRecording changes.
 type coverageStates struct {
-	// titleRestored and specRestored are issues whose inputs change with their triggers off: a
-	// title, and the markdown of the latest version of specRestoredDocument, in place.
 	titleRestored, specRestored, specRestoredDocument string
-	// titleEdited and specVersioned are issues whose inputs change with their triggers on: a title
-	// edit, and a new version of specVersionedDocument.
 	titleEdited, specVersioned, specVersionedDocument string
 	// rowGone is an issue whose embeddings row is deleted.
 	rowGone string
 }
 
-// seedEveryCoverageState writes every state an item can be in, the windows' (seedWindowStates)
-// and the issue's: embedded at its title and spec, with no primary document, with a primary
-// document that has no version, with a spec that is blank, with a blank or white-space title and
-// a spec, with a blank or white-space title and none (no item), with a title that begins with
-// white space or outside ASCII, dead, waiting for its first vector, embedded by another identity,
-// embedded at an older text, and with no embeddings row at all; and the issues whose inputs
-// changeInputsAfterRecording changes, each embedded at its current text.
 func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates {
 	t.Helper()
 	const project = "ORCL"
@@ -365,12 +345,6 @@ func seedEveryCoverageState(t *testing.T, database *store.Store) coverageStates 
 	return states
 }
 
-// changeInputsAfterRecording changes, after the record step has recorded every issue's source,
-// each input an issue's text is built from: a title and the latest version's markdown, in place,
-// each with its table's triggers off (withTableTriggersOff), which leave the issue's row embedded
-// at its old text; a title edit and a new spec version with the triggers on, which make the row
-// wait for its new text; and an issue's row deleted. It also adds an issue embedded at its text
-// that no record run has seen, and rewrites a window at a new text, as its writer would.
 func changeInputsAfterRecording(t *testing.T, database *store.Store, states coverageStates) {
 	t.Helper()
 	withTableTriggersOff(t, database, "issues", func(q querier) {
@@ -594,7 +568,6 @@ func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
 					windowsSeqScanned = true
 				}
 			case "Bitmap Heap Scan":
-				// Read below, with the Bitmap Index Scans its bitmap is built from.
 			default:
 				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
 			}
@@ -615,8 +588,6 @@ func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
 	}
 }
 
-// recountWindowGroup is the group the recount counts the window kinds in (countsGroups' planned
-// group): its kinds and its statement (recountStatement over windowClasses).
 func recountWindowGroup(t *testing.T) countsGroup {
 	t.Helper()
 	for _, group := range countsGroups {
@@ -628,16 +599,11 @@ func recountWindowGroup(t *testing.T) countsGroup {
 	return countsGroup{}
 }
 
-// explainPlanned explains the recount's window statement, as recountGroups sends it, under
-// planCoverage's settings in a transaction that is rolled back, and answers the plan's one "Plan"
-// node.
 func explainPlanned(t *testing.T, database *store.Store) json.RawMessage {
 	t.Helper()
 	return explainPlannedUnder(t, database, "")
 }
 
-// explainPlannedUnder is explainPlanned with profile, set local statements (empty for none), run
-// after planCoverage's settings in the same transaction.
 func explainPlannedUnder(t *testing.T, database *store.Store, profile string) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()

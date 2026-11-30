@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_project_test.go
-// Create's check mint before approval (profile_check.go) reads the same project facts Create
-// decides with (project_access.go): a GitHub profile of a private project's App is checked like
-// any other, and a request the project rule denies is denied, not checked.
 package requests_test
 
 import (
@@ -20,15 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// privateAppProject is the private project PRIV_APP_KEY belongs to; its access list names
-// checkOperator, the fixture's person.
 const privateAppProject = "PRIV"
 
-// newPrivateProfileCheckFixture is newProfileFixture's broker serving PRIV_APP_READ, a profile of
-// PRIV_APP_KEY under a name of its own: a human-tier GitHub App secret tagged dispatch-project=PRIV,
-// on a broker that checks projects, the App installed on standInOwner alone, with the fixture's
-// session naming the projects named. The profile names otherOwner, where the App has no
-// installation, so its check mint refuses it.
 func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixture {
 	t.Helper()
 	st := storetest.Open(t)

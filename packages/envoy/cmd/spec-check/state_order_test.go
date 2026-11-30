@@ -1,10 +1,5 @@
 package main
 
-// The order of the results that state reads (R7: "Of several results that count, the latest
-// counts, and a later failure cancels an earlier pass"): Dispatch's record time, by its instant, then
-// its order of record, seq. How each result then reads is a rule of the library (specgraph's
-// TestCheckState); these tests read the form of the two members.
-
 import (
 	"fmt"
 	"path/filepath"

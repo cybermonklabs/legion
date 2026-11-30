@@ -21,7 +21,6 @@ func jobList(t testing.TB, text string) exchange.JobProjects {
 	return job
 }
 
-// projectKeys is n project keys, P00 onwards, each named once.
 func projectKeys(n int) []string {
 	keys := make([]string, n)
 	for i := range keys {
@@ -175,10 +174,6 @@ func TestPodAnswersAJobAccountAsItsOwnService(t *testing.T) {
 	}
 }
 
-// TestWorkflowAnswersAJobWorkflowAsItsOwnService: a run of a job workflow, presenting a token of
-// the claims GitHub Actions writes, is answered with a token that names the workflow as its
-// service, <repository>/<path>@<ref>, the workflow's principal without its kind, and no person,
-// with its entry's scope and whole list.
 func TestWorkflowAnswersAJobWorkflowAsItsOwnService(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {

@@ -1,6 +1,3 @@
-// machine_credential_test.go drives the launcher credential the RFC 8693 token exchange mints
-// for a machine: the upsert joined to the caller's own transaction, how long it keeps
-// authenticating, and what it may enrol.
 package enroll
 
 import (
@@ -20,8 +17,6 @@ const (
 	machineFleet        = "example-fleet"
 )
 
-// issueMachineCredential mints or moves the credential of the machine subject names, in a
-// transaction of its own, the way the exchange's seam does inside its own.
 func issueMachineCredential(t *testing.T, svc *Service, subject, thumbprint string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -48,9 +43,6 @@ func issueMachineCredential(t *testing.T, svc *Service, subject, thumbprint stri
 	return id.String()
 }
 
-// machineCredentialFor is issueMachineCredential followed by the read a request the machine's
-// own launcher proof authenticated makes: the row by its id and the key that proof proved
-// together (Service.CredentialForKey).
 func machineCredentialFor(t *testing.T, svc *Service, subject, thumbprint string) Credential {
 	t.Helper()
 	id := issueMachineCredential(t, svc, subject, thumbprint)
@@ -142,7 +134,6 @@ func TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves(t *testing.T) {
 	if _, err := svc.CredentialForKey(ctx, id, "tp-proved"); !errors.Is(err, ErrNoCredential) {
 		t.Fatalf("CredentialForKey under a key the row has left = %v, want ErrNoCredential", err)
 	}
-	// The row is there and live: the key that holds it now reads it, and nothing was revoked.
 	if _, err := svc.CredentialForKey(ctx, id, "tp-moved"); err != nil {
 		t.Fatalf("CredentialForKey under the key the row holds now: %v", err)
 	}

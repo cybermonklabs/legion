@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/judge/judge_test.go
-// What a run leaves behind: which requests never reach the model and how each ends, what a grant
-// and a deny write, what a model that gives no verdict leaves, what the model is shown, and what
-// the judged row holds. Every run here goes through stand-in HTTP servers and a fake request
-// machine.
 package judge
 
 import (
@@ -28,7 +23,6 @@ import (
 // finalWords is how every refusal ends: that the request will not be granted, and whom to tell.
 const finalWords = ". This request will not be granted. Tell whoever gave you this work."
 
-// noRetry fails when a sentence an agent reads tells it to try again.
 func noRetry(t *testing.T, sentence string) {
 	t.Helper()
 	for _, said := range []string{"again", "retry", "without citing", "broker page"} {
@@ -250,7 +244,6 @@ func TestTheModelsTwoVerdicts(t *testing.T) {
 	})
 }
 
-// onlyCall is the one entry of a row's calls, for a request with one judge key.
 func onlyCall(t *testing.T, row map[string]any) map[string]any {
 	t.Helper()
 	calls, _ := row["calls"].([]map[string]any)
@@ -293,11 +286,6 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 	}
 }
 
-// TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt: the whole of what the model is shown,
-// for a request for two judge keys whose reason names an issue and cites an ask: in one call for
-// each key, that key with its judge seconds and its guidance, read off its tags, the signed
-// reason, the issue with the extract of its spec, and the ask with its question and the answer and
-// who gave it. A reason that points at nothing costs no Dispatch read and shows no issue and no ask.
 func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 	t.Run("a reason naming an issue and citing an ask", func(t *testing.T) {
 		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
@@ -352,11 +340,6 @@ func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 	})
 }
 
-// TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides: a request for a judge key and a
-// key its session gets at once is decided on the judge key alone. Every check passes — the key
-// granted at once carries no judge tag and the policy answers automatic for it, neither of which
-// is a failure for a key that needs no decision — the model is shown the judge key and nothing
-// of the other, and its grant is applied.
 func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	machine.automaticName = agentKey
@@ -394,12 +377,6 @@ func TestWhatDispatchDoesNotHoldIsShownAsNotFound(t *testing.T) {
 	theOneRefusal(t, machine)
 }
 
-// TestTheSystemPromptIsBuiltOnGuidance: every model call carries systemPrompt, whole, as its one
-// system message, and the guidance of the one key it decides in the user message beside it. A
-// request for two judge keys makes two calls, and each holds both: the guidance each key's tags
-// give it (testGuidance and shortGuidance, planted by testPolicy) reaches the model as the data the
-// system prompt points it at, and the system prompt itself is the constant, never a text built from
-// a request.
 func TestTheSystemPromptIsBuiltOnGuidance(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	request := pending()
@@ -598,9 +575,6 @@ func TestARunWhoseContextEndsWritesNothing(t *testing.T) {
 	}
 }
 
-// TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus: Dispatch holds the issue but no spec
-// document, so the model is asked all the same, and the data object says the spec is absent
-// rather than showing it an empty one (D14).
 func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	dispatch.specStatus = http.StatusNotFound
@@ -618,9 +592,6 @@ func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 	}
 }
 
-// TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped is the negative control of the
-// six checks: with the switch on, a request that fails one still reaches the model, and the row
-// still records which check failed.
 func TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped(t *testing.T) {
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	options := testOptions(t, dispatch, model, machine)
@@ -798,7 +769,6 @@ func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 	}
 }
 
-// runAgainstTheModel is one run whose every check passes, against a model answering reply.
 func runAgainstTheModel(t *testing.T, reply string) *fakeRequests {
 	t.Helper()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, reply), newRequests()

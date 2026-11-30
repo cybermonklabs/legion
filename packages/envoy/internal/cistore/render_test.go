@@ -189,7 +189,6 @@ func TestRenderSummaryMarksOnlyPreviouslyEmittedSettlementSuperseded(t *testing.
 }
 
 func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
-	// Regression: skipped must list every name, never collapse to a bare count.
 	spec := map[string][2]string{}
 	for i := 0; i < 12; i++ {
 		spec["skip-"+string(rune('a'+i))] = [2]string{"completed", "skipped"}
@@ -211,7 +210,6 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 			t.Errorf("absent group should be count 0 / empty checks, got %+v", empty)
 		}
 	}
-	// Absent groups serialize with count + [] (stable schema), never null.
 	if !strings.Contains(raw, `"failed":{"count":0,"checks":[]}`) {
 		t.Errorf("expected empty failed group as {count:0,checks:[]} in %s", raw)
 	}

@@ -86,15 +86,12 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount + " listener=" + listenerAccount + " access-review=" + reviewAccount,
 	}})
 	live := newPlainBroker(broker.Addr)
-	// Each listed caller: the name the broker knows it by and that account's own token.
 	callers := []struct{ name, token string }{
 		{dispatchCaller, accountToken(t, cluster, clusterKey, apiAccount)},
 		{listenerCaller, accountToken(t, cluster, clusterKey, listenerAccount)},
 		{reviewCaller, accountToken(t, cluster, clusterKey, reviewAccount)},
 	}
 
-	// Each row is one route accountAuth authenticates, with a request that reaches its handler:
-	// pattern is what the broker names in a refusal, path what this test calls.
 	for _, route := range []struct {
 		method, pattern, path, contentType, body string
 		// caller is the listed caller the route belongs to: the name whose own powers carry it.
@@ -156,15 +153,11 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 				}
 				switch route.pattern {
 				case introspection:
-					// Introspection answers about the token, and the token nobody issued is
-					// simply not live.
 					if status != http.StatusOK || body["active"] != false {
 						t.Fatalf("%s %s as %s = %d %v, want 200 and an inactive token: a caller listed to read a token back must reach it",
 							route.method, route.pattern, who.name, status, body)
 					}
 				case grantLogRoute:
-					// The grant log answers a page, empty on a broker nothing has happened on
-					// yet, which is still a page and not a refusal.
 					if status != http.StatusOK || body["events"] == nil {
 						t.Fatalf("%s %s as %s = %d %v, want 200 and a page of events: the review reads the closed period it asked for",
 							route.method, route.pattern, who.name, status, body)
@@ -184,9 +177,6 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 	}
 }
 
-// callAs sends one request to the broker as the caller whose ServiceAccount token is bearer, and
-// answers the status and the decoded body, the caller's token named in the transcript rather than
-// repeated.
 func (l *liveBroker) callAs(t *testing.T, method, path, bearer, contentType, body string) (int, map[string]any) {
 	t.Helper()
 	status, answer := l.send(t, l.plain, brokerCall{

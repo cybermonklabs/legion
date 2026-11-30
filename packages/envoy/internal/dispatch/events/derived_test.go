@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A write phase appends its events in one batch (QueueAppend), so what an append used to read back
-// in Go before its next statement - the owner's last_seq, the inserted row's id and time - is
-// derived in SQL instead. Each derived value is checked here against the one the client computed
-// from what it read: the sequence of every event of one batch, on each kind of owner, continues
-// the owner's last_seq without a gap and leaves last_seq at the last one; an issue's updated_at is
-// the greater of what it held and its event's created_at; and the appended event the callback
-// hands back is the row the table holds.
 func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -17,8 +17,6 @@ import (
 	"time"
 )
 
-// grantDirOf fails the test unless path is a file in one of grant's directories under root, and
-// answers that directory.
 func grantDirOf(t *testing.T, root, grant, path string) string {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -172,10 +170,6 @@ func TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory
 	})
 }
 
-// TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory is the stderr line end to end:
-// the built binary, run in this package's directory with CURL_CA_BUNDLE naming a file relative to
-// it, puts that file in the bundle and names the variable on stderr before the line that names the
-// released secrets.
 func TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory(t *testing.T) {
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
@@ -330,11 +324,6 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 	}
 }
 
-// TestTidyAirlockDirsSweepsAnEndedGrantByItsName: each directory of a grant carries the grant's
-// expiry, so once the grant ends a tidy removes every one of them, whatever trust each holds. The
-// running grant's own directories stay whatever their expires files say, as before, and so does
-// every directory of a grant still live. A grant whose id begins with the running one's is a grant
-// of its own: ended, it goes.
 func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 	root := t.TempDir()
 	leave := func(grant, trust, expires string) string {
@@ -368,8 +357,6 @@ func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 	}
 }
 
-// TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives: the grant id comes back from the
-// directory name whatever it holds, a dot among it, and a name of another form names no grant.
 func TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives(t *testing.T) {
 	for _, grant := range []string{"grant-one", "grant.with.dots", "0193f6a2-7d1e-7c3b-9a4f-2b1c0d9e8f7a"} {
 		if got, ok := proxyTrustDirGrant(proxyTrustDirName([]byte("a key"), grant, []byte("a bundle"), []byte("a wgetrc"))); !ok || got != grant {

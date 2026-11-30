@@ -30,7 +30,6 @@ func wire(t *testing.T, messages ...encoder) []byte {
 	return b
 }
 
-// feed hands data to parse in chunks of 1 to 7 bytes, all at at.
 func feed(parse func([]byte, time.Time), data []byte, at time.Time) {
 	for i, size := 0, 1; i < len(data); size = size%7 + 1 {
 		end := min(i+size, len(data))
@@ -39,8 +38,6 @@ func feed(parse func([]byte, time.Time), data []byte, at time.Time) {
 	}
 }
 
-// startedConn is a connection whose client asked for TLS, was refused, and started up; the
-// server's answer to the startup has arrived.
 func startedConn(t *testing.T) (*wireCounters, *wireConn) {
 	t.Helper()
 	counters := &wireCounters{}
@@ -120,7 +117,6 @@ func TestProxyClassifiesANamedStatementReusedByName(t *testing.T) {
 		&pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_issue"}, &pgproto3.Sync{},
 	), time.Now())
 	checkCounts(t, c, 2, 1)
-	// Later round trips name the statements only: the room one counts as room work by its name.
 	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_doc"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Now())
 	checkCounts(t, c, 3, 2)
 	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_issue"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Now())
@@ -165,7 +161,6 @@ func TestProxyTimesAVersionInsertFromSyncToReadyForQuery(t *testing.T) {
 	// are paired by position either way.
 	feed(c.backend, answer, answered)
 	feed(c.frontend, wire(t, msgs...), sent)
-	// A round trip that inserts nothing is not timed: a query, or the insert's own prepare.
 	feed(c.frontend, wire(t, &pgproto3.Query{String: "select 1"}), sent)
 	feed(c.backend, wire(t, &pgproto3.RowDescription{}, &pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")}, &pgproto3.ReadyForQuery{TxStatus: 'I'}), answered)
 	feed(c.frontend, wire(t, &pgproto3.Parse{Name: "stmtcache_v", Query: `INSERT INTO artifact_versions (artifact_id) values ($1)`},
@@ -183,8 +178,6 @@ func TestProxyTimesAVersionInsertFromSyncToReadyForQuery(t *testing.T) {
 
 func TestProxyCountsAFlushThatAwaitsAnswers(t *testing.T) {
 	counters, c := startedConn(t)
-	// A Flush after messages that are answered is a round trip; a Flush with none is not; the
-	// Sync after is one more.
 	feed(c.frontend, wire(t,
 		&pgproto3.Parse{Query: `select version from doc_updates where artifact_id = $1`}, &pgproto3.Describe{ObjectType: 'S'}, &pgproto3.Flush{},
 		&pgproto3.Flush{}, &pgproto3.Sync{},

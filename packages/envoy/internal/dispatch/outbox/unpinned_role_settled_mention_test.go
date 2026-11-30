@@ -175,8 +175,6 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
 		},
 	})
-	// The sender resolved the role to no session and failed the attempt before the outbox read
-	// the event: the mention is settled, and it named no session on its way out.
 	seedDelivery(t, rig.database, commentID, target, "", "failed")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})

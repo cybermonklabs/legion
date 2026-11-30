@@ -33,7 +33,6 @@ func blockPointerTestSchema(attributes BlockAttributes) BlockSchema {
 	}
 }
 
-// oneAttribute is a type's attributes when it declares exactly one, which most of these cases do.
 func oneAttribute(name string, attr BlockAttributeSchema) BlockAttributes {
 	return BlockAttributes{{Name: name, BlockAttributeSchema: attr}}
 }
@@ -124,7 +123,6 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 				t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
 			}
 			if err != nil {
-				// The refusal names what is wrong: the whole value, or the reference in it that is.
 				named := strings.Contains(err.Error(), strconv.Quote(row.Value))
 				for _, part := range strings.Split(row.Value, " ") {
 					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
@@ -239,8 +237,6 @@ func TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds(t *testing.T) {
 	}
 }
 
-// A claim's pointers are written in its opening line as markdown reads them, refused by name when
-// malformed, and kept through the browser's Yjs document.
 func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	useTestBlockSchema(t, blockPointerTestSchema(nil))
 	const (
@@ -408,7 +404,6 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		})
 	}
 
-	// A document a project holds, and no issue does, points only inside itself.
 	project := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
 		found := make(map[string]BlockTarget)
 		for _, target := range targets {

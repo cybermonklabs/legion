@@ -1,7 +1,3 @@
-// responsible_test.go pins whose Dispatch Inbox lists a request for a shared human-tier secret:
-// the person responsible for the agent that made it, found in four steps (the session's operator,
-// a fleet machine's person, a Legion pod's issue assignee, else everyone), while anyone signed in
-// still decides it from its page.
 package requests
 
 import (
@@ -117,8 +113,6 @@ func notifyOf(t *testing.T, m *Machine, recordID string) string {
 	return deref(notify)
 }
 
-// requireListedFor fails t unless recordID is listed for exactly the logins in want among
-// everyone in people, and its row names notify.
 func requireListedFor(t *testing.T, m *Machine, recordID, notify string, people []string, want ...string) {
 	t.Helper()
 	for _, login := range people {
@@ -299,9 +293,6 @@ func TestIssueKeyOfClaim(t *testing.T) {
 	}
 }
 
-// TestAPersonsOwnSecretIsListedForItsOwnerAlone: a request the policy sends to a person, the
-// secret's owner, is that owner's alone whoever asks, as before. A Legion pod's request for it
-// reads no assignee, since its approver is no sentinel.
 func TestAPersonsOwnSecretIsListedForItsOwnerAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _, owner := newFixture(t)
@@ -324,8 +315,6 @@ func TestAPersonsOwnSecretIsListedForItsOwnerAlone(t *testing.T) {
 	}
 }
 
-// TestAnAgentTierPodRequestReadsNoAssignee: a request the policy grants at once waits on nobody,
-// so a Legion pod's request for a shared agent-tier secret makes no Dispatch read.
 func TestAnAgentTierPodRequestReadsNoAssignee(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)

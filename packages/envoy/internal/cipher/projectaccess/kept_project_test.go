@@ -24,14 +24,11 @@ func keptProjects() map[string]projectaccesstest.Row {
 	}
 }
 
-// projectUnchecked is the broker_project_visibility_unchecked_total sample labelled kept.
 func (r *keptRig) projectUnchecked(t *testing.T, kept string) int {
 	t.Helper()
 	return r.sample(t, "broker_project_visibility_unchecked_total", kept)
 }
 
-// shown fails t unless r's client answers person's read of project under OrKept visible, with
-// visibility and a zero AskedAt: a kept answer that shows them the project.
 func (r *keptRig) shown(t *testing.T, project, person, visibility, when string) {
 	t.Helper()
 	got, err := r.client.Access(projectaccess.OrKept(t.Context()), project, person)
@@ -40,8 +37,6 @@ func (r *keptRig) shown(t *testing.T, project, person, visibility, when string) 
 	}
 }
 
-// hidden fails t unless r's client refuses person's read of project under OrKept as a read
-// Dispatch did not answer: the read's failure, which is Unanswered.
 func (r *keptRig) hidden(t *testing.T, project, person, when string) {
 	t.Helper()
 	if got, err := r.client.Access(projectaccess.OrKept(t.Context()), project, person); err == nil || !projectaccess.Unanswered(err) {
@@ -49,8 +44,6 @@ func (r *keptRig) hidden(t *testing.T, project, person, when string) {
 	}
 }
 
-// noProject fails t unless r's client answers person's read of project under OrKept as no
-// project, with no time: a kept answer that Dispatch holds no such project.
 func (r *keptRig) noProject(t *testing.T, project, person, when string) {
 	t.Helper()
 	_, err := r.client.Access(projectaccess.OrKept(t.Context()), project, person)
@@ -60,8 +53,6 @@ func (r *keptRig) noProject(t *testing.T, project, person, when string) {
 	}
 }
 
-// readAll fails t unless r's client reads each person's projects while Dispatch answers, which
-// keeps each answer.
 func (r *keptRig) readAll(t *testing.T, reads map[string][]string) {
 	t.Helper()
 	for person, projects := range reads {
@@ -232,11 +223,6 @@ func TestAKeptNoProjectAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
-// TestTheKeptProjectAnswerSurvivesARestart: a client of a second broker process over the same
-// database, or of this one restarted, whose Dispatch is down from its start, answers as the
-// first: ada's PUB and PRIV shown, SHA no project, bob's PRIV refused.
-//
-// Control: a client with no keeper refuses ada's PUB under OrKept, so the outage is real.
 func TestTheKeptProjectAnswerSurvivesARestart(t *testing.T) {
 	url := storetest.URL(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
@@ -292,13 +278,6 @@ func TestAProjectChangeTakesEffectWhenDispatchAnswersAgain(t *testing.T) {
 	r.shown(t, "PRIV", keptAda, projectaccess.VisibilityPrivate, "while Dispatch is down, put back on the list")
 }
 
-// TestAnOlderProjectAnswerDoesNotReplaceTheKeptOne: two broker processes ask about ada's PRIV, the
-// one whose clock reads later after she was taken off its list, and the one whose clock reads
-// earlier while she was on it, written after. The database keeps the answer asked later, so a
-// process whose Dispatch is down refuses her.
-//
-// The fault: KeepProjectStanding writing every answer whatever the row holds (its where clause
-// gone); the older answer replaces the later one, and she is shown PRIV.
 func TestAnOlderProjectAnswerDoesNotReplaceTheKeptOne(t *testing.T) {
 	url := storetest.URL(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
@@ -319,13 +298,6 @@ func TestAnOlderProjectAnswerDoesNotReplaceTheKeptOne(t *testing.T) {
 	keepingClientOf(dispatch, st).hidden(t, "PRIV", keptAda, "after an earlier-asked answer was written last")
 }
 
-// TestAProjectAnswerNoWriteKeptStandsOverTheKeptOne: ada is kept as seeing PRIV; the database then
-// refuses writes, and Dispatch answers her off its list. The read answers that, as Dispatch did,
-// and logs that the answer could not be kept; once Dispatch stops answering, the client refuses
-// her on that answer rather than show her PRIV on the older kept one.
-//
-// The fault: keepProject remembering no answer it could not keep; her read once Dispatch is down
-// shows her PRIV.
 func TestAProjectAnswerNoWriteKeptStandsOverTheKeptOne(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
@@ -345,17 +317,8 @@ func TestAProjectAnswerNoWriteKeptStandsOverTheKeptOne(t *testing.T) {
 	r.hidden(t, "PRIV", keptAda, "while Dispatch is down after an answer no write kept")
 }
 
-// acmeRow is ACME once it is made: private, its list naming ada.
 var acmeRow = projectaccesstest.Row{Visibility: "private", Owner: keptDave, Listed: []string{keptAda}}
 
-// TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists: NEWP was asked at t0 and
-// Dispatch held no such project, kept for no person. NEWP is then made private, listing ada
-// alone; ada is asked at t2, so the broker keeps an answer that NEWP exists. bob, not on its list,
-// was never asked about NEWP since. A process whose Dispatch is down refuses bob's read under
-// OrKept as one never asked, and does not answer it no project, which would show him NEWP's rows.
-//
-// The fault: KeptProjectStanding reading the no-project row whatever was kept after it; bob's read
-// is answered no project.
 func TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists(t *testing.T) {
 	st := storetest.Open(t)
 	t0 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
@@ -376,13 +339,6 @@ func TestAKeptNoSuchProjectIsNotServedBesideALaterAnswerThatItExists(t *testing.
 	}
 }
 
-// TestARefusalIsNotAnsweredFromTheKeptProjectAnswer: ada's PUB is kept public. A Dispatch that
-// answers is no outage, though its answer is a failure: one refusing the broker's own account (401
-// or 403), or a 404 naming a code other than PROJECT_NOT_FOUND. A read under OrKept fails as it
-// fails with no keeper, is never answered from the kept answer, and counts nothing.
-//
-// The fault: Access answering from the kept answer any failure of a read under OrKept, not only
-// one Dispatch did not answer (Unanswered); each read is served PUB public.
 func TestARefusalIsNotAnsweredFromTheKeptProjectAnswer(t *testing.T) {
 	st := storetest.Open(t)
 	if err := st.KeepProjectStanding(t.Context(), keptAda, "PUB", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)}); err != nil {
@@ -416,13 +372,6 @@ func TestARefusalIsNotAnsweredFromTheKeptProjectAnswer(t *testing.T) {
 	}
 }
 
-// TestAnExistenceAnswerNoWriteKeptEndsTheKeptNoSuchProject: ACME is kept as no project; it is
-// then made, and the database refuses writes when ada's read answers that it exists. Once
-// Dispatch stops answering, carol, never asked about ACME, is refused on that answer rather than
-// answered no project on the older kept one.
-//
-// The fault: keepProject remembering no answer that a project exists it could not keep; carol's
-// read once Dispatch is down is the kept no project.
 func TestAnExistenceAnswerNoWriteKeptEndsTheKeptNoSuchProject(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
@@ -442,13 +391,6 @@ func TestAnExistenceAnswerNoWriteKeptEndsTheKeptNoSuchProject(t *testing.T) {
 	r.hidden(t, "ACME", keptCarol, "while Dispatch is down after an answer that ACME exists no write kept")
 }
 
-// TestAKeptPublicIsNotServedBesideALaterAnswerThatItIsPrivate: bob was answered PUBP public at
-// t1. PUBP is then switched to private, its list naming ada alone, and the broker keeps a later
-// answer that it is private at t2: ada's, or the no-person answer the policy loader's question
-// keeps. bob was not asked since. A process whose Dispatch is down refuses bob's read under OrKept,
-// and does not show him PUBP's rows on the older public answer.
-//
-// The fault: KeptProjectStanding with no public rule; bob's read is answered public and visible.
 func TestAKeptPublicIsNotServedBesideALaterAnswerThatItIsPrivate(t *testing.T) {
 	for _, later := range []struct {
 		name, person string
@@ -477,17 +419,6 @@ func TestAKeptPublicIsNotServedBesideALaterAnswerThatItIsPrivate(t *testing.T) {
 	}
 }
 
-// TestAPrivateAnswerNoWriteKeptEndsTheKeptPublic: carol's read of PUBP, public, is kept. The
-// database then refuses writes, PUBP is made private, its list naming ada, and an answer that it is
-// private is read and not kept: ada's, or the no-person answer of States, as the policy loader
-// asks it. Once Dispatch stops answering, carol is refused on that answer rather than shown PUBP on
-// her older kept public one. Once the database takes writes again and PUBP is made public again,
-// dave's public answer is kept: dave is shown PUBP while Dispatch is down, and carol is still
-// refused, since PUBP was private after her own answer, as the Keeper reads a kept private one.
-//
-// Faults: keepProject remembering no answer that a project is private it could not keep; carol is
-// shown PUBP after the unkept private answer. A kept public answer forgetting the unkept private
-// one; carol is shown PUBP after dave's answer.
 func TestAPrivateAnswerNoWriteKeptEndsTheKeptPublic(t *testing.T) {
 	publicRow := projectaccesstest.Row{Visibility: "public", Owner: keptBob}
 	for _, later := range []struct {
@@ -532,8 +463,6 @@ func TestAPrivateAnswerNoWriteKeptEndsTheKeptPublic(t *testing.T) {
 	}
 }
 
-// refuseProjectKeeps makes project_standing refuse every insert and update, as a database that
-// takes reads and no writes.
 func refuseProjectKeeps(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -548,7 +477,6 @@ func refuseProjectKeeps(t *testing.T, st *store.Store) {
 	}
 }
 
-// allowProjectKeeps undoes refuseProjectKeeps: project_standing takes writes again.
 func allowProjectKeeps(t *testing.T, st *store.Store) {
 	t.Helper()
 	if _, err := st.Pool.Exec(context.Background(), `drop trigger project_standing_refused on project_standing`); err != nil {

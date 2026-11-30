@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-// gcsStore serves a fake bucket and opens the store over it with files.NewGCS, the constructor a
-// deployment runs, pointed at the fake.
 func gcsStore(t *testing.T, bucket string) (*files.GCS, *filestest.GCS) {
 	t.Helper()
 	fake := filestest.ServeGCS(t, testBucket)
@@ -36,8 +34,6 @@ func writes(requests []string) []string {
 	return posts
 }
 
-// The store needs storage.objects.create and storage.objects.get and nothing more: the whole
-// round trip runs with only those two granted.
 func TestGCSStoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -63,7 +59,6 @@ func TestGCSStoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 		t.Fatalf("the first Put wrote %d times, want once: %q", len(posts), posts)
 	}
 
-	// A second upload of the same bytes reads the key's metadata and writes nothing.
 	before := len(fake.Requests())
 	if err := store.Put(ctx, sha, "application/json", body); err != nil {
 		t.Fatalf("second Put: %v", err)
@@ -197,8 +192,6 @@ func TestGCSRefusesAnObjectPastTheSizeLimit(t *testing.T) {
 	}
 }
 
-// An object whose bytes are not what its key says reads with an error before its end, and the
-// reader hands out fewer bytes than the object holds before it says so.
 func TestGCSRefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -229,8 +222,6 @@ func TestGCSRefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	}
 }
 
-// Open reads gs://<bucket> as a Cloud Storage bucket and any other value as an S3 bucket's name,
-// and refuses a gs:// value that names no bucket Cloud Storage could hold, with no store.
 func TestOpenSelectsTheStoreBySetting(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process.
 	ctx := context.Background()

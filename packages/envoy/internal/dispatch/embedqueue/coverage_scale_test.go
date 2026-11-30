@@ -75,8 +75,6 @@ var (
 	}
 )
 
-// coverageScale is one scale the corpus is built at: its value, and its text as the corpus
-// script and the database's name read it.
 type coverageScale struct {
 	value float64
 	text  string
@@ -191,16 +189,11 @@ const coverageVisibleShare = `select case when relpages > 0 then relallvisible::
 // times, dispatch://INFRA-4241/artifact/tester-r2-job-2f9a6fc1-log).
 const laggingVisibleShare = 0.3
 
-// coverageWindowIndexes are the two window indexes the recount's window statement reads and the
-// report probes, each with the migration that builds it, whose file rebuildWindowIndexes builds it
-// again from.
 var coverageWindowIndexes = []struct{ index, migration string }{
 	{"embeddings_window_embedded_since", "20261124011836_embeddings_window_embedded_since"},
 	{"embeddings_window_unembedded_since", "20261124011835_embeddings_window_unembedded_since"},
 }
 
-// windowIndexBuild is what one build of a window index measured: the index, how long its
-// migration's statement took, and the index's size once built.
 type windowIndexBuild struct {
 	index    string
 	took     time.Duration
@@ -208,23 +201,16 @@ type windowIndexBuild struct {
 	sizeText string
 }
 
-// groupTime is how long one statement of a fill or a recount took: a group's statement
-// (recountStatement over the group's classes), or, as "refresh", every statement of the refresh of
-// the issues' state rows that comes before the groups (refreshIssueStates), the finds and the
-// refreshes, summed.
 type groupTime struct {
 	group string
 	took  time.Duration
 }
 
-// countsRun is what one fill or one recount measured: its whole time, from its call to its
-// answer, and each of its statements' (groupTime), in the order it sends them.
 type countsRun struct {
 	whole  time.Duration
 	groups []groupTime
 }
 
-// String is the run as the coverage-scale lines print it.
 func (r countsRun) String() string {
 	parts := make([]string, len(r.groups))
 	for i, group := range r.groups {
@@ -233,10 +219,6 @@ func (r countsRun) String() string {
 	return inMilliseconds(r.whole) + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// statePoint is what one state measured at one scale: how many vectors its embedder change
-// dropped (none in a state that changes no embedder); how many of embeddings' pages its
-// statistics record as all-visible, of how many, and that share (coverageVisibleShare); and the
-// whole recount run in it.
 type statePoint struct {
 	dropped        int64
 	visible, pages int64
@@ -244,9 +226,6 @@ type statePoint struct {
 	recount        countsRun
 }
 
-// coverageScalePoint is what one scale measured: the corpus's items (every covered kind's, as the
-// report counts them), the builds of the window indexes, in coverageWindowIndexes' order, the
-// fill, and each state's point, in scaleStates' order.
 type coverageScalePoint struct {
 	scale  coverageScale
 	items  int64
@@ -499,8 +478,6 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		stage := "scale " + scale.text + ", state " + state.name
 		var measured statePoint
 		if state.changeEmbedder {
-			// The new embedder's pass drops every vector another identity made, over every covered
-			// kind, as runIdentitySteps does.
 			for _, kind := range coverageKinds {
 				step := coverStep{&measured.dropped, dropForeignVectors, []any{kind, state.identity, coverageStatementRows}}
 				if err := step.run(ctx, Deps{Store: database}, kind); err != nil {
@@ -619,8 +596,6 @@ func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, p
 	}
 }
 
-// smallCoverageCorpusKey is the key of the template openSmallCoverageCorpus clones
-// (storetest.OpenFrom).
 const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorpus)"
 
 // openSmallCoverageCorpus returns a store on a new database, dropped after t ends, that holds the
@@ -741,8 +716,6 @@ func checkCoverageCorpus(t *testing.T, database *store.Store, scale coverageScal
 		scale.text, issues, outsideASCII, versions, strings.Join(windows, ", "), specs-wrong)
 }
 
-// statementTimer times every statement started on the pool it traces (storetest.Traced): the SQL
-// each sent and how long it took from its start to its end, in the order they ended.
 type statementTimer struct {
 	mu    sync.Mutex
 	times []timedStatement
@@ -753,8 +726,6 @@ type timedStatement struct {
 	took time.Duration
 }
 
-// statementStart is the start of a statement the timer saw begin, carried in its context to the
-// end of the statement.
 type statementStart struct {
 	sql string
 	at  time.Time
@@ -776,7 +747,6 @@ func (s *statementTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	s.times = append(s.times, timedStatement{sql: start.sql, took: time.Since(start.at)})
 }
 
-// take answers the statements timed since the last take, and forgets them.
 func (s *statementTimer) take() []timedStatement {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -785,8 +755,6 @@ func (s *statementTimer) take() []timedStatement {
 	return taken
 }
 
-// countsGroupName is a group of countsGroups as the coverage-scale lines name it: "windows" for
-// the window kinds' group, and otherwise its one kind.
 func countsGroupName(group countsGroup) string {
 	if group.planned {
 		return "windows"
@@ -1026,7 +994,6 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	}
 }
 
-// scaleTexts is each point's scale as the corpus script reads it, in the points' order.
 func scaleTexts(points []coverageScalePoint) []string {
 	texts := make([]string, len(points))
 	for i, point := range points {

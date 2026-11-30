@@ -46,9 +46,6 @@ func TestEachRegisteredStoreRunsTheContract(t *testing.T) {
 	}
 }
 
-// awsRig is the AWS store over awstest.Local, the stand-in for the Secrets Manager and KMS calls it
-// reads with: a secret off the key names another key, and an Unfilled one carries the create label
-// as a tag and holds no value.
 func awsRig(t *testing.T) secretstoretest.StoreRig {
 	const (
 		prefix   = "example/agent-secrets/"
@@ -127,8 +124,6 @@ func gcpRig(t *testing.T) secretstoretest.StoreRig {
 	}
 }
 
-// memoryRig is the memory store: a secret off the key is marked OffKey, and an Unfilled one carries
-// the create label as a tag and holds no value.
 func memoryRig(*testing.T) secretstoretest.StoreRig {
 	const prefix = "example/agent-secrets/"
 	store := memory.New()

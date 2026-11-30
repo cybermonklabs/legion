@@ -30,7 +30,6 @@ func TestReadWorkflowJobs(t *testing.T) {
 		t.Error("envoy-go is not a job, or spec-citations waits for it")
 	}
 
-	// needs as one job, and no needs.
 	one, err := ReadWorkflowJobs(workflow, "go-checks")
 	if err != nil || !slices.Equal(slices.Sorted(maps.Keys(one.Awaited)), []string{"changes"}) {
 		t.Errorf("ReadWorkflowJobs(go-checks) = %+v, %v; want Awaited holding changes alone", one, err)

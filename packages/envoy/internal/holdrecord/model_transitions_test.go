@@ -2,8 +2,6 @@ package holdrecord
 
 import "fmt"
 
-// ---------------------------------------------------------------- transitions
-
 type modelEdge struct {
 	to     modelState
 	label  string
@@ -33,7 +31,6 @@ func released(r modelRules, s modelState, abort bool) string {
 	return ""
 }
 
-// hold set's steps. It runs past its intent, in held, from its row move on.
 const (
 	setRead    int8 = 1 + iota // step 1's reads and the record's insert
 	setPre                     // the preflight
@@ -64,7 +61,6 @@ func running(s modelState) int {
 	return n
 }
 
-// othersRunning reports whether a process other than k is past its intent.
 func othersRunning(s modelState, k int) bool {
 	for j, sl := range s.Slots {
 		if j != k && runs(sl) {
@@ -76,8 +72,6 @@ func othersRunning(s modelState, k int) bool {
 
 func idle(s modelState, k int) modelState { s.Slots[k] = modelSlot{}; return s }
 
-// next appends every step from s to out, a buffer the walk reuses from state to state, and
-// returns it.
 func next(r modelRules, t modelTable, sc modelScenario, s modelState, bound int, out []modelEdge) []modelEdge {
 	for k := range sc.Slots {
 		sl := s.Slots[k]
@@ -102,19 +96,12 @@ func next(r modelRules, t modelTable, sc modelScenario, s modelState, bound int,
 					out = append(out, admit(r, sc, s, k, o))
 				}
 			case 'R':
-				// A row lost in prepare and restored released, with the journal written, left the
-				// hold's cohort and journal: hold abort on the released row, which Admit admits only
-				// while the journal shows prepare (ReleasedPrepareAbort), writes its intent, deletes
-				// the cohort and writes its done entry, which ends the journal.
 				if s.PrepLost == 'O' && a2(s, cmdAbortReleased) &&
 					t.admits(sc, s.modelJournal, modelAsk{cmd: cmdAbort, rowReleased: true}) {
 					ns := writeIntent(s, cmdAbort)
 					ns.Slots[k] = modelSlot{Cmd: cmdAbortReleased, Step: 1}
 					out = append(out, modelEdge{to: ns, label: cmdAbortReleased.String() + ": admitted, intent written", op: true})
 				}
-				// Lost before the journal was written, the hold may have left its cohort and no
-				// journal: hold abort on the released row, which the table admits for the zero Done
-				// (ReleasedNoJournalAbort), deletes the cohort and writes no entry.
 				if s.PrepLost == 'N' && a2(s, cmdAbortNoJournal) &&
 					t.decide(Done{}, modelRequest{Request: Request{Command: CommandAbort, RowReleased: true}}) == nil {
 					ns := s
@@ -222,8 +209,6 @@ func next(r modelRules, t modelTable, sc modelScenario, s modelState, bound int,
 // is gone (target 1's is one above): above every id NextID gives at the model's bounds.
 const anotherDisk = 90
 
-// admit starts a command on a held row: one compare-and-swap that writes its intent, or, without
-// AtomicAdmit, a read whose intent is written later.
 func admit(r modelRules, sc modelScenario, s modelState, k int, o modelOp) modelEdge {
 	ns := s
 	ns.Slots[k] = modelSlot{Cmd: o.cmd, Set: o.set, Gen: s.RowGen}
@@ -265,8 +250,6 @@ func writeIntent(s modelState, c modelCmd) modelState {
 	return s
 }
 
-// finish writes the command's done entry, and completes the record in the same write when the
-// command is final.
 func finish(t modelTable, sc modelScenario, s modelState, k int) modelState {
 	sl := s.Slots[k]
 	c := sl.Cmd
@@ -370,10 +353,6 @@ func leftBy(c modelCmd) byte {
 	return 'C'
 }
 
-// leftOf is what a stop of c records it left, own being what this run left: a change when this
-// run changed something, and, by LeftUnchanged's rule, when an earlier run of c in this hold did,
-// a run cut after its change among them; nothing changed otherwise. Under OwnRunOnly, the control,
-// it records own alone.
 func leftOf(sc modelScenario, s modelState, c modelCmd, own byte) byte {
 	if own == 'C' || (!sc.OwnRunOnly && s.Wrote.has(c)) {
 		return 'C'
@@ -650,8 +629,6 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 		return []modelEdge{{to: finish(t, sc, ns, k), label: name + ": done", op: true}}
 	case c == cmdCensus:
 		if sl.Step == 1 { // a run that is not clean is Stoppable here, and the epoch's rerun is the way out
-			// Under Fail the census, which runs only after a done prove, may fail for good, before
-			// its removals or after them, and every later run of it fails again.
 			if sc.Fail && s.Doomed == c {
 				return []modelEdge{refuseLeft(r, t, sc, s, k, "fails again, nothing more changed", false, leftOf(sc, s, c, 'U'))}
 			}
@@ -688,8 +665,6 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 			if lacks() {
 				return []modelEdge{refuse(r, t, sc, s, k, "UNKNOWN, a target the step-1 map lacks", false)}
 			}
-			// After a done prove under HubAbortAfterStop, abort compares each disk with the done
-			// prove's record (Expected), which the hold's command does; before one, with step 1's.
 			proved := r.HubAbortAfterStop && s.Proved
 			ok := true
 			for tg := range targets {

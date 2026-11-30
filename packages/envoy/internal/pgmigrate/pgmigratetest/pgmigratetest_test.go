@@ -152,8 +152,6 @@ func TestCheckNumberedOneToNAcceptsOneToN(t *testing.T) {
 	}
 }
 
-// The rule starts at its number: a migration below it needs no census, and the first one at it
-// without one is named with the file to add.
 func TestCheckCensusDeclaredFromNamesTheFirstMigrationFromItsNumberWithoutOne(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -173,9 +171,6 @@ func TestCheckCensusDeclaredFromNamesTheFirstMigrationFromItsNumberWithoutOne(t 
 	}
 }
 
-// A table the census's extractor finds that no migration up to it creates is named: either the
-// migration names a table that does not exist or the extractor misread a statement. A rename
-// makes the new name known.
 func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{

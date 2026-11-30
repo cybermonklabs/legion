@@ -239,8 +239,6 @@ func TestConformanceFailsOnEmptyCompletion(t *testing.T) {
 	)
 }
 
-// A root that reads an unknown word as data asks the server for it: the typo check fails on the
-// request, on the exit and on the missing suggestion.
 func TestConformanceFailsOnARequestAfterATypo(t *testing.T) {
 	t.Parallel()
 	requireFails(t, typoIsData, "", []string{"typo"},
@@ -258,7 +256,6 @@ func TestConformanceFailsWhenAHiddenCommandCompletes(t *testing.T) {
 	)
 }
 
-// An unknown flag that exits 1 fails the unknown-flag check, at the root and under each command.
 func TestConformanceFailsOnAFlagErrorThatExits1(t *testing.T) {
 	t.Parallel()
 	requireFails(t, flagErrorExits1, "", []string{"unknown-flag"},
@@ -268,8 +265,6 @@ func TestConformanceFailsOnAFlagErrorThatExits1(t *testing.T) {
 	)
 }
 
-// A root whose own unknown flag exits 1, while every command's exits 2, fails the unknown-flag
-// check on the root's run alone.
 func TestConformanceFailsWhenOnlyTheRootsFlagErrorExits1(t *testing.T) {
 	t.Parallel()
 	out := requireFails(t, rootFlagErrorExits1, "", []string{"unknown-flag"},
@@ -337,7 +332,6 @@ func TestConformanceFailsOnAHelpThatPrintsNothing(t *testing.T) {
 	)
 }
 
-// A `help <command>` that prints the root's help fails, though the root's help names alpha.
 func TestConformanceFailsWhenHelpOfACommandIsTheRootsHelp(t *testing.T) {
 	t.Parallel()
 	requireFails(t, helpIgnoresItsCommand, "", []string{"help"},
@@ -364,7 +358,6 @@ func TestConformanceFailsWhenAnUnknownHelpTopicExits0(t *testing.T) {
 	)
 }
 
-// A help topic that names no command and exits 1 fails the usage-error check.
 func TestConformanceFailsWhenAnUnknownHelpTopicExits1(t *testing.T) {
 	t.Parallel()
 	requireFails(t, helpUnknownTopicExits1, "", []string{"usage-error"},
@@ -372,8 +365,6 @@ func TestConformanceFailsWhenAnUnknownHelpTopicExits1(t *testing.T) {
 	)
 }
 
-// A command that stops reading flags at its first positional reads --help after one as an
-// argument: alpha runs with it and prints something else, and group and group child refuse it.
 func TestConformanceFailsWhenAFlagAfterAPositionalDoesNotParse(t *testing.T) {
 	t.Parallel()
 	requireFails(t, flagsBeforeArgumentsOnly, "", []string{"flag-after-positional"},
@@ -383,8 +374,6 @@ func TestConformanceFailsWhenAFlagAfterAPositionalDoesNotParse(t *testing.T) {
 	)
 }
 
-// A command a person runs that sets Hidden is not listed, and no typo of it is answered with its
-// name.
 func TestConformanceFailsWhenAVisibleCommandDoesNotComplete(t *testing.T) {
 	t.Parallel()
 	requireFails(t, visibleIsHidden, "", []string{"complete", "typo"},
@@ -394,7 +383,6 @@ func TestConformanceFailsWhenAVisibleCommandDoesNotComplete(t *testing.T) {
 	)
 }
 
-// A command's first letters that complete nothing fail the complete check.
 func TestConformanceFailsWhenAPrefixCompletesNothing(t *testing.T) {
 	t.Parallel()
 	requireFails(t, prefixCompletesNothing, "", []string{"complete"},
@@ -496,8 +484,6 @@ func TestTheRunCheckRefusesEachDifferenceFromTheDocumentedRun(t *testing.T) {
 	}
 }
 
-// The typed word differs from the command's name in one letter, the last that can change, and
-// names no other command of its group.
 func TestMisspellChangesOneLetterAndNamesNoOtherCommand(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -525,11 +511,6 @@ func TestMisspellChangesOneLetterAndNamesNoOtherCommand(t *testing.T) {
 	}
 }
 
-// A Case that cannot be checked whole is refused before any run: one that lists nothing, one with
-// no recorder to count requests on, one whose Env points the binary at no address of the
-// recorder, one whose command's group is missing, one whose hidden command's group is in neither
-// list, one that lists a command twice, one with a command of no words, and one with a word that
-// is no command's name.
 func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ child, says string }{
@@ -552,8 +533,6 @@ func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 	}
 }
 
-// TestConformanceChild is the process a control starts: it runs Conformance on the fake or the
-// Case childEnv names, and is skipped in every other run.
 func TestConformanceChild(t *testing.T) {
 	child := os.Getenv(childEnv)
 	if child == "" {
@@ -643,8 +622,6 @@ func runChild(t *testing.T, child string, env ...string) (string, error) {
 // failedLine is a failed subtest of TestConformanceChild in go test -v's output.
 var failedLine = regexp.MustCompile(`(?m)^\s*--- FAIL: TestConformanceChild/(\S+) \(`)
 
-// failedChecks is the subtests of TestConformanceChild that failed, sorted, leaving out a subtest
-// whose failure is a subtest of its own that failed.
 func failedChecks(output string) []string {
 	var names []string
 	for _, m := range failedLine.FindAllStringSubmatch(output, -1) {
@@ -660,8 +637,6 @@ func failedChecks(output string) []string {
 	return leaves
 }
 
-// testBinary is the path of this test binary, from which every fake and every control's child
-// runs. It fails t where fakeCopyRefusal refuses.
 func testBinary(t *testing.T) string {
 	t.Helper()
 	if err := fakeCopyRefusal(); err != nil {
@@ -674,10 +649,6 @@ func testBinary(t *testing.T) string {
 	return self
 }
 
-// fakeCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
-// process that has fakeEnv set was started as a fake, and TestMain runs such a process as the fake,
-// so one that runs the tests runs in a build without TestMain, and a copy started there would run
-// the tests again.
 func fakeCopyRefusal() error {
 	if defect, ok := os.LookupEnv(fakeEnv); ok {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a fake, but it runs the tests: this build of the tests has no TestMain that runs a fake, and a copy started here would run the tests again", fakeEnv, defect)
@@ -690,12 +661,10 @@ type usageError struct{ error }
 
 func (e usageError) Unwrap() error { return e.error }
 
-// exitCode ends the fake with that code and prints nothing.
 type exitCode int
 
 func (e exitCode) Error() string { return fmt.Sprintf("exit %d", int(e)) }
 
-// runFake runs the fake command line as defect on args and answers its exit code.
 func runFake(defect string, args []string) int {
 	switch {
 	case defect == checksItsRun:
@@ -771,8 +740,6 @@ func runProblem() string {
 	return ""
 }
 
-// fakeRoot is the root the package documentation's "A cobra root that passes" describes, with
-// defect's one fault put in.
 func fakeRoot(defect string) *cobra.Command {
 	root := &cobra.Command{
 		Use:                        "fake",
@@ -927,7 +894,6 @@ func knownTopic(defect string) cobra.PositionalArgs {
 	}
 }
 
-// subcommand is root's command named name, which the fake has.
 func subcommand(root *cobra.Command, name string) *cobra.Command {
 	for _, c := range root.Commands() {
 		if c.Name() == name {
@@ -937,7 +903,6 @@ func subcommand(root *cobra.Command, name string) *cobra.Command {
 	panic("the fake has no command " + name)
 }
 
-// completionCommand is the fake's own completion command, whose bash script defect breaks.
 func completionCommand(root *cobra.Command, defect string) *cobra.Command {
 	return &cobra.Command{
 		Use:       "completion bash|zsh|fish|powershell",
@@ -965,7 +930,6 @@ func completionCommand(root *cobra.Command, defect string) *cobra.Command {
 	}
 }
 
-// fetch asks the recorder for path.
 func fetch(path string) error {
 	base := os.Getenv(fakeURLEnv)
 	if base == "" {

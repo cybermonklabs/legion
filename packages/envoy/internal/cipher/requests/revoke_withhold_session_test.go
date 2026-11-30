@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// withheldCount is how many names are withheld from enrollment id.
 func withheldCount(t *testing.T, m *Machine, id string) int {
 	t.Helper()
 	var n int
@@ -269,8 +268,6 @@ func TestAnOperatorsRevokeEndsADormantBoxsAutomaticGrantOfTheName(t *testing.T) 
 	}
 }
 
-// siblingProfiles is a profiles file of two profiles of the github-app source APP_KEY, neither
-// holding the source's own name: GITHUB_READ, a read profile, and GITHUB_WRITE, its write sibling.
 var siblingProfiles = policytest.ProfilesFile(
 	`{"name": "GITHUB_READ", "source": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	`{"name": "GITHUB_WRITE", "source": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`,

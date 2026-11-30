@@ -20,10 +20,6 @@ const (
 	testCACertificate = "-----BEGIN CERTIFICATE-----\ntest-airlock-ca\n-----END CERTIFICATE-----\n"
 )
 
-// newProxiedTestServer is newProfiledTestServer whose profiles file declares policytest.Kinds and
-// whose stored secrets of names each carry a proxy tag naming example (api.example.com), as each
-// owner's `cipher secret retag --proxy example` writes it, so a release of each takes the airlock's
-// path; adjust runs after the tags.
 func newProxiedTestServer(t *testing.T, names []string, adjust func(*api.Deps)) *testServer {
 	t.Helper()
 	return newProfiledTestServer(t, policytest.KindsFile(), func(d *api.Deps) {
@@ -35,9 +31,6 @@ func newProxiedTestServer(t *testing.T, names []string, adjust func(*api.Deps)) 
 	})
 }
 
-// proxyTag puts a proxy tag (policy.TagProxy) naming kind on the stored secret name of the server
-// d builds, and has its policy read the namespace again, so the policy serves name behind that kind
-// of its profiles file from here on.
 func proxyTag(t *testing.T, d *api.Deps, name, kind string) {
 	t.Helper()
 	local := d.Machine.Secrets.(*memory.Store)
@@ -136,19 +129,6 @@ func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 	}
 }
 
-// TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease: a stored secret whose name a dpop block of
-// the profiles file holds - the inline binding of a capability the broker mints and holds, never a
-// stored secret's release - is released to no session. The policy serves no secret by that name
-// (policy.ReasonProfileMinted), so a grant of the stored secret made before the block was there is
-// answered 403 GRANT_NOT_LIVE at its next release, and a new request for the name 400
-// UNKNOWN_SECRET, each a refusal with nothing of the value in it and no placeholder written,
-// rather than a broker fault. The broker writes no ERROR line of its own fault for it, as it does
-// for a 500. Control: a grant of a secret behind the example kind is released as the airlock, 200
-// (TestTheValuesAnswerCarriesTheAirlock). The release's own refusal of a dpop binding
-// (requests.ErrMintedOnly, which this route answers 403 MINTED_ONLY naming the rule, never a
-// stored secret's release) sits behind that policy rule, and the requests package tests it with
-// the set the loader builds before the profiles' apply, the one set where a dpop block binds a
-// name the policy serves.
 func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)

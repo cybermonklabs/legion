@@ -18,8 +18,6 @@ import (
 	"testing"
 )
 
-// storeVarsChildInput is what TestProxyTrustStoreVarsChild reads: the environment the command has,
-// which is also the child process's own environment, as os.Environ is in cmdExec.
 type storeVarsChildInput struct {
 	Environ       []string `json:"environ"`
 	CACertificate string   `json:"ca_certificate"`
@@ -66,9 +64,6 @@ func TestProxyTrustStoreVarsChild(t *testing.T) {
 	}
 }
 
-// runStoreVarsChild runs TestProxyTrustStoreVarsChild with environ as both the command's
-// environment and the process's own, on this machine's real system store: this process's
-// SSL_CERT_FILE and SSL_CERT_DIR are not passed on, so only environ's can name a store.
 func runStoreVarsChild(t *testing.T, caPEM string, environ []string) storeVarsChildOutput {
 	t.Helper()
 	scratch := t.TempDir()

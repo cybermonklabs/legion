@@ -1,9 +1,3 @@
-// cmd/cipherd/second_prefix_test.go
-// Rows against REAL compiled brokers on one Postgres, behind one public URL as the pods of one
-// Deployment are, while a deployment moves its store to another prefix: grants made by a broker
-// on the old prefix are released, reused and connected through a broker on the new one whose
-// BROKER_SECRETS_SECOND_PREFIX is the old one, which reads each value from the new store alone;
-// with the setting empty, the same grants end, as they did before it.
 package main
 
 import (
@@ -35,18 +29,11 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// The two prefixes a move goes between, of Secret Manager's shape, in one placeholder project.
 const (
 	moveOldPrefix = "projects/000000000000/secrets/move-old-"
 	moveNewPrefix = "projects/000000000000/secrets/move-new-"
 )
 
-// The rows' service, its accounts, the pod audience their brokers verify, the host the profile's
-// proxy block binds, and the names they ask for: MOVE_TOKEN, the service's stored agent-tier
-// secret, granted at once; MOVE_APP_READ, a profile of ada's human-tier github-app secret
-// MOVE_APP behind the airlock, which ada approves; MOVE_ONLY_OLD, held under the old prefix alone
-// in the new broker's store, which no grant holds; and MOVE_FRESH, which only the new broker's
-// store holds, a new request for which freezes the new prefix.
 const (
 	movePodAudience  = "example-broker-pod"
 	moveService      = "example-service"
@@ -113,10 +100,6 @@ func TestSecondPrefixCarriesGrantsAcrossAStoreMove(t *testing.T) {
 	}
 }
 
-// storeMove is one step's rig: a local issuer standing in for the cluster's token issuer and for
-// the person's sign-in provider, a GitHub stand-in the github-app profile mints at, one airlock
-// authority and one profiles file every broker of the step shares, a database of its own, and
-// one public URL in front of whichever broker the step routes it to.
 type storeMove struct {
 	t                   *testing.T
 	binary, databaseURL string
@@ -159,8 +142,6 @@ func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
 // store it read.
 func moveValue(prefix string) string { return "move-token-under-" + prefix }
 
-// moveSecrets writes a memory secrets file of the step's own holding MOVE_TOKEN and MOVE_APP under
-// prefix, and each of extra, one entry's JSON, and answers its path.
 func (m *storeMove) moveSecrets(prefix string, extra ...string) string {
 	m.t.Helper()
 	appValue, err := json.Marshal(policytest.TypeValue(policy.TypeGitHubApp))
@@ -178,16 +159,11 @@ func (m *storeMove) moveSecrets(prefix string, extra ...string) string {
 	return path
 }
 
-// moveStored is the memory store's entry of the service's agent-tier stored secret slug under
-// prefix, holding value.
 func moveStored(prefix, slug, value string) string {
 	return `{"name": "` + prefix + slug + `",
 		 "tags": {"owner": "` + moveService + `", "tier": "agent"}, "value": "` + value + `"}`
 }
 
-// start starts a broker of the step's on its database and public URL, on the memory store under
-// prefix with second as BROKER_SECRETS_SECOND_PREFIX ("" for none), reading the memory secrets
-// file secretsFile.
 func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 	m.t.Helper()
 	broker := startBroker(m.t, brokerOptions{Binary: m.binary, Env: []string{
@@ -219,8 +195,6 @@ func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 	return broker
 }
 
-// move is one step: grants made and released through a broker on from, then the same grants
-// through a broker on to whose second prefix is second; carries says whether they go on there.
 func (m *storeMove) move(from, to, second string, carries bool) {
 	t := m.t
 	first := m.start(from, "", m.moveSecrets(from))
@@ -315,11 +289,6 @@ func (m *storeMove) move(from, to, second string, carries bool) {
 	}
 }
 
-// requireNothingElseOf fails the step unless the broker the front routes to now, configured on
-// configured, serves nothing under old: a session's reread of MOVE_ONLY_OLD, which its store holds
-// under old alone, answers it not served; an ask for it is refused UNKNOWN_SECRET; GET
-// /v1/settings names configured and not old; and a new request for MOVE_FRESH freezes its source
-// under configured.
 func (m *storeMove) requireNothingElseOf(pod podclient.Pod, old, configured string) {
 	t := m.t
 	t.Helper()
@@ -358,9 +327,6 @@ func (m *storeMove) requireNothingElseOf(pod podclient.Pod, old, configured stri
 	}
 }
 
-// moveRows is what the step's database holds of its grants and requests: each request_secrets
-// row's frozen source, keyed "<request id> <name>", and each grant's revoked_by, "" for a live
-// one.
 type moveRows struct {
 	sources map[string]string
 	revoked map[string]string
@@ -404,15 +370,11 @@ func (m *storeMove) readRows() moveRows {
 	return rows
 }
 
-// signed sends method path with no body as pod, with its proof of its enrollment at the step's
-// public URL.
 func (m *storeMove) signed(pod podclient.Pod, method, path string) (int, []byte) {
 	m.t.Helper()
 	return m.signedBody(pod, method, path, nil)
 }
 
-// signedBody sends body as JSON to path as pod, with its proof of its enrollment at the step's
-// public URL, and answers the status and the body.
 func (m *storeMove) signedBody(pod podclient.Pod, method, path string, body any) (int, []byte) {
 	m.t.Helper()
 	header, err := proof.Sign(pod.Key, pod.EnrollmentID, method, m.front.URL+path, time.Now())
@@ -422,9 +384,6 @@ func (m *storeMove) signedBody(pod podclient.Pod, method, path string, body any)
 	return accountCall(m.t, m.front.URL, method, path, map[string]string{"Proof": header}, body)
 }
 
-// airlockRelease releases grantID, MOVE_APP_READ's, as pod, and answers what the release hands
-// the command for the name behind the airlock: the proxy's password and the placeholder of the
-// token's slot. A release that is no 200, or that carries no such name, fails the step.
 func (m *storeMove) airlockRelease(pod podclient.Pod, grantID string) (password, placeholder string) {
 	m.t.Helper()
 	status, body := m.signed(pod, http.MethodPost, "/v1/grants/"+grantID+"/values")

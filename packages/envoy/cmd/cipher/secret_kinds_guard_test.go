@@ -15,23 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// kindsGuarded is list, a requesters tag's text ("" for none), with the kinds' rollback guard after
-// it and no project guard, as the requesters tag a secret carrying a proxy or a proxy-narrowed tag
-// and no project tag holds.
 func kindsGuarded(list string) string { return policy.WithGuards(list, false, true) }
 
-// bothGuarded is list with both rollback guards after it, the project tags' first, as the
-// requesters tag of a secret carrying a project tag and a proxy tag holds.
 func bothGuarded(list string) string { return policy.WithGuards(list, true, true) }
 
-// TestTheTagFlagTableHoldsEveryTagFlag: tagFlagTable is the one list of the tag flags, and each
-// field of tagFlags is in it once. For each field, set alone, the table's flag is what the create's
-// printed command names (createCommand), its tag is what optionalTags writes, and what a retag's
-// none removes (noneRemoves), and the flag is one create and retag register and their synopses
-// name. Create and retag register each flag straight into its field of tagFlags, so a field whose
-// flag one of them does not register fails the -h check here. The fields are read from tagFlags
-// itself, so a field the table leaves out fails here rather than drop out of a printed command or
-// a retag's removal.
 func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 	fields := reflect.TypeOf(tagFlags{})
 	if len(tagFlagTable) != fields.NumField() {
@@ -91,9 +78,6 @@ func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 	}
 }
 
-// TestTheRollbackGuardsAreInSplitGuardsOrder: rollbackGuards is read at the index policy.SplitGuards
-// answers each guard at and policy.WithGuards takes it at, so each row's guard is the one that
-// index answers, and the table's tags name each tag that brings a guard once.
 func TestTheRollbackGuardsAreInSplitGuardsOrder(t *testing.T) {
 	for i, g := range rollbackGuards {
 		_, project, kinds := policy.SplitGuards(g.guard)
@@ -143,12 +127,6 @@ func TestCreateWritesTheKindsGuardBesideAProxyTag(t *testing.T) {
 	})
 }
 
-// TestRetagKeepsTheKindsGuardWhileAProxyTagRemains: retag adds the kinds' guard to the requesters
-// tag of a secret it leaves with a proxy or a proxy-narrowed tag, after the list the secret holds
-// or the command names and after the project tags' guard, and never in place of either; keeps it
-// while either proxy tag remains, whatever happens to the project guard; and takes it out with the
-// last of them. --requesters none on a secret that keeps a proxy tag removes the list and keeps the
-// guard, and beside another removal it is refused before any write, as for the project tags.
 func TestRetagKeepsTheKindsGuardWhileAProxyTagRemains(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagRequesters: "ada@example.com", policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}, "v1")

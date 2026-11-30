@@ -68,12 +68,10 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// Request takes a role forward by its envelope's topic, the role's, as Publish takes a publish.
 func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// allow lifts the failure of fail: every later publish to it is taken.
 func (p *refusingPublisher) allow() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -123,7 +121,6 @@ func readRefusedRow(t *testing.T, database *store.Store, eventID int64) refusedR
 	return row
 }
 
-// loggedLines counts the lines of logged at level that carry msg and every one of attrs.
 func loggedLines(logged *lockedBuffer, level, msg string, attrs ...string) int {
 	count := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
@@ -343,7 +340,6 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("/metrics body = %q, want the refused copy counted once", body)
 		}
 
-		// A later pass, with every unsettled row due, claims nothing: the settled row is done.
 		if _, err := database.Pool.Exec(ctx, `
 			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
 			where comment_id = $1 and settled_at is null
@@ -403,7 +399,6 @@ func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(nil)
 }
 
-// sent is the envelope NATS refused for eventID and the envelopes it took after it.
 func (p *standInRecorder) sent(eventID string) (contracts.Envelope, []contracts.Envelope) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

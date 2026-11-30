@@ -25,9 +25,6 @@ const resultEntryDigest = "33333333333333333333333333333333333333333333333333333
 // another private destination.
 const anotherEntryDigest = "4444444444444444444444444444444444444444444444444444444444444444"
 
-// resultGrant writes a CI run's result grant for check run checkRunID that ends at expires into
-// the results kind's table on the fixture's database (oauthstore.ResultGrants), and answers its
-// placeholder and the grant.
 func resultGrant(t *testing.T, m *Machine, checkRunID string, expires time.Time) (string, oauthstore.MintedGrant) {
 	t.Helper()
 	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
@@ -47,9 +44,6 @@ func resultGrant(t *testing.T, m *Machine, checkRunID string, expires time.Time)
 	return held, grant
 }
 
-// withResultGrants is m serving the results capability as cmd/cipherd wires it: the kind of
-// DISPATCH_RESULTS_TOKEN, its grants read from result_grants on m's own database, under
-// resultEntryDigest, minting through tokens with the pod key podThumbprint names.
 func withResultGrants(m *Machine, tokens *mintedTokens) *Machine {
 	m.Minted = []MintedKind{{
 		Name: oauthwire.AirlockResultsName, Word: oauthwire.AirlockResultsWord,
@@ -91,14 +85,6 @@ func TestAResultPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	}
 }
 
-// TestAResultGrantOfAnotherEntryIsNotLive: a broker pod serves a result grant only under the
-// results entry the grant was made under. A grant of another entry is answered ErrGrantNotLive,
-// saying it was made under another dpop block or private destination, by the proxy's read of the
-// connection and by its read of the values, and nothing is minted for it; so is every grant on a
-// broker with no results entry. The refusal says the grant is refused by this broker, and none of
-// ErrGrantNotLive's own words, since the grant has not expired, been revoked or lost its session.
-// The grant is refused, not ended: a pod of its own entry serves it afterwards. The pod's own
-// grant, in the same database, opens its connection and is minted its token.
 func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
@@ -132,22 +118,18 @@ func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 		t.Fatalf("the refused reads minted %d tokens; want no token", n)
 	}
 
-	// Control: the pod's own grant opens its connection and is minted its token.
 	if conn, err := m.AirlockConnection(t.Context(), ownHeld); err != nil || conn.GrantID != oauthwire.AirlockResultsWord+":"+own.ID {
 		t.Fatalf("AirlockConnection(the pod's own entry's grant) = %+v, %v; want the grant %s", conn, err, own.ID)
 	}
 	if values, _, err := m.AirlockValues(t.Context(), oauthwire.AirlockResultsWord+":"+own.ID); err != nil || len(values) != 1 || tokens.count() != 1 {
 		t.Fatalf("AirlockValues(the pod's own entry's grant) = %v, %v after %d mints; want its token, minted once", values, err, tokens.count())
 	}
-	// And the refused grant was not ended: a pod of its entry serves it.
 	m.Minted[0].EntryDigest = anotherEntryDigest
 	if conn, err := m.AirlockConnection(t.Context(), otherHeld); err != nil || conn.GrantID != oauthwire.AirlockResultsWord+":"+other.ID {
 		t.Fatalf("AirlockConnection(the refused grant, on a pod of its own entry) = %+v, %v; want the grant %s, still live", conn, err, other.ID)
 	}
 }
 
-// resultsProfiles is a profiles file of the results capability alone: the profile
-// oauthwire.AirlockResultsName, a name and a proxy block of kind dpop, as a deployment writes it.
 var resultsProfiles = policytest.ProfilesFile(`{"name": "` + oauthwire.AirlockResultsName + `", "proxy": {"hosts": ["dispatch.example.test"],
   "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}`)
 

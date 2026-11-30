@@ -30,7 +30,6 @@ func owedRows(t *testing.T, q Queryer) []string {
 	return owed
 }
 
-// seedRefsGrammarIssue creates project CORE and its issue CORE-1 on the pool.
 func seedRefsGrammarIssue(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -172,7 +171,6 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 		t.Fatalf("the drain wrote %d edges from text it left owed, want none", edges)
 	}
 
-	// The next pass lists the time the write left and re-indexes the comment.
 	listed, err = ListOwed(ctx, database.Pool, RefsGrammarOwed, 10)
 	if err != nil {
 		t.Fatalf("list what is owed again: %v", err)

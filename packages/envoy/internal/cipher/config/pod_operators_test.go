@@ -21,13 +21,8 @@ const (
 	adaWorker = "system:serviceaccount:people:ada-worker"
 )
 
-// adaPodOperator is the one BROKER_POD_OPERATORS entry the refusal tests set: ada's own account,
-// mapped to ada.
 const adaPodOperator = "ada@example.com=" + adaAccount
 
-// TestPodOperatorsRefusesAnEntryItCannotRead: each entry that is not
-// <email>=system:serviceaccount:<namespace>:<name>, with a lower-case email and a dedicated
-// account given once, refuses the start. The refusal names the setting and the entry.
 func TestPodOperatorsRefusesAnEntryItCannotRead(t *testing.T) {
 	// The environment each row starts from: ada's account logs in under its own login service,
 	// so only the row's entry can make Load refuse.
@@ -36,13 +31,11 @@ func TestPodOperatorsRefusesAnEntryItCannotRead(t *testing.T) {
 		e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
 		return e
 	}
-	// The precondition of every row: the same environment with a valid entry loads.
 	valid := base()
 	valid["BROKER_POD_OPERATORS"] = adaPodOperator
 	if _, err := Load(env(valid)); err != nil {
 		t.Fatalf("BROKER_POD_OPERATORS = %q with BROKER_SERVICE_LOGINS naming %s: %v, want it to load, so that each refusal below is the entry's", adaPodOperator, adaAccount, err)
 	}
-	// The words of each refusal that no other refusal of the setting says.
 	const (
 		notAnEntry     = "must be <email>=system:serviceaccount:<namespace>:<name> entries"
 		notAPerson     = "must name each person by their email in lower case"
@@ -84,7 +77,6 @@ func TestPodOperatorsRefusesAnEntryItCannotRead(t *testing.T) {
 	}
 }
 
-// mappedAccountRefusalCase is one row of mappedAccountRefusalCases.
 type mappedAccountRefusalCase struct {
 	name string
 	env  func() map[string]string
@@ -96,11 +88,6 @@ type mappedAccountRefusalCase struct {
 	names []string
 }
 
-// mappedAccountRefusalCases are the rows of
-// TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, one or more for each setting
-// mappedAccountRefusal checks. TestEveryBrokerSettingLoadReadsIsMarked reads their names, beside
-// which its table marks each setting that gives a Kubernetes account a role, and loads their
-// environments.
 func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
 	return []mappedAccountRefusalCase{
@@ -302,11 +289,6 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 	}
 }
 
-// TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole: Load refuses a mapped account in
-// each case of mappedAccountRefusalCases, and the refusal names the account and both settings.
-// Each row first loads its environment with BROKER_POD_OPERATORS unset and asserts the state that
-// makes the refusal reachable, so the refusal is the mapping's and not a fault of the other
-// settings.
 func TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole(t *testing.T) {
 	for _, tc := range mappedAccountRefusalCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
@@ -333,16 +315,6 @@ func TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole(t *testing.T)
 	}
 }
 
-// TestPodOperatorsLoadsMappedAccounts: valid entries, separated by any white space, load into
-// PodOperators keyed by account, each answering its person in record.CanonicalLogin's form. A
-// person may have two accounts. A BROKER_EXCHANGE_ACCOUNTS entry that maps a mapped account to the
-// same person, in other letter case, is no refusal. Nor is a BROKER_SERVICES entry that binds
-// another account to another service, nor a BROKER_NATS_SERVICES entry that names another
-// account, nor a BROKER_API_ACCOUNTS caller of another Kubernetes account or of a Google account,
-// nor a BROKER_EXCHANGE_READ_ACCOUNTS reader of another account, nor a BROKER_POD_REGISTRARS entry
-// that names a mapped account as the pod account a daemon registers, nor a
-// BROKER_SESSION_ACCOUNT_PAIRS pair of two accounts the setting does not map. No entry gives a nil
-// map.
 func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
 	e := withK8sIssuer()
@@ -380,9 +352,6 @@ func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	}
 }
 
-// TestPodOperatorsUnsetMapsNoDaemonToAPerson: each Legion daemon's account logs in under
-// BROKER_SERVICE_LOGINS, and BROKER_EXCHANGE_ACCOUNTS maps it to a person for Dispatch. With
-// BROKER_POD_OPERATORS unset, Load maps no account to a person.
 func TestPodOperatorsUnsetMapsNoDaemonToAPerson(t *testing.T) {
 	const (
 		alphaDaemon = "system:serviceaccount:legion-system:legion-daemon-alpha"

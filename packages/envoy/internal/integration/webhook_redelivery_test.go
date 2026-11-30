@@ -124,9 +124,6 @@ func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	}
 }
 
-// refusingRecorder is a webhook.CIRecorder that fails the test on any record: none of these
-// fixtures is a pull_request or CI event, so a call means the fixture is not the event it claims
-// to be.
 type refusingRecorder struct{ t *testing.T }
 
 func (r refusingRecorder) refuse(kind string) error {
@@ -174,7 +171,6 @@ func serveOK(t *testing.T, handler http.Handler, req *http.Request) {
 	serve(t, handler, req, http.StatusOK)
 }
 
-// serve serves req and requires the status want.
 func serve(t *testing.T, handler http.Handler, req *http.Request, want int) {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -190,8 +186,6 @@ func hmacHex(secret, message string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// streamEnvelopes returns every envelope the notification stream holds on subject, in stream
-// order.
 func streamEnvelopes(t *testing.T, env *testEnv, subject string) []contracts.Envelope {
 	t.Helper()
 	info, err := env.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -223,8 +217,6 @@ func streamEnvelopes(t *testing.T, env *testEnv, subject string) []contracts.Env
 	return items
 }
 
-// streamDedupeKeys returns the dedupe key of every message the notification stream holds on
-// subject, in stream order.
 func streamDedupeKeys(t *testing.T, env *testEnv, subject string) []string {
 	t.Helper()
 	items := streamEnvelopes(t, env, subject)

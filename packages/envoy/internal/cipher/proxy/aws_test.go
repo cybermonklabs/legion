@@ -61,8 +61,6 @@ func awsRules() proxyrules.Rules {
 	}
 }
 
-// newAWSRig is the rig with the key pair as the grant's one name. session says whether the pair
-// has a session token, which is the slot a stored pair fills only when its value holds one.
 func newAWSRig(t *testing.T, session bool) *rig {
 	t.Helper()
 	r := newRuledRig(t, awsRules(), Options{})
@@ -143,7 +141,6 @@ func awsRequest(t *testing.T, method, target, body, service string, session bool
 	return request
 }
 
-// awsCall is one such call sent through the proxy, and what came back.
 func awsCall(t *testing.T, r *rig, client *http.Client, method, target, body, service string, session bool, headers ...string) (*http.Response, string) {
 	t.Helper()
 	return sendAWS(t, client, awsRequest(t, method, target, body, service, session, headers...))
@@ -155,10 +152,6 @@ func hashOf(body string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestAnAWSCallIsSignedAgainWithTheRealKey: the command signs with the key pair the airlock
-// handed it, which signs nothing anywhere, and the service receives the same call signed with
-// the real key - a GET with a query, an upload whose hash the proxy reads the body to make, and
-// an upload that carries its own hash header and so streams through.
 func TestAnAWSCallIsSignedAgainWithTheRealKey(t *testing.T) {
 	for _, c := range []struct {
 		name, method, target, body, service string
@@ -259,8 +252,6 @@ func TestAnAWSCallThatIsNotThisGrantsIsRefused(t *testing.T) {
 		if err := v4.NewSigner().SignHTTP(t.Context(), credentials, request, hashOf(""), "sts", awsRegion, time.Now().UTC()); err != nil {
 			t.Fatal(err)
 		}
-		// The key id is this grant's and the session token is not: a command that signed with
-		// the pair it was given and then put somebody else's token beside it.
 		request.Header.Set("X-Amz-Security-Token", "a session token of somebody else")
 		answer, body := sendAWS(t, client, request)
 		if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "X-Amz-Security-Token is not this grant's placeholder") {
@@ -466,10 +457,6 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath: the leftover scan reads the query of
-// an AWS call signed with the real key, so a whole placeholder the command wrote in its query is
-// refused 403 PLACEHOLDER_NOT_SWAPPED. This is a regression test: an SC14 draft blanked the query
-// for the sign path under the false assumption that the sign path rewrites it.
 func TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath(t *testing.T) {
 	r := newAWSRig(t, true)
 	verifyingStandIn(r, true)
@@ -488,8 +475,6 @@ func TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath(t *testing.T) {
 	}
 }
 
-// sendAWS sends a request a row built itself through the proxy and reads the answer, bounded by
-// the shared wait (testwait.Context) whatever context the row built the request with.
 func sendAWS(t *testing.T, client *http.Client, request *http.Request) (*http.Response, string) {
 	t.Helper()
 	answer, err := client.Do(request.WithContext(testwait.Context(t)))

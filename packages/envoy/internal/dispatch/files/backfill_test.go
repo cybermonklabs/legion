@@ -56,7 +56,6 @@ func seedFileVersion(t *testing.T, database *store.Store, slug string, body []by
 	return id
 }
 
-// rowBytes is what the version's row holds: nil once the backfill cleared it.
 func rowBytes(t *testing.T, database *store.Store, id string) []byte {
 	t.Helper()
 	var content []byte
@@ -66,7 +65,6 @@ func rowBytes(t *testing.T, database *store.Store, id string) []byte {
 	return content
 }
 
-// storedBytes reads sha whole from store, as a caller that copies a body to its end does.
 func storedBytes(t *testing.T, store files.Store, sha string) []byte {
 	t.Helper()
 	body, err := files.ReadAll(context.Background(), store, sha)
@@ -122,7 +120,6 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 	first := seedFileVersion(t, database, "first", firstBody)
 	second := seedFileVersion(t, database, "second", secondBody)
 	third := seedFileVersion(t, database, "third", thirdBody)
-	// A document version holds markdown and no bytes; it is never a candidate.
 	if _, err := database.Pool.Exec(ctx, `
 		with doc as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -152,7 +149,6 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 		t.Errorf("output does not name the failed row:\n%s", out.String())
 	}
 
-	// The next pass moves the one row left, and a pass after that moves nothing.
 	report, err = files.BackfillRows(ctx, database.Pool, memory, &out)
 	if err != nil || report.Done != 1 || report.Bytes != int64(len(secondBody)) || len(report.Failed) != 0 {
 		t.Fatalf("second pass: report %+v, err %v, want the second row's %d bytes alone", report, err, len(secondBody))
@@ -305,8 +301,6 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 	if !strings.Contains(out.String(), "restored version "+kept) {
 		t.Errorf("output does not name the restored version:\n%s", out.String())
 	}
-	// A second restore has nothing to do for the kept row, and the object is still in the store,
-	// so a backfill moves it out again.
 	if report, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || report.Done != 0 {
 		t.Fatalf("second restore: %+v, %v", report, err)
 	}

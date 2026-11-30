@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// TestCreateAndRetagWriteTheProxyTags: create --proxy KIND and --proxy-narrowed true write the
-// secret's proxy and proxy-narrowed tags beside its owner and tier and the kinds' rollback guard,
-// which a requesters tag of the guard alone carries, and nothing else, on each store. Retag writes
-// each beside every tag the secret already holds, a type, its GitHub owners and rollback guard,
-// requesters, an admin mark, a max grant, a default grant, a judge and a guidance among them, and
-// changes none of those but the requesters tag, which holds the kinds' guard after its list while
-// either proxy tag remains; --proxy none and --proxy-narrowed none each remove their own tag and
-// leave the rest, the last of them the guard too, and a removal beside another change is refused
-// before anything is written, since it is a retag of its own.
 func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "probe-value")
@@ -40,7 +31,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			t.Fatalf("NARROWED_KEY's tags = %v, want exactly %v", got, want)
 		}
 
-		// API_KEY holds a tag of nearly every kind a retag can write, and a set the broker loads.
 		held := policytest.TypeSecret("API_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, "").Tags
 		held[policy.TagRollbackGuard] = policy.RollbackGuardValue
 		held[policy.TagRequesters] = "ada@example.com"
@@ -50,8 +40,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		held[policy.TagJudge] = "600"
 		held[policy.TagGuidance] = "grant for the release job"
 		store.put(t, "API_KEY", held, policytest.TypeValue(policy.TypeGitHubApp))
-		// with is the tags held, with tags written over them and the kinds' guard after the
-		// requesters list, as a secret behind the proxy holds it.
 		with := func(tags map[string]string) map[string]string {
 			out := maps.Clone(held)
 			maps.Copy(out, tags)
@@ -106,14 +94,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 	})
 }
 
-// TestTheProxyFlagsRefuseEveryOtherForm: --proxy is one lowercase word, the form every kind's
-// name has, so an upper-case letter, a digit, a hyphen, an underscore and a space are each refused
-// as that flag, and so is none on create, which removes the tag only in a retag. --proxy-narrowed
-// takes true alone, and none only on retag, so yes, TRUE and 1 are refused on both forms; an empty
-// --proxy-narrowed= alone on retag names no change, and is refused as a retag naming none. Each is
-// a usage error before the sign-in is read, the store is called or the broker is asked anything,
-// and none of them prints the value it refused. The usage line of a retag that names no flag names
-// both flags.
 func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
@@ -178,11 +158,6 @@ func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
 	})
 }
 
-// TestSecretShowAndJSONPrintTheProxyTags: show prints a proxy line holding the kind the proxy tag
-// names and a proxy_narrowed line holding the proxy-narrowed tag, each "-" for a secret without
-// it, on each store; show --json and list --json carry the two as proxy and proxy_narrowed, "" for
-// a secret without them, so a reader of either sees which secrets the broker serves behind its
-// proxy.
 func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "PROXIED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProxy: "anthropic", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, "v1")
@@ -230,8 +205,6 @@ func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
 	})
 }
 
-// checkProxyFields fails t unless view carries the proxy and proxy_narrowed fields, each the
-// string want names, "" included: a missing field and a null are not the empty string.
 func checkProxyFields(t *testing.T, what string, view map[string]any, want [2]string) {
 	t.Helper()
 	for i, field := range []string{"proxy", "proxy_narrowed"} {
@@ -245,9 +218,6 @@ func checkProxyFields(t *testing.T, what string, view map[string]any, want [2]st
 	}
 }
 
-// TestTheCreateAndRetagSynopsesNameTheProxyFlags: the usage line of create names --proxy KIND and
-// --proxy-narrowed true, and that of retag names each with none, which removes its tag there, so
-// `agent-secrets --help` and each form's -h show how to put a secret behind the broker's proxy.
 func TestTheCreateAndRetagSynopsesNameTheProxyFlags(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"secret create": {"[--proxy KIND]", "[--proxy-narrowed true]"},

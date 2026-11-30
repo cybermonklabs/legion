@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/membership_held_test.go
 //go:build linux
 
 // What the helper keeps while Dispatch holds the person its credential names. A hold is not a
@@ -41,8 +40,6 @@ const heldPerson = "ada@example.com"
 // heldDescription is the token endpoint's description of its membership_held refusal.
 const heldDescription = heldPerson + "'s credentials are held by Dispatch; they work again when " + heldPerson + " signs in to Dispatch, or when Dispatch can confirm " + heldPerson + " with Google again"
 
-// TestMembershipHeldHelperKeepsItsLogin: the helper discards no credential because Dispatch holds
-// its person, in either mode, and is served again after the release with no new login.
 func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 	t.Parallel()
 	t.Run("machine login", func(t *testing.T) {
@@ -117,7 +114,6 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The trade stand-in answers membership_held while held is set, and mints otherwise.
 		trader := http.NewServeMux()
 		// The helper reads each credential's expiry on its clock, the expiry watch's fake, so the
 		// stand-in mints each on that clock too: one minted on the wall clock after the fake has
@@ -176,8 +172,6 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 			t.Fatalf("sign-launcher of a helper in identity mode answered %+v; want a proof for %s with machine_identity set and identity_stopped not", signed, first.id)
 		}
 
-		// The renewal comes round while the person is held: each trade is refused, and the loop
-		// trades again after each wait, the wait doubling.
 		held.Store(true)
 		waits.fire(t, 0)
 		retry := waits.fire(t, 1)
@@ -211,8 +205,6 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 		if !errors.Is(lapseErr, errNoCredential) || lapseErr.Error() != "no machine credential; "+tradeLoop {
 			t.Fatalf("an enrolment during the lapse answered %v; want %q", lapseErr, "no machine credential; "+tradeLoop)
 		}
-		// login-status tells the CLI the helper's mode, so `machine login-status` names the same
-		// cure the helper does.
 		if status := (&Server{Broker: b}).loginStatus(); !status.MachineIdentity || cipherclient.Hint(status.NoCredentialFailure()) != tradeLoop {
 			t.Fatalf("login-status during the lapse: %+v; want machine_identity set, so its hint is %q", status, tradeLoop)
 		}
@@ -220,7 +212,6 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 			t.Fatalf("the helper in identity mode told someone to run a machine login, which is not how this machine gets a credential:\n%s", out.String())
 		}
 
-		// The release: the trade the loop is waiting to make brings a credential back.
 		held.Store(false)
 		waits.fire(t, 2)
 		waitFor(t, b.HasCredential)
@@ -237,8 +228,6 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 	})
 }
 
-// tradeWaits stands in for the trade loop's waits (cipherclient.Config.After): each wait the
-// loop asks for is recorded with how long it asked, and ends only when the test ends it.
 type tradeWaits struct {
 	mu    sync.Mutex
 	asked []tradeWait
@@ -257,9 +246,6 @@ func (w *tradeWaits) after(d time.Duration) <-chan time.Time {
 	return ch
 }
 
-// wait answers the n-th wait the loop asked for, failing the test at the shared wait's bound when
-// the loop never asks for it: a loop that stopped trading asks for no more. The failure prints how
-// many waits it had asked for.
 func (w *tradeWaits) wait(t *testing.T, n int) tradeWait {
 	t.Helper()
 	var got tradeWait
@@ -275,8 +261,6 @@ func (w *tradeWaits) wait(t *testing.T, n int) tradeWait {
 	return got
 }
 
-// fire ends the n-th wait, once the loop has asked for it, and answers how long that wait was.
-// A wait the loop ends with a trade is followed by the next wait it asks for.
 func (w *tradeWaits) fire(t *testing.T, n int) time.Duration {
 	t.Helper()
 	asked := w.wait(t, n)

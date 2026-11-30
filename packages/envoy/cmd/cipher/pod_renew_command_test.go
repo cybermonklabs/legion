@@ -26,13 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// printedRenewCommand is the command the enrolment named, taken out of its stderr line.
 var printedRenewCommand = regexp.MustCompile(`keep this lease alive with: (.*)`)
 
-// TestThePrintedRenewalCommandRunsFromAnOutDirectory enrols a pod with --out and no
-// AGENT_SECRETS_KEY_DIR in the environment, then runs the printed command through /bin/sh with
-// the variable still empty. The renewal must reach the broker, which it can only do by finding
-// key.pem and enrollment in the directory the printed command names.
 func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

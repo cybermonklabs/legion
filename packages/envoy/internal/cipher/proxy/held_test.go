@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/held_test.go
-//
-// The hold at the airlock: a grant whose enrollment acts for a person Dispatch holds opens no new
-// connection and carries no further request on a connection opened before the hold, and the calls
-// it already carries - a joined connection, a streamed answer - are cut at the watch's next read,
-// while the grants of a person Dispatch does not hold go on. Each row runs a real hold.Gate over a
-// Dispatch stand-in (projectaccesstest) and a real broker store, with the clock the gate and its
-// Dispatch client read moved by hand past the client's 30-second cache (projectaccess.UseClock).
 package proxy
 
 import (
@@ -34,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The two people of the hold's rows: ada, whom Dispatch holds once a row says so, and bob, whom it
-// never holds. ada's grant is the rig's own; bob's is a grant of his own of the same name, bound to
-// the same host, with a value of its own.
 const (
 	heldPerson   = "ada@example.com"
 	servedPerson = "bob@example.com"
@@ -60,9 +49,6 @@ const (
 	brokerRefused    = "Dispatch refused the broker's own account"
 )
 
-// standInAccount is the bearer the gate's Dispatch client presents: the stand-in's own, or, once a
-// row refuses it, one the stand-in refuses, which is Dispatch refusing the broker's own account
-// (dispatchread.ErrBrokerRefused).
 type standInAccount struct {
 	bearer  string
 	refused atomic.Bool
@@ -75,9 +61,6 @@ func (a *standInAccount) Read() (string, error) {
 	return a.bearer, nil
 }
 
-// heldStand is the service behind the bound host for these rows: a joined connection and a
-// streamed answer for each person, at a path of each one's own, and the stand-in service's own
-// line everywhere else.
 type heldStand struct {
 	joins   map[string]*frameStand
 	streams map[string]chan error
@@ -106,10 +89,6 @@ func (h *heldStand) Answer(w http.ResponseWriter, request *http.Request, seen pr
 	}
 }
 
-// heldRig is the rig with a real hold in front of the proxy: the gate's Dispatch stand-in, the
-// store the gate keeps its answers in, the clock the gate and its client read, the account the
-// client presents, the count of answers, how many connections the proxy port has accepted, and
-// the words the gate gives a hold of ada.
 type heldRig struct {
 	*rig
 	dispatch  *projectaccesstest.Server
@@ -122,9 +101,6 @@ type heldRig struct {
 	heldWords string
 }
 
-// newHeldRig builds the rig with ada's grant and bob's, the proxy counting its answers on answers,
-// broker_answers_total on registry, which it makes there when answers is nil: a table that counts
-// many rigs' answers on one counter hands its own.
 func newHeldRig(t *testing.T, registry *metrics.Registry, answers *metrics.Counter) *heldRig {
 	t.Helper()
 	return newHeldRigWith(t, registry, answers, false)
@@ -181,19 +157,13 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 	return h
 }
 
-// joinPathOf and streamPathOf are the paths the stand answers one person's joined connection and
-// streamed answer at.
 func joinPathOf(who string) string   { return "/v1/socket/" + who }
 func streamPathOf(who string) string { return "/v1/stream/" + who }
 
-// passThirtySeconds moves the clock the gate and its client read past the client's cache, so the
-// next check of each person asks the stand-in again.
 func (h *heldRig) passThirtySeconds() {
 	h.clock.set(h.clock.read().Add(projectaccess.CacheTTL + time.Second))
 }
 
-// refuseStandingWrites makes person_standing refuse every insert and update, as a database that
-// takes reads and no writes: the gate cannot keep the next held answer Dispatch gives it.
 func (h *heldRig) refuseStandingWrites(t *testing.T) {
 	t.Helper()
 	for _, statement := range []string{
@@ -208,14 +178,11 @@ func (h *heldRig) refuseStandingWrites(t *testing.T) {
 	}
 }
 
-// counted is the count of the proxy's answers under outcome and code.
 func (h *heldRig) counted(t *testing.T, outcome, code string) int {
 	t.Helper()
 	return answersCounted(t, h.registry, `outcome="`+outcome+`",code="`+code+`",caller_class="`+answer.CallerAirlock+`"`)
 }
 
-// side is one person's calls through the proxy, each opened before any hold: a client whose one
-// connection stays open between its requests, a joined connection and a streamed answer.
 type side struct {
 	who, placeholder, value, grantID string
 
@@ -227,9 +194,6 @@ type side struct {
 	streamEnd  chan error
 }
 
-// openSide serves each of one person's calls once, as before any hold: a new connection, a request
-// on that open connection answered from the grant's values the first one cached, a joined
-// connection carrying a frame, and a streamed answer's first line.
 func (h *heldRig) openSide(t *testing.T, who, placeholder, value, grantID string) *side {
 	t.Helper()
 	s := &side{who: who, placeholder: placeholder, value: value, grantID: grantID, open: h.client(placeholder)}
@@ -254,8 +218,6 @@ func (h *heldRig) openSide(t *testing.T, who, placeholder, value, grantID string
 	return s
 }
 
-// served makes one request through client and fails t unless the service answered it with the
-// person's own value in it.
 func (h *heldRig) served(t *testing.T, client *http.Client, s *side, what string) {
 	t.Helper()
 	seen := len(h.requests())
@@ -272,9 +234,6 @@ func (h *heldRig) served(t *testing.T, client *http.Client, s *side, what string
 	}
 }
 
-// streamAs opens a streamed answer at path through the proxy with placeholder as its proxy
-// password, reads its first line, and answers the rest of it, which runs until the row ends or
-// the proxy cuts it.
 func (h *heldRig) streamAs(t *testing.T, placeholder, path string) *bufio.Reader {
 	t.Helper()
 	client := h.client(placeholder)
@@ -298,8 +257,6 @@ func (h *heldRig) streamAs(t *testing.T, placeholder, path string) *bufio.Reader
 	return reader
 }
 
-// refusedNewConnection makes a new connection and a plain request as s, and fails t unless each is
-// refused with status, code and words, and nothing reaches the service.
 func (h *heldRig) refusedNewConnection(t *testing.T, s *side, status int, code, words, when string) {
 	t.Helper()
 	seen := len(h.requests())
@@ -314,8 +271,6 @@ func (h *heldRig) refusedNewConnection(t *testing.T, s *side, status int, code, 
 	}
 }
 
-// refusedOnOpen makes one request on s's connection opened before the hold, and fails t unless it
-// is refused with status, code and words on that connection, with nothing reaching the service.
 func (h *heldRig) refusedOnOpen(t *testing.T, s *side, status int, code, words, when string) {
 	t.Helper()
 	seen, accepts := len(h.requests()), h.accepts.Load()
@@ -330,10 +285,6 @@ func (h *heldRig) refusedOnOpen(t *testing.T, s *side, status int, code, words, 
 	}
 }
 
-// refused drives one answer and fails t unless it is a refusal of status with code and words: a
-// 403's text ends with its answer id, which its one refusal record names with the code, and a 503
-// is counted once under its code as a failure, as every answer of this port that refuses nothing
-// is. An answer that served the call names the case it was served in.
 func (h *heldRig) refused(t *testing.T, status int, code, words, what string, drive func() proxyAnswer) {
 	t.Helper()
 	failures := h.counted(t, "failed", code)
@@ -365,7 +316,6 @@ func (h *heldRig) refused(t *testing.T, status int, code, words, what string, dr
 	answersCountedReach(t, h.registry, `outcome="failed",code="`+code+`",caller_class="`+answer.CallerAirlock+`"`, failures+1)
 }
 
-// caseOf names, for a failure message, the case a row's code is answered in.
 func caseOf(code string) string {
 	if code == "HOLD_UNCHECKABLE" {
 		return "the uncheckable case"
@@ -373,8 +323,6 @@ func caseOf(code string) string {
 	return "the held case"
 }
 
-// heldOrUncheckable names, for a failure message, which case a row's code is: ada held, or the
-// uncheckable case.
 func heldOrUncheckable(code string) string {
 	if code == "HOLD_UNCHECKABLE" {
 		return "ada, in the uncheckable case,"
@@ -382,17 +330,11 @@ func heldOrUncheckable(code string) string {
 	return "ada, held,"
 }
 
-// cutWithinTheWatch fails t unless s's joined connection and streamed answer are each cut by the
-// watch, the joined connection and the stream each logging one line with status 403 and the words
-// the gate gives a hold of ada, and the service's side of the stream ended.
 func (h *heldRig) cutWithinTheWatch(t *testing.T, s *side, when string) {
 	t.Helper()
 	h.cutWithin(t, s, http.StatusForbidden, h.heldWords, when)
 }
 
-// cutWithin fails t unless s's joined connection and streamed answer are each cut by the watch,
-// the joined connection and the stream each logging one line with status and reason, and the
-// service's side of the stream ended.
 func (h *heldRig) cutWithin(t *testing.T, s *side, status int, reason, when string) {
 	t.Helper()
 	if err := s.join.SetReadDeadline(time.Now().Add(cutWait)); err != nil {
@@ -446,8 +388,6 @@ func (h *heldRig) cutWithin(t *testing.T, s *side, status int, reason, when stri
 	}
 }
 
-// carriesOn fails t unless s's joined connection still carries a frame and the stream still
-// streams, with no line of a cut naming s's grant.
 func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 	t.Helper()
 	frame(t, s.join, s.joinReader, s.who+"'s frame "+when)
@@ -466,19 +406,6 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 	}
 }
 
-// TestHeldAirlockOpenConnectionIsRefused: for ada, a new connection, a request on an open bound
-// connection with the grant's values cached, a joined connection and a streamed answer are each
-// served; the stand-in then answers ada held and the gate's clock moves past 30 seconds. A new
-// connection and a plain request are then refused 403 MEMBERSHIP_HELD, as is the next request on
-// the open connection, with no value leaving and none read; and the joined connection and the
-// streamed answer are cut within the watch. When the broker cannot keep the held answer, the new
-// connection and the next request are refused 503 HOLD_UNCHECKABLE and the carried calls are cut
-// all the same. With the stand-in refusing the broker's account, a new request is refused 503
-// HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
-//
-// The named reverts: take the gate's check out of serveProxy, serveBound or carryRefusal, and the
-// row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
-// the rows of the uncheckable case fail naming it.
 func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name      string

@@ -1,7 +1,3 @@
-// private_secret_test.go is dispatch://INFRA-3862's R11 through the two real binaries: the broker
-// this package builds, with its project-access client pointed at a Dispatch stand-in, and the
-// agent-secrets client, asking for a private project's secret as the sessions and the pod that
-// name the project and the session that does not.
 package main
 
 import (
@@ -44,11 +40,6 @@ const (
 	privLoginAccount = "system:serviceaccount:priv:priv-daemon"
 )
 
-// TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt: PRIV's owner enrols two sessions on her
-// own machine, one naming PRIV and one naming no project, and a pod of PRIV's service enrols under
-// the exchange entry that maps it to PRIV. The session naming PRIV and the pod read PRIV's secret;
-// the session naming none is denied project-not-named, told how to name the project, and its
-// command never runs; every one of them reads the untagged secret as before.
 func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -154,9 +145,6 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	})
 }
 
-// enrolProjectSession is enrolCLISession for a session naming projects: the real client's keygen
-// writes the key, by's launcher credential enrols its thumbprint as person's session naming
-// projects, and the enrollment id is written beside the key.
 func enrolProjectSession(t *testing.T, cli, base string, by launcher, person, runtimeID, sessionName string, projects ...string) requesterSession {
 	t.Helper()
 	keyDir := filepath.Join(t.TempDir(), runtimeID)
@@ -184,7 +172,6 @@ func enrolProjectSession(t *testing.T, cli, base string, by launcher, person, ru
 	return requesterSession{keyDir: keyDir, enrollmentID: enrolled.EnrollmentID, name: sessionName, runtimeID: runtimeID, person: person}
 }
 
-// runKeygen runs the real client's keygen into keyDir and answers the thumbprint it printed.
 func runKeygen(t *testing.T, cli, base, keyDir string) string {
 	t.Helper()
 	cmd := exec.Command(cli, "keygen", "--out", keyDir)

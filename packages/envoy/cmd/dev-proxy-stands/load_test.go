@@ -72,7 +72,6 @@ func connectProxy(t *testing.T, target string) (addr string, seen func() []strin
 	}
 }
 
-// writeFile writes text to a file of its own under dir and answers its path.
 func writeFile(t *testing.T, dir, name, text string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -82,7 +81,6 @@ func writeFile(t *testing.T, dir, name, text string) string {
 	return path
 }
 
-// The proxy password and the placeholder the tests hand the driver, which no refusal may repeat.
 const (
 	fixturePassword    = "proxy-password-not-a-secret"
 	fixturePlaceholder = "the-placeholder"
@@ -172,8 +170,6 @@ func TestTheLoadDriverRefusesACredentialInItsArguments(t *testing.T) {
 	}
 }
 
-// TestTheLoadDriverNamesAnUnreadableProxyURLWithoutItsPassword: a proxy URL the driver cannot parse
-// is reported by the flag it came from, never by its text, which holds the grant's proxy password.
 func TestTheLoadDriverNamesAnUnreadableProxyURLWithoutItsPassword(t *testing.T) {
 	dir := t.TempDir()
 	// A host whose bracket is never closed, which url.Parse refuses; the URL holds the password.

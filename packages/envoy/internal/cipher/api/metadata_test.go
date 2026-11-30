@@ -1,6 +1,3 @@
-// metadata_test.go drives GET /.well-known/oauth-authorization-server, the broker's RFC 8414
-// authorization server metadata, in both states a deployment can be in: one that serves the
-// device grant and one that does not, which is a broker started with no BROKER_MACHINE_LOGIN_URL.
 package api_test
 
 import (
@@ -37,7 +34,6 @@ type wireMetadata struct {
 	SubjectTokenTypesSupported        []string `json:"subject_token_types_supported"`
 }
 
-// metadata reads the document with no credential at all, as a client that holds none does.
 func (ts *testServer) metadata(t *testing.T) wireMetadata {
 	t.Helper()
 	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
@@ -47,10 +43,6 @@ func (ts *testServer) metadata(t *testing.T) wireMetadata {
 	return decode[wireMetadata](t, body)
 }
 
-// TestTheMetadataDocumentNamesTheBrokersOwnEndpoints: the document is public, its issuer is the
-// broker's own public URL, every endpoint it names is built from that URL, and it says the
-// device grant, the refresh grant and the token exchange are served, that a client presents no
-// credential at the token endpoint, and which subject tokens the exchange takes.
 func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -136,10 +128,6 @@ func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo: the two observable halves of a broker
-// that serves no device grant — the device authorization route is not mounted at all, so its
-// path is a 404, and the metadata names neither the device code nor the device authorization
-// endpoint — while the token endpoint, introspection and revocation are mounted as ever.
 func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withoutTheDeviceGrant(t))
@@ -168,8 +156,6 @@ func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
 	}
 }
 
-// TestWithNoProviderThereIsNoMetadata: a broker wired with no OAuth provider serves neither the
-// OAuth routes nor a document that would name them.
 func TestWithNoProviderThereIsNoMetadata(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) { d.OAuth = nil })

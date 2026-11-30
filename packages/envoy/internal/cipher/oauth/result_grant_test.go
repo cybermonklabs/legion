@@ -1,6 +1,3 @@
-// result_grant_test.go drives a result entry's run through the token exchange: the run asks for
-// a proxy placeholder and is answered one, beside a result grant the broker keeps in its
-// database, and never an access token. The fixture is exchange_test.go's.
 package oauth_test
 
 import (
@@ -49,7 +46,6 @@ func askingForThePlaceholder(form url.Values) url.Values {
 	return form
 }
 
-// resultGrantRow is one row of result_grants as a test reads it.
 type resultGrantRow struct {
 	ID, PlaceholderSHA256, Subject, Session, Principal string
 	Scopes                                             []string
@@ -57,7 +53,6 @@ type resultGrantRow struct {
 	ExpiresAt                                          time.Time
 }
 
-// resultGrants is every row of result_grants, oldest first.
 func (f *exchangeFixture) resultGrants(t *testing.T) []resultGrantRow {
 	t.Helper()
 	rows, err := f.pool.Query(context.Background(), `select id::text, placeholder_sha256, subject, session, principal, scopes,
@@ -80,14 +75,11 @@ func (f *exchangeFixture) resultGrants(t *testing.T) []resultGrantRow {
 	return grants
 }
 
-// sha256Hex is the hex SHA-256 of text, as result_grants keys a placeholder.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// grantOf is the live grant the placeholder held opens, read as every broker pod reads it: by
-// the placeholder's hash, through the store.
 func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGrant {
 	t.Helper()
 	grant, err := oauthstore.New(f.pool).ResultGrants().MintedByPlaceholder(context.Background(), placeholder.Hash(held))
@@ -97,11 +89,6 @@ func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGr
 	return grant
 }
 
-// TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken: a run of the result entry's workflow that
-// asks for the proxy placeholder is answered 200, no-store, with the placeholder as its
-// access_token and as the airlock's proxy password and the value of DISPATCH_RESULTS_TOKEN, bound
-// to the entry's one host. The placeholder is no token the broker's introspection knows. The
-// broker keeps a grant row holding the run and the workflow's session, and stores no access token.
 func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	f := newResultsFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -215,9 +202,6 @@ func TestOnlyAResultEntryIsGrantedAPlaceholder(t *testing.T) {
 	}
 }
 
-// TestARunTokenIsSpentOnceAcrossBothAnswers: one GitHub token exchanged for a placeholder is
-// spent: presented again, asking for the placeholder or for an access token, it is refused
-// invalid_request saying it must be used only once.
 func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 	f := newResultsFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -237,8 +221,6 @@ func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 	}
 }
 
-// TestTwoRunsGetTwoGrants: two runs of the workflow are answered two placeholders and two grant
-// rows, each holding its own run's check run.
 func TestTwoRunsGetTwoGrants(t *testing.T) {
 	f := newResultsFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
@@ -265,8 +247,6 @@ func TestTwoRunsGetTwoGrants(t *testing.T) {
 	}
 }
 
-// TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime: under an access lifetime
-// of 900 s a grant lasts 900 s, and under 300 s it lasts 300 s; its row ends when its answer says.
 func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *testing.T) {
 	for _, c := range []struct{ access, want time.Duration }{{15 * time.Minute, 15 * time.Minute}, {5 * time.Minute, 5 * time.Minute}, {time.Hour, 15 * time.Minute}} {
 		f := newResultsFixture(t, func(config *oauth.Config) { config.AccessLifetime = c.access })

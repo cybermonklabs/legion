@@ -73,9 +73,6 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 	}
 }
 
-// An owner's event that is not due is read beside its owner's due events, and only as a blocker:
-// it is not sent, and the later event is held back from the destinations it has not reached while
-// still sent to the rest. An owner with no due event is not read at all.
 func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -97,7 +94,6 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 	waiting := message("T-1", "waiting")
 	otherWaiting := message("T-2", "other waiting")
-	// The first event reached its issue's topic and still owes the reviewer's.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1,
 		       published_destinations = array['notifications.dispatch.issue.T-1.message.created']

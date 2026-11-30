@@ -55,11 +55,8 @@ func TestAnswersWithinAttemptPassesACallThatNeedsNoLock(t *testing.T) {
 	hold.AnswersWithinAttempt(t, conn, "a call that needs no lock", func() error { return nil })
 }
 
-// attemptChildEnv tells the re-executed test binary to run TestAnswersWithinAttemptChild, which
-// skips in an ordinary run.
 const attemptChildEnv = "TESTNATS_ATTEMPT_CHILD"
 
-// attemptHeld is the line the child logs once HoldReconnect has returned, before it measures.
 const attemptHeld = "the child's handshake attempt is held"
 
 // AnswersWithinAttempt fails a call that waits out the attempt held when it began. The child's call
@@ -104,11 +101,6 @@ func TestAnswersWithinAttemptFailsACallThatWaitsOutTheAttempt(t *testing.T) {
 	t.Fatalf("the child failed, but not by AnswersWithinAttempt's words:\n%s", text)
 }
 
-// TestAnswersWithinAttemptChild is the child of
-// TestAnswersWithinAttemptFailsACallThatWaitsOutTheAttempt: it measures a call that waits for nats.go's
-// lock. It holds the attempt with HoldReconnect, which leaves the client its own connect timeout,
-// heldAttemptTimeout, so the held attempt ends at it. It runs only when the parent re-executes this
-// binary.
 func TestAnswersWithinAttemptChild(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(attemptChildEnv) == "" {

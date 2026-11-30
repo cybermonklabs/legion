@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// passingStoreReport is a store census that passes: every kind the census holds the store to
-// (projections) checked a row and found no difference in either direction, and every
-// project-owned kind (projectKinds) holds a row whose node is complete. No sizing was asked for.
 func passingStoreReport() StoreReport {
 	report := StoreReport{}
 	for _, held := range projections {
@@ -22,14 +19,6 @@ func passingStoreReport() StoreReport {
 	return report
 }
 
-// One project finding refuses the store census on its own. A report with every store kind checked,
-// no difference and no project finding passes; the same report with exactly one project finding
-// added, of each class in turn (missing, gone, unscoped, differs, orphaned), each on a
-// project-owned kind that class can be found on - gone and orphaned only on a kind whose rows only
-// its own creates write (objectKinds) - refuses, while it still reads every store kind checked
-// and no difference.
-//
-// Its control is the project findings dropped from Refused: each of the five reports then passes.
 func TestAProjectFindingAloneRefusesTheStoreCensus(t *testing.T) {
 	passing := passingStoreReport()
 	if len(passing.Kinds) == 0 || len(passing.Projects) == 0 {

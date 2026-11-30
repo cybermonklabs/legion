@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// adoptionInFlight is an adoption of enrollment from, held open: a transaction that locks from's
-// row for update, as enroll.adopt locks its predecessors, and runs move under that lock, not yet
-// committed, so a test can wait for another backend to block on it (waitBlockedBy) before it
-// commits.
 func adoptionInFlight(t *testing.T, m *Machine, from string, move func(tx pgx.Tx) error) pgx.Tx {
 	t.Helper()
 	tx, err := m.Store.Pool.Begin(t.Context())

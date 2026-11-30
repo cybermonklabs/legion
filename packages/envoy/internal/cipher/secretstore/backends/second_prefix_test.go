@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// secondPrefixRow is what TestEachStoreTakesAStandOnTheSecondPrefix needs of one store: a
-// configuration its ParseConfig accepts (prefix and env), a second prefix to set beside it, whether
-// the store refuses every second prefix, and, for a store that reads one in a form of its own, a
-// second prefix of another form ("" for a store with no form).
 type secondPrefixRow struct {
 	prefix    string
 	env       map[string]string
@@ -20,8 +16,6 @@ type secondPrefixRow struct {
 	malformed string
 }
 
-// secondPrefixRows are the stores' rows, by Backend.ID. A store the registry holds that has no row
-// here fails the test: adding a store means saying here whether it reads a second prefix.
 var secondPrefixRows = map[string]secondPrefixRow{
 	"aws": {
 		prefix:  "example/agent-secrets/",

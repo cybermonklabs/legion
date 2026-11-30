@@ -1,10 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/anthropic_test.go
-//
-// The anthropic kind's stand-ins as the broker meets them: the real compiled binary, and the
-// broker's own anthropic-federation minter (secrets.AnthropicFederation, with the identity token
-// reader cmd/cipherd gives it) pointed at the metadata, iam and anthropic-token stands, as
-// dev-airlock.sh points a broker at them. What each stand answers a request the minter does not
-// make is the rows below it.
 package main
 
 import (
@@ -32,15 +25,6 @@ const (
 	standsAnthropicValue   = `{"organization_id":"00000000-0000-4000-8000-00000000000a","federation_rule_id":"fdrl_01standinrulen","service_account_id":"svac_01standintargetn","service_account":"` + standsAnthropicAccount + `","workspace_id":"wrkspc_01standinn"}`
 )
 
-// TestTheBrokersAnthropicMinterMintsAtTheStands: the broker's minter, given the iam and
-// anthropic-token stands and a GCE_METADATA_HOST naming the metadata stand, reads the pod's access
-// token at the metadata stand, spends it at the iam stand for the bound account's identity token
-// for Anthropic's audience, and trades that token at the exchange for an sk-ant-oat01- token of an
-// hour. The two lists the report names hold the identity token, with its account and audience, and
-// the token, with its lifetime; the exchange's record holds the stored value's four ids and the
-// identity token as its assertion. Once a check sets an expires_in of 3601 the next mint is refused
-// by the minter, which is the refusal the anthropic kind's check drives, and the exchange did
-// answer it, so the refusal is the broker's.
 func TestTheBrokersAnthropicMinterMintsAtTheStands(t *testing.T) {
 	out := startStands(t, "--dir", t.TempDir())
 	if out.AnthropicAnswerURL != out.RecordsURL+"/answers/anthropic" || out.AnthropicTokensURL != out.RecordsURL+"/tokens/anthropic" || out.IAMTokensURL != out.RecordsURL+"/tokens/iam" {
@@ -212,7 +196,6 @@ func TestTheAnthropicStandIsTheAdminAPIUnderItsName(t *testing.T) {
 	}
 }
 
-// getJSON decodes the JSON one GET of url answers into into.
 func getJSON(t *testing.T, url string, into any) {
 	t.Helper()
 	status, body := askStand(t, http.MethodGet, url, nil, "")

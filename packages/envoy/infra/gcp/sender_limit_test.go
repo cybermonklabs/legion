@@ -25,8 +25,6 @@ var senderLimitRenderings = []struct {
 	{"a rate and a burst", pulumi.IntRef(4), pulumi.IntRef(8), []string{"ENVOY_SENDER_MESSAGES_PER_MINUTE=4", "ENVOY_SENDER_MESSAGE_BURST=8"}},
 }
 
-// senderLimitRefusals are the sender limits every component refuses before it registers anything,
-// each with the input its refusal names, below the component's own path for its listener.
 var senderLimitRefusals = []struct {
 	name        string
 	rate, burst *int
@@ -38,8 +36,6 @@ var senderLimitRefusals = []struct {
 	{"a burst with no rate", nil, pulumi.IntRef(8), "senderMessageBurst"},
 }
 
-// senderVars are the sender limit's variables a container's environment holds, NAME=value, the
-// rate's first.
 func senderVars(env map[string]any) []string {
 	var vars []string
 	for _, name := range []string{"ENVOY_SENDER_MESSAGES_PER_MINUTE", "ENVOY_SENDER_MESSAGE_BURST"} {
@@ -50,8 +46,6 @@ func senderVars(env map[string]any) []string {
 	return vars
 }
 
-// senderArgs are the sender limit's variables anywhere in text, a VM's user data, as the listener
-// unit's docker run arguments carry them, in their order.
 func senderArgs(text string) []string {
 	var vars []string
 	for _, field := range strings.Fields(text) {
@@ -62,10 +56,6 @@ func senderArgs(text string) []string {
 	return vars
 }
 
-// gcp:NatsHub renders its listener's sender limit into the user data its instance template
-// registers, as the listener unit's docker run arguments, exactly as listener gives it. A limit
-// core.CheckSenderLimit refuses stops the constructor with the InputError naming listener's input,
-// before anything but the test's provider registers.
 func TestNatsHubListenerSenderMessageLimit(t *testing.T) {
 	for _, row := range senderLimitRenderings {
 		t.Run("gcp:NatsHub renders "+row.name, func(t *testing.T) {
@@ -92,9 +82,6 @@ func TestNatsHubListenerSenderMessageLimit(t *testing.T) {
 	}
 }
 
-// gcp:ClusteredNatsHub renders its session listener's sender limit into the listener container's
-// environment exactly as tailnet.listener gives it. A limit core.CheckSenderLimit refuses stops
-// the constructor with the InputError naming tailnet.listener's input, before anything registers.
 func TestClusteredNatsHubListenerSenderMessageLimit(t *testing.T) {
 	for _, row := range senderLimitRenderings {
 		t.Run("gcp:ClusteredNatsHub renders "+row.name, func(t *testing.T) {

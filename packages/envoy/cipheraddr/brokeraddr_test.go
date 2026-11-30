@@ -34,7 +34,6 @@ var credentialed = []string{
 	"demouser7q:demopass9z-not-a-secret@broker.example.com",
 }
 
-// cleanAddresses are plain http(s) URLs, each of which prints as written.
 var cleanAddresses = []string{
 	"https://broker.example.com",
 	"https://broker.example.com/",
@@ -60,8 +59,6 @@ func same(s string) string     { return s }
 func lowerHex(s string) string { return hex.EncodeToString([]byte(s)) }
 func upperHex(s string) string { return strings.ToUpper(lowerHex(s)) }
 
-// leaked is the first marker printed holds, as written or hex-encoded in either case, and "" when
-// it holds none.
 func leaked(printed string) string {
 	lower := strings.ToLower(printed)
 	for _, m := range markers {
@@ -72,9 +69,6 @@ func leaked(printed string) string {
 	return ""
 }
 
-// TestAnAddressCarryingACredentialPrintsNoPartOfIt: an address holding a user name, a password,
-// a query or a fragment prints as redact.NotPrinted through String, under every verb (through a
-// pointer to it too) and as a slog value, and none of those outputs holds a marker.
 func TestAnAddressCarryingACredentialPrintsNoPartOfIt(t *testing.T) {
 	for _, raw := range credentialed {
 		a := cipheraddr.New(raw)
@@ -122,9 +116,6 @@ func TestACleanAddressPrintsAsWritten(t *testing.T) {
 	}
 }
 
-// TestFormatKeepsTheFlagsWidthAndPrecision: Format applies the flags, width and precision of its
-// directive to the printed form, as fmt applies them to a string, and a credentialed address
-// prints no marker under any of them.
 func TestFormatKeepsTheFlagsWidthAndPrecision(t *testing.T) {
 	formats := map[string]string{
 		"%12.8s": "    https://",
@@ -147,9 +138,6 @@ func TestFormatKeepsTheFlagsWidthAndPrecision(t *testing.T) {
 	}
 }
 
-// TestTheZeroAddressPrintsEmpty: an Address nobody set, which New of the empty string is too,
-// prints as the empty string does under String, every verb and slog rather than panicking, holds
-// no raw value, and reports itself empty and not clean.
 func TestTheZeroAddressPrintsEmpty(t *testing.T) {
 	if cipheraddr.New("") != (cipheraddr.Address{}) {
 		t.Error(`New("") is not the zero Address`)
@@ -177,9 +165,6 @@ func TestTheZeroAddressPrintsEmpty(t *testing.T) {
 	}
 }
 
-// TestASlogFieldPrintsTheAddressAsAMessageMay: a log line whose field holds an Address names it
-// as String does under both of slog's handlers, so a credentialed address logs as
-// redact.NotPrinted with no marker and a clean one logs as written.
 func TestASlogFieldPrintsTheAddressAsAMessageMay(t *testing.T) {
 	handlers := map[string]func(*bytes.Buffer) slog.Handler{
 		"text": func(out *bytes.Buffer) slog.Handler { return slog.NewTextHandler(out, nil) },
@@ -270,9 +255,6 @@ func TestRawEmptyAndClean(t *testing.T) {
 	}
 }
 
-// TestAnAnswersWordsPrintOnlyBesideACleanAddress: Words prints an answer's text as it came beside
-// a clean address, and beside one that is not clean - a credential, a query, a fragment, no plain
-// URL, none at all - prints WordsNotPrinted, which holds no marker, whatever the text repeats.
 func TestAnAnswersWordsPrintOnlyBesideACleanAddress(t *testing.T) {
 	for _, raw := range cleanAddresses {
 		const words = "the request object names another broker"
@@ -326,10 +308,6 @@ func TestAnAnswersWordsPrintOnOneLineBesideACleanAddress(t *testing.T) {
 	}
 }
 
-// TestARequestsURLAndErrorPrintAsTheRedactorPrintsThem: Call, Error and Cause are redact's own
-// with the address as the base. On a credentialed address the request URL prints as
-// redact.NotPrinted, the error as its operation, that URL and its class, and the cause as its
-// class, with no marker, each still unwrapping to the failure; on a clean one each is as written.
 func TestARequestsURLAndErrorPrintAsTheRedactorPrintsThem(t *testing.T) {
 	const credentialedBase = "http://demouser7q:demopass9z-not-a-secret@127.0.0.1:42203"
 	const cleanBase = "https://broker.example.com"

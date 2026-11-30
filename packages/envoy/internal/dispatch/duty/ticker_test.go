@@ -21,7 +21,6 @@ func fixJitter(t *testing.T, draw func(n time.Duration) time.Duration) {
 	t.Cleanup(func() { *duty.JitterN = saved })
 }
 
-// passClock records the fake-clock time each pass started at.
 type passClock struct {
 	mu sync.Mutex
 	at []time.Time
@@ -98,7 +97,6 @@ func TestRunJitteredWaitsMoreThanNineTenthsAndAtMostOneIntervalAfterEveryPass(t 
 	}
 }
 
-// A caller with nothing to do never starts the loop.
 func TestRunJitteredDoesNotStartWhenIdle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

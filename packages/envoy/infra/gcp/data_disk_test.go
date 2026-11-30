@@ -29,13 +29,11 @@ const dataDevice = "/dev/disk/by-id/google-data"
 // sentinel is data written on a disk that no line the entry prints may carry.
 const sentinel = "PERSISTED-JETSTREAM-DATA"
 
-// diskRun is one run of the entry: its stdout and stderr, and each stubbed command's arguments.
 type diskRun struct {
 	stdout, stderr string
 	calls          []string
 }
 
-// bootcmdEntry returns the one golden bootcmd entry that holds text.
 func bootcmdEntry(t *testing.T, text string) string {
 	t.Helper()
 	var doc gcp.CloudConfig
@@ -88,7 +86,6 @@ func systemPath() string {
 	return strings.Join([]string{os.Getenv("PATH"), "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
 }
 
-// tool returns the path of name on systemPath, failing the test without it.
 func tool(t *testing.T, name string) string {
 	t.Helper()
 	for _, dir := range filepath.SplitList(systemPath()) {
@@ -121,7 +118,6 @@ func ext4(t *testing.T) string {
 	return path
 }
 
-// write writes data at offset in the file at path.
 func write(t *testing.T, path string, offset int64, data []byte) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
@@ -154,14 +150,11 @@ func blkidExit(t *testing.T, disk string) int {
 	return 0
 }
 
-// leftUnmounted is the one line the entry prints when it leaves the disk unmounted, for reason.
 func leftUnmounted(disk, reason string) string {
 	return "envoy-hub: data disk " + disk + " left unmounted: " + reason +
 		"; see docs/nats-hub.md, \"Repairing the data disk\"\n"
 }
 
-// diskStubs are the stubs a row runs the entry with, for the disk at path: blockdev prints its
-// size, cmp runs this machine's, and mkfs.ext4, fsck.ext4 and mount succeed. edits replace them.
 func diskStubs(t *testing.T, path string, edits map[string]string) map[string]string {
 	t.Helper()
 	size := "8388608"

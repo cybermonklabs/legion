@@ -63,14 +63,11 @@ func dispatchTailnetIdentity() *gcp.TailnetIdentityArgs {
 	}
 }
 
-// useDispatchTailnetIdentity switches the front door from the key to the identity and returns the
-// identity for editing.
 func useDispatchTailnetIdentity(a *gcp.DispatchArgs) *gcp.TailnetIdentityArgs {
 	a.TailnetAuthKey, a.TailnetIdentity = nil, dispatchTailnetIdentity()
 	return a.TailnetIdentity
 }
 
-// setApp sets the four GitHub App inputs, which come together.
 func setApp(a *gcp.DispatchArgs) {
 	a.AppClientId = "example-app-client-id"
 	a.AppId = "123456"
@@ -118,16 +115,12 @@ const (
 	frontDoorServiceURN = "urn:pulumi:s::p::" + dispatchType + "$kubernetes:core/v1:Service::example-dispatch-tailnet"
 )
 
-// setInClusterNats turns natsInCluster on and points natsUrl at the hub's in-cluster Service,
-// which the two NATS clients then dial directly instead of through the front door's SOCKS5 proxy.
 func setInClusterNats(a *gcp.DispatchArgs) {
 	yes := true
 	a.NatsInCluster = &yes
 	a.NatsUrl = pulumi.String(inClusterNatsURL)
 }
 
-// setNatsNumbers sets natsReplicas and streamMaxBytes, the two settings both NATS clients carry
-// in either mode.
 func setNatsNumbers(a *gcp.DispatchArgs) {
 	a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas)
 	a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes)
@@ -147,29 +140,21 @@ const (
 	chatTokenSecret   = "projects/example-project/secrets/example-chat-token"
 )
 
-// setAzureEndpoint sets the Azure embedder's endpoint and quota, which come together, and no
-// credential.
 func setAzureEndpoint(a *gcp.DispatchArgs) {
 	a.AzureEmbedEndpoint = pulumi.String(azureEmbedEndpoint)
 	a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000)
 }
 
-// setAzureKey sets the Azure embedder with the key form of credential, the Secret Manager path of
-// the key, and no deployment, which Dispatch then defaults.
 func setAzureKey(a *gcp.DispatchArgs) {
 	setAzureEndpoint(a)
 	a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
 }
 
-// setAzureSignIn sets the shared keyless Azure sign-in, which whichever of the embedder and the
-// answerer is on Azure reads.
 func setAzureSignIn(a *gcp.DispatchArgs) {
 	a.AzureTenantId = pulumi.String(azureTenantID)
 	a.AzureClientId = pulumi.String(azureClientID)
 }
 
-// setAzureFederation sets the Azure embedder with the keyless form of credential, a deployment
-// named, and the default audience.
 func setAzureFederation(a *gcp.DispatchArgs) {
 	setAzureEndpoint(a)
 	a.AzureEmbedDeployment = pulumi.String("example-embed-deployment")
@@ -189,8 +174,6 @@ func setAzureChat(a *gcp.DispatchArgs) {
 	setAzureSignIn(a)
 }
 
-// setChatEndpoint sets the answerer's other form: the base URL, the model each request names, and
-// the Secret Manager secret whose value the pod mounts as the bearer token file.
 func setChatEndpoint(a *gcp.DispatchArgs) {
 	a.ChatEndpoint = pulumi.String(chatEndpointURL)
 	a.ChatModel = pulumi.StringRef("example-chat-model")
@@ -209,8 +192,6 @@ func runDispatchNamed(t *testing.T, name string, args *gcp.DispatchArgs, provide
 	return runDispatchWithProviders(t, name, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
 }
 
-// newGCPProvider, newRandomProvider and newTailscaleProvider declare the three providers a
-// Dispatch program gives the component, each under the name the registration golden holds.
 func newGCPProvider(ctx *pulumi.Context) (pulumi.ProviderResource, error) {
 	return gcpsdk.NewProvider(ctx, "gcp-example", &gcpsdk.ProviderArgs{})
 }
@@ -291,7 +272,6 @@ func TestDispatchAppContainerDefaultsToOneCPUAnd4Gi(t *testing.T) {
 	require.Equal(t, appResources("1", "4Gi"), container["resources"])
 }
 
-// proxyContainer is the app pod template's cloud-sql-proxy native sidecar.
 func proxyContainer(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
 	proxy := template["spec"].(map[string]any)["initContainers"].([]any)[0].(map[string]any)
@@ -391,8 +371,6 @@ func TestDispatchPprofPortReachesTheAppContainerAlone(t *testing.T) {
 	}
 }
 
-// A pprofPort Dispatch would refuse, or one the app pod already binds, is refused by the resolver
-// before the component registers, so nothing beyond the test's providers exists.
 func TestDispatchRefusesAPprofPortBeforeRegistering(t *testing.T) {
 	args := dispatchArgs()
 	args.PprofPort = pulumi.IntRef(70000)
@@ -430,9 +408,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		err   []string
 	}{
 		{name: "an invalid hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "dispatch-" }, err: []string{"hostname", "^[a-z][a-z0-9-]{0,24}[a-z0-9]$"}},
-		// A hostname with a label weborigin.ReservedLabel refuses is refused, in every mode, the
-		// cluster-only one included, with that function's reason; the labels it takes are in
-		// TestDispatchHostnameTakesLabelsTheReservedLabelRuleTakes.
 		{name: "a hostname of the reserved label form", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "ex--dispatch" }, err: []string{`hostname: host label "ex--dispatch"`, "certificate authorities"}},
 		{name: "a hostname that is an xn-- label the IDNA lookup profile refuses", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "xn--a" }, err: []string{`hostname: host label "xn--a"`, "Fake A-label"}},
 		{name: "a cluster-only hostname of the reserved label form", input: "hostname", edit: func(a *gcp.DispatchArgs) {
@@ -596,7 +571,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			a.AppCpu = pulumi.StringRef("30")
 			a.AppMemory = pulumi.StringRef("64Gi")
 		}, err: []string{`appCpu "30" and proxyCpu "1"`, "at most 30 CPU together", "rejects"}},
-		// 29.5 CPU fit beside the 200m the proxy had; beside its 1 CPU the pod requests 30.5.
 		{name: "an app CPU above Autopilot's pod ceiling only with the proxy's default", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
 			a.AppCpu = pulumi.StringRef("29.5")
 			a.AppMemory = pulumi.StringRef("64Gi")
@@ -605,7 +579,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			a.AppCpu = pulumi.StringRef("20")
 			a.AppMemory = pulumi.StringRef("110Gi")
 		}, err: []string{`appMemory "110Gi" and proxyMemory "2Gi"`, "at most 110Gi together", "rejects"}},
-		// 109Gi fit beside the 256Mi the proxy had; beside its 2Gi the pod requests 111Gi.
 		{name: "an app memory above Autopilot's pod ceiling only with the proxy's default", input: "appMemory", edit: func(a *gcp.DispatchArgs) {
 			a.AppCpu = pulumi.StringRef("20")
 			a.AppMemory = pulumi.StringRef("109Gi")
@@ -618,8 +591,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			a.ProxyCpu = pulumi.StringRef("200m")
 			a.ProxyMemory = pulumi.StringRef("256Mi")
 		}, err: []string{`appCpu "800m", appMemory "6401Mi", proxyCpu "200m" and proxyMemory "256Mi"`, "between 1 and 6.5 GiB of memory per CPU"}},
-		// 1 CPU and 11Gi were refused beside the 200m and 256Mi the proxy had (9.4 GiB per CPU);
-		// beside its 1 CPU and 2Gi the pod is 2 CPU and 13Gi, exactly 6.5, and 11265Mi tips it over.
 		{name: "app memory just above 6.5 GiB per CPU with the proxy's default", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("11265Mi") }, err: []string{`appCpu "1", appMemory "11265Mi", proxyCpu "1" and proxyMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
 		{name: "an app CPU with leading whitespace", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef(" 1") }, err: []string{`appCpu " 1"`, "Kubernetes quantity"}},
 		{name: "an app CPU with trailing whitespace", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1 ") }, err: []string{`appCpu "1 "`, "Kubernetes quantity"}},
@@ -660,7 +631,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			a.ProxyCpu = pulumi.StringRef("200m")
 			a.ProxyMemory = pulumi.StringRef("255Mi")
 		}, err: []string{`appMemory "256Mi" and proxyMemory "255Mi"`, "at least 512Mi together", "Autopilot raises"}},
-		// Where the consumer set only the proxy's size, the refusal's input is the proxy's.
 		{name: "a proxy CPU above Autopilot's pod ceiling with the app's", input: "proxyCpu", edit: func(a *gcp.DispatchArgs) {
 			a.ProxyCpu = pulumi.StringRef("29001m")
 			a.ProxyMemory = pulumi.StringRef("60Gi")
@@ -922,8 +892,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			_, err := gcp.ResolveDispatch(args)
 			require.EqualError(t, err, row.input+" holds an nkey seed (not echoed)")
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
-			// The message names the entry by its path; the core.InputError names a list by its
-			// own name, the path cut at its index.
 			input, _, _ := strings.Cut(row.input, "[")
 			requireInputError(t, err, input)
 		})
@@ -1066,12 +1034,8 @@ func TestDispatchSeedAccessorWaitsForTheCluster(t *testing.T) {
 	}
 }
 
-// dispatchPoolRoot is the path every principal of the example cluster's Workload Identity pool
-// starts with.
 const dispatchPoolRoot = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog"
 
-// dispatchSeedAccessors are the NATS seed's four grants, one by name and one by uid to each of the
-// two accounts that mount it: the Secret Manager grants the default inputs register.
 var dispatchSeedAccessors = []string{
 	"example-dispatch-nats-seed-accessor", "example-dispatch-listener-nats-seed-accessor",
 	"example-dispatch-nats-seed-uid-accessor", "example-dispatch-listener-nats-seed-uid-accessor",
@@ -1104,14 +1068,10 @@ func requireSeedGrantByUID(t *testing.T, grant, account string) {
 		"%s is granted after the cluster that creates its principal's pool", grant)
 }
 
-// The app's grant on the NATS seed by uid, beside the grant by name,
-// <hostname>-nats-seed-accessor, which this release keeps.
 func TestTheDispatchSeedGrantNamesItsKSAByUID(t *testing.T) {
 	requireSeedGrantByUID(t, "example-dispatch-nats-seed-uid-accessor", "example-dispatch")
 }
 
-// The listener's grant on the NATS seed by uid: beside the grant by name,
-// <hostname>-listener-nats-seed-accessor, which this release keeps.
 func TestTheDispatchListenerSeedGrantNamesItsKSAByUID(t *testing.T) {
 	requireSeedGrantByUID(t, "example-dispatch-listener-nats-seed-uid-accessor", "example-dispatch-listener")
 }
@@ -1174,8 +1134,6 @@ func countRegistrations(m *pulumitest.Mocks, typ string) int {
 	return n
 }
 
-// With existingNamespace, the component registers no Namespace, another program owning it, and
-// every other registration is the default's.
 func TestDispatchExistingNamespaceRegistersNoNamespace(t *testing.T) {
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -1255,8 +1213,6 @@ func signingKeyResults(generations []int) string {
 	return strings.Join(results, " ")
 }
 
-// dispatchSigningKey is the DISPATCH_SIGNING_KEY of the <hostname>-dispatch Secret, with every
-// output and secret wrapper off.
 func dispatchSigningKey(t *testing.T, m *pulumitest.Mocks) string {
 	t.Helper()
 	value := unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_SIGNING_KEY"])
@@ -1264,8 +1220,6 @@ func dispatchSigningKey(t *testing.T, m *pulumitest.Mocks) string {
 	return value.StringValue()
 }
 
-// registeredSigningKeys is every RandomPassword whose name begins the signing key's, in
-// registration order: the set the component holds, and nothing else it generates.
 func registeredSigningKeys(m *pulumitest.Mocks) []pulumitest.Registration {
 	var out []pulumitest.Registration
 	for _, registration := range registrationsOf(m, "random:index/randomPassword:RandomPassword") {
@@ -1363,8 +1317,6 @@ func TestDispatchRefusesABadSigningKeyGeneration(t *testing.T) {
 	}
 }
 
-// dispatchWorkloads are the component's three Deployments, each with the input that sets its
-// replica count and the one that sets its PodDisruptionBudget.
 var dispatchWorkloads = []struct {
 	deployment       string
 	replicas, budget func(*gcp.DispatchArgs, int)
@@ -1380,7 +1332,6 @@ var dispatchWorkloads = []struct {
 		func(a *gcp.DispatchArgs, n int) { a.ListenerPdbMinAvailable = pulumi.IntRef(n) }},
 }
 
-// deploymentSpec returns one Deployment's spec, with every output and secret wrapper off.
 func deploymentSpec(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.Named(t, "kubernetes:apps/v1:Deployment", deployment).Inputs["spec"]).(map[string]any)
@@ -1432,15 +1383,12 @@ func TestDispatchEachWorkloadRecreatesAtOneReplicaAndRollsAbove(t *testing.T) {
 	}
 }
 
-// deploymentPodTemplate returns one workload's pod template, with every output and secret
-// wrapper off, the way the apiserver would see it.
 func deploymentPodTemplate(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
 	t.Helper()
 	template := m.Named(t, "kubernetes:apps/v1:Deployment", deployment).Inputs["spec"].ObjectValue()["template"]
 	return normalizedProperty(template).(map[string]any)
 }
 
-// podContainer returns the pod template's single container named name.
 func podContainer(t *testing.T, template map[string]any, name string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -1454,8 +1402,6 @@ func podContainer(t *testing.T, template map[string]any, name string) map[string
 	return found[0]
 }
 
-// containerEnv indexes a container's environment by name, as the kubelet does: a plain variable
-// maps to its value, and one from a Secret to its secretKeyRef.
 func containerEnv(t *testing.T, container map[string]any) map[string]any {
 	t.Helper()
 	env := map[string]any{}
@@ -1521,8 +1467,6 @@ func TestDispatchFrontDoorDoesNotRollOnTheAppsImage(t *testing.T) {
 		"the app's own pods carry the new image")
 }
 
-// frontDoorEnv indexes one front-door container's environment by name: a plain variable maps to
-// its value, and one from a Secret or a field to its valueFrom.
 func frontDoorEnv(t *testing.T, container map[string]any) map[string]any {
 	t.Helper()
 	env := map[string]any{}
@@ -1539,7 +1483,6 @@ func frontDoorEnv(t *testing.T, container map[string]any) map[string]any {
 	return env
 }
 
-// podNamed is a valueFrom that reads the pod's own name.
 var podNamed = map[string]any{"fieldRef": map[string]any{"fieldPath": "metadata.name"}}
 
 // By default the front door runs two pods and rolls them one new pod at a time with none missing,
@@ -1866,8 +1809,6 @@ func TestDispatchFrontDoorTLSSecretHoldsOnlyWhatThePodsPublish(t *testing.T) {
 		"the front door's pods mount the Secret, so the Deployment waits for it")
 }
 
-// requireWaitsForTheFrontDoor fails unless deployment is created after the front door's pod and
-// its Service, the two a caller of the SOCKS5 proxy needs.
 func requireWaitsForTheFrontDoor(t *testing.T, m *pulumitest.Mocks, deployment, dials string) {
 	t.Helper()
 	deps := m.Named(t, "kubernetes:apps/v1:Deployment", deployment).RPC.GetDependencies()
@@ -1998,8 +1939,6 @@ func TestDispatchListenerIsAuthenticated(t *testing.T) {
 	require.Equal(t, dispatchSocks5Proxy, app["ENVOY_NATS_SOCKS5_PROXY"])
 }
 
-// dispatchNatsEnvs are the environments of the two containers that dial the NATS hub, the app's
-// envoy-dispatch and the listener's envoy-listener, keyed by container name.
 func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]any {
 	t.Helper()
 	return map[string]map[string]any{
@@ -2041,8 +1980,6 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	}
 }
 
-// natsInCluster alone renders neither number: unset, each binary keeps one copy and sets no byte
-// limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes), which the variable's absence gives.
 func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	args := dispatchArgs()
 	setInClusterNats(args)
@@ -2164,9 +2101,6 @@ func TestDispatchServiceExposesPort8766(t *testing.T) {
 	require.EqualValues(t, 8766, port["targetPort"])
 }
 
-// policyIngressRules returns one NetworkPolicy's ingress rules, failing when the policy covers
-// other pods than its own workload, is not an Ingress policy, or carries another number of rules
-// than count.
 func policyIngressRules(t *testing.T, m *pulumitest.Mocks, name string, count int) []any {
 	t.Helper()
 	spec := m.Named(t, "kubernetes:networking.k8s.io/v1:NetworkPolicy", name).Inputs.Mappable()["spec"].(map[string]any)
@@ -2198,7 +2132,6 @@ func ingressPods(t *testing.T, rule any, port int) []string {
 	return apps
 }
 
-// policyIngressPods returns the app labels a NetworkPolicy's single ingress rule admits at port.
 func policyIngressPods(t *testing.T, m *pulumitest.Mocks, name string, port int) []string {
 	t.Helper()
 	return ingressPods(t, policyIngressRules(t, m, name, 1)[0], port)
@@ -2279,9 +2212,6 @@ func TestDispatchInClusterNatsLeavesNoSocks5Path(t *testing.T) {
 	}
 }
 
-// The front door's serve config, ConfigMap example-dispatch-serve's serve.json, hosts the
-// Tailscale Service svc:example-dispatch, terminating TLS for its name on 443 and proxying to the
-// app's Service.
 func TestDispatchRenderingsMatchGoldens(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-kubeconfig.golden"),
 		gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"))
@@ -2290,7 +2220,6 @@ func TestDispatchRenderingsMatchGoldens(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-serve.golden"), serveConfig(t, m))
 }
 
-// serveConfig is the front door's serve.json as ConfigMap <hostname>-serve holds it.
 func serveConfig(t *testing.T, m *pulumitest.Mocks) string {
 	t.Helper()
 	data := normalizedProperty(m.Named(t, "kubernetes:core/v1:ConfigMap", "example-dispatch-serve").Inputs["data"]).(map[string]any)
@@ -2339,8 +2268,6 @@ func normalizedProperty(value resource.PropertyValue) any {
 	}
 }
 
-// requirePodGolden pins one workload's pod template: the design's record of what runs beside what,
-// and of the addresses each container is given.
 func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden string) {
 	t.Helper()
 	got, err := json.MarshalIndent(deploymentPodTemplate(t, m, deployment), "", "  ")
@@ -2348,8 +2275,6 @@ func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden stri
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
 
-// The app's pod holds envoy-dispatch and the cloud-sql-proxy native sidecar alone, and reaches the
-// front door's proxy and the listener at their Services.
 func TestDispatchPodMatchesGolden(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -2430,7 +2355,6 @@ func TestDispatchSpreadsEveryWorkloadAcrossNodesAndZones(t *testing.T) {
 	}
 }
 
-// podChecksums returns a pod template's checksum/ annotations.
 func podChecksums(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
 	t.Helper()
 	annotations, _ := deploymentPodTemplate(t, m, deployment)["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -2468,7 +2392,6 @@ func TestDispatchPodsRollWhenTheSecretsTheyReadChange(t *testing.T) {
 	}
 }
 
-// podProbes returns every container of a pod template, init containers included, by name.
 func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]map[string]any {
 	t.Helper()
 	pod := deploymentPodTemplate(t, m, deployment)["spec"].(map[string]any)
@@ -2566,8 +2489,6 @@ func TestDispatchProtectsItsInstanceServerSide(t *testing.T) {
 	}
 }
 
-// The instance runs the major databaseVersion names, and POSTGRES_18 when it is unset; the
-// settings the component resolves name the same version.
 func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -2641,7 +2562,6 @@ func unwrappedProperty(value resource.PropertyValue) resource.PropertyValue {
 	}
 }
 
-// registrationsOf is every registration of type typ, in order.
 func registrationsOf(m *pulumitest.Mocks, typ string) []pulumitest.Registration {
 	var out []pulumitest.Registration
 	for _, r := range m.Registrations() {
@@ -2652,7 +2572,6 @@ func registrationsOf(m *pulumitest.Mocks, typ string) []pulumitest.Registration 
 	return out
 }
 
-// registrationNames is the name of each of registrations, in order.
 func registrationNames(registrations []pulumitest.Registration) []string {
 	names := make([]string, 0, len(registrations))
 	for _, r := range registrations {
@@ -2661,7 +2580,6 @@ func registrationNames(registrations []pulumitest.Registration) []string {
 	return names
 }
 
-// dispatchSecretData is the <hostname>-dispatch Secret's stringData as the mocks recorded it.
 func dispatchSecretData(t *testing.T, m *pulumitest.Mocks) resource.PropertyMap {
 	t.Helper()
 	for _, registration := range m.Registrations() {
@@ -2706,9 +2624,6 @@ func TestDispatchHoldsNoBrokerTokenOrAppKeyMaterial(t *testing.T) {
 	}
 }
 
-// Unset, neither pair leaves a trace: the Secret keeps exactly its four keys, the NATS seed's two
-// accessors, the app's and the listener's, are the only ones, and TestDispatchPodMatchesGolden pins
-// the pod template.
 func TestDispatchSecretCarriesNoBrokerOrAppKeyUnset(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -2761,8 +2676,6 @@ func TestDispatchPodWritesTheVerdictAppIdOnlyWhenGiven(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-verdict-app.golden")
 }
 
-// dispatchVerdictAppArgs is dispatchBrokerAndAppArgs with the verdict App's id given, the fixture
-// of testdata/dispatch-pod-with-verdict-app.golden.
 func dispatchVerdictAppArgs(t *testing.T) *gcp.DispatchArgs {
 	t.Helper()
 	args := dispatchBrokerAndAppArgs(t)
@@ -2813,8 +2726,6 @@ func TestDispatchWithABrokerPresentsItsOwnServiceAccountToken(t *testing.T) {
 	require.True(t, projected, "%s lies on volume %s, which projects no ServiceAccount token", path, volumeName)
 }
 
-// With both groups set, the listener's and the front door's pods are exactly as without them: the
-// broker relay and the GitHub App reach the app's envoy-dispatch container alone.
 func TestDispatchBrokerAndAppLeaveTheOtherWorkloadsUnchanged(t *testing.T) {
 	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
 	require.NoError(t, err)
@@ -2876,8 +2787,6 @@ func TestDispatchRefusesAnOidcIssuerWithNoAudience(t *testing.T) {
 	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
 }
 
-// requireOptionalEnv fails unless env carries name with want, or, with want "", carries no name at
-// all: an optional setting renders only when its input is set.
 func requireOptionalEnv(t *testing.T, env map[string]any, name, want string) {
 	t.Helper()
 	if want == "" {
@@ -2927,8 +2836,6 @@ func TestDispatchRendersTheProjectOwnerFallbackOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// A refused Azure configuration is refused by the resolver, before the component registers, so
-// nothing beyond the test's providers exists.
 func TestDispatchRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) {
 	args := dispatchArgs()
 	setAzureEndpoint(args)
@@ -2937,8 +2844,6 @@ func TestDispatchRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) {
 	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
 }
 
-// Unset, the Azure inputs leave no trace: no key SecretProviderClass and no accessor beyond the
-// seed's; TestDispatchPodMatchesGolden pins the pod template byte-identical to before they existed.
 func TestDispatchRegistersNoAzureResourceUnset(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -2947,12 +2852,8 @@ func TestDispatchRegistersNoAzureResourceUnset(t *testing.T) {
 	}
 }
 
-// azureKeyAccessorURN is the key form's accessor, which the app's Deployment waits for.
 const azureKeyAccessorURN = "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-azure-embed-key-accessor"
 
-// The key form adds exactly one per-secret accessor for the pod's principal, on the key's secret
-// alone, and the app's Deployment waits for it; the keyless form adds none. The key itself is never
-// an input: no Secret the component writes gains a key.
 func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 	args := dispatchArgs()
 	setAzureKey(args)
@@ -2981,9 +2882,6 @@ func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
 }
 
-// The key's SecretProviderClass is its own: provider gke, the secret's path with /versions/latest,
-// written to the file key, which the pod mounts at /var/run/secrets/azure-embed. The keyless form
-// registers none.
 func TestDispatchRegistersTheAzureKeySecretProviderClassOnlyWithTheKeyForm(t *testing.T) {
 	args := dispatchArgs()
 	setAzureKey(args)
@@ -3004,9 +2902,6 @@ func TestDispatchRegistersTheAzureKeySecretProviderClassOnlyWithTheKeyForm(t *te
 	}
 }
 
-// The key form: the pod template gains exactly DISPATCH_EMBEDDER, the endpoint, the quota and
-// DISPATCH_AZURE_EMBED_KEY_FILE, with the key's own CSI volume mounted into envoy-dispatch alone;
-// no deployment is named, so Dispatch defaults it.
 func TestDispatchPodWithAzureKeyMatchesGolden(t *testing.T) {
 	args := dispatchArgs()
 	setAzureKey(args)
@@ -3015,10 +2910,6 @@ func TestDispatchPodWithAzureKeyMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-key.golden")
 }
 
-// The keyless form: the pod template gains DISPATCH_EMBEDDER, the endpoint, the quota, the
-// deployment, the tenant and client, and DISPATCH_AZURE_FEDERATED_TOKEN_FILE naming a projected
-// service-account token for api://AzureADTokenExchange, an hour long, mounted into envoy-dispatch
-// alone.
 func TestDispatchPodWithAzureFederationMatchesGolden(t *testing.T) {
 	args := dispatchArgs()
 	setAzureFederation(args)
@@ -3039,9 +2930,6 @@ func TestDispatchPodWithAzureAnswererMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-answerer.golden")
 }
 
-// The answerer's other form: the pod carries DISPATCH_ANSWERER=endpoint, the endpoint, the model
-// and DISPATCH_CHAT_TOKEN_FILE naming the bearer token mounted from its own SecretProviderClass,
-// and no Azure variable at all.
 func TestDispatchPodWithChatEndpointMatchesGolden(t *testing.T) {
 	args := dispatchArgs()
 	setChatEndpoint(args)
@@ -3050,11 +2938,6 @@ func TestDispatchPodWithChatEndpointMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-chat-endpoint.golden")
 }
 
-// The endpoint answerer's token is read at run time from Secret Manager: its own
-// SecretProviderClass, written to the file token the pod mounts at /var/run/secrets/chat-token,
-// and one per-secret accessor for the pods' principal, on that secret alone, which the app's
-// Deployment waits for. The Azure answerer registers neither: it signs in with the projected
-// token and stores no secret.
 func TestDispatchRegistersTheChatTokenSecretOnlyWithTheEndpointForm(t *testing.T) {
 	args := dispatchArgs()
 	setChatEndpoint(args)
@@ -3087,10 +2970,8 @@ func TestDispatchRegistersTheChatTokenSecretOnlyWithTheEndpointForm(t *testing.T
 	}
 }
 
-// chatTokenAccessorURN is the endpoint answerer's accessor, which the app's Deployment waits for.
 const chatTokenAccessorURN = "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-chat-token-accessor"
 
-// azureFederationVolume is the keyless form's projected volume in the app's pod template.
 func azureFederationVolume(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
 	for _, item := range template["spec"].(map[string]any)["volumes"].([]any) {
@@ -3116,8 +2997,6 @@ func TestDispatchProjectsTheTokenForTheGivenAudience(t *testing.T) {
 	}}}}, volume["projected"])
 }
 
-// Every form reaches the app's envoy-dispatch container alone: the listener's and the front
-// door's pods are exactly as without it.
 func TestDispatchAzureLeavesTheOtherWorkloadsUnchanged(t *testing.T) {
 	for name, set := range map[string]func(*gcp.DispatchArgs){
 		"key": setAzureKey, "federation": setAzureFederation, "azure answerer": setAzureChat, "chat endpoint": setChatEndpoint,
@@ -3133,15 +3012,11 @@ func TestDispatchAzureLeavesTheOtherWorkloadsUnchanged(t *testing.T) {
 	}
 }
 
-// appResources is a container's resources as the component renders them: equal requests and limits.
 func appResources(cpu, memory string) map[string]any {
 	values := map[string]any{"cpu": cpu, "memory": memory}
 	return map[string]any{"requests": values, "limits": values}
 }
 
-// appCpu and appMemory size the app's envoy-dispatch container and nothing else: the app's pod
-// template is the default's with that one container's resources changed, so cloud-sql-proxy keeps
-// its default 1 CPU and 2Gi, and the front door's and the listener's pods match their goldens.
 func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3161,10 +3036,6 @@ func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch-tailnet", "dispatch-tailnet-pod.golden")
 }
 
-// proxyCpu and proxyMemory size the cloud-sql-proxy sidecar and nothing else, as both its request
-// and its limit: the app's pod template is the default's with that one container's resources
-// changed, so envoy-dispatch keeps its 1 CPU and 4Gi, and the front door's and the listener's pods
-// match their goldens.
 func TestDispatchProxyResourcesReachCloudSQLProxyAlone(t *testing.T) {
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3213,8 +3084,6 @@ func TestDispatchRefusesAppResourcesBeforeRegistering(t *testing.T) {
 	}
 }
 
-// sizedResources is a container's resources with an ephemeral-storage request and limit beside its
-// CPU and memory.
 func sizedResources(cpu, memory, ephemeralStorage string) map[string]any {
 	values := map[string]any{"cpu": cpu, "memory": memory, "ephemeral-storage": ephemeralStorage}
 	return map[string]any{"requests": values, "limits": values}
@@ -3265,9 +3134,6 @@ func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
 	}
 }
 
-// Each ephemeral-storage input reaches its own container alone, beside the CPU and memory it had:
-// the app's pod template is the default's with that container's resources gaining it, the other
-// container still names none, and the front door's and the listener's pods match their goldens.
 func TestDispatchEphemeralStorageReachesItsContainerAlone(t *testing.T) {
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3330,8 +3196,6 @@ const (
 	roleBindingType         = "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding"
 )
 
-// safeToEvict reports whether deployment's pod template carries the cluster autoscaler's
-// safe-to-evict annotation, failing when it carries another value than "false".
 func safeToEvict(t *testing.T, m *pulumitest.Mocks, deployment string) bool {
 	t.Helper()
 	annotations, _ := deploymentPodTemplate(t, m, deployment)["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -3356,8 +3220,6 @@ func TestDispatchRegistersNoBudgetOrPriorityClassUnset(t *testing.T) {
 	}
 }
 
-// requireKubernetesChild asserts that r is a child of the component on its own Kubernetes
-// provider, waiting on the component's own Cluster (dispatchCluster.waitFor).
 func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	t.Helper()
 	require.Equal(t, "urn:pulumi:s::p::"+dispatchType+"::example-dispatch", r.RPC.GetParent())
@@ -3450,9 +3312,6 @@ func TestDispatchPriorityClassReachesEveryPod(t *testing.T) {
 	}
 }
 
-// requireBudget fails unless one PodDisruptionBudget, named for deployment, in namespace, covers
-// that Deployment's pods by the selector the Deployment itself matches, with minAvailable and
-// Kubernetes' default unhealthyPodEvictionPolicy, as a Kubernetes child of the component.
 func requireBudget(t *testing.T, m *pulumitest.Mocks, deployment, namespace string, minAvailable int) {
 	t.Helper()
 	registration := m.Named(t, podDisruptionBudgetType, deployment)
@@ -3466,9 +3325,6 @@ func requireBudget(t *testing.T, m *pulumitest.Mocks, deployment, namespace stri
 	require.Equal(t, deploymentSpec(t, m, deployment)["selector"], budget["spec"].(map[string]any)["selector"])
 }
 
-// Each budget input registers one PodDisruptionBudget over its own Deployment's pods alone, and
-// that Deployment's template drops safe-to-evict, which the budget replaces, and is otherwise the
-// default's; the other two Deployments keep the annotation and get no budget.
 func TestDispatchEachBudgetCoversItsOwnPods(t *testing.T) {
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3506,8 +3362,6 @@ func TestDispatchEachBudgetCoversItsOwnPods(t *testing.T) {
 	}
 }
 
-// All three budgets set, each Deployment has its own, under its own name and selector, and no
-// template carries safe-to-evict.
 func TestDispatchBudgetsOnEveryWorkloadStayDistinct(t *testing.T) {
 	args := dispatchArgs()
 	for _, workload := range dispatchWorkloads {
@@ -3524,8 +3378,6 @@ func TestDispatchBudgetsOnEveryWorkloadStayDistinct(t *testing.T) {
 	}
 }
 
-// A budget its Deployment's replica count cannot meet is refused by the resolver, naming its own
-// input, before the component registers, so nothing beyond the test's providers exists.
 func TestDispatchRefusesABudgetBeforeRegistering(t *testing.T) {
 	for _, row := range []struct {
 		edit func(*gcp.DispatchArgs)

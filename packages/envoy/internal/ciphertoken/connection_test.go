@@ -58,8 +58,6 @@ func TestTheGoConnectionProofVectorVerifies(t *testing.T) {
 	require.ErrorIs(t, ciphertoken.VerifyConnectionProof(proof, vector.Token, "another-nonce", vector.Thumbprint, now), ciphertoken.ErrProofInvalid)
 }
 
-// connectionSigner signs connection proofs with a key of its own, and lets a test change any part
-// of one: the claims, the 'typ' header, the algorithm and the key.
 type connectionSigner struct {
 	key crypto.Signer
 	alg jose.SignatureAlgorithm
@@ -82,7 +80,6 @@ func (s *connectionSigner) jkt(t *testing.T) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// claims are the claims of a sound proof for token over nonce, issued at iat.
 func connectionClaims(token, nonce string, iat time.Time) map[string]any {
 	sum := sha256.Sum256([]byte(token))
 	return map[string]any{
@@ -109,8 +106,6 @@ func (s *connectionSigner) sign(t *testing.T, claims map[string]any) string {
 	return compact
 }
 
-// A proof of the key the token is bound to, over this connection's nonce and naming the token, the
-// connection's method and target and a fresh 'iat', verifies.
 func TestAConnectionProofVerifies(t *testing.T) {
 	signer := newConnectionSigner(t)
 	// A proof's 'iat' is whole seconds, so the window's edges are read from the instant it names.
@@ -200,13 +195,6 @@ func TestAConnectionProofIsRefused(t *testing.T) {
 	})
 }
 
-// SessionCaller is the reading a verifier built without Options.ServesReadOnly makes of the
-// broker's answer: for every answer, a live one and each one Verify refuses, it answers what such a
-// verifier's Verify answers for a request presenting a token the broker answers that way with a
-// sound proof. A verifier with the switch also admits a read-only token, which SessionCaller
-// refuses (TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne), a token narrowed to reading
-// among them: each answer of the narrowed answers' golden file is a row, refused by both
-// (TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly).
 func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 	caller := newSigner(t)
 	inactive := liveToken(caller.jkt, time.Hour)
@@ -243,9 +231,6 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 	namedTwoProjects.ProjectScope, namedTwoProjects.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME", "OTHER"}
 	serviceWithProjects := serviceToken(caller.jkt, time.Hour)
 	serviceWithProjects.Projects = []string{"ACME"}
-	// A job's token names its service and no person, and its entry's scope and whole list: named
-	// with exactly one project, or public with 0 to 16 private projects, sorted, each once, and no
-	// OAuth scope at all. Each other shape of the two stays refused.
 	projects := make([]string, 17)
 	for i := range projects {
 		projects[i] = fmt.Sprintf("P%02d", i)
@@ -259,8 +244,6 @@ func TestSessionCallerIsTheVerifyRule(t *testing.T) {
 	// A cut names the past time a read-only token reads at, and a job's token writes.
 	publicCut := jobToken(caller.jkt, time.Hour, ciphertoken.ProjectScopePublic)
 	publicCut.AsOf = "2026-11-18T09:30:00.123456Z"
-	// A job's named token holds no OAuth scope either, a word the broker grants or one it does not
-	// know, while a person's named token keeps the scope its entry grants, as at main.
 	scoped := func(answer ciphertoken.Introspection, scope string) ciphertoken.Introspection {
 		answer.Scope = scope
 		return answer

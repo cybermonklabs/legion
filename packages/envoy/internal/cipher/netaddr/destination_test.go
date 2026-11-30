@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// The words of DestinationNever's answers, one for each of its rules, which the rows below name.
 const (
 	neverLoopback = "a loopback or link-local address"
 	neverNone     = "an unspecified or multicast address"
@@ -22,12 +21,6 @@ const (
 // in them.
 var destinationRanges = []netip.Prefix{netip.MustParsePrefix("34.118.224.0/20"), netip.MustParsePrefix("2001:db8:5::/48")}
 
-// neverRows are every form of an address netaddr knows that is the private destination's on no
-// broker, each with the words of its rule: loopback and link-local, unicast and multicast; the
-// unspecified, multicast and IPv4 broadcast addresses; 0.0.0.0/8; the cloud metadata servers; each
-// IPv6 form that carries an IPv4 address, carrying a refused, a private and a public address, and
-// the local-use translation prefix; each in its IPv4-mapped and zoned spellings where it has them.
-// Every address the round-6 security probe found taken at round 6's head is among them.
 var neverRows = []struct{ addr, want string }{
 	{"127.0.0.1", neverLoopback}, {"127.1.2.3", neverLoopback}, {"::1", neverLoopback}, {"::1%lo", neverLoopback},
 	{"::ffff:127.0.0.1", neverLoopback}, {"169.254.169.254", neverLoopback}, {"::ffff:169.254.169.254", neverLoopback},
@@ -55,7 +48,6 @@ var neverRows = []struct{ addr, want string }{
 	{"::ffff:0:a9fe:a9fe", neverCarries}, {"::ffff:0:7f00:1", neverCarries}, {"::ffff:0:a00:5", neverCarries},
 	{"2606:4700:4700:1:0:5efe:a9fe:a9fe", neverCarries}, {"2606:4700:4700:1:200:5efe:808:808", neverCarries},
 	{"fd12:3456::5efe:a00:5", neverCarries}, {"2002:808:808:1:0:5efe:a9fe:a9fe", neverCarries},
-	// The local-use translation prefix (64:ff9b:1::/48), whatever it seems to carry.
 	{"64:ff9b:1::a9fe:a9fe", neverLocalUse}, {"64:ff9b:1::a00:5", neverLocalUse}, {"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", neverLocalUse},
 }
 
@@ -67,25 +59,14 @@ var takenRows = []string{
 	"fd12:3456::5", "fc00::1", "::ffff:10.0.0.5", "fd12:3456::5%eth0",
 }
 
-// rangedRows are addresses only the cluster ranges admit: a ClusterIP of the Service range and an
-// address of the IPv6 range, plain, mapped and zoned.
 var rangedRows = []string{"34.118.224.10", "::ffff:34.118.224.10", "2001:db8:5::10", "2001:db8:5::10%eth0"}
 
-// outsideRows are addresses in no range the destination takes and refused by none of
-// DestinationNever's rules: public addresses, the address just past each private range, 0.0.0.0/8
-// and 100.64.0.0/10, one just outside the Service range, and an address just outside each form
-// that carries an IPv4 address, which therefore carries none.
 var outsideRows = []string{
 	"8.8.8.8", "203.0.113.5", "2001:4860:4860::8888", "1.0.0.0", "11.0.0.0", "172.32.0.0", "100.128.0.0",
 	"34.118.240.1", "::1:a9fe:a9fe", "64:ff9b::1:a9fe:a9fe", "64:ff9b:2::a9fe:a9fe", "2001:1:a9fe:a9fe::", "2003::1",
 	"::ffff:1:a9fe:a9fe", "2606:4700:4700:1:400:5efe:a9fe:a9fe", "2606:4700:4700:1:0:5eff:a9fe:a9fe",
 }
 
-// TestTheDestinationTakesTheRangesItNamesAlone: DestinationRefusal takes an address because it is
-// in a range the destination may be in - private, 100.64.0.0/10 or the cluster ranges - and for no
-// other reason. Every form DestinationNever names is refused in its rule's words, the ranged
-// addresses are taken with the ranges and refused without them, and an address outside every
-// range is refused naming BROKER_AIRLOCK_CLUSTER_RANGES.
 func TestTheDestinationTakesTheRangesItNamesAlone(t *testing.T) {
 	for _, row := range neverRows {
 		addr := netip.MustParseAddr(row.addr)
@@ -127,9 +108,6 @@ func TestTheDestinationTakesTheRangesItNamesAlone(t *testing.T) {
 	}
 }
 
-// TestNoClusterRangeTakesAnAddressTheDestinationIsNever: the cluster ranges widen the private
-// ranges and nothing else. With ranges that hold every IPv4 and every IPv6 address, each form
-// DestinationNever names is still refused in the same words.
 func TestNoClusterRangeTakesAnAddressTheDestinationIsNever(t *testing.T) {
 	everything := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 	for _, row := range neverRows {
@@ -144,11 +122,6 @@ func TestNoClusterRangeTakesAnAddressTheDestinationIsNever(t *testing.T) {
 	}
 }
 
-// TestTheDestinationsExceptionReachesNoAddressTheProxyDials: every address the destination takes
-// is one the general rule refuses a command (DialRefusal), so the exception opens no address a
-// tunnel could not already reach; and every address refused as outside the ranges is one the
-// general rule takes, which is what that refusal's words, "which this proxy would also tunnel to",
-// say.
 func TestTheDestinationsExceptionReachesNoAddressTheProxyDials(t *testing.T) {
 	for _, a := range append(append([]string{}, takenRows...), rangedRows...) {
 		addr := netip.MustParseAddr(a)

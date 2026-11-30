@@ -12,7 +12,6 @@ import (
 	"testing"
 )
 
-// displayFixture is one document's display read in both modes, as testdata/display.json holds it.
 type displayFixture struct {
 	Name     string          `json:"name"`
 	Markdown string          `json:"markdown"`
@@ -44,9 +43,6 @@ func displayCorpusDocuments(t *testing.T) []string {
 	return paths
 }
 
-// TestReadForDisplayMatchesItsFixtures reads each document twice and holds both readings to
-// testdata/display.json. Run it with PMDOC_WRITE_DISPLAY=1 to write that file from what this
-// build reads, and read the diff: every line of it is a change to what a reader is shown.
 func TestReadForDisplayMatchesItsFixtures(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join("testdata", "display.json")
@@ -120,8 +116,6 @@ func displayReading(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 	return encoded
 }
 
-// sameDisplayJSON compares two readings by what they hold rather than by their bytes, so the
-// golden's indentation is no part of the comparison.
 func sameDisplayJSON(t *testing.T, got, want json.RawMessage) bool {
 	t.Helper()
 	left, err := FromJSON(got)
@@ -135,8 +129,6 @@ func sameDisplayJSON(t *testing.T, got, want json.RawMessage) bool {
 	return left.EqualWithBlockIDs(right)
 }
 
-// TestReadForDisplayRefusesNothingTheWriterRefuses reads every document no writer stores and
-// answers a tree for each: the display read never refuses (ReadForDisplay).
 func TestReadForDisplayRefusesNothingTheWriterRefuses(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob(filepath.Join("testdata", "corpus-errors", "*.md"))

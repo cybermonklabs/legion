@@ -22,12 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// approverService is the one service newApproverTestServer registers, and SERVICE_KEY's owner.
 const approverService = "example-service"
 
-// newApproverTestServer is newTestServer plus SERVICE_KEY, an agent-tier secret approverService
-// owns, with approverService registered to pods running as workerAccount, as BROKER_SERVICES
-// registers a service.
 func newApproverTestServer(t *testing.T) *testServer {
 	t.Helper()
 	return newTestServerWith(t, func(d *api.Deps) {
@@ -39,8 +35,6 @@ func newApproverTestServer(t *testing.T) *testServer {
 	})
 }
 
-// newServicePod inserts a live pod enrollment under a launcher credential naming approverService,
-// running as workerAccount: the pod a service's launcher enrolls, whose service owns its secrets.
 func (ts *testServer) newServicePod(t *testing.T) (id string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
@@ -72,7 +66,6 @@ type approverAnswer struct {
 	Approver  json.RawMessage `json:"approver"`
 }
 
-// approverJSON is login as the approver field carries it: a JSON string, or null for "".
 func approverJSON(login string) string {
 	if login == "" {
 		return "null"
@@ -81,7 +74,6 @@ func approverJSON(login string) string {
 	return string(quoted)
 }
 
-// ask posts a request for names as the session, failing t on anything but 200.
 func (ts *testServer) ask(t *testing.T, key *ecdsa.PrivateKey, enrollmentID string, names ...string) approverAnswer {
 	t.Helper()
 	status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
@@ -92,7 +84,6 @@ func (ts *testServer) ask(t *testing.T, key *ecdsa.PrivateKey, enrollmentID stri
 	return decode[approverAnswer](t, body)
 }
 
-// statusOf reads GET /v1/requests/{id} as the session, failing t on anything but 200.
 func (ts *testServer) statusOf(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, requestID string) (approverAnswer, []byte) {
 	t.Helper()
 	status, body := ts.session(t, key, enrollmentID, http.MethodGet, "/v1/requests/"+requestID, nil)
@@ -102,11 +93,6 @@ func (ts *testServer) statusOf(t *testing.T, key *ecdsa.PrivateKey, enrollmentID
 	return decode[approverAnswer](t, body), body
 }
 
-// TestARequestNamesWhomItWaitsOn pins approver on both answers: a request for a person's
-// human-tier secret names that person, the same login its record names; one for a shared
-// human-tier secret names record.AnyoneApprover; and a request the policy decided at once - an
-// agent-tier secret its session gets without asking, a service's secret granted to that service's
-// pod, or a service's secret denied to a person's session - answers approver null, present.
 func TestARequestNamesWhomItWaitsOn(t *testing.T) {
 	t.Parallel()
 	ts := newApproverTestServer(t)
@@ -147,13 +133,6 @@ func TestARequestNamesWhomItWaitsOn(t *testing.T) {
 	}
 }
 
-// TestARequestKeepsTheApproverItsRecordNamesAfterTheOwnerChanges pins that approver is read from
-// the request's record, which the Inbox lists, never from the current policy: a request made while
-// its secret was one person's still answers that person once the secret's owner tag names another,
-// on its own status and on the same session's identical request, which joins it; the record stays
-// on the first owner's pending list and off the new owner's; that first owner may still deny it,
-// and the denied request still names them; and a new session's request, which the current policy
-// decides, names the new owner.
 func TestARequestKeepsTheApproverItsRecordNamesAfterTheOwnerChanges(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -192,7 +171,6 @@ func TestARequestKeepsTheApproverItsRecordNamesAfterTheOwnerChanges(t *testing.T
 	}
 }
 
-// pendingFor reports whether GET /v1/pending lists recordID for approver.
 func pendingFor(t *testing.T, ts *testServer, approver, recordID string) bool {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+url.QueryEscape(approver), nil)

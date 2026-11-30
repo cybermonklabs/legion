@@ -30,8 +30,6 @@ const (
 	holderSub   = "109000000000000000002"
 )
 
-// personTokenOf is a person's own Google identity token for login as the account sub, the token
-// the device grant answers `agent-secrets login`.
 func personTokenOf(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, sub, login string) string {
 	t.Helper()
 	claims := google.Claims(sub, deviceAudience)
@@ -41,9 +39,6 @@ func personTokenOf(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, sub
 	return google.Mint(t, key, claims)
 }
 
-// approvedMachineLogin logs one machine of person in through the real binary as
-// agent-secrets-helper does, approved through the dispatch caller as the account approverSub of
-// issuer, and polls its device code. It answers the access token the login was issued.
 func (l *liveBroker) approvedMachineLogin(t *testing.T, key *ecdsa.PrivateKey, bearer, issuer, approverSub string) string {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)

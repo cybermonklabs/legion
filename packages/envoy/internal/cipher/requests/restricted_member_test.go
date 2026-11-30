@@ -15,37 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// TestARestrictedOperatorGetsNoSecret is the request machine's half of the rule that a restricted
-// member's agents get no secret. The session here acts for a person Dispatch calls a restricted
-// member, and it was enrolled, and given two shared agent-tier grants, before the broker asked
-// Dispatch anything: the session a broker with no project-access client made, or one made before
-// this rule. Once the machine asks, that session's ask for an agent-tier shared secret is denied
-// restricted-member, an ask for a name it holds a grant of is denied rather than handed the grant
-// back, a human-tier ask is denied rather than put to anyone, and the release of its other grant
-// is refused and the grant ended. The control is a full member's session on the same machine,
-// which is given and released what it was. A session whose person Dispatch cannot be asked about
-// is refused both its ask and its release (*projectaccess.MemberKindUncheckable), with no request
-// written and nothing released, and is given and released both once Dispatch answers again.
-//
-// The airlock proxy's connection read is held to the same rule on every connection: a grant the
-// proxy already read a full member's values for is refused, and ended, at the next connection
-// once Dispatch calls the person a restricted member, and refused uncheckable while Dispatch
-// cannot be asked.
-//
-// A Google group that owns a secret, or that a secret's requesters list names, gives a restricted
-// member of it nothing either (groupSecrets, over a group reader that lists the person, fresh):
-// once the machine asks, an ask for the group's agent-tier secret is denied and the grant of it
-// the session got as a member ended, the release of its grant of a secret listed by the group is
-// refused and that grant ended, a fresh ask for that secret is denied, a human-tier secret listed
-// by the group is not put to its owner, and another member's approval of the group's human-tier
-// secret the session left pending is the policy's denial. The control is a full member of the
-// same group, which reuses, is released, is put to the owner and is granted what it was.
-//
-// The same holds of an Anthropic federation secret the group owns and lists, whose release the
-// broker mints: the release of the grant the session got as a member before the machine asked
-// mints nothing and ends the grant, another member's approval of the one it left pending is the
-// policy's denial, and a fresh ask is denied. The control is a full member of the same group,
-// minted the token once, granted and given its grant back.
 func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	t.Parallel()
 	const (
@@ -211,8 +180,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 				f := newGroupFixture(t)
 				f.directory.Set(approversGroup, groupMember, secondMember, groupApprover)
 				session, key := newEnrollment(t, f.m.Store, "session", "group-box-"+t.Name(), new(who.person), nil)
-				// What the session holds was given as a member of the group, before the machine
-				// asked Dispatch anything.
 				heldTeam := f.ask(t, session, key, "TEAM_TOKEN")
 				heldListed := f.ask(t, session, key, "LISTED_TOKEN")
 				for _, held := range []Request{heldTeam, heldListed} {
@@ -339,8 +306,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 					}
 					return req
 				}
-				// Before the machine asks Dispatch: FED_A asked for and approved by another member
-				// of the group, and FED_B left pending on the group.
 				heldA := ask(t, "FED_A")
 				if heldA.State != "pending" || heldA.RecordID == nil {
 					t.Fatalf("Create(FED_A) as a member = %+v; want it pending on the group", heldA)
@@ -408,17 +373,6 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	})
 }
 
-// TestARestrictedMembersGrantEndsWhateverItsNames: a restricted member's grant is ended at its
-// next release before any of its names is re-checked, so a grant whose first name the policy no
-// longer serves, which on its own is a pause and not an end (noLongerServed), still ends, and ends
-// as a restricted member's (errRestrictedMember). The control is the same grant shape under a full
-// member, which is refused for the name that is gone and left live.
-//
-// An approval of a request a restricted member's session left pending writes no grant whatever
-// its names either: when the policy no longer serves any of them, so that no name is left for the
-// policy to deny, the approval is still the policy's denial, restricted-member. The control is the
-// same approval of a full member's request for the same name, which is granted, as an approval of
-// a name the policy no longer serves is (its release is then refused for the name).
 func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@outside.example"
@@ -438,7 +392,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	}
 	outsiderSession, outsiderGrant := twoNames(t, outsider)
 	fullSession, fullGrant := twoNames(t, fixtureOperator)
-	// Each person's session also leaves a request for GONE_KEY pending before the policy drops it.
 	pendingGoneKey := func(t *testing.T, person string) Request {
 		t.Helper()
 		session, key := newEnrollment(t, m.Store, "session", person+"-asks-"+t.Name(), new(person), nil)
@@ -469,8 +422,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	}
 	requireGrantEnded(t, m, outsiderGrant)
 
-	// The control: a full member's grant of the same names is refused for the name that is gone,
-	// a pause, and stays live.
 	if _, err := m.Values(ctx, fullGrant, fullSession, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || errors.Is(err, errRestrictedMember) {
 		t.Fatalf("Values of %s's grant whose first name is gone = %v; want ErrGrantNotLive for the name, not a restricted member's end", fixtureOperator, err)
 	}
@@ -479,8 +430,6 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 		t.Fatalf("%s's grant %s revoked = %t, %v; want it left live", fixtureOperator, fullGrant, revoked, err)
 	}
 
-	// The approval of the restricted member's request whose one name the policy no longer serves
-	// is the policy's denial, restricted-member, and writes no grant.
 	dec, err := m.ApplyDecision(ctx, *outsiderPending.RecordID, true, "bob@example.com")
 	if err != nil || dec.State != "denied" || dec.GrantID != "" || !strings.Contains(dec.Detail, "GONE_KEY: "+policy.ReasonRestrictedMember) {
 		t.Fatalf("ApplyDecision(approve %s's GONE_KEY, no longer served) = %+v, %v; want it denied naming %s and no grant", outsider, dec, err, policy.ReasonRestrictedMember)
@@ -490,18 +439,11 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 		t.Fatalf("%s's GONE_KEY request holds %d grants, %v; want none", outsider, grants, err)
 	}
 
-	// The control: the same approval of the full member's request is granted.
 	if dec, err := m.ApplyDecision(ctx, *fullPending.RecordID, true, "bob@example.com"); err != nil || dec.State != "granted" || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(approve %s's GONE_KEY, no longer served) = %+v, %v; want it granted", fixtureOperator, dec, err)
 	}
 }
 
-// TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing: a request a restricted member's
-// session left pending from before the broker asked Dispatch is not granted by an approval: the
-// approval asks Dispatch first and records the request as the policy's denial, restricted-member,
-// with no grant written; and the model judge's read of the policy (JudgePolicy) answers deny,
-// restricted-member, before it would spend a model call. The control is a full member's pending
-// request on the same machine, which the same approval grants.
 func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@outside.example"
@@ -559,10 +501,6 @@ func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 	}
 }
 
-// TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead: the model judge's approval asks what
-// kind of member the session's person is, afresh and under its bound, and while Dispatch cannot
-// say, the approval is refused, *projectaccess.MemberKindUncheckable, and nothing is granted; once
-// Dispatch answers, the same approval grants.
 func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 	t.Parallel()
 	m, _, req := judgeHeldTeamRequest(t)
@@ -631,9 +569,6 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				m.PodOperators = map[string]string{pod.of.account: pod.of.person}
 				enr, key := pod.of.enroll(t, m.Store, "pod-"+t.Name())
 
-				// What the pod holds was given while the setting mapped its account to the person and
-				// before the machine asked Dispatch anything: a pod a broker with no project-access
-				// client enrolled, or one enrolled before the member-kind rule.
 				_, heldToken := grantOf(t, m, enr, key, "needs the token", "SHARED_TOKEN")
 				_, heldOther := grantOf(t, m, enr, key, "needs the other", "SHARED_OTHER")
 				_, airlocked := grantOf(t, m, enr, key, "carried by the airlock", "AWS_KEY")
@@ -648,8 +583,6 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				}
 
 				change.apply(m.PodOperators, pod.of.account)
-				// The case under test: the pod acts for no person now, and its row keeps the person
-				// it was enrolled for.
 				if row, err := m.enrollment(ctx, enr); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != pod.of.person {
 					t.Fatalf("after %s, enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", change.name, enr, row, err, deref(m.operatorOf(row)), pod.of.person)
 				}
@@ -753,7 +686,6 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 	}
 }
 
-// requireGrantEnded fails t unless grant is revoked.
 func requireGrantEnded(t *testing.T, m *Machine, grant string) {
 	t.Helper()
 	var revoked bool

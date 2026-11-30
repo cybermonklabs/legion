@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestARefusedTagValueOrNameIsNotPrinted: each tag flag's rule, and the NAME a form takes, refuses
-// a made-up secret put where a person types the value, naming the flag (or NAME) and its rule,
-// and no part of the secret. Control: each rule still takes a value it accepts.
 func TestARefusedTagValueOrNameIsNotPrinted(t *testing.T) {
 	t.Parallel()
 	// The secret holds a '.', which no GitHub login holds, an upper-case letter, which no scope

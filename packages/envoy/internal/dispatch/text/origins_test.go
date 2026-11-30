@@ -8,9 +8,6 @@ import (
 // twoOrigins is a Dispatch that answers at a canonical origin and at a second served address.
 var twoOrigins = NewOrigins("https://a.example.test", "https://b.example.test")
 
-// A dashboard URL of either origin a Dispatch answers at is the reference its `dispatch://` form
-// is: an issue page names the issue, and a spec page's block fragment names the block, whichever
-// origin wrote the link. Every reader takes the same origins: Extract, ParseRef and Mentions.
 func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 	for _, tc := range []struct {
 		dispatch string
@@ -38,8 +35,6 @@ func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 	}
 }
 
-// A URL of a host that is no origin of this Dispatch is an ordinary link, kept as a URL reference,
-// however Dispatch-shaped its path; and so is one of an origin's host under another scheme.
 func TestAURLOfAnotherHostIsNoReference(t *testing.T) {
 	for _, page := range []string{"https://other.example.test/issues/ABC-1", "http://b.example.test/issues/ABC-1", "https://b.example.test.other.example.test/issues/ABC-1"} {
 		got := Extract(page, twoOrigins)
@@ -52,7 +47,6 @@ func TestAURLOfAnotherHostIsNoReference(t *testing.T) {
 	}
 }
 
-// With no origins, text reads only `dispatch://` references: a dashboard URL is a URL.
 func TestNoOriginsReadsOnlyDispatchReferences(t *testing.T) {
 	got := Extract("dispatch://ABC-1 https://a.example.test/issues/ABC-1", Origins{})
 	if len(got) != 2 || got[0].Kind != "issue" || got[0].IssueKey != "ABC-1" || got[1].Kind != "url" {
@@ -60,8 +54,6 @@ func TestNoOriginsReadsOnlyDispatchReferences(t *testing.T) {
 	}
 }
 
-// NewOrigins skips a value that is empty or names no scheme and host, so a list with such a value
-// reads exactly the others, and a list of nothing else names no origin.
 func TestNewOriginsSkipsWhatNamesNoOrigin(t *testing.T) {
 	if hosts := NewOrigins("", "not a url").Hosts(); len(hosts) != 0 {
 		t.Fatalf("NewOrigins of an empty value and one with no scheme or host names the hosts %q, want none", hosts)
@@ -75,8 +67,6 @@ func TestNewOriginsSkipsWhatNamesNoOrigin(t *testing.T) {
 	}
 }
 
-// An origin with a base path keeps it: a URL is read against the origin whose scheme and host it
-// has, with that origin's own path, so one Dispatch at a path and another at a host both read.
 func TestEachOriginKeepsItsOwnBasePath(t *testing.T) {
 	origins := NewOrigins("https://a.example.test/dispatch/", "https://b.example.test")
 	for page, want := range map[string]string{

@@ -31,10 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// endedPerson is the person signed in on the box in these tests.
 const endedPerson = "ada@example.com"
 
-// renewalFailure is one way the renewal of a person's sign-in fails after its first trade landed.
 type renewalFailure struct {
 	name string
 	// issuerStatus and issuerCode are the issuer's answer to the refresh of the kept refresh
@@ -81,17 +79,12 @@ func newRenewalRig(t *testing.T, f renewalFailure) (rig *signInRig, record SignI
 	return rig, rig.signIn(t, endedPerson), func() { now = renewal }
 }
 
-// apply makes the issuer answer f's refusal to every refresh from now on; the broker's hold is
-// already in its answers.
 func (f renewalFailure) apply(rig *signInRig) {
 	if f.issuerStatus != 0 {
 		rig.issuer.FailToken(f.issuerStatus, f.issuerCode)
 	}
 }
 
-// personClient is the client `agent-secrets login` and SignInAuthority build for record: its
-// subject the person's own identity, renewed through the rig's device flow, and this machine as
-// the actor, on the rig's clock.
 func personClient(t *testing.T, rig *signInRig, record SignInRecord, after func(time.Duration) <-chan time.Time) *Client {
 	t.Helper()
 	client, err := New(Config{
@@ -109,10 +102,6 @@ func personClient(t *testing.T, rig *signInRig, record SignInRecord, after func(
 	return client
 }
 
-// TestASignInTheIssuerEndedIsNotServedFromTheTokenInHand: once the issuer ends the sign-in, Token
-// at the renewal moment answers ErrSignInEnded and holds nothing, though the token the sign-in
-// traded for is still live; with the issuer then down as well, Token answers that failure rather
-// than the old token. A failure a later trade can cure answers the token in hand.
 func TestASignInTheIssuerEndedIsNotServedFromTheTokenInHand(t *testing.T) {
 	for _, f := range renewalFailures {
 		t.Run(f.name, func(t *testing.T) {
@@ -146,21 +135,12 @@ func TestASignInTheIssuerEndedIsNotServedFromTheTokenInHand(t *testing.T) {
 	}
 }
 
-// TestASignInTheIssuerEndedStopsTheRenewalLoop: Run renews a person's sign-in at the issuer, and
-// once the issuer ends it Run returns ErrSignInEnded at once, with no wait to trade again, and
-// drops the token in hand as Token does: a Token on the same client after Run returns asks the
-// issuer again and answers the refusal, though the token the ended sign-in traded for is still
-// fresh. A failure a later trade can cure is waited out from defaultRetryWait, the loop ending
-// with no error when its context does, and the token in hand stays the one Token answers.
 func TestASignInTheIssuerEndedStopsTheRenewalLoop(t *testing.T) {
 	for _, f := range renewalFailures {
 		t.Run(f.name, func(t *testing.T) {
 			rig, record, _ := newRenewalRig(t, f)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			// The first wait is the renewal of the token that landed, which fires at once so the
-			// loop renews now. Every wait after it is a retry: it ends the loop's context, so a
-			// loop that waits to trade again returns nil.
 			var waits []time.Duration
 			client := personClient(t, rig, record, func(d time.Duration) <-chan time.Time {
 				waits = append(waits, d)
@@ -204,12 +184,6 @@ func TestASignInTheIssuerEndedStopsTheRenewalLoop(t *testing.T) {
 	}
 }
 
-// TestAnIssuerEndingASignInWhoseTokenIsStillLiveFallsBackToTheMachine: the issuer's refusal is as
-// final when the authority holds a live token as when it holds none
-// (TestARefreshTokenTheIssuerNoLongerHonoursFallsBackToTheMachine). The enrolment answers no
-// authority and no error, so it enrols under this machine; the refusal is remembered, which the
-// issuer granting again proves, since the broker sees no trade after it; and it is logged once.
-// A failure a later trade can cure keeps the person's credential, logging no refusal.
 func TestAnIssuerEndingASignInWhoseTokenIsStillLiveFallsBackToTheMachine(t *testing.T) {
 	const refusedLine = "this machine's sign-in was refused; sessions enrol under this machine's own authority"
 	for _, f := range renewalFailures {

@@ -170,7 +170,6 @@ func TestAStoredRecordIsReadBackWhateverTextItHolds(t *testing.T) {
 	}
 }
 
-// jsonEscape is s as the text of a JSON string, without its quotes.
 func jsonEscape(s string) string {
 	text, _ := json.Marshal(s)
 	return string(text[1 : len(text)-1])

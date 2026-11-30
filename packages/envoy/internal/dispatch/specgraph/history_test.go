@@ -61,13 +61,6 @@ func TestFixtureHistoryListsBothPathsOfAMove(t *testing.T) {
 	}
 }
 
-// ReadFixtureHistory reads each history.json of the scenarios, in the layout that the repository's
-// JSON formatter gives them, and refuses what the strict JSON reader refuses (a field it does not
-// know, one written in other letters or two times, a byte that is not UTF-8, text after the
-// history, a value of another type, named with the form of history.json and its place), a commit
-// with no id, an id on two commits, a tree with no path and a content label of no letter and no
-// digit: "", a space, a tab, a non-breaking space and only punctuation. A label of one letter names
-// a content. A path of a tree keeps its own letters, and a path of one space is one that git holds.
 func TestReadFixtureHistory(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob("testdata/scenarios/*/history.json")
@@ -424,13 +417,6 @@ func TestGitHistoryIsTheSameUnderEachSetting(t *testing.T) {
 	}
 }
 
-// H2: a GitHistory whose Dir is no clone, or a directory that does not exist, lists no path, and
-// it has not read two equal trees: Changed gives an error that names Dir and git's own reason, and
-// the derivation gives no state, where the same input with a history that holds the two trees
-// reads its state: deriveChecks gives no check state, and Derive, which the command calls, gives
-// the zero State, no check and no statement. The case: TestCheckState's base, a pass and a caught
-// failing example at c2 too, and the subject c2, so the check reads true there with the
-// FixtureHistory (the control).
 func TestAGitHistoryThatCannotReadItsCloneGivesNoState(t *testing.T) {
 	t.Parallel()
 	s := newCheckCase(t)

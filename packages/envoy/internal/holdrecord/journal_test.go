@@ -17,12 +17,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// rig is the broker's hold routes over a Postgres schema of the row's own (holdrecordtest).
 type rig struct{ *holdrecordtest.Broker }
 
 func newRig(t *testing.T) rig { return rig{holdrecordtest.Start(t)} }
 
-// client is the operator's client of the rig, as an operator process makes one.
 func (r rig) client(t *testing.T) *holdrecord.Client { return r.Client(t) }
 
 // once sets a hook that acts on the first request match accepts, and on no other: a write the
@@ -57,8 +55,6 @@ func lose(served http.Handler) func(http.ResponseWriter, *http.Request) bool {
 	}
 }
 
-// row reads the hold row, writing the first one, released with no hold id, by Bootstrap when there
-// is none.
 func row(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 	t.Helper()
 	ctx := context.Background()
@@ -76,9 +72,6 @@ func row(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 	return got
 }
 
-// hold runs a workflow's start as the operator does: the row from released to prepare under
-// holdID, the journal started with step1, hold set admitted with the row prepare, the row moved to
-// held and hold set's done entry. It returns the held row.
 func hold(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Workflow, step1 map[string]string) holdrecord.Row {
 	t.Helper()
 	held := prepare(t, c, holdID, w, step1)
@@ -88,8 +81,6 @@ func hold(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Workfl
 	return held
 }
 
-// prepare is hold up to hold set's done entry: hold set admitted and the row held, its intent
-// pending.
 func prepare(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Workflow, step1 map[string]string) holdrecord.Row {
 	t.Helper()
 	ctx := context.Background()
@@ -114,8 +105,6 @@ func prepare(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Wor
 	return held
 }
 
-// release ends a hold as hold release does: its admission, the row's move to released, and its
-// done entry.
 func release(t *testing.T, c *holdrecord.Client, holdID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -131,7 +120,6 @@ func release(t *testing.T, c *holdrecord.Client, holdID string) {
 	}
 }
 
-// run admits a command and writes its done entry.
 func run(t *testing.T, c *holdrecord.Client, holdID string, req holdrecord.Request, inputs, outputs map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -145,8 +133,6 @@ func run(t *testing.T, c *holdrecord.Client, holdID string, req holdrecord.Reque
 
 func cmd(command string) holdrecord.Request { return holdrecord.Request{Command: command} }
 
-// recreateStops runs a buckets-recreate hold's backup and then its recreate until its own check
-// refuses after its change, and writes the recreate's stop recording left.
 func recreateStops(t *testing.T, c *holdrecord.Client, holdID, left string) {
 	t.Helper()
 	ctx := context.Background()
@@ -172,7 +158,6 @@ func journal(t *testing.T, c *holdrecord.Client, holdID string) (holdrecord.Done
 	return d, gen
 }
 
-// refused fails t unless err is target, naming what.
 func refused(t *testing.T, step string, err, target error, what string) {
 	t.Helper()
 	if !errors.Is(err, target) || !strings.Contains(err.Error(), what) {
@@ -180,7 +165,6 @@ func refused(t *testing.T, step string, err, target error, what string) {
 	}
 }
 
-// last is the journal's latest entry.
 func last(t *testing.T, d holdrecord.Done) holdrecord.Operation {
 	t.Helper()
 	if len(d.Ops) == 0 {
@@ -191,9 +175,6 @@ func last(t *testing.T, d holdrecord.Done) holdrecord.Operation {
 
 var twoDisks = map[string]string{"step1_disk_id.A": "1", "step1_disk_id.B": "2"}
 
-// The hold's client and its journal on the broker's own routes over Postgres: every command is
-// admitted and journaled as the hold's design states, every refusal is the one it names, and every
-// answer is verified. Each row runs on a schema of its own.
 func TestTheHoldJournal(t *testing.T) {
 	ctx := context.Background()
 
@@ -291,9 +272,6 @@ func TestTheHoldJournal(t *testing.T) {
 			t.Fatalf("Records of the journal = %+v, %v", records, err)
 		}
 		before := records[0]
-		// Another process writes the record between Admit's read and its write, the record's
-		// content unchanged and its gen one up, so the write Admit read for is refused and its
-		// second decision admits it again.
 		fired := r.once(recordPut, func(http.ResponseWriter, *http.Request) bool {
 			if _, err := other.PutRecord(ctx, "h-between", "done", "hold", before.Gen, before.Value); err != nil {
 				t.Errorf("the write between: %v", err)
@@ -352,7 +330,6 @@ func TestTheHoldJournal(t *testing.T) {
 			holdrecord.WorkflowStreamsCensus} {
 			holdID := "h-order-" + strconv.Itoa(i)
 			prepare(t, c, holdID, w, twoDisks)
-			// hold set's own check refused in held: its stop entry ends its intent with no done.
 			if err := c.AppendStop(ctx, holdID, holdrecord.CommandSet, "a step of 2 to 6 failed"); err != nil {
 				t.Fatalf("%s: hold set's stop entry: %v", w, err)
 			}
@@ -375,7 +352,6 @@ func TestTheHoldJournal(t *testing.T) {
 			if !sawAbort {
 				t.Fatalf("%s's table does not name hold abort, which every workflow admits as its way out", w)
 			}
-			// With no entry but hold set's, nothing changed, and hold release is admitted.
 			release(t, c, holdID)
 		}
 	})
@@ -494,8 +470,6 @@ func TestTheHoldJournal(t *testing.T) {
 	})
 
 	t.Run("a final command killed during its done entry leaves no entry or the completed record", func(t *testing.T) {
-		// Killed before the write reached the broker: no done entry, and the rerun is admitted and
-		// completes the record.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-killed", holdrecord.WorkflowBucketsCreate, nil)
@@ -513,7 +487,6 @@ func TestTheHoldJournal(t *testing.T) {
 		if d, _ := journal(t, c, "h-killed"); !d.Complete {
 			t.Fatal("the rerun's done entry did not complete the record")
 		}
-		// Killed after the broker stored the write: the record is complete, and a rerun reads it so.
 		r2 := newRig(t)
 		c2 := r2.client(t)
 		hold(t, c2, "h-killed2", holdrecord.WorkflowBucketsCreate, nil)
@@ -652,11 +625,6 @@ func TestTheHoldJournal(t *testing.T) {
 		}
 	})
 
-	// A released row lost after a completed hold, the log's latest entry released: Bootstrap
-	// answers a RestoreGenError, and RestoreRow of released with no hold id at its gen writes the
-	// row once, after which the next hold is set. Fails while RestoreRow refuses that shape, which
-	// left the operator to invent a hold id, and while the route refuses released after a released
-	// entry.
 	t.Run("a released row lost after a completed hold is restored released at the gen the route named", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -705,9 +673,6 @@ func TestTheHoldJournal(t *testing.T) {
 		}
 	})
 
-	// Bootstrap writes the first row, gen 1, released, no hold id, once. With the row there it
-	// answers row_exists; with the row deleted mid-hold, the log holds entries, and it answers the
-	// route's 409 as it is, a RestoreGenError naming restore_gen, writing nothing.
 	t.Run("Bootstrap writes the first row once and answers any 409 as it is", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -808,7 +773,6 @@ func TestTheHoldJournal(t *testing.T) {
 		}
 		_, err = c.Admit(ctx, "h-moved", holdrecord.Request{Command: "hold prove", DisksMoved: moved}, nil)
 		refused(t, "a prove after completion with no disk moved", err, holdrecord.ErrAlreadyDone, "the record is complete")
-		// A restore lands on B, which the prove did not name: against the expected map that is a move.
 		moved, err = holdrecord.Moved(d, map[string]string{"A": "7", "B": "8"})
 		if err != nil || !moved {
 			t.Fatalf("Moved after a restore on B = %v, %v", moved, err)
@@ -850,7 +814,6 @@ func TestTheHoldJournal(t *testing.T) {
 		if _, err := c.Admit(ctx, "h-busy", cmd("convert"), nil); err != nil {
 			t.Fatal(err)
 		}
-		// convert's process is gone, its intent pending.
 		for _, command := range []string{"replay", "streams census", holdrecord.CommandRelease, "create-bucket"} {
 			_, err := c.Admit(ctx, "h-busy", cmd(command), nil)
 			refused(t, "Admit of "+command+" with convert pending", err, holdrecord.ErrBusy, "convert")

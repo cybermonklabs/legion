@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 )
 
-// The display tree a response carries is ReadForDisplay's own tree as the wire encoding writes
-// it, encoded once and kept by the text it was read from, so two readers of one comment are
-// served the same bytes. The read mints no block id, so a second read of one text is the same
-// bytes without a generator being held still for it.
 func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	t.Parallel()
 	const markdown = "A **bold** line nothing else in this package reads.\n"
@@ -32,11 +28,6 @@ func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	}
 }
 
-// The cache the display trees are kept in holds at most what it is given room for, and the least
-// recently read entry is the one that leaves. The cache itself is shared (bytelru), which has its
-// own tests; this one holds the trees to the bound DisplayCacheBytes promises, under the key this
-// package builds. What each tree is charged against that bound, its array, its key and its entry
-// (displayCacheEntrySize), is TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound's.
 func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	const limit int64 = 64
@@ -49,7 +40,6 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	if _, held := cache.Get(first); !held {
 		t.Fatalf("the first tree left while the cache still had room")
 	}
-	// Reading the first put the second at the back, so the third evicts it.
 	cache.Put(third, make(json.RawMessage, 32))
 	if _, held := cache.Get(second); held {
 		t.Errorf("the least recently read tree stayed")
@@ -133,7 +123,6 @@ type snippetRun struct {
 	highlighted bool
 }
 
-// snippetRuns decodes a one-paragraph snippet tree into its runs.
 func snippetRuns(t *testing.T, tree []byte) []snippetRun {
 	t.Helper()
 	var root struct {

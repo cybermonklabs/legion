@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/renew_outage_test.go
 //go:build linux
 
 package helper
@@ -50,7 +49,6 @@ type outageBroker struct {
 	renewedOK bool
 }
 
-// renewed answers whether a renewal has got through, for a row to wait on.
 func (b *outageBroker) renewed() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -182,8 +180,6 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 					t.Fatal("the renew loop gave up on the session instead of enrolling it again")
 				}
 			} else {
-				// A loop that ended before a renewal got through has given its answer: the
-				// lease ran out under it, or it gave the session up.
 				if ended {
 					if got {
 						t.Fatal("the renew loop lapsed the session, want it renewed and held")

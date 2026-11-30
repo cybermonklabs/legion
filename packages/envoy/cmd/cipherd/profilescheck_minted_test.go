@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// checkProfiles runs `profiles check` on the file profiles holds with args after it, and answers
-// its exit status, its stdout and its stderr.
 func checkProfiles(t *testing.T, profiles string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -16,20 +14,10 @@ func checkProfiles(t *testing.T, profiles string, args ...string) (int, string, 
 	return code, stdout.String(), stderr.String()
 }
 
-// withKinds is profiles, a profiles file mintedProfiles wrote, with kinds, a JSON list of kinds,
-// declared before its profiles.
 func withKinds(profiles, kinds string) string {
 	return `{"kinds": ` + kinds + `, ` + strings.TrimPrefix(profiles, "{")
 }
 
-// TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock: `profiles check` refuses, exit 1, naming
-// the profile and the fault, every dpop block the boot refuses for its shape alone - a "*." host,
-// two hosts, no allow list, a header other than Authorization, a kind whose hosts hold its host -
-// whatever its arguments (config.MintedEntryRules). Given --private-upstream, the value the
-// broker's BROKER_PROXY_PRIVATE_UPSTREAM holds, it also refuses a dpop block of another host than
-// the destination's, and takes the destination's with no line saying anything was not checked.
-// Without the flag it takes that block, exits 0 and writes one line saying the block's tie to the
-// destination was not checked, so the command says what it could not see.
 func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 	t.Parallel()
 	wildcard := `[{"name": "wildcard", "hosts": ["*.test"], "ways": ["swap"]}]`
@@ -70,8 +58,6 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 			t.Errorf("profiles check with --private-upstream %s = exit %d, stderr %q; want exit 2 naming the setting and loopback, as the broker's start refuses it", value, code, stderr)
 		}
 	}
-	// Two destinations, each bound by a dpop block of its own host, pass; a destination no block
-	// binds is refused, naming its host; and a host named twice is no value the setting takes.
 	const both = "dispatch.test=http://10.0.0.5:8766 results.test=http://10.0.0.6:8766"
 	eachOwn := `{"profiles": [` +
 		`{"name": "FIRST_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}, ` +

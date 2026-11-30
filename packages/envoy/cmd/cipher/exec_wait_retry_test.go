@@ -25,7 +25,6 @@ const (
 	flakyValue     = "flaky-value"
 )
 
-// pollAnswer is one answer flakyBroker gives a status poll of flakyRequestID.
 type pollAnswer func(t *testing.T, w http.ResponseWriter)
 
 // resetAfter answers a status poll by writing sent, raw, then ending the connection with a TCP
@@ -62,7 +61,6 @@ var (
 	cutPoll   = resetAfter("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"state\":\"pend")
 )
 
-// statePoll answers the poll with the request in state, its grant grant-flaky once granted.
 func statePoll(state string) pollAnswer {
 	return func(_ *testing.T, w http.ResponseWriter) {
 		var grantID any
@@ -76,7 +74,6 @@ func statePoll(state string) pollAnswer {
 	}
 }
 
-// refusedPoll answers the poll with status and body as contentType.
 func refusedPoll(status int, contentType, body string) pollAnswer {
 	return func(_ *testing.T, w http.ResponseWriter) {
 		w.Header().Set("Content-Type", contentType)
@@ -118,13 +115,6 @@ func flakyBroker(t *testing.T, polls []pollAnswer) (*httptest.Server, *atomic.In
 	return srv, served
 }
 
-// TestExecFormWaitOutlivesFailedStatusPolls: a status poll that got no answer about the request
-// (a reset connection, an outage from the broker or a front door before it: a 5xx, a 408 or a
-// 429) does not end the exec form's wait. The command keeps polling until --wait runs out, says so
-// once per run of such failures, and runs the command when a later poll finds the request granted.
-// A wait that runs out while its polls still fail exits 75, as a wait that ran out on a pending
-// request does, naming the request, the last failure and the command that still collects the
-// grant. A refusal no retry changes (an unknown request's 404) still ends the wait at once.
 func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -140,7 +130,6 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 		wait  string
 		polls []pollAnswer
 		exit  int
-		// lines is how many keeps-waiting lines stderr carries: one per run of failed polls.
 		lines int
 		// says is what else stderr must carry.
 		says []string
@@ -211,16 +200,12 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 					t.Errorf("stderr = %q, want it to carry %q", stderr, want)
 				}
 			}
-			// The broker's address is clean, so every line naming a failed read prints the call
-			// it made, whatever wait that read asked the broker to hold it for.
 			if strings.Contains(stderr, redact.NotPrinted) {
 				t.Errorf("stderr = %q: a read of a clean broker address prints its call", stderr)
 			}
 			if row.exit == exitPending && strings.Contains(stderr, "is still waiting for approval") {
 				t.Errorf("stderr = %q: a wait that ran out on failed polls says it read the request pending", stderr)
 			}
-			// A wait that ended on an answer asked exactly the polls the script lists; one that ran
-			// out asked at least them.
 			if n := int(served.Load()); n < len(row.polls) || (row.exit != exitPending && n != len(row.polls)) {
 				t.Errorf("the broker served %d status polls, want %d", n, len(row.polls))
 			}

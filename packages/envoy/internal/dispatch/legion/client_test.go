@@ -31,7 +31,6 @@ func stateServer(t *testing.T, body string) *httptest.Server {
 	return server
 }
 
-// stuffing is an endless run of the letter a: the padding of a paddedState.
 type stuffing struct{}
 
 func (stuffing) Read(p []byte) (int, error) {
@@ -215,8 +214,6 @@ func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 		})
 	}
 
-	// A document one byte over the cap, which stateServer writes in one call: the failure names
-	// the cap's value, 67108864 bytes, and the size is ResponseLimit+1, where the read stopped.
 	over := stateServer(t, stateOfSize(ResponseLimit+1))
 
 	_, bytes, err := New(over.URL).State(t.Context())

@@ -18,8 +18,6 @@ var startupOAuthToken struct {
 	taken bool
 }
 
-// snapshotStartupOAuthToken records what the process holds of GOOGLE_OAUTH_ACCESS_TOKEN, which
-// the Secret Manager store reads as an operator's access token.
 func snapshotStartupOAuthToken() {
 	startupOAuthToken.value, startupOAuthToken.set = os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
 	startupOAuthToken.taken = true

@@ -11,13 +11,6 @@ import (
 // edgeAddress is the broker's address at its edge (BROKER_EDGE_URL) in these tests.
 const edgeAddress = "https://secrets.edge.example"
 
-// TestASessionRequestSignedForTheEdgeIsAnotherBrokers: a session's request whose record names the
-// broker's edge address is no request of this broker. No approver's list shows it, and the
-// session's next ask of this broker for the same name ends it as a request signed for another
-// broker address, as one of a third address is ended.
-//
-// The named revert: take the edge address for a record of every kind in
-// record.VerifyStoredRequestObject, and the request is listed.
 func TestASessionRequestSignedForTheEdgeIsAnotherBrokers(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)

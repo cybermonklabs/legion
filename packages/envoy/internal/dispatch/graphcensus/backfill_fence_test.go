@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// preStoreDocument is one document as a build before the node and tuple store left it: its id,
-// its address, and one document_blocks row per block that names no node.
 type preStoreDocument struct {
 	artifactID, refKey string
 }
@@ -341,7 +339,6 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block {
 		t.Errorf("the kept reference names (%v, %v), want (%s, %s)", nodeKind, nodeAddress, refs.BlockNodeKind, block)
 	}
-	// The report counts what the run wrote: the kept reference and its one tuple.
 	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
 		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
 	}

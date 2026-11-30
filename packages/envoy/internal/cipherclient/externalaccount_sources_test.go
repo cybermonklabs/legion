@@ -86,7 +86,6 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			return map[string]any{"environment_id": "aws1", "region_url": metadata + "/region", "url": metadata + "/credentials",
 				"regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"}
 		}, func(t *testing.T, got string) {
-			// The subject token is the signed GetCallerIdentity request, URL-encoded JSON.
 			decoded, err := url.QueryUnescape(got)
 			if err != nil {
 				t.Fatalf("the AWS subject token does not unescape: %v", err)
@@ -158,7 +157,6 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 	}
 }
 
-// equals is a subject token check that wants want.
 func equals(want string) func(t *testing.T, got string) {
 	return func(t *testing.T, got string) {
 		t.Helper()

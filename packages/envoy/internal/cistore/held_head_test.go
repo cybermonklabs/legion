@@ -32,7 +32,6 @@ func suiteObservation(h head, id, appID, status, conclusion, observedAt string) 
 	}
 }
 
-// cachedAsStored waits until the cache holds h's record as the bucket does, and returns it.
 func cachedAsStored(t *testing.T, s *Store, h head) State {
 	t.Helper()
 	stored := getState(t, s, h.owner, h.repo, h.number, h.sha)
@@ -44,7 +43,6 @@ func cachedAsStored(t *testing.T, s *Store, h head) State {
 	return stored
 }
 
-// heldRig is a store over the test NATS, its summarizer, and the logger its passes write to.
 type heldRig struct {
 	t      *testing.T
 	store  *Store
@@ -80,18 +78,15 @@ func (r *heldRig) record(observations ...contracts.CIObservation) {
 	}
 }
 
-// pass runs one summarizer pass at now and returns how many records it held back.
 func (r *heldRig) pass(now int64) int {
 	held, _, _ := r.z.pass(r.pub, r.logger, now)
 	return held
 }
 
-// heldLines is every held line the rig's passes logged.
 func (r *heldRig) heldLines() []map[string]any {
 	return warnings(r.logs, heldLine)
 }
 
-// wantHeldLines fails unless the rig's passes logged n held lines in all.
 func (r *heldRig) wantHeldLines(n int, what string) []map[string]any {
 	r.t.Helper()
 	lines := r.heldLines()
@@ -101,7 +96,6 @@ func (r *heldRig) wantHeldLines(n int, what string) []map[string]any {
 	return lines
 }
 
-// assertHeldLine fails unless line is at level and names h, st's generation and each of fields.
 func assertHeldLine(t *testing.T, line map[string]any, level string, h head, st State, fields map[string]any) {
 	t.Helper()
 	want := map[string]any{
@@ -130,7 +124,6 @@ func heldFields(checks int, running, suites []any, flags ...string) map[string]a
 	return fields
 }
 
-// finishedChecks records three completed check runs of h.
 func finishedChecks(h head) []contracts.CIObservation {
 	return []contracts.CIObservation{
 		h.check("build", 9101, "completed", "success", "2026-11-19T15:50:00Z"),
@@ -258,8 +251,6 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 					t.Fatalf("pass %d over the day held back %d records, want %d", i, held, tc.held)
 				}
 			}
-			// A write that moves neither the snapshot nor the hold - its last event moved back an
-			// hour - is a change the pass files the record again for, with no line.
 			setLastEventAt(t, r.store, tc.h.owner, tc.h.repo, tc.h.number, tc.h.sha, st.LastEventAt-time.Hour.Milliseconds())
 			r.pass(bound + day + 1)
 			r.wantHeldLines(1, "a second pass, a hundred over a day and a record filed again unchanged")
@@ -340,7 +331,6 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r.pass(bound + day)
 		r.wantHeldLines(0, "a settled record at the bound and a day after it")
 
-		// A record named while held that then settles drops what was logged of it.
 		later := head{"example-org", "example-repo", "50", "5e1d00000000000000000000000000000000000a"}
 		r.record(finishedChecks(later)...)
 		r.record(suiteObservation(later, "120620537894", githubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
@@ -366,12 +356,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 	})
 }
 
-// Each settlement the summary loop publishes logs one INFO line naming its head, generation and
-// snapshot, and whether it superseded an earlier settlement of the record, after the publication
-// succeeded. A publication NATS refuses, or one that fails, logs no such line; a failed one
-// retried logs it once it succeeds.
 func TestASettlementPublishedLogsOneLine(t *testing.T) {
-	// settlementOf decodes pub's last settlement.
 	settlementOf := func(t *testing.T, pub *recPub) Summary {
 		t.Helper()
 		var sum Summary

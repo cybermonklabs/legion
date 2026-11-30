@@ -175,7 +175,6 @@ func dispatchEventTypes(t *testing.T) []string {
 	seen := map[string]bool{}
 	var types []string
 	for _, line := range lines[start:] {
-		// The next top-level declaration ends the union.
 		if strings.HasPrefix(line, "export ") {
 			break
 		}

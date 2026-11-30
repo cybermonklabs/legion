@@ -59,9 +59,6 @@ func TestAMetadataIdentityNamesOnlyTheSettingsThatChoseIt(t *testing.T) {
 	}
 }
 
-// TestARefusedPersonIsNamedAndNotEchoed: an AGENT_SECRETS_PERSON that names nobody signed in is a
-// refused value from the environment, so the refusal names the variable and the people signed in,
-// not the value. Control: a person who is signed in is chosen.
 func TestARefusedPersonIsNamedAndNotEchoed(t *testing.T) {
 	store := storeFor(t)
 	if err := store.Write(signedIn(t, "ada@example.com")); err != nil {

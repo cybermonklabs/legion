@@ -420,8 +420,6 @@ func TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon(t *testing.T) {
 	}
 }
 
-// appendHorizonEvent appends one event of issue CORE-1, its seq taken off the issue's own counter
-// as events.Append takes it, and answers its id.
 func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var id int64
@@ -436,8 +434,6 @@ func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// horizonOfRule reads the horizon the newest backfill of the marking rule rule recorded, which has
-// to be there.
 func horizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
 	t.Helper()
 	var horizon int64

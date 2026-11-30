@@ -50,8 +50,6 @@ func (ts *testServer) revokeSubject(t *testing.T, person, issuer, subject, holde
 	return ts.ui(t, http.MethodPost, "/v1/person-subjects/revoke", body)
 }
 
-// revokedSubject is revokeSubject carrying generation, failing the test unless the broker answered
-// 200 revoked, and answering what it ended.
 func (ts *testServer) revokedSubject(t *testing.T, person string, subject, holder store.IssuerSubject, generation int64) wire.PersonSubjectRevokedResponse {
 	t.Helper()
 	status, body := ts.revokeSubject(t, person, subject.Issuer, subject.Subject, holder.Subject, &generation)
@@ -62,8 +60,6 @@ func (ts *testServer) revokedSubject(t *testing.T, person string, subject, holde
 	return answer
 }
 
-// pendingMachineLogin opens a machine login of person's on host through the device grant and
-// looks it up by its code, as Dispatch's page does, answering its record id and code.
 func (ts *testServer) pendingMachineLogin(t *testing.T, person, host string) (recordID, code string) {
 	t.Helper()
 	code = ts.openMachineLogin(t, newSigningKey(t), person, host)
@@ -89,8 +85,6 @@ func (ts *testServer) approveLoginAs(t *testing.T, recordID, code, person string
 	return ts.ui(t, http.MethodPost, "/v1/credential-requests/"+recordID+"/approve", body)
 }
 
-// replacedAt is the session generation the broker records for account as replaced at person's
-// address, nil for none.
 func (ts *testServer) replacedAt(t *testing.T, person string, account store.IssuerSubject) *int64 {
 	t.Helper()
 	var generation *int64
@@ -101,8 +95,6 @@ func (ts *testServer) replacedAt(t *testing.T, person string, account store.Issu
 	return generation
 }
 
-// approvedLogin opens person's machine login on host and approves it as account, failing the test
-// unless that minted a credential, whose id it answers.
 func (ts *testServer) approvedLogin(t *testing.T, person, host string, account *store.IssuerSubject) string {
 	t.Helper()
 	recordID, code := ts.pendingMachineLogin(t, person, host)
@@ -116,7 +108,6 @@ func (ts *testServer) approvedLogin(t *testing.T, person, host string, account *
 	return *approved.CredentialID
 }
 
-// mintedFrom counts the launcher credentials minted from record recordID.
 func (ts *testServer) mintedFrom(t *testing.T, recordID string) int {
 	t.Helper()
 	var n int
@@ -126,8 +117,6 @@ func (ts *testServer) mintedFrom(t *testing.T, recordID string) int {
 	return n
 }
 
-// approverAccountOf reads the approving account launcher credential id records, the zero value
-// for none.
 func (ts *testServer) approverAccountOf(t *testing.T, id string) store.IssuerSubject {
 	t.Helper()
 	var account store.IssuerSubject
@@ -148,9 +137,6 @@ func (ts *testServer) legacySignIn(t *testing.T, person, thumbprint, machine str
 	}
 }
 
-// pageSession writes person's session on the approval page under the cookie secret secret,
-// signed in by account, as the page's callback does; nil writes it as a broker from before
-// migration 0047 did, with no account recorded.
 func (ts *testServer) pageSession(t *testing.T, person, secret string, account *store.IssuerSubject) {
 	t.Helper()
 	hash, expires := sha256.Sum256([]byte(secret)), time.Now().Add(time.Hour)
@@ -166,8 +152,6 @@ func (ts *testServer) pageSession(t *testing.T, person, secret string, account *
 	}
 }
 
-// pageSessionLive reports whether the approval-page session under the cookie secret secret
-// still signs anyone in.
 func (ts *testServer) pageSessionLive(t *testing.T, secret string) bool {
 	t.Helper()
 	_, err := ts.Store.BrowserSession(context.Background(), sha256.Sum256([]byte(secret)), time.Now())
@@ -284,9 +268,6 @@ func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 	}
 }
 
-// TestTheSubjectRevokeRefusesARequestItCannotServe: a body missing any of its five fields, or
-// naming one account as both the replaced one and the holder, is 400 with the code that says
-// which, and records nothing: the account it named still approves.
 func TestTheSubjectRevokeRefusesARequestItCannotServe(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -311,14 +292,6 @@ func TestTheSubjectRevokeRefusesARequestItCannotServe(t *testing.T) {
 	ts.approvedLogin(t, testApprover, "example-host-unrefused", &replaced)
 }
 
-// TestARevokeRecordsItsGenerationAndAnApprovalCheckedBeforeItIsRefused: the revoke records the
-// session_generation it carries beside the replaced account, and a repeat raises it to the greater
-// of the two. A repeat carrying a lower one was superseded by the revoke that recorded the greater:
-// it answers 200 "superseded", with superseded_by that greater generation, and records nothing. A
-// machine-login approval carrying an approver_session_generation below the recorded generation,
-// checked at Dispatch before the replacement, is 403 APPROVER_REPLACED and mints nothing, the login
-// staying pending, whether it names no account or the holder; one carrying that generation, or a
-// greater one, is approved and mints.
 func TestARevokeRecordsItsGenerationAndAnApprovalCheckedBeforeItIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -372,8 +345,6 @@ func TestARevokeRecordsItsGenerationAndAnApprovalCheckedBeforeItIsRefused(t *tes
 	}
 }
 
-// approvalsWithoutGeneration is ts's broker_machine_login_approvals_without_generation_total, 0
-// when it has no sample.
 func (ts *testServer) approvalsWithoutGeneration(t *testing.T) int {
 	t.Helper()
 	w := httptest.NewRecorder()

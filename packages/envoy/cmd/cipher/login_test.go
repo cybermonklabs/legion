@@ -168,28 +168,24 @@ func (b *loginBroker) lapse() {
 	b.live = ""
 }
 
-// refuseTrades answers every later trade with status and body.
 func (b *loginBroker) refuseTrades(status int, body map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refusal = &loginRefusal{status: status, body: body}
 }
 
-// liveEnrollment is the enrollment the broker holds a lease for.
 func (b *loginBroker) liveEnrollment() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.live
 }
 
-// rereadEnrollments is each reread's enrollment, in order, "" for a call with no proof.
 func (b *loginBroker) rereadEnrollments() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.rereads...)
 }
 
-// proofEnrollment reads the enrollment a request's session proof names (its `eid` claim).
 func proofEnrollment(t *testing.T, r *http.Request) string {
 	t.Helper()
 	parts := strings.Split(r.Header.Get("Proof"), ".")
@@ -224,8 +220,6 @@ func writeLoginJSON(w http.ResponseWriter, body map[string]any) {
 // code as that person would.
 var userCodeLine = regexp.MustCompile(`type the code (\S+)`)
 
-// approvingWriter approves the device code the moment login prints it, standing in for the
-// person at the keyboard.
 type approvingWriter struct {
 	t      *testing.T
 	issuer *oidctest.Issuer
@@ -243,9 +237,6 @@ func (w *approvingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// forceMetadataMachine makes this machine's identity, for the rest of t, the Google identity
-// token a metadata server of the test's own mints (AGENT_SECRETS_MACHINE_IDENTITY=metadata), the
-// actor a person's sign-in presents.
 func forceMetadataMachine(t *testing.T) {
 	t.Helper()
 	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
@@ -350,10 +341,6 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 	}
 }
 
-// TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed: a command that registers the
-// sign-in's next enrollment on the way keeps that one renewed too, and where it cannot, says so on
-// stderr as it did for the first: two lines here, one for each enrollment, since the renewal
-// directory's place is taken by a file.
 func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
@@ -388,11 +375,6 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	}
 }
 
-// TestARenewersTradeIsTheRegistrationsTrade: the trade a sign-in's renewer makes to keep its
-// credential live (tradeForRenewal) is the one the registration makes (tradeSignIn): a fresh
-// identity token from the kept refresh token, beside this machine's own identity, under the
-// person's own session name, answered the credential's expiry. A machine told of no sign-in
-// client trades nothing and answers errSignInUnrenewable, which the renewer stops trading on.
 func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
@@ -494,7 +476,6 @@ func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 	return issuer
 }
 
-// writeLoginFile writes content into a file of the test's own directory and answers its path.
 func writeLoginFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)

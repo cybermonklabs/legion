@@ -140,8 +140,6 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 					t.Fatalf("decode the stored %s's payload: %v", tc.event, err)
 				}
-				// Every text the test made too long reaches the envelope at its bound, so the envelope
-				// stored is the largest the normalizer makes.
 				for _, field := range tc.capped {
 					if runes := utf8.RuneCountInString(payload[field]); runes < contracts.MaxEnvelopeTextRunes {
 						t.Errorf("payload %s is %d runes, want it at the %d-rune bound", field, runes, contracts.MaxEnvelopeTextRunes)

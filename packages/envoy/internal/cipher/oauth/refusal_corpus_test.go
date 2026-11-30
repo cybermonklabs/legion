@@ -60,20 +60,10 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", []any{corpusSession}, "exchange.go"},
-	// The broker writes these two's descriptions as oauthwire.SessionNameNotThisRegistrars and a
-	// colon, as it writes the unregistered pod's above (registeredPodSession): the first for a name
-	// another daemon holds, the second for a name bound to none.
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
-	// A trade for the approve capability's proxy placeholder that no person's sign-in made, or that a
-	// broker serving no approve capability was asked (grantApprove), and one that asks for the scope
-	// read (exchangeGrant).
 	{oauth2.ErrInvalidRequest, "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.", nil, "approve.go"},
 	{oauth2.ErrInvalidRequest, "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	// A read trade's refusals (exchange.go): its holder proof, the credential a person's read trade
-	// names, the launcher credential it may not ask for, its cut, and a job entry's read trade,
-	// refused since a job's token is minted whole, and a Dispatch sign-in's read trade, refused since
-	// its token is minted whole with the scopes its person approved.
 	{oauth2.ErrInvalidRequest, "A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before.", nil, "exchange.go"},
@@ -87,9 +77,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	// A read token refused a key a live launcher credential is bound to, as the store refuses it
-	// (oauthstore.Store.CreateAccessTokenSession): a trade that asked for read, and the read
-	// entry's trade that asked for no scope.
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 }
@@ -235,7 +222,6 @@ func TestEveryLibraryErrorTheTokenEndpointReturnsIsInTheCodeCorpus(t *testing.T)
 	}
 }
 
-// The broker's own refusal, as its token endpoint writes its rate limit.
 const corpusRateLimit = "too many token requests; try again later"
 
 // The broker's own refusals of a device login, its grants and its trade, written as WriteRefusal
@@ -265,8 +251,6 @@ func corpusDescriptions(t *testing.T) []string {
 		}
 		out = append(out, refusal.base.WithHint(hint).GetDescription())
 	}
-	// As the broker's token exchange hands a policy refusal on (exchange.go, "The subject token was
-	// refused: %s.").
 	for _, refusal := range policyRefusals {
 		err := fmt.Errorf(refusal.format, refusal.args...)
 		out = append(out, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).GetDescription())
@@ -286,7 +270,6 @@ func corpusDescriptions(t *testing.T) []string {
 	return out
 }
 
-// writtenDescription is the error_description of the refusal recorder holds.
 func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
@@ -298,8 +281,6 @@ func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) strin
 	return body.Description
 }
 
-// TestDispatchSignInOffIsTheCorpusRefusal: the one refusal every step of a Dispatch sign-in answers
-// on a broker that serves none is the corpus's, code and words, and is invalid_scope.
 func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
 	refusal := oauth.DispatchSignInOff()
 	if refusal.Code != brokerRefusals[0].code || refusal.Message != brokerRefusals[0].format || refusal.OAuthError != "invalid_scope" || refusal.Status != 400 {

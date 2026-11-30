@@ -73,7 +73,6 @@ func readyHead(t *testing.T, s *Store, caches ...*Store) {
 	}
 }
 
-// waiting is the verify wait z holds for recordRunsHead, and whether it holds one.
 func waiting(z *summarizer) (verifyWait, bool) {
 	z.mu.Lock()
 	defer z.mu.Unlock()
@@ -81,8 +80,6 @@ func waiting(z *summarizer) (verifyWait, bool) {
 	return wait, ok
 }
 
-// asked is the revision of the verify request z's wait for recordRunsHead carries, which must
-// have been written.
 func asked(t *testing.T, z *summarizer) uint64 {
 	t.Helper()
 	wait, ok := waiting(z)

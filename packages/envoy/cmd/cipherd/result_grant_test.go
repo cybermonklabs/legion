@@ -1,7 +1,3 @@
-// result_grant_test.go drives the REAL compiled broker's result grants: a CI run's token traded
-// at the token endpoint for a proxy placeholder, on a fresh schema, with the results profile
-// DISPATCH_RESULTS_TOKEN, a proxy block of kind dpop, in BROKER_PROFILES_FILE. The helpers are
-// token_exchange_test.go's and main_test.go's.
 package main
 
 import (
@@ -22,10 +18,6 @@ import (
 // these tests, standing in for Dispatch's public host.
 const resultsBoundHost = "dispatch.ci-results.test"
 
-// resultsProfiles is the profiles file of a broker whose result entry's grants are held to
-// DISPATCH_RESULTS_TOKEN: a profile of a name and a proxy block alone, of kind dpop, bound to
-// resultsBoundHost, carried in Authorization alone, allowing POST under the results routes' two
-// prefixes.
 const resultsProfiles = `{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["` + resultsBoundHost + `"], "headers": ["Authorization"],
 	"allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}, {"method": "POST", "pathPrefix": "/api/v1/issues/"}], "kind": "dpop"}}]}`
 
@@ -81,10 +73,6 @@ func postTokenAt(t *testing.T, addr, publicURL string, form url.Values) (int, ma
 	return response.StatusCode, body
 }
 
-// TestAPlaceholderExchangeNeedsNoRouteToTheBrokersOwnPublicURL: a broker whose BROKER_PUBLIC_URL
-// names a host no resolver answers, and which reports its one result entry at boot, trades a
-// result entry's run for a placeholder through its API port: the trade never calls the broker's
-// own public URL.
 func TestAPlaceholderExchangeNeedsNoRouteToTheBrokersOwnPublicURL(t *testing.T) {
 	t.Parallel()
 	const publicURL = "https://secrets.unreachable.test"

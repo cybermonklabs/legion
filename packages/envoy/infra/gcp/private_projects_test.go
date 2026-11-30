@@ -30,8 +30,6 @@ func authCallout() *nats.AuthCalloutArgs {
 	return &nats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"}
 }
 
-// privateNatsHub is the one gcp:NatsHub R12 lets hold a private project: the auth service's user
-// alone behind the callout, with no listener of its own and no session user.
 func privateNatsHub() *gcp.NatsHubArgs {
 	args := exampleArgs()
 	args.Users = []gcp.NATSUserArgs{authServiceUser()}
@@ -40,8 +38,6 @@ func privateNatsHub() *gcp.NatsHubArgs {
 	return args
 }
 
-// privateClusteredHub is the one gcp:ClusteredNatsHub R12 lets hold a private project, as
-// privateNatsHub is gcp:NatsHub's.
 func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = []gcp.NATSUserArgs{authServiceUser()}
@@ -50,9 +46,6 @@ func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-// privateProjectsRefusal is one hub privateProjects cannot be set on: edit makes the private hub's
-// users, session user and callout into it, who names what a client could connect as past the auth
-// service, and want is the refusal.
 type privateProjectsRefusal struct {
 	name, who string
 	edit      func(users *[]gcp.NATSUserArgs, session **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs)
@@ -104,9 +97,6 @@ func privateProjectsRefusals() []privateProjectsRefusal {
 	}
 }
 
-// requirePrivateProjectsRefusal requires err to refuse privateProjects as row says, as a
-// core.InputError naming privateProjects. A hub that took the row instead fails naming who it
-// would have admitted past the auth service.
 func requirePrivateProjectsRefusal(t *testing.T, row privateProjectsRefusal, err error) {
 	t.Helper()
 	require.ErrorContains(t, err, row.want, "privateProjects was taken beside %s", row.who)
@@ -206,14 +196,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	})
 }
 
-// TestPrivateProjectsRefuseTheSeededListener: privateProjects refuses the hub's own session
-// listener, which connects as a user whose seed the hub stores, on gcp:NatsHub and wherever
-// gcp:ClusteredNatsHub declares it (clusteredListenerPlacements), and nothing registers. The
-// refusal is core's, the stored-seed row of TestPrivateProjectsNeedTheAuthService for the
-// listener's user. A hub reaches it since a seeded listener may stand beside authCallout; before,
-// the hubs refused that pair first. Control: make core's users loop in validateCallout skip a user
-// whose Label is "listener", and every subtest fails with "privateProjects was taken beside the
-// session listener".
 func TestPrivateProjectsRefuseTheSeededListener(t *testing.T) {
 	const rest = `: a stored client seed while a project is private; every client connects through the auth service, so callout.serviceUser "example-auth" is the only user`
 	t.Run("gcp:NatsHub", func(t *testing.T) {
@@ -283,7 +265,6 @@ func TestPrivateProjectsAcceptATokenListenerThatRequiresACredential(t *testing.T
 func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 	const want = "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)"
 	args := privateClusteredHub()
-	// clusteredArgs' tailnet entry, whose listener has no clientNamespaces.
 	full := clusteredArgs()
 	args.Tailnet, args.TailnetAuthKey = full.Tailnet, full.TailnetAuthKey
 	byToken(args.Tailnet.Listener)
@@ -313,8 +294,6 @@ func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 // privateProjects".
 func TestAPrivateClusteredHubsChartWaitsForItsNetworkPolicy(t *testing.T) {
 	policy := clusteredChildURN(networkPolicyType, "envoy-nats")
-	// chartDependencies is the chart's registered dependencies, in a hub that registers the
-	// policy, so a row whose list lacks the policy is about a policy that is there.
 	chartDependencies := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) []string {
 		t.Helper()
 		m := runClusteredHub(t, args)

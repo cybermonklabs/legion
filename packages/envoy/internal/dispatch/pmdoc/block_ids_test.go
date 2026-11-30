@@ -125,10 +125,6 @@ func TestParseStampsBlocksWithInjectedGenerator(t *testing.T) {
 	}
 }
 
-// ParseWithBlockIDs stamps every block from the generator its caller hands it and from nothing
-// else: two parses running at once, each with a counter of its own, each number their blocks 1,
-// 2, … in document order under their own prefix, and each tree is Parse's apart from its ids.
-// A generator installed for the whole process (SetBlockIDGenerator) fails this.
 func TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone(t *testing.T) {
 	t.Parallel()
 	var builder strings.Builder
@@ -217,9 +213,6 @@ func equalStrings(got, want []string) bool {
 	return true
 }
 
-// A document that names no block id twice parses under ParseForWrite exactly as Parse reads it
-// with line feeds alone (LineFeeds): the same tree, the same ids and the same rendering, for every
-// corpus document, typed blocks with and without an explicit id included.
 func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	paths, err := filepath.Glob("testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
@@ -312,14 +305,6 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	}
 }
 
-// ParseWrittenAsReplacement is the parse a replacement makes over a live document that holds what
-// its markdown holds. It makes neither refusal such a document relaxes - a block id named on two
-// blocks and an element this build cannot create yet - which ParseWritten over no live document
-// makes, and which ParseWritten over a live document holding the same does not make either. A
-// repeated id stays on its first block and the next is minted another, as any write's ids are
-// (EnsureBlockIDs), and an element this build cannot create is rendered as it is written. Every
-// other refusal of ParseWritten it makes alike: the read-back's among them, which the relaxed
-// refusal no longer comes before.
 func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {

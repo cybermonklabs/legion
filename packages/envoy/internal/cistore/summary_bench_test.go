@@ -58,13 +58,10 @@ func benchState(i int, waiting bool, lastEventAt int64) State {
 	return st
 }
 
-// benchWaiting reports whether record i is one of the 1% that wait out their debounce.
 func benchWaiting(i int) bool {
 	return i%100 == 0
 }
 
-// benchCache is a store whose cache holds a benchmark's records, and the next revision a change
-// to it takes.
 type benchCache struct {
 	store    *Store
 	revision uint64
@@ -91,8 +88,6 @@ func openBenchCaches(b *testing.B, conn *natsgo.Conn) []*benchCache {
 	return caches
 }
 
-// BenchmarkSummaryIdle times one summary tick over a cache in which nothing changed and nothing is
-// due.
 func BenchmarkSummaryIdle(b *testing.B) {
 	conn, cleanup := connectNATS(b)
 	defer cleanup()
@@ -116,8 +111,6 @@ func BenchmarkSummaryIdle(b *testing.B) {
 	}
 }
 
-// BenchmarkSummaryChange times one record's change followed by one summary tick: the record turns
-// from settled to waiting, or back, at a higher revision each time, and nothing is due.
 func BenchmarkSummaryChange(b *testing.B) {
 	conn, cleanup := connectNATS(b)
 	defer cleanup()

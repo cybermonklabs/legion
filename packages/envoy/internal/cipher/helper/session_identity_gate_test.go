@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/session_identity_gate_test.go
 //go:build linux
 
 // The three defects a fresh-reviewer round found in the first cut of a session identity that
@@ -41,8 +40,6 @@ const otherBootID = "00000000-0000-4000-8000-000000000000"
 // two independent roots without spawning processes.
 func rootingParent(int) (int, error) { return 1, nil }
 
-// namedSession is a live session named sessionID around key, as a register or a Recover would
-// build it.
 func namedSession(t *testing.T, pid int, sessionID string, key *ecdsa.PrivateKey) *Session {
 	t.Helper()
 	sess, err := newSession(pid, 1, SessionRuntimeID(sessionID), sessionID, key, nil)
@@ -52,7 +49,6 @@ func namedSession(t *testing.T, pid int, sessionID string, key *ecdsa.PrivateKey
 	return sess
 }
 
-// dormantRecordFor is the record a retired named session leaves behind, with key and enrollment.
 func dormantRecordFor(t *testing.T, pid int, sessionID, enrollmentID string, key *ecdsa.PrivateKey) Record {
 	t.Helper()
 	gone := time.Now()
@@ -64,10 +60,6 @@ func dormantRecordFor(t *testing.T, pid int, sessionID, enrollmentID string, key
 		EnrollmentID: enrollmentID, SessionID: sessionID, Key: encoded, GoneAt: &gone}
 }
 
-// TestOnlyARecordOfThisBootRePinsItsProcess is the regression for defect 1. The three cases
-// differ in exactly one field: a record of THIS boot re-pins the live process it names, and a
-// record whose pid and start ticks match that very process just as exactly — but which names
-// another boot, or no boot at all — must not, however alive that process is.
 func TestOnlyARecordOfThisBootRePinsItsProcess(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -585,9 +577,6 @@ func requireReclaimable(t *testing.T, r *rig, key *ecdsa.PrivateKey) {
 	}
 }
 
-// A second review round of the fixes above found four more ways the identity could reach the
-// wrong process, or be revoked out from under the session holding it. These pin them.
-
 // TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged: a registration whose pid turns out to be
 // inside a session another root won still has to prove its peer is who it said. Without that
 // check the registration's --session-id — and the dormant key and enrollment kept for it — would
@@ -650,8 +639,6 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 		t.Fatalf("the session must hold enr-old, confirmed: %+v", renewed)
 	}
 
-	// The rename lands while that renew is in flight, giving the session a dormant identity's
-	// key and the enrollment that key holds.
 	reclaimedKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -663,7 +650,6 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 		t.Fatalf("the renamed session holds %q, want the reclaimed enr-kept", got)
 	}
 
-	// Now the old renew's refusal arrives.
 	if id, applied := sess.markLapsedAt(renewed, "the broker refused this session's renew"); applied {
 		t.Fatalf("a refusal for enr-old lapsed the session's current enrollment as %q", id)
 	}
@@ -673,7 +659,6 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 	if got := sess.lapsed(); got != "enr-old" {
 		t.Fatalf("the lapsed id is %q, want enr-old, the one the rename retired", got)
 	}
-	// A refusal that really is for the identity the session holds still applies.
 	if id, applied := sess.markLapsedAt(sess.identity(), "refused"); !applied || id != "enr-kept" {
 		t.Fatalf("a refusal for the current enrollment must lapse it: %q %v", id, applied)
 	}
@@ -696,7 +681,6 @@ func TestTheBlockingEnrollmentTakesTheLapsedSlot(t *testing.T) {
 	if len(orphans) != 2 || orphans[0] != "enr-old-pid" || orphans[1] != "enr-other" {
 		t.Fatalf("orphans %v, want the displaced enr-old-pid and enr-other", orphans)
 	}
-	// With nothing blocking, an occupied slot is left alone.
 	other := namedSession(t, 1001, testSessionID, nil)
 	other.adoptLapsed("enr-old-pid")
 	if got := takeLapsed(other, []string{"enr-spare"}, false); len(got) != 1 || got[0] != "enr-spare" {
@@ -727,9 +711,6 @@ func TestNamingASessionThatHasLeftIsNotASuccess(t *testing.T) {
 		t.Fatal("a session that has left the registry must not be renamed")
 	}
 }
-
-// A third review round found four more, all of them ways a session LOSES the identity it came
-// back for rather than ways a stranger gains one. These pin them.
 
 // TestATransientRenewFailureDoesNotCostTheInheritedEnrollment: the renew that confirms an
 // inherited enrollment is the one thing standing between a session and a fresh identity, so
@@ -793,7 +774,6 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	done := make(chan bool, 1)
 	start := r.clock.Now()
 	go func() { done <- r.srv.renewLoop(ctx, sess, start.Add(time.Hour), served) }()
-	// The loop waits for its renew a third of the way into the hour's lease.
 	r.clock.AwaitArmedAt(t, "the renew loop's wait, a third of the way into its lease", start.Add(time.Hour/3))
 	// A minute on, a wake for the identity the loop renews comes again, as the one left over did.
 	// Whichever of the two it takes after the move, a loop that went back to its wait arms its
@@ -881,7 +861,6 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	t.Cleanup(cancel)
 	go r.srv.enrollLoop(ctx, sess)
 
-	// Wait until that enroll is in flight: past the generation check, blocked at the gate.
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
@@ -934,7 +913,6 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	r.srv.Registry.Add(sess)
 	t.Cleanup(func() { r.srv.Registry.Remove(sess) })
 
-	// Hold the removal of enr-old at the gate until the rename has landed under it.
 	gate, open := testGate(t)
 	r.fake.mu.Lock()
 	r.fake.revokeFirstGate = gate

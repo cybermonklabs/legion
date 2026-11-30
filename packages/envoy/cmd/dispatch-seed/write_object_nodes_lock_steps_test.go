@@ -161,24 +161,14 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 	})
 }
 
-// ownerLock is the owner whose lock a batch is held to: how a failure names it, the owner, and
-// whether the batch takes it, first, or must never queue behind it.
 type ownerLock struct {
 	name  string
 	owner store.Owner
 	taken bool
 }
 
-// issueOwnerLock is the fixture's issue, the owner of every ask and message the item batches write
-// and of the opening event the ask batch appends for each ask, which those batches lock first.
 var issueOwnerLock = ownerLock{name: "the issue's owner lock", owner: store.IssueOwner(seedLockIssue), taken: true}
 
-// objectBatch is one batch of the seed whose nodes graphstore.Write writes before the batch writes
-// the rows that name them: the batch as a failure names it and the table of its rows, the owner
-// whose lock it must not take, its two nodes, listed in the plan with upper first, how the
-// statement that writes its first row starts, that row as a failure names it and the statement
-// that holds its key, and the write that runs the batch. keyColumn is the column of table holding
-// the id of the row's node.
 type objectBatch struct {
 	run, table   string
 	owner        ownerLock
@@ -191,11 +181,6 @@ type objectBatch struct {
 	keyColumn    string
 }
 
-// followObjectBatch holds each step of batch, runs it, and follows it through the holds
-// (lockstep.Follow): the owner lock where the batch takes one, the node rows in ascending (kind,
-// id), the tuple append, then the first row, which names the upper node. It then reads back that
-// every row of the batch names a node of the store in the fixture's project with the project the
-// node write stated of it.
 func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	t.Helper()
 	ctx := context.Background()
@@ -265,8 +250,6 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	}
 }
 
-// startWrite runs write on the run's one connection and answers that connection's backend and
-// the channel the write's result arrives on.
 func (f *seedLockFixture) startWrite(t *testing.T, write func(context.Context) error) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()

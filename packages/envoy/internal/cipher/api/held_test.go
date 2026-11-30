@@ -1,10 +1,3 @@
-// held_test.go: the broker's hold of a person Dispatch refused (internal/cipher/hold), at each point
-// of the broker's HTTP API that serves a person's credential. Each test runs newTestServer's broker
-// with a real hold.Gate, wired as cmd/cipherd wires one where BROKER_PROJECT_ACCESS_URL is set: one
-// gate on the API's routes and on the OAuth provider, over one Dispatch client of the stand-in in
-// internal/cipher/projectaccess/projectaccesstest, keeping Dispatch's answers in the broker's own
-// database. The stand-in answers ada held once a test holds her and bob never; refusing the
-// broker's own account is how a test makes the gate unable to decide.
 package api_test
 
 import (
@@ -40,8 +33,6 @@ const (
 	servedBob = "bob@example.com"
 )
 
-// heldWords is the broker's refusal of a held person's credential, naming person: the text of 403
-// MEMBERSHIP_HELD and of the token endpoint's membership_held.
 func heldWords(person string) string {
 	return person + "'s credentials are held by Dispatch; they work again when " + person +
 		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
@@ -77,9 +68,6 @@ func (c *gateClock) now() time.Time { return time.Now().Add(time.Duration(c.ahea
 
 func (c *gateClock) pastCache() { c.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }
 
-// holdBroker is newTestServer's broker with the hold of refused people: gate is the one gate
-// every point of the broker asks, and client drives its machine logins, enrollments and grants
-// over HTTP as a machine does.
 type holdBroker struct {
 	*testServer
 	dispatch *projectaccesstest.Server
@@ -111,7 +99,6 @@ func newHoldBroker(t *testing.T) *holdBroker {
 	return &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
 }
 
-// hold has Dispatch answer ada held, past every answer the gate's client keeps.
 func (b *holdBroker) hold() {
 	b.dispatch.SetHeld(heldAda, true)
 	b.clock.pastCache()
@@ -130,8 +117,6 @@ func (b *holdBroker) refuseAccount() {
 	b.clock.pastCache()
 }
 
-// heldMachine is one person's machine login: its key, its launcher credential and, when the test
-// redeemed its device code, its token pair.
 type heldMachine struct {
 	person     string
 	key        *ecdsa.PrivateKey
@@ -139,8 +124,6 @@ type heldMachine struct {
 	token      *oauth2.Token
 }
 
-// login logs a machine of person's on host in: the device authorization, the person's approval
-// as Dispatch relays it, and the token pair its device code redeems.
 func (b *holdBroker) login(t *testing.T, person, host string) heldMachine {
 	t.Helper()
 	key := newSigningKey(t)
@@ -161,7 +144,6 @@ func (b *holdBroker) ask(t *testing.T, enrollmentID string, key *ecdsa.PrivateKe
 		map[string]any{"request": signAgentSecretRequest(t, key, b.URL, "the hold of refused people", "WORKER_TOKEN"), "session_id": nil})
 }
 
-// count answers a count(*) query over the broker's database.
 func (b *holdBroker) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -223,14 +205,12 @@ func (b *holdBroker) exchangeFor(t *testing.T, m heldMachine, session string) st
 	return token
 }
 
-// refusal decodes a refusal's body, the zero refusal for a body that is none.
 func refusal(body []byte) wireError {
 	var r wireError
 	_ = json.Unmarshal(body, &r)
 	return r
 }
 
-// expectRefused fails t unless status and body are 403 MEMBERSHIP_HELD naming person.
 func expectRefused(t *testing.T, what, person string, status int, body []byte) {
 	t.Helper()
 	if r := refusal(body); status != http.StatusForbidden || r.Code != "MEMBERSHIP_HELD" || r.Error != heldWords(person) {
@@ -238,8 +218,6 @@ func expectRefused(t *testing.T, what, person string, status int, body []byte) {
 	}
 }
 
-// expectUncheckable fails t unless status and body are 503 HOLD_UNCHECKABLE naming person and the
-// refusal of the broker's account.
 func expectUncheckable(t *testing.T, what, person string, status int, body []byte) {
 	t.Helper()
 	if r := refusal(body); status != http.StatusServiceUnavailable || r.Code != "HOLD_UNCHECKABLE" || r.Error != refusedAccountWords(person) {
@@ -247,7 +225,6 @@ func expectUncheckable(t *testing.T, what, person string, status int, body []byt
 	}
 }
 
-// expectServed fails t unless status is one of the 2xx a served call answers.
 func expectServed(t *testing.T, what string, status int, body []byte) {
 	t.Helper()
 	if status/100 != 2 {
@@ -255,8 +232,6 @@ func expectServed(t *testing.T, what string, status int, body []byte) {
 	}
 }
 
-// expectOAuthRefusal fails t unless err is the token endpoint's refusal status, code, with a
-// description holding says.
 func expectOAuthRefusal(t *testing.T, what string, err error, status int, code, says string) {
 	t.Helper()
 	var refused *oauth2.RetrieveError
@@ -290,11 +265,6 @@ func expectRecordNames(t *testing.T, capture *logtest.Recorder, what string, bod
 	}
 }
 
-// TestHeldSessionRouteIsRefused: a session whose enrollment names a person Dispatch holds is
-// refused 403 MEMBERSHIP_HELD on a session route, before the route runs, and the broker's record of
-// the refusal names the session; bob's is served. While Dispatch refuses the broker's own account
-// every such session is 503 HOLD_UNCHECKABLE, and a pod's, whose enrollment names no person, is
-// asked nothing and served.
 func TestHeldSessionRouteIsRefused(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
@@ -325,15 +295,6 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 	expectServed(t, "a pod's read of its own enrollment, which names no person, while Dispatch refuses the broker's account", status, body)
 }
 
-// TestHeldSessionRereadIsRefused: POST /v1/secrets/{name}/reread, which authenticates a session
-// that signs it itself (rereadSecret), refuses a session whose enrollment names a person Dispatch
-// holds 403 MEMBERSHIP_HELD, as every session route does, and the broker's record of the refusal
-// names the session; bob's session is answered what the broker serves, and a caller with no proof
-// is answered 202 as before, the same for every name. While Dispatch refuses the broker's own
-// account, ada's session is 503 HOLD_UNCHECKABLE.
-//
-// Control: rereadSecret asking no hold after the proof verifies, as it did: ada's reread answers
-// 200 with whether the broker serves the name, and the test fails there.
 func TestHeldSessionRereadIsRefused(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
@@ -363,10 +324,6 @@ func TestHeldSessionRereadIsRefused(t *testing.T) {
 	expectUncheckable(t, "ada's session's reread while Dispatch refuses the broker's account", heldAda, status, body)
 }
 
-// TestHeldLauncherRouteIsRefused: a machine login whose credential names a person Dispatch holds
-// is refused 403 MEMBERSHIP_HELD on a launcher route, enrolling nothing, and the broker's record
-// of the refusal names the machine login; bob's is served. While Dispatch refuses the broker's
-// own account, each is 503 HOLD_UNCHECKABLE.
 func TestHeldLauncherRouteIsRefused(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
@@ -399,9 +356,6 @@ func TestHeldLauncherRouteIsRefused(t *testing.T) {
 	expectUncheckable(t, "bob's enrollment while Dispatch refuses the broker's account", servedBob, status, body)
 }
 
-// upkeep is what one person's machine holds for TestHeldUpkeepIsServed to end: login with its
-// token pair, a second login to revoke, a session to renew, one to delete and one holding the
-// grant the operator revokes, the first session's grant and pending request.
 type upkeep struct {
 	login, second  heldMachine
 	renewed        string
@@ -434,8 +388,6 @@ func (b *holdBroker) upkeep(t *testing.T, person string) upkeep {
 	}
 }
 
-// serves drives every call of u that only keeps up or ends access, each of which must be served:
-// the refresh grant, the lease renewal, and each route that only ends access or lists what to end.
 func (b *holdBroker) serves(t *testing.T, whose string, u upkeep) {
 	t.Helper()
 	if _, err := b.client.Refresh(t, u.login.key, u.login.token); err != nil {
@@ -470,11 +422,6 @@ func (b *holdBroker) serves(t *testing.T, whose string, u upkeep) {
 	}
 }
 
-// TestHeldUpkeepIsServed: a hold ends no machine login and no session, and leaves a person able to
-// end or list what they hold. The machine login's refresh grant, the session's lease renewal and
-// the eight routes that only end access or list what to end are each served for ada while the
-// broker's own gate answers her held; and each of bob's is served while the gate cannot decide
-// anyone, Dispatch refusing the broker's own account, so none of them asks the gate at all.
 func TestHeldUpkeepIsServed(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
@@ -494,10 +441,6 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 	b.serves(t, "bob", bob)
 }
 
-// TestHeldDeviceCodeRedemptionIsRefused: the device code of a machine login a held person
-// approved is refused membership_held, issuing nothing, and the same code is redeemed once
-// Dispatch releases her; a login revoked after its approval gets its own refusal first; bob's is
-// redeemed; and while Dispatch refuses the broker's own account, a redemption is server_error.
 func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
@@ -535,10 +478,6 @@ func TestHeldDeviceCodeRedemptionIsRefused(t *testing.T) {
 	expectOAuthRefusal(t, "bob's device code while Dispatch refuses the broker's account", err, http.StatusInternalServerError, "server_error", "Dispatch refused the broker's own account token")
 }
 
-// TestHeldIntrospectionReportsHeld: introspection answers a live token that names a held person
-// active and held, both a session's token, which names her as its person, and a machine login's own
-// token, which names her as the login's operator; bob's answer active and not held; and while
-// Dispatch refuses the broker's own account, each is 503 HOLD_UNCHECKABLE.
 func TestHeldIntrospectionReportsHeld(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)

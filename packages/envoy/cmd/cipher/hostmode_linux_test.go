@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/hostmode_linux_test.go
 //go:build linux
 
 // fakeHelperWithPids and TestRegisterExecStillPinsTheReplacedProcess need helper.PeerOf
@@ -133,11 +132,6 @@ func helperSessions(t *testing.T, sock string) []helper.SessionInfo {
 	return resp.Sessions
 }
 
-// TestIdentityAsksARealHelperWithoutRegistering runs identity against the real helper from a
-// process no session registered: it answers 1 (NOT_A_SESSION) and leaves the helper's sessions
-// exactly as they were — identity must never become a registration, which is what `register`
-// from an unregistered process is. nocredential_linux_test.go covers identity inside a
-// registered session.
 func TestIdentityAsksARealHelperWithoutRegistering(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -156,8 +150,6 @@ func TestIdentityAsksARealHelperWithoutRegistering(t *testing.T) {
 	}
 }
 
-// launcherReport is what the launcher helper below tells its parent: its own pid, which is the
-// session root the helper must pin, and what `register` and `identity` answered inside it.
 type launcherReport struct {
 	PID          int    `json:"pid"`
 	RegisterCode int    `json:"register_code"`
@@ -197,12 +189,6 @@ func TestRegisterLauncherHelper(t *testing.T) {
 	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 }
 
-// TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree is this change's own
-// case: a session launcher that registered nothing at launch, and `register --session-id` run
-// from inside it. The session must be the launcher's process tree, so the next `agent-secrets
-// identity` from inside that tree exits 0 — before this change the helper pinned the register
-// command itself, which had already exited, and identity answered NOT_A_SESSION while register
-// had printed `enrolled` and exited 0.
 func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -476,8 +462,6 @@ func fixedLauncher(t *testing.T) int {
 	return launcher
 }
 
-// TestRegisterWithoutExecPrintsRuntimeEnrollmentState covers register's contract without
-// --exec: "<runtime_id>\t<enrollment_id>\t<state>" on stdout, exit 0.
 func TestRegisterWithoutExecPrintsRuntimeEnrollmentState(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:485); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:466).
 	launcher := fixedLauncher(t)
@@ -510,8 +494,6 @@ func TestRegisterPrintsTheBrokersEnrollmentOnOneLine(t *testing.T) {
 	everyLineIsOne(t, "register's stdout", stdout.String(), 3)
 }
 
-// TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero: with no positive --wait, a confirmed root
-// whose session is still enrolling is printed as that state, and the command exits 0.
 func TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:519); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:466).
 	launcher := fixedLauncher(t)
@@ -657,9 +639,6 @@ func TestRegisterAcceptsARootAboveTheLauncher(t *testing.T) {
 	}
 }
 
-// rootAboveReport is what TestRegisterAcceptsARootAboveTheLauncherHelper tells its test: the
-// launcher it named (its parent), the root above that the helper answered (the launcher's
-// parent), and what register printed and exited with.
 type rootAboveReport struct {
 	Launcher int    `json:"launcher"`
 	Root     int    `json:"root"`
@@ -668,9 +647,6 @@ type rootAboveReport struct {
 	Stderr   string `json:"stderr"`
 }
 
-// TestRegisterAcceptsARootAboveTheLauncherHelper is the process at the bottom of the tree the
-// test above builds: it names its parent the launcher, has the helper answer the launcher's
-// parent as the session's root, runs register, and prints a rootAboveReport line.
 func TestRegisterAcceptsARootAboveTheLauncherHelper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:682); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:466).
 	if os.Getenv("AGENT_SECRETS_ROOT_ABOVE_HELPER") == "" {
@@ -737,8 +713,6 @@ func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
 	}
 }
 
-// TestRegisterWithoutExecExitsOneWhenWaitedButNotEnrolled covers "exits 1 if --wait was given
-// and state isn't enrolled": the state is printed, and stderr says it is not enrolled yet and why.
 func TestRegisterWithoutExecExitsOneWhenWaitedButNotEnrolled(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:746); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:466).
 	launcher := fixedLauncher(t)
@@ -773,10 +747,6 @@ func TestRegisterExitsOneWhenTheBrokerRefusesTheSessionForGood(t *testing.T) {
 	}
 }
 
-// TestRegisterExecLaunchesARefusedSessionWithNoSecretsAccess: `register --exec` never blocks a
-// launch on the broker, a refusal included: against a helper that answers the session refused
-// (403 RESTRICTED_MEMBER_ENROLLS_NOTHING), the command still runs, and stderr says the broker
-// refuses the session, the helper asks no more, and the session launches with no secrets access.
 func TestRegisterExecLaunchesARefusedSessionWithNoSecretsAccess(t *testing.T) {
 	t.Parallel()
 	const refusal = "broker 403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member's machine login enrolls no session"
@@ -796,10 +766,6 @@ func TestRegisterExecLaunchesARefusedSessionWithNoSecretsAccess(t *testing.T) {
 	}
 }
 
-// TestRegisterFindsTheHelperOnItsDefaultSocket pins that register, like machine login and every
-// other helper-mode form, reaches a helper listening on its default socket
-// ($XDG_RUNTIME_DIR/agent-secrets/helper.sock) with AGENT_SECRETS_HELPER_SOCK unset: a machine set
-// up by starting the helper with no settings registers its sessions without exporting the variable.
 func TestRegisterFindsTheHelperOnItsDefaultSocket(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:807); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:466).
 	launcher := fixedLauncher(t)

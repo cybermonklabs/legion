@@ -35,8 +35,6 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const embedqueueTestParallelism = 4
 
-// TestMain sets the package's default -parallel and removes the databases the tests' pools are
-// cloned on (storetest.Main).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(embedqueueTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -44,16 +42,11 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// bedrockShaped gives a test embedder the Identity and Limits embed.Embedder asks for: Bedrock's
-// own, so the batch size, byte budget and token ceiling the tests below count against are
-// Bedrock's. Every fake in this file embeds it.
 type bedrockShaped struct{}
 
 func (bedrockShaped) Identity() string     { return embed.BedrockModel }
 func (bedrockShaped) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
-// fakeEmbedder is a controllable stand-in for Cohere: Embed answers vectors or err, and records
-// every call so a test can assert how many batches ran.
 type fakeEmbedder struct {
 	bedrockShaped
 	vector func(text string) []float32
@@ -85,8 +78,6 @@ func oneVector() []float32 {
 	return v
 }
 
-// fakeVectors returns n healthy, identical vectors - the success path every fake embedder in
-// this file shares once it has decided a call succeeds.
 func fakeVectors(n int) [][]float32 {
 	vectors := make([][]float32, n)
 	for i := range vectors {
@@ -95,8 +86,6 @@ func fakeVectors(n int) [][]float32 {
 	return vectors
 }
 
-// throttleThenSucceedEmbedder throttles its first throttleFor calls, then delegates to inner -
-// standing in for a provider that recovers partway through an unattended run.
 type throttleThenSucceedEmbedder struct {
 	bedrockShaped
 	inner       embed.Embedder
@@ -222,14 +211,11 @@ type dueRows struct {
 	soon, later dueRow
 }
 
-// dueRow is one of dueRows: its id, and the lapse PostgreSQL stamped on it.
 type dueRow struct {
 	id     string
 	lapses time.Time
 }
 
-// stageDueRows writes the rows dueRows describes, and returns them with the lapses PostgreSQL
-// stamped on them.
 func stageDueRows(t *testing.T, database *store.Store) dueRows {
 	t.Helper()
 	return dueRows{
@@ -238,7 +224,6 @@ func stageDueRows(t *testing.T, database *store.Store) dueRows {
 	}
 }
 
-// stageDueRow writes one of dueRows, id, due in after the database's now().
 func stageDueRow(t *testing.T, database *store.Store, id string, in time.Duration) dueRow {
 	t.Helper()
 	row := dueRow{id: id}
@@ -303,10 +288,6 @@ func (r dueRow) requireNotTakenEarly(t *testing.T, database *store.Store) (taken
 	return true, pending
 }
 
-// TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued proves the end-to-end path a real
-// write exercises: inserting an issue (0073_issues_embeddings_trigger.up.sql's trigger) leaves a
-// pending embeddings row with no vector, and ProcessBatch fills it in from the Embedder, without
-// any application code calling embeddings_enqueue directly.
 func TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -432,7 +413,6 @@ func TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs(t *
 		t.Errorf("dead = true after %d throttled attempts (more than retry.DeadLetterAttempts=%d), want false: throttling is never permanent", attempts, retry.DeadLetterAttempts)
 	}
 
-	// The model service recovers: the very next attempt, once eligible, succeeds normally.
 	embedder.err = nil
 	forceEligible(t, database, "issue", "THRO-1")
 	succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
@@ -441,9 +421,6 @@ func TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs(t *
 	}
 }
 
-// TestProcessBatchRefusesToMarkStaleContentEmbedded guards commitEmbeddings' content_hash
-// guard: if the row's text changes between the scan and the commit (another write re-enqueued
-// it), the stale embedding must not be recorded as current.
 func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -455,8 +432,6 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 		t.Fatalf("scanPending = %v, %d settled, %v, want one row", rows, settled, err)
 	}
 	stale := rows[0]
-	// A concurrent write changes the title (and so the trigger re-enqueues with a new hash)
-	// between the scan above and the commit below.
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'STAL-1'`, "Changed title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
@@ -522,7 +497,6 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 		}
 	}
 
-	// Recoverable: a fresh write (a title change) clears dead and re-admits the row.
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'DEAD-1'`, "Recovered title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
@@ -635,11 +609,6 @@ func TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow(t *test
 	}
 }
 
-// TestProcessBatchBisectionAbortsOnAThrottleMidway proves a throttle encountered partway through
-// bisection is never treated as evidence against any row: every row in the throttled subtree is
-// reported for an ordinary retry (never permanent), and ProcessBatch's own throttled return value
-// is true, so the caller still backs off its batch cadence exactly as an outright-throttled whole
-// batch would.
 func TestProcessBatchBisectionAbortsOnAThrottleMidway(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -736,10 +705,6 @@ func (e *cancelAfterNCallsEmbedder) Embed(_ context.Context, _ []string, _ embed
 	return nil, errors.New("simulated: a non-throttled embed failure")
 }
 
-// TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection proves a
-// cancellation case: whatever error text comes back, a call that failed because its own context
-// ended while it was in flight is never evidence about any row's content, independent of whether
-// some other row already succeeded.
 func TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -857,11 +822,6 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 		t.Fatalf("commit the deficit: %v", err)
 	}
 	armed := fake.AwaitArmed(t, "the wait the reservation owes the shared budget", 1)
-	// The reservation's own record of what it owed is the shared row it wrote, on the database's
-	// clock: it refilled the seeded deficit for the time between the seed's stamp and its own
-	// statement's start (none, or less than none), took its own 2 tokens from that, and armed the
-	// wait the deficit left at the ceiling's rate. A reservation that started fresh would leave a
-	// deficit of its own 2 tokens alone.
 	var available, refilled float64
 	if err := database.Pool.QueryRow(ctx, `
 		select tokens_available, extract(epoch from last_refill_at - $1::timestamptz) * ($2::double precision / 60.0)
@@ -937,11 +897,6 @@ func TestWaitOutDebtRenewsTheClaimMidWaitSoNoSecondWorkerClaimsIt(t *testing.T) 
 	}
 }
 
-// TestClaimRenewalResolveStopsRenewingACommittedRow proves resolve removes a row from the set a
-// claimRenewal still protects: a resolved row's next_attempt_at is untouched by a later renewal,
-// while an unresolved sibling's is still pushed out. The claim's age is read on the queue's clock
-// (Deps.Clock), a fake the test moves past renewClaimInterval; the sibling's stamp is the
-// database's (now() + claimWindow), judged against that clock read before the renewal.
 func TestClaimRenewalResolveStopsRenewingACommittedRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -985,9 +940,6 @@ func TestClaimRenewalResolveStopsRenewingACommittedRow(t *testing.T) {
 	}
 }
 
-// seedManyIssues bulk-inserts count issues under projectKey (created first if needed), numbered
-// sequentially from the project's current max, each titled by titleFor(i) for i in [0, count) -
-// one round trip, not one per row, for a test that needs many rows at once.
 func seedManyIssues(t *testing.T, database *store.Store, projectKey string, count int, titleFor func(i int) string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1047,15 +999,6 @@ func (e *countingGroupEmbedder) Embed(_ context.Context, texts []string, _ embed
 	return fakeVectors(len(texts)), nil
 }
 
-// TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyOnce proves both
-// halves of embedRows' own contract at once: chunkForBudget actually produces more than one
-// group once a batch's combined estimated tokens exceed the embedder's BackgroundTokensPerMinute
-// (Bedrock's 200,000: 25 rows at embed.MaxInputRunes, each truncated to exactly 8,000 estimated tokens,
-// fill one 200,000-token group exactly; a 26th, poisoned row starts a second), and a later
-// group's failure never re-embeds an earlier group's already-committed rows: Embed is called
-// exactly three times (once for each group, plus confirmSoloFailure's own canary probe once the
-// poisoned row is isolated to one - never once per row or once per bisection level), carrying 26
-// real rows plus the one canary.
 func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1092,10 +1035,6 @@ func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyO
 	}
 }
 
-// canaryAwareEmbedder shares one success path (oneVector(), for both a real row's embed and
-// embedCanary's own) across every round-9 test: rowOK decides a non-canary call's own outcome
-// (nil means always succeed), canaryOK decides embedCanary's own outcome (nil means always
-// succeed) - so a test only ever supplies the one or two closures it actually needs to vary.
 type canaryAwareEmbedder struct {
 	bedrockShaped
 	rowOK    func(texts []string) bool
@@ -1119,9 +1058,6 @@ func (e *canaryAwareEmbedder) Embed(_ context.Context, texts []string, _ embed.I
 	return fakeVectors(len(texts)), nil
 }
 
-// sequencedEmbedder scripts outcomes by call index alone, regardless of content or whether a
-// call is a row's own or embedCanary's - Deep's and Qual's own probes are both specified this
-// way ("call 1 fails, call 2 succeeds, ...").
 type sequencedEmbedder struct {
 	bedrockShaped
 	results   []bool // results[i] is call i's outcome (0-indexed)
@@ -1142,10 +1078,6 @@ func (e *sequencedEmbedder) Embed(_ context.Context, texts []string, _ embed.Inp
 	return fakeVectors(len(texts)), nil
 }
 
-// TestProcessBatchANewOutageAfterAnEarlierSuccessNeverConfirmsAnything proves confirmSoloFailure
-// never lets an earlier row's unrelated success confirm a later, unrelated recurrence of a
-// systemic outage: each solo failure is decided by its own fresh canary probe, run at the
-// instant of that failure, never by anything an earlier row in the same call did.
 func TestProcessBatchANewOutageAfterAnEarlierSuccessNeverConfirmsAnything(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1198,12 +1130,6 @@ func TestProcessBatchANewOutageAfterAnEarlierSuccessNeverConfirmsAnything(t *tes
 	}
 }
 
-// TestProcessBatchRevRound6ProbeStillGreen replays round 6's own scenario (an outage that clears
-// mid-bisection) against the canary redesign: realCalls counts only rows' own embed attempts (not
-// embedCanary's), so confirmSoloFailure's canary probe reads the condition "right now" without
-// itself advancing it - the row isolated while the outage is still active sees a failing canary
-// and is never confirmed; the outage clearing from the 5th real call on lets everything else
-// through.
 func TestProcessBatchRevRound6ProbeStillGreen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1252,10 +1178,6 @@ func TestProcessBatchRevRound6ProbeStillGreen(t *testing.T) {
 	}
 }
 
-// TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms is Deep's own probe: 2 rows, the
-// embedder fails, succeeds, fails (by call index alone, regardless of content) - every call past
-// that third one keeps failing. Neither row's own content is ever at fault; a genuine flap must
-// never be mistaken for one.
 func TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1287,8 +1209,6 @@ func TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 	}
 }
 
-// TestProcessBatchQualsFlappingProbeNeverWronglyConfirms is Qual's own probe: call 1 fails, call
-// 2 succeeds, every later call fails.
 func TestProcessBatchQualsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1320,9 +1240,6 @@ func TestProcessBatchQualsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 	}
 }
 
-// TestProcessBatchACanaryThatFailsMarksNothing isolates confirmSoloFailure's own two outcomes
-// directly: a single row whose own call fails, and whose canary also fails, must never be
-// confirmed permanent - it goes back to retry, exactly like any other systemic failure.
 func TestProcessBatchACanaryThatFailsMarksNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1355,10 +1272,6 @@ func TestProcessBatchACanaryThatFailsMarksNothing(t *testing.T) {
 	}
 }
 
-// TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes proves the canary
-// redesign is not overcorrected into never dead-lettering anything: a row whose own content
-// genuinely, repeatedly breaks the embed call, confirmed each time by a successful canary probe
-// proving the service itself works, still crosses the dead-letter threshold.
 func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1409,10 +1322,6 @@ func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *te
 	}
 }
 
-// TestProcessBatchALonePoisonedRowWithNoBatchSiblingsStillDeadLetters proves confirmSoloFailure
-// needs no sibling at all: a row that is the entire batch, every cycle, with no other row ever
-// pending beside it, is confirmed by its own canary exactly as a row bisection isolated to one
-// would be, and dead-letters once confirmed_failures reaches retry.DeadLetterAttempts.
 func TestProcessBatchALonePoisonedRowWithNoBatchSiblingsStillDeadLetters(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1448,11 +1357,6 @@ func TestProcessBatchALonePoisonedRowWithNoBatchSiblingsStillDeadLetters(t *test
 	}
 }
 
-// TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters is the mirror of the test above:
-// a row that is the entire batch every cycle, whose own content is fine, but whose canary also
-// fails every cycle (a genuine outage, not this row's fault) is never confirmed and never
-// dead-letters, however many cycles it runs for - run here for more cycles than
-// retry.DeadLetterAttempts would take to confirm a genuinely poisoned row.
 func TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1488,11 +1392,6 @@ func TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters(t *testing.T)
 	}
 }
 
-// TestProcessBatchACanaryThatIsItselfThrottledNeverConfirmsAndPropagatesThrottled exercises
-// confirmSoloFailure's one remaining branch no other committed test reaches: the canary probe
-// itself throttles (rather than failing outright). Nothing is confirmed - a throttled canary is
-// exactly as systemic as a throttled row - and ProcessBatch reports throttled so the caller backs
-// off its own cadence exactly as an outright-throttled call would.
 func TestProcessBatchACanaryThatIsItselfThrottledNeverConfirmsAndPropagatesThrottled(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1615,8 +1514,6 @@ func TestProcessBatchActuallyCallsRenewalAndReservesTokens(t *testing.T) {
 	}
 }
 
-// claimLeftEmbedder embeds every call, and at the first reads until when the claim on ids holds:
-// the earliest next_attempt_at, a moment of the database's own clock.
 type claimLeftEmbedder struct {
 	bedrockShaped
 	database *store.Store
@@ -1732,8 +1629,6 @@ func TestMergeBisectResultsCopiesIntoFreshSlicesNotTheSharedBackingArray(t *test
 	}
 }
 
-// syncEmbedder is a fake embedder safe for Run's two loops to call at once: every call answers
-// vectors unless err is set, and it counts the canary calls it sees.
 type syncEmbedder struct {
 	identity string
 	mu       sync.Mutex
@@ -1822,7 +1717,6 @@ type scanLoop struct {
 	resume   chan struct{}
 	// ended is closed once the context Run runs on has ended (start).
 	ended <-chan struct{}
-	// calls counts the loop's reports, the ones for a moment already reached among them.
 	calls atomic.Int64
 }
 
@@ -1833,7 +1727,6 @@ type scanWait struct {
 	armed bool
 }
 
-// String is the wait as a failure names it.
 func (w scanWait) String() string {
 	if !w.armed {
 		return "a rest"
@@ -1845,8 +1738,6 @@ func newScanLoop(fake *clocktest.Fake) *scanLoop {
 	return &scanLoop{fake: fake, enqueued: make(chan struct{}, 1), waits: make(chan scanWait), resume: make(chan struct{}, 1)}
 }
 
-// start runs Run with deps on the loop's fake, its report and its wake channel, on a context
-// derived from ctx, as runQueue runs it, and returns its stop.
 func (l *scanLoop) start(t *testing.T, ctx context.Context, deps Deps) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -1855,7 +1746,6 @@ func (l *scanLoop) start(t *testing.T, ctx context.Context, deps Deps) (stop fun
 	return runQueueUntil(t, ctx, cancel, deps)
 }
 
-// waiting is the loop's report (Deps.scanWaiting), which runs on the loop's goroutine.
 func (l *scanLoop) waiting(at time.Time, armed bool) {
 	l.calls.Add(1)
 	if armed && !at.After(l.fake.Now()) {
@@ -1872,13 +1762,11 @@ func (l *scanLoop) waiting(at time.Time, armed bool) {
 	}
 }
 
-// next waits for the loop's next report, which holds the loop until release or fire.
 func (l *scanLoop) next(t *testing.T, what string) scanWait {
 	t.Helper()
 	return testwait.Receive(t, what, l.waits)
 }
 
-// release lets the loop on from the report next returned, into its wait.
 func (l *scanLoop) release() { l.resume <- struct{}{} }
 
 // fire moves the fake to the moment the loop's timer is armed for, which fires it, and lets the
@@ -1888,8 +1776,6 @@ func (l *scanLoop) fire(wait scanWait) {
 	l.release()
 }
 
-// letOn lets the loop on from wait, a report it made: it fires the timer the wait armed (fire),
-// or lets a rest on (release).
 func (l *scanLoop) letOn(wait scanWait) {
 	if wait.armed {
 		l.fire(wait)
@@ -1955,9 +1841,6 @@ func requireRecheck(t *testing.T, at, began time.Time) {
 	}
 }
 
-// armedRecheck is the one timer armed on fake once Run's scan loop rests and no call of Run's is
-// in flight: the coverage loop's next identity recheck after the pass that began at began
-// (requireRecheck).
 func armedRecheck(t *testing.T, fake *clocktest.Fake, began time.Time) time.Time {
 	t.Helper()
 	armed := fake.Armed()
@@ -1968,8 +1851,6 @@ func armedRecheck(t *testing.T, fake *clocktest.Fake, began time.Time) time.Time
 	return armed[0]
 }
 
-// requireNoTimer fails t if a timer is still armed on fake: once Run has returned, each of its
-// loops has stopped its own.
 func requireNoTimer(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	if armed := fake.Armed(); len(armed) != 0 {
@@ -2014,9 +1895,6 @@ func TestRunReturnsWithinItsBoundOnceItsContextEnds(t *testing.T) {
 	requireNoTimer(t, fake)
 }
 
-// blockingEmbedder answers the canary at once and holds every other call until its context ends,
-// signalling entered (once, without blocking) when a call starts holding: a scan pass inside its
-// embed, the state a slow model service leaves a running process in.
 type blockingEmbedder struct {
 	bedrockShaped
 	entered chan struct{}
@@ -2080,9 +1958,6 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	if _, err := hold.Exec(ctx, `lock table embeddings in access exclusive mode`); err != nil {
 		t.Fatalf("lock embeddings: %v", err)
 	}
-	// The test's signal earns a scan, which the loop holds to its gap on the queue's clock; the
-	// test moves the clock there, and the scan's claim, its first statement on embeddings, queues
-	// behind the lock.
 	loop.wake()
 	wait := loop.next(t, "the scan loop's wait for the scan the test's signal earns")
 	if !wait.armed {
@@ -2093,7 +1968,6 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 
 	stop()
 	requireNoTimer(t, fake)
-	// Run has returned, and the lock is still the test's: its transaction is open until here.
 	if _, err := hold.Exec(ctx, `select 1`); err != nil {
 		t.Fatalf("the transaction that holds embeddings ended before Run returned: %v", err)
 	}
@@ -2113,8 +1987,6 @@ func closeOnceSettled(parked chan struct{}) func(awaitingAnswer bool) {
 	}
 }
 
-// runHub runs hub until the test ends, and then waits for its Run to return through the shared
-// wait (testwait.Receive), so a hub that never returns fails the test naming it.
 func runHub(t *testing.T, hub *pglisten.Hub) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2254,8 +2126,6 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 		}
 		return len(loop.enqueued), settled
 	})
-	// From its idle report the loop goes on to its rest, which it reports too: no wake waits there
-	// either, and it holds no timer.
 	if rest := loop.next(t, "Run's scan loop to rest after its idle report"); rest.armed {
 		t.Fatalf("after its idle report Run's scan loop armed its timer for %v, want a rest", rest.at)
 	}
@@ -2455,7 +2325,6 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	if claimed, _, err := scanPending(ctx, Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}); err != nil || len(claimed) != 1 {
 		t.Fatalf("the other process's claim = %v, %v; want DUE-2", claimed, err)
 	}
-	// The other process's claim, held stagedAhead past the database's clock.
 	var lapses time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		update embeddings set next_attempt_at = now() + make_interval(secs => $1) where id = 'DUE-2' returning next_attempt_at

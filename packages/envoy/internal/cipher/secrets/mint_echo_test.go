@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// googleCanary is the refresh token a Google login fixture stores, which no error may quote.
 const googleCanary = "refresh-token-canary-5b1e"
 
 func googleLoginValue() string {
@@ -48,12 +47,10 @@ func echoStatusLine(t *testing.T, echo func(*http.Request) string) string {
 	return "http://" + listener.Addr().String()
 }
 
-// appJWT is the App JWT a GitHub request carries.
 func appJWT(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// refreshToken is the refresh token a Google token request carries.
 func refreshToken(r *http.Request) string {
 	if err := r.ParseForm(); err != nil {
 		return ""

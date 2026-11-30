@@ -1,8 +1,5 @@
 //go:build twobuild
 
-// The order of releases for an element a manifest stages: read in one release, created in a later
-// one (twobuild_harness_test.go holds the previous build this reads).
-
 package main
 
 import (
@@ -44,8 +41,6 @@ func TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt(t *testing.T) {
 	}
 }
 
-// createdBeforeRead is each element current stages and creates that previous, the elements a
-// manifest declares (blockManifest.declared), does not name, sorted.
 func createdBeforeRead(current blockManifest, previous map[string]elementVersions) []string {
 	var unread []string
 	for name, versions := range current.declared() {

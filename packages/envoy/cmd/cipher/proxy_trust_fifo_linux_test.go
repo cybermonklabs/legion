@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pipeOpens watches path for opens (inotify IN_OPEN) and answers a function that reports whether
-// any open happened since the watch began.
 func pipeOpens(t *testing.T, path string) func() bool {
 	t.Helper()
 	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)

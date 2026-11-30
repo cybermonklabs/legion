@@ -13,35 +13,22 @@ import "testing"
 func TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent(t *testing.T) {
 	t.Parallel()
 	checkCodeAndSpread(t, []codeAndSpreadRow{
-		// A line short of the fence's indentation is empty.
 		{name: "last line, no fence closing", markdown: "  ~~~\n \n", codes: []string{""}},
 		{name: "before a line of code", markdown: "  ~~~\n \nx\n", codes: []string{"\nx"}},
 		{name: "in a callout", markdown: ":::callout{}\n  ~~~\n \n  x\n:::\n", codes: []string{"\nx"}},
 		{name: "in a quote", markdown: ">   ~~~\n>  \n>   x\n", codes: []string{"\nx"}},
-		// A document ending, with no line feed, in a line no fence closes that holds no more than
-		// the fence's indentation: the engine ends the code before that empty line.
 		{name: "short last line with no final line feed", markdown: "  ~~~\nx\n ", codes: []string{"x"}},
 		{name: "last line of the fence's indentation with no final line feed", markdown: "  ~~~\n  x\n  ", codes: []string{"x"}},
 		{name: "only such a line, with no final line feed", markdown: " ```js\n\n ", codes: []string{""}},
-		// In a quote, after a line of the quote's markers alone, the quote takes that blank line
-		// from the code and the document's last line, with no line feed, ends the code empty: one
-		// line ending stays, as the reader before PR #2481 read it.
 		{name: "quoted, after a blank quote line, short last line with no final line feed", markdown: ">  ~~~\n>  x\n>\n>  ", codes: []string{"x\n"}},
 		{name: "quoted in an item, after a blank quote line, short last line with no final line feed", markdown: "- >  ```\n  >  x\n  >\n  >  ", codes: []string{"x\n"}},
-		// A last line with no line feed holding a tab its container eats part of keeps the
-		// columns the container leaves, as spaces, as it does with a line feed after it.
 		{name: "quoted tab-only last line with no final line feed", markdown: "> ```\n> x\n>\t", codes: []string{"x\n  "}},
 		{name: "tab-only last line of an item with no final line feed", markdown: "- ```\n  x\n\t", codes: []string{"x\n  "}},
-		// A container inside the one that took part of the tab takes its own columns from the rest,
-		// and an item whose content stands past them takes them all.
 		{name: "tab-only last line of a quoted item, with no final line feed", markdown: "> - ```\n>   x\n>\t", codes: []string{"x"}},
 		{name: "tab-only last line short of a quoted item's content, with no final line feed", markdown: "> -  ```\n>    x\n>\t", codes: []string{"x"}},
 		{name: "tab-only last line past the fence's indent in a quote, with no final line feed", markdown: ">  ```\n>  x\n>\t", codes: []string{"x\n "}},
-		// A typed block indented in its container takes its indentation from that last line too.
 		{name: "in a quoted typed block, empty last line with no final line feed", markdown: ">   :::callout{}\n>   ~~~\n>   x\n>   ", codes: []string{"x"}},
 		{name: "in a typed block in an item, empty last line with no final line feed", markdown: "- a\n\n    :::callout{}\n    ~~~\n    x\n    ", codes: []string{"x"}},
-		// A line as long as the fence's indentation, or a fence at its container's content, keeps
-		// what the line holds past them.
 		{name: "fence at the line's start", markdown: "~~~\n \nx\n", codes: []string{" \nx"}},
 		{name: "a line past the fence's indentation", markdown: "  ~~~\n   \nx\n", codes: []string{" \nx"}},
 		{name: "fence at the quote's content", markdown: "> ~~~\n>  \n> x\n", codes: []string{" \nx"}},

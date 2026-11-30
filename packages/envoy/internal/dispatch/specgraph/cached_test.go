@@ -63,8 +63,6 @@ func TestAReportCutBeforeItsPackagesEndReadsCouldNotRun(t *testing.T) {
 // it.
 func TestAPrintedCachedLineChangesNoOutcome(t *testing.T) {
 	t.Parallel()
-	// run is a report of package pkg where TestA prints line and passes, and then TestB prints
-	// nothing and passes.
 	run := func(pkg, line string) string {
 		test := func(name, printed string) string {
 			of := `"Package":"` + pkg + `","Test":"` + name + `"`

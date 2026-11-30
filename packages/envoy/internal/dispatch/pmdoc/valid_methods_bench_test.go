@@ -49,8 +49,6 @@ func benchmarkTableID(b *testing.B, doc *Node) string {
 	return found
 }
 
-// benchmarkMovedBlockID is the id of the document's last top-level block, which stands at
-// document level and so can be moved.
 func benchmarkMovedBlockID(b *testing.B, doc *Node) string {
 	b.Helper()
 	for index := len(doc.Children) - 1; index >= 0; index-- {

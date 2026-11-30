@@ -27,17 +27,10 @@ import (
 // installation member and in the X-GitHub-Hook-Installation-Target-ID header.
 const sharedDelivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 
-// appDelivery is the headers App id's webhook delivers with, beside GitHub's own three.
 func appDelivery(id string) map[string]string {
 	return map[string]string{"X-GitHub-Hook-Installation-Target-Type": "integration", "X-GitHub-Hook-Installation-Target-ID": id}
 }
 
-// A GitHub envelope is keyed by the delivery's GUID (contracts.GithubEnvelope), so the two Apps'
-// copies of one event, which differ in their installation member and their hook-target header
-// alone, leave one message on each topic the event is published on, under the key `github.<GUID>`,
-// through the handler and a real NATS server; one body under two GUIDs is two events and leaves
-// two. A kind the listener publishes nowhere leaves nothing for either copy. Every topic kind the
-// listener publishes under has a row; a kind added with no row fails the test.
 func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	rows := []struct {
 		name, event string
@@ -130,7 +123,6 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	}
 }
 
-// githubFixture is the body of a GitHub delivery in packages/envoy/scripts/fixtures/github.
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
@@ -148,7 +140,6 @@ func githubRepository() map[string]any {
 	return map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}}
 }
 
-// mergeGroupBody is the body GitHub sends when a merge queue's group asks for its checks.
 func mergeGroupBody() map[string]any {
 	return map[string]any{
 		"action": "checks_requested",
@@ -163,7 +154,6 @@ func mergeGroupBody() map[string]any {
 	}
 }
 
-// withComment is body with its comment's text replaced by text.
 func withComment(body map[string]any, text string) map[string]any {
 	comment := maps.Clone(body["comment"].(map[string]any))
 	comment["body"] = text
@@ -171,7 +161,6 @@ func withComment(body map[string]any, text string) map[string]any {
 	return body
 }
 
-// withInstallation is body as the App installed as installation id delivers it.
 func withInstallation(t *testing.T, body map[string]any, id int) []byte {
 	t.Helper()
 	delivered := maps.Clone(body)
@@ -183,7 +172,6 @@ func withInstallation(t *testing.T, body map[string]any, id int) []byte {
 	return raw
 }
 
-// githubTopics is the topics the listener publishes body on, in its publish order.
 func githubTopics(t *testing.T, event string, body []byte) []string {
 	t.Helper()
 	var decoded map[string]any
@@ -203,7 +191,6 @@ func envelopeTopics(items []contracts.Envelope) []string {
 	return topics
 }
 
-// githubStream is a bus client that owns a notification stream of this test's own.
 func githubStream(t *testing.T) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -233,7 +220,6 @@ func postDelivery(t *testing.T, handler http.Handler, event, guid string, body [
 	}
 }
 
-// githubStreamEnvelopes is every GitHub envelope the notification stream holds, in stream order.
 func githubStreamEnvelopes(t *testing.T, client *bus.Client) []contracts.Envelope {
 	t.Helper()
 	const subjects = "notifications.github.>"

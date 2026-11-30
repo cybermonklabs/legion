@@ -47,7 +47,6 @@ func (p *countingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// Request takes a role forward by its envelope's topic, the role's, as Publish takes a publish.
 func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
@@ -115,9 +114,6 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	}
 }
 
-// A batch whose record write fails is left as it was read: nothing about it is recorded, no
-// attempt is counted, and once the store records again the event is published with every
-// destination it reached.
 func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -184,8 +180,6 @@ func denial(subject string) error {
 	return fmt.Errorf("bus: %w to %q", bus.ErrPublishDenied, subject)
 }
 
-// An attempt that goes on past a denial and then ends at a connection failure returns both: the
-// denial is not lost behind the error that ended the attempt.
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

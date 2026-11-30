@@ -1,6 +1,3 @@
-// packages/envoy/cmd/cipher/grant_test.go
-// What one row of `agent-secrets grant list` says about who approved a grant and who decided it,
-// and which broker route `agent-secrets grant revoke` takes, run against a stand-in broker.
 package main
 
 import (
@@ -140,15 +137,12 @@ func newGrantBroker(t *testing.T, notYours bool) *grantBroker {
 
 func (b *grantBroker) URL() string { return b.server.URL }
 
-// seen is every request the stand-in was sent, as "METHOD PATH", and the enrollment each one's
-// session proof named ("" for none).
 func (b *grantBroker) seen() (requests, signedBy []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.requests), slices.Clone(b.signedBy)
 }
 
-// grantRig is a chainRig, a process's world of its own, told of the stand-in b.
 func grantRig(t *testing.T, binary string, b *grantBroker) *chainRig {
 	t.Helper()
 	r := newChainRig(t, binary, nil)
@@ -203,10 +197,6 @@ func TestGrantRevokeOutsideASessionBesideAnOldMachineSession(t *testing.T) {
 	}
 }
 
-// TestGrantRevokeInsideASessionIsASessionCommand: inside a session, `grant revoke` takes its
-// identity as every session command does (sessionContext): it waits while a box's launcher is
-// still enrolling the key dir, and a setting it cannot read is a usage error, exit 2, with the
-// line `revoke` prints for it.
 func TestGrantRevokeInsideASessionIsASessionCommand(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)

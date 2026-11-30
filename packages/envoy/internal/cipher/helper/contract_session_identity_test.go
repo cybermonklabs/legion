@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_session_identity_test.go
 //go:build linux
 
 // A named session's grant surviving a reboot, against a REAL broker (ciphertest.Rig), not the
@@ -59,7 +58,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	cr.login(t)
 	sessionID := "11111111-2222-4333-8444-66666666cafe"
 
-	// --- the session registers under its omp session id ---
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 5, SessionID: &sessionID})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register --session-id: %+v", reg)
@@ -72,7 +70,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("the registered session is not in the registry")
 	}
 
-	// --- it asks for a human-tier secret, and the request is pending on a person ---
 	signed := cr.call(t, Request{Op: "sign-request", Secrets: []string{"TEST_SECRET"}, Reason: "the reboot case"})
 	if !signed.OK || signed.RequestObject == "" {
 		t.Fatalf("sign-request: %+v", signed)
@@ -87,7 +84,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatalf("a human-tier secret must wait on a person: %+v", created)
 	}
 
-	// --- the person approves it ---
 	cr.broker.Decide(t, *created.RecordID, true)
 	status, body = cr.sessionReq(t, before, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
 	if status != http.StatusOK {
@@ -128,7 +124,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("after a reboot the session's identity must be kept for it, not revoked")
 	}
 
-	// --- the session resumes under the same id ---
 	peer, err := PinPID(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +137,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("the resumed session must present the key the broker knows")
 	}
 
-	// --- and the grant Sami approved before the reboot still releases its value ---
 	status, body = cr.sessionReq(t, after, http.MethodPost, "/v1/grants/"+*granted.GrantID+"/values", nil)
 	if status != http.StatusOK {
 		t.Fatalf("POST /v1/grants/{id}/values after the reboot = %d: %s; the grant did not survive", status, body)
@@ -186,9 +180,6 @@ func rebootRecords(t *testing.T, cr *contractRig) {
 	}
 }
 
-// awaitEnrollmentsSaved waits, through the shared wait (testwait.Until) and no bound of its own,
-// until cr's records file names, for every session the helper holds with an enrollment, that
-// session's runtime id with that enrollment.
 func awaitEnrollmentsSaved(t *testing.T, cr *contractRig) {
 	t.Helper()
 	testwait.Until(t, "the helper to save to "+cr.sessionsPath+" the enrollments its sessions hold", func() (map[string]string, bool) {
@@ -322,8 +313,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatalf("the records must live beside the machine login, not in tmpfs: %s", durable)
 	}
 
-	// A helper of the previous release left its records at the old path; the first start of
-	// this one carries them over before Recover reads them.
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +355,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatal("the key that survived the reboot is not the one the session had, so the broker would not hand its enrollment back")
 	}
 
-	// And a second migration is a no-op: nothing overwrites the records that are now live.
 	if err := MigrateStateFile(legacy, durable); err != nil {
 		t.Fatalf("a second migration must do nothing: %v", err)
 	}

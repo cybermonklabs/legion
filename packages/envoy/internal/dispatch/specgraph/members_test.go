@@ -35,8 +35,6 @@ type memberMark struct {
 	other string // the other member of a "one of" mark, by its JSON name
 }
 
-// markOf is the mark of the member f, or an error that names what the tag lacks: a kind, or a
-// reason after a mark that needs one.
 func markOf(f reflect.StructField) (memberMark, error) {
 	tag := f.Tag.Get("input")
 	if tag == "nonzero" {
@@ -55,8 +53,6 @@ func markOf(f reflect.StructField) (memberMark, error) {
 	return memberMark{}, fmt.Errorf("member %s has the mark %q, not nonzero, present, zero or one of", f.Name, tag)
 }
 
-// inputMember is one member of an input type, as its JSON text names it: its name, its field and
-// the path of the field's index from the type.
 type inputMember struct {
 	name  string
 	field reflect.StructField
@@ -90,8 +86,6 @@ func inputMembers(t reflect.Type) []inputMember {
 // pointerToken writes a name as a token of a JSON pointer (RFC 6901 §3).
 var pointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
-// scenarioFileTypes is each JSON file of a scenario with the type that ReadScenario reads it into,
-// a new map at each call, as each table that a sweep reads is a function (sweepMaps).
 func scenarioFileTypes() map[string]reflect.Type {
 	return map[string]reflect.Type{
 		"approved.json": reflect.TypeFor[approvedFile](),
@@ -218,7 +212,6 @@ func structTypes(t reflect.Type, types []reflect.Type) []reflect.Type {
 	return types
 }
 
-// inputTypes is each struct type that a file of a scenario or an input of the library holds.
 func inputTypes() []reflect.Type {
 	var types []reflect.Type
 	fileTypes := scenarioFileTypes()
@@ -382,8 +375,6 @@ func memberScenario(t *testing.T) fstest.MapFS {
 	return fsys
 }
 
-// outcomeOf is what the reader and the derivation give for the scenario fsys: the refusal of the
-// reader, or the state at each subject, or its refusal, and the cycle of the units.
 func outcomeOf(fsys fstest.MapFS) string {
 	s, err := ReadScenario(fsys)
 	if err != nil {
@@ -401,13 +392,11 @@ func outcomeOf(fsys fstest.MapFS) string {
 	return out.String()
 }
 
-// object is one JSON object of a file of a scenario: its JSON pointer, and its members.
 type object struct {
 	pointer string
 	members map[string]any
 }
 
-// objectsOf is each object of type typ in v, a JSON value of type t at the pointer.
 func objectsOf(v any, t reflect.Type, pointer string, typ reflect.Type) []object {
 	var objects []object
 	switch t.Kind() {
@@ -457,8 +446,6 @@ func jsonAt(v any, pointer string) any {
 	return v
 }
 
-// withJSONAt is v with the value at the pointer x; v is changed in place, and the pointer "" gives
-// x.
 func withJSONAt(v any, pointer string, x any) any {
 	if pointer == "" {
 		return x
@@ -474,11 +461,8 @@ func withJSONAt(v any, pointer string, x any) any {
 	return v
 }
 
-// elementAt is the writer of TestAMemberLeftOutOfAFileIsReadByItsMark (treeWriter): the tree that
-// it is handed, its own, with c's value at c's place, whose names hold no ~ or / (withJSONAt).
 func elementAt(tree any, c treeChange) any { return withJSONAt(tree, treePointer(c.place), c.value) }
 
-// parentOf is the pointer of the value that holds the value at the pointer.
 func parentOf(pointer string) string { return pointer[:max(strings.LastIndexByte(pointer, '/'), 0)] }
 
 // TestAMemberLeftOutOfAFileIsReadByItsMark leaves each member of each type of each JSON file of a
@@ -616,7 +600,6 @@ func TestAMemberLeftOutOfAFileIsReadByItsMark(t *testing.T) {
 	}
 }
 
-// objectsPointer is the pointer of objects[i], and "none" for no i.
 func objectsPointer(objects []object, i int) string {
 	if i < 0 {
 		return "none"
@@ -624,7 +607,6 @@ func objectsPointer(objects []object, i int) string {
 	return objects[i].pointer
 }
 
-// boolOrder orders false before true.
 func boolOrder(a, b bool) int {
 	switch {
 	case a == b:
@@ -635,7 +617,6 @@ func boolOrder(a, b bool) int {
 	return -1
 }
 
-// zeroJSON is the zero value of type t as encoding/json/v2 writes it, read back as a JSON value.
 func zeroJSON(t *testing.T, typ reflect.Type) any {
 	t.Helper()
 	data, err := json.Marshal(reflect.Zero(typ).Interface())
@@ -649,9 +630,6 @@ func zeroJSON(t *testing.T, typ reflect.Type) any {
 	return v
 }
 
-// step is one step from a value to a value that it holds: a member, an element of a list, a value
-// of a map by its key, or the value that a pointer or an interface holds (field and index -1, no
-// key).
 type step struct {
 	field, index int
 	key          reflect.Value
@@ -697,8 +675,6 @@ func instancesOf(v reflect.Value, typ reflect.Type, path []step) [][]step {
 	return found
 }
 
-// edit applies change to the value at path from v, which is settable, and sets each map value and
-// interface on the path to the value that change leaves.
 func edit(v reflect.Value, path []step, change func(reflect.Value)) {
 	if len(path) == 0 {
 		change(v)
@@ -882,9 +858,6 @@ func TestAMemberLeftZeroAtTheEntryIsReadByItsMark(t *testing.T) {
 	t.Logf("%d readings of a member at its zero value", checked.Load())
 }
 
-// zeroTaken fails the test unless the entry takes the zero value of the member m, marked zero, of
-// typ at one value of typ in the inputs of memberBase under root at least, refusal being the error
-// of the entry for an input; it gives the number of inputs read.
 func zeroTaken(t *testing.T, root, typ reflect.Type, m inputMember, refusal func(*testing.T, Input, []Unit, reflect.Type) string) int {
 	t.Helper()
 	_, in, _, units := memberBase(t)

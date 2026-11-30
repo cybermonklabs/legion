@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// wantListed fails t unless exactly the logins in want, of every login in all, list recordID.
 func wantListed(t *testing.T, m *Machine, recordID string, all, want []string) {
 	t.Helper()
 	for _, login := range all {
@@ -88,8 +87,6 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	}
 }
 
-// kindApart is slowAccess with each member-kind read answered at once by inner and counted in
-// kinds, apart from the questions about projects slowAccess counts.
 type kindApart struct {
 	slowAccess
 	inner projectaccess.Access
@@ -101,8 +98,6 @@ func (k kindApart) MemberKind(ctx context.Context, person string) (string, error
 	return k.inner.MemberKind(ctx, person)
 }
 
-// failForPerson answers every access question about one person with an error, as a Dispatch that
-// cannot answer for that person does, and passes every other question on.
 type failForPerson struct {
 	inner  projectaccess.Access
 	person string
@@ -137,8 +132,6 @@ func strandedRow(t *testing.T) (*Machine, string) {
 	return m, *req.RecordID
 }
 
-// wantLine fails t unless capture holds exactly one line of message, at WARN and naming the
-// record recordID, and answers its attributes.
 func wantLine(t *testing.T, capture *logtest.Recorder, message, recordID string) map[string]string {
 	t.Helper()
 	lines := linesOf(capture, message)
@@ -148,7 +141,6 @@ func wantLine(t *testing.T, capture *logtest.Recorder, message, recordID string)
 	return lines[0]
 }
 
-// wantNoLine fails t when capture holds any line of the messages.
 func wantNoLine(t *testing.T, capture *logtest.Recorder, messages ...string) {
 	t.Helper()
 	for _, message := range messages {
@@ -158,9 +150,6 @@ func wantNoLine(t *testing.T, capture *logtest.Recorder, messages ...string) {
 	}
 }
 
-// wantUnreadLine fails t unless capture holds exactly one line of the fallback's failed read
-// (logFallbackUnread), naming the record recordID and its responsible person, the fixture's
-// operator, and no other line about a row the list left off.
 func wantUnreadLine(t *testing.T, capture *logtest.Recorder, recordID string) {
 	t.Helper()
 	if line := wantLine(t, capture, fallbackUnreadMessage, recordID); line["responsible"] != fixtureOperator || line["list"] != "pending" || line["error"] == "" {
@@ -232,9 +221,6 @@ func TestTheFallbackFailsClosed(t *testing.T) {
 	})
 }
 
-// TestTheReadersOwnRowsAreNotCutByTheClock: twenty other people's rows, under a Dispatch that
-// takes 300 ms a question, spend the fallback's clock before insider's own older row is reached.
-// That row is read on the list's own context, not the clock, and is listed.
 func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -267,10 +253,6 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	}
 }
 
-// TestTheReadersMaySeeIsReadFirst: a row the reader may not see costs no question about its
-// responsible person. The operator's TEAM-7 request; TEAM then private with the operator alone on
-// its list. outsider's list asks about outsider and never about the operator. Control: the
-// operator's own list holds the row and asks about the operator.
 func TestTheReadersMaySeeIsReadFirst(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -292,18 +274,6 @@ func TestTheReadersMaySeeIsReadFirst(t *testing.T) {
 	}
 }
 
-// TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay: a request for a shared secret
-// is listed for the person responsible for the agent that made it (responsiblePerson), and a
-// private project's request for nobody outside the project (maySeeRecord). Where the responsible
-// person is outside the project, the request is listed for everyone who may see it instead
-// (listedInStead), so it waits where somebody sees it:
-//   - an outsider's own session asks with a reason naming a PRIV issue: the two people on PRIV's
-//     list, the insider and the fixture's operator, list it, and the outsider does not;
-//   - the operator's request names a TEAM issue while TEAM is public, and is the operator's alone;
-//     TEAM then turns private with the insider alone on its list, and the insider lists it from
-//     then on, the operator no more;
-//   - control: the operator's request names a PRIV issue, and the operator is on PRIV's list, so it
-//     stays the operator's alone.
 func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing.T) {
 	t.Parallel()
 	people := []string{outsider, insider, fixtureOperator}

@@ -21,9 +21,6 @@ import (
 // (TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves), not by the resolver.
 var clusteredResolvedSeedInputs = []string{"kubeconfig", "tailnetAuthKey"}
 
-// constructClustered serves the plugin in process with the mocks behind it and constructs a
-// clustered hub named example-clustered-hub from inputs, as a consumer's program does. The
-// component takes no provider of the consumer's: it builds its own Kubernetes provider.
 func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -31,7 +28,6 @@ func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun b
 	return m, resp, err
 }
 
-// stringArray is values as a property array.
 func stringArray(values ...string) property.Value {
 	array := make([]property.Value, len(values))
 	for i, v := range values {
@@ -40,8 +36,6 @@ func stringArray(values ...string) property.Value {
 	return property.New(property.NewArray(array))
 }
 
-// clusteredPlainInputs are clusteredArgs' plain fields, as a consumer sends them, the users
-// plainInputs sends to gcp:NatsHub among them.
 func clusteredPlainInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"namespace":        property.New("envoy"),
@@ -68,8 +62,6 @@ func clusteredPlainInputs() map[string]property.Value {
 	}
 }
 
-// requireClusteredOutputs requires Construct's state to hold the hub's outputs, known and plain,
-// the tailnet URLs only with tailnet.
 func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet bool) {
 	t.Helper()
 	want := map[string]string{
@@ -121,8 +113,6 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	requireClusteredOutputs(t, resp, true)
 }
 
-// A consumer can send the federated identity through Construct with no tailnetAuthKey. The
-// tailnet Deployment registers and the tailscale container receives the supplied identifiers.
 func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
 	inputs := clusteredPlainInputs()
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
@@ -153,7 +143,6 @@ func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
 	requireClusteredOutputs(t, resp, true)
 }
 
-// Without tailnet the hub takes no tailnetAuthKey and outputs no tailnet URL.
 func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
 	inputs := clusteredPlainInputs()
 	delete(inputs, "tailnet")

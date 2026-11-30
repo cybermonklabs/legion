@@ -2,12 +2,6 @@ package specgraph
 
 import "testing"
 
-// A name of an author that could be the name of the same agent counts as that agent (R9: "An agent
-// that did not write the test writes the fault"): byAnotherAgent compares two names with the white
-// space at their ends and inside them taken as one space and with no regard to case, so "alice",
-// "alice ", " Alice" and "ALICE" name one agent, and a failing example whose fault one of them wrote
-// and whose test another wrote shows no other agent. The controls: two other names show one, and a
-// name of no letter and no digit names nobody.
 func TestTheNamesOfOneAgentAreOneAuthor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

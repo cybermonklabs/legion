@@ -27,8 +27,6 @@ const (
 	expiryNoticeSubjects = "notifications.envoy.kept.expired.>"
 )
 
-// seedEnvironment is a bus environment that names seed as the connection's nkey seed and nothing
-// else, so a bus client connects as that nkey user.
 func seedEnvironment(seed string) bus.ConnectOption {
 	return bus.WithEnvironment(func(name string) (string, bool) {
 		if name == bus.NkeySeedEnvVar {
@@ -38,8 +36,6 @@ func seedEnvironment(seed string) bus.ConnectOption {
 	})
 }
 
-// expiryGrantHub is a hub on the hub's image whose users hold the sets the expiry notice's grant
-// rows test, each by its nkey seed, with the stream a listener's user owns.
 type expiryGrantHub struct {
 	uri                                               string
 	owner                                             *bus.Client

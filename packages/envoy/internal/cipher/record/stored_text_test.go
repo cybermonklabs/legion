@@ -57,8 +57,6 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 		}
 		return compact
 	}
-	// claimsWith is a request for one agent secret with every stored field filled, text set into
-	// the field set chooses.
 	claimsWith := func(set func(*requestClaims, string), text string) requestClaims {
 		c := requestClaims{
 			Issuer: thumbprint, Audience: audience, JTI: uuid.NewString(), IssuedAt: now.Unix(),
@@ -94,7 +92,6 @@ func TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField(t *testing.T
 		{"a detail's action", func(c *requestClaims, s string) { c.AuthorizationDetails[0].Actions[0] = s }, "an authorization detail's action contains a refused rune category"},
 	}
 
-	// The control: the object every row edits verifies as it is.
 	if _, err := verify(t, claimsWith(nil, "")); err != nil {
 		t.Fatalf("the object the rows edit is refused before any edit: %v", err)
 	}

@@ -132,9 +132,6 @@ func (s *refStore) ValidName(id string) error {
 
 func (s *refStore) ListLag() time.Duration { return 0 }
 
-// TestStoreContractOnMutant runs the contract on the reference store with the mutant that
-// CONTRACT_MUTANT names, none when it is unset: a plain run of the package passes it, and
-// TestStoreContractOnMutants runs it once per mutant in a child.
 func TestStoreContractOnMutant(t *testing.T) {
 	mutant := os.Getenv(mutantVariable)
 	if mutant == "" {

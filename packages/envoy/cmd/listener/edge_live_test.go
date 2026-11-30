@@ -234,13 +234,11 @@ func (r *edgeLiveRig) callAs(t *testing.T, edge *listenerProcess, token, method,
 	return response.StatusCode, string(answer)
 }
 
-// mustCall is call, requiring a 2xx.
 func (r *edgeLiveRig) mustCall(t *testing.T, edge *listenerProcess, method, path, body string) string {
 	t.Helper()
 	return r.mustCallAs(t, edge, r.token, method, path, body)
 }
 
-// mustCallAs is callAs, requiring a 2xx.
 func (r *edgeLiveRig) mustCallAs(t *testing.T, edge *listenerProcess, token, method, path, body string) string {
 	t.Helper()
 	status, answer := r.callAs(t, edge, token, method, path, body)

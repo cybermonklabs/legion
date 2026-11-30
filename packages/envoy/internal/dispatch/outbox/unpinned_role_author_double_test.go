@@ -134,8 +134,6 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 		t.Fatalf("attempt_count = %d while those copies wait on an unpinned mention, want 0: a wait is no failure", attempts)
 	}
 
-	// The sender's own resolution lands on the thread's author, as it may: it pins that session
-	// on the attempt row and settles the send, whose own key is the mention's.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2)
 		where comment_id = $1 and target = $3
@@ -161,13 +159,6 @@ func TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice(t *te
 	}
 }
 
-// A session that follows the ask a comment replies to is the same session as the thread author
-// above to the rule this head applies: nothing of the comment says the unanswered @role:
-// mention is on its way to it, so its copy goes in the pass that reads the event, under the
-// event's own key, and a sender that pins that mention to it shows its host the comment twice.
-// This test pins the follower's half of that one rule
-// (TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice, whose doc holds the
-// trade, the measurements and what bounds it).
 func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.T) {
 	t.Parallel()
 	const role = "mentioned-and-held-by-nobody-this-read-can-name"
@@ -177,8 +168,6 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 	target := "role:" + role
 
 	rig := newRoleRig(t)
-	// No claim stands for the role when the outbox reads it; the listener names one to the
-	// mention's sender a round trip later, and the sender pins it on the attempt row.
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	follows := rig.receiver(t, follower)
 	claims := rig.receiver(t, claimant)
@@ -223,8 +212,6 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 			copies[0].DedupeKey, eventKey)
 	}
 
-	// The other arm of the same read: the copy bound for the session the owner's own work names
-	// waits for that attempt, so nothing but this follower copy went out this pass.
 	claimantSubject := contracts.LegacyAgentSubject(claimant)
 	if slices.Contains(reached, claimantSubject) {
 		t.Fatalf("the comment reached %v, want %s not among them: that session claims the issue, so its copy waits for an attempt that names no session yet and whose role this read can name no holder for",
@@ -234,8 +221,6 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 		t.Fatalf("%s was sent %+v while the mention of %s was live and named no session, want nothing: the sender can pin that mention to the issue's claimant", claimant, got, target)
 	}
 
-	// The sender's own resolution lands on the follower, as it may: it pins that session on the
-	// attempt row and settles the send, whose own key is the mention's.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2)
 		where comment_id = $1 and target = $3
@@ -251,8 +236,6 @@ func TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice(t *testing.
 		t.Fatalf("the comment was not published once the mention of %s settled: attempt_count %d, publish_error %v, reached %v",
 			target, attempts, failure, reached)
 	}
-	// The outbox sends that session nothing further, so the comment stands at its host under two
-	// keys: this copy under the event's own, and the mention's steer under the mention's.
 	copies = follows.receivedNow(t, rig.client)
 	if len(copies) != 1 || copies[0].DedupeKey != eventKey {
 		t.Fatalf("%s was sent %+v once its mention settled, want the one follower copy under %q: the mention's own send carries %q, which this copy does not claim, so that host is shown the comment twice",
@@ -321,8 +304,6 @@ func TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwic
 			copies[0].DedupeKey, eventKey)
 	}
 
-	// The sender's own resolution lands on that session, as it may: it pins it on the attempt
-	// row and settles the send, whose own key is the mention's.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2)
 		where comment_id = $1 and target = $3
@@ -338,8 +319,6 @@ func TestAnUnnamedRoleMentionPinnedToAPrimaryDocumentAuthorShowsItTheCommentTwic
 		t.Fatalf("the comment was not published once the mention of %s settled: attempt_count %d, publish_error %v, reached %v",
 			target, attempts, failure, reached)
 	}
-	// The outbox sends that session nothing further, so the comment stands at its host under two
-	// keys: this copy under the event's own, and the mention's steer under the mention's.
 	copies = wrote.receivedNow(t, rig.client)
 	if len(copies) != 1 || copies[0].DedupeKey != eventKey {
 		t.Fatalf("%s was sent %+v once its mention settled, want the one document author copy under %q: the mention's own send carries %q, which this copy does not claim, so that host is shown the comment twice",

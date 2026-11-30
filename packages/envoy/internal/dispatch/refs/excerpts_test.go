@@ -112,7 +112,6 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	}
 }
 
-// owedDocument commits a document at version 1 whose one mention, of CORE-1, is owed an excerpt.
 func owedDocument(t *testing.T, database *store.Store, slug string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -398,7 +397,6 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	if moved := record(3, rewritten); len(moved) != 0 {
 		t.Fatalf("moved by unchanged blocks = %#v, want none", moved)
 	}
-	// A mention moved into another block keeps its text but jumps elsewhere, which moves it too.
 	reblocked := map[Target]model.GraphExcerpt{
 		core1: rewritten[core1],
 		core2: {BlockID: "b3", Text: first[core2].Text},
@@ -461,9 +459,6 @@ func TestRecordExcerptsKeepsAnExcerptOfTheSameVersion(t *testing.T) {
 	}
 }
 
-// The write phase's two halves of RecordExcerpts keep its guard: ExcerptsMoved names the owed
-// mention and the older one, and the update QueueRecordExcerpts queues writes those two and keeps
-// the one already holding this version's excerpt.
 func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

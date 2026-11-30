@@ -103,8 +103,6 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 	fmt.Println("RETURNED", code, stderr)
 }
 
-// signInHelper is a run of TestGcloudSignInSignalHelper (startSignInHelper): its process, what it
-// printed, and a channel closed once it has been waited for.
 type signInHelper struct {
 	cmd    *exec.Cmd
 	out    *bytes.Buffer
@@ -146,7 +144,6 @@ func startSignInHelper(t *testing.T, child gcptest.GcloudChild, env ...string) *
 	return h
 }
 
-// ended reports whether the helper has been waited for within within.
 func (h *signInHelper) ended(within time.Duration) bool {
 	select {
 	case <-h.waited:

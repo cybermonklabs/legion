@@ -18,7 +18,6 @@ const (
 	redactedData   = "EvAFCkYIBRgCKkCp+/redacted==ThInKiNg"
 )
 
-// blocksOfKind are every JSON object anywhere in v whose "type" is kind, in the order they appear.
 func blocksOfKind(v any, kind string) []map[string]any {
 	var found []map[string]any
 	switch v := v.(type) {
@@ -37,8 +36,6 @@ func blocksOfKind(v any, kind string) []map[string]any {
 	return found
 }
 
-// An image in a replayed user message and an image inside a replayed tool result both reach the
-// Anthropic wire as base64 image blocks, with their media types and their data byte for byte.
 func TestAnImageReplaysToTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 3, Output: 4}, anthropicText("Both pictures say plum.")))
@@ -85,8 +82,6 @@ func TestAnImageReplaysToTheWire(t *testing.T) {
 	}
 }
 
-// A replayed assistant text block's phase reaches the OpenAI Responses wire with the text it was
-// produced with.
 func TestAnAssistantTextPartsPhaseReachesTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, openaiStream(openaiUsage{Input: 5, Output: 2}, "", openaiMessage("msg_1", "It still says plum.")))
@@ -118,10 +113,6 @@ func TestAnAssistantTextPartsPhaseReachesTheWire(t *testing.T) {
 	}
 }
 
-// The phase the provider gave a reply's text comes back on the step's text block, and reaches
-// the wire again when the caller replays that step as the next run's history, so a turn this
-// package carries goes back as it came. TestAnAssistantTextPartsPhaseReachesTheWire covers the
-// phase a caller writes by hand; this one is the phase only the provider knew.
 func TestAStepsTextKeepsTheProvidersPhaseAndReplaysIt(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, openaiStream(openaiUsage{Input: 4, Output: 2}, "", openaiPhasedMessage("msg_p", "final_answer", "It says plum.")))
@@ -165,8 +156,6 @@ func TestAStepsTextKeepsTheProvidersPhaseAndReplaysIt(t *testing.T) {
 	}
 }
 
-// Redacted thinking a conversation kept reaches the Anthropic wire as a redacted thinking block,
-// with its payload byte for byte, so the model is given its own turn back as it came.
 func TestRedactedThinkingReplaysToTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 2, Output: 3}, anthropicText("The note says plum.")))

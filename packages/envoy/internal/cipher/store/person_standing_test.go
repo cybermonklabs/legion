@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// answerHeld and answerNotHeld are the held of an answer that names it, as KeepPersonAnswer takes
-// it.
 var (
 	answerHeld    = new(true)
 	answerNotHeld = new(false)
@@ -100,16 +98,6 @@ func TestPersonStandingKeepsTheDeadlineWithItsAnswer(t *testing.T) {
 	}
 }
 
-// TestMemberKindKeepsTheLaterAnswer: a person no kind is kept for is not found, and
-// KeepPersonAnswer writes the kind an answer named unless the row holds one Dispatch gave later by
-// its own clock, whether or not the answer names held: a later restricted answer replaces a full
-// one; an older full answer written after it changes nothing; a later answer naming no kind keeps
-// none; and a later full one writes its own. The kind is kept as Dispatch spelled it, one this
-// broker does not know included.
-//
-// Control: KeepPersonAnswer writing every kind whatever the row holds (its where clause gone); the
-// full answer as of t1, written after the restricted one as of t2, reads back, and the test fails
-// naming that write.
 func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -190,8 +178,6 @@ func TestKeepPersonAnswerWritesBothRowsOrNeither(t *testing.T) {
 	rows("full", t2, false, t1, "a restricted, held answer as of t3 whose hold could not be written")
 }
 
-// refuseStandingWrites makes person_standing refuse every insert and update, as a table whose
-// writes fail while person_member_kind's do not.
 func refuseStandingWrites(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, statement := range []string{

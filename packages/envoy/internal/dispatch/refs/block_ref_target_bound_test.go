@@ -31,8 +31,6 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	const server = "https://dispatch.example"
-	// A reference to a block of another document whose target id is exactly the bound, the widest
-	// far end a mention can hold.
 	target := randText(text.MaxTargetBytes - len("CORE-1/#x"))
 	markdown := "See dispatch://CORE-1/artifact/" + target + "#b-x.\n"
 	located := text.ExtractAt(markdown, text.NewOrigins(server))
@@ -43,8 +41,6 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 		t.Fatalf("the target is %d bytes, want the bound %d", len(id), text.MaxTargetBytes)
 	}
 
-	// The citing document's ref_key and the citing block's id make a block address of exactly the
-	// store's bound: the ref_key is `ACME/<slug>`, and the block id fills the rest to 1,024 bytes.
 	createReferenceProject(t, tx, "ACME")
 	citer, refKey := createReferenceArtifact(t, tx, "", "ACME", randText(800))
 	blockID := randText(graphstore.MaxAddressBytes - len(refKey) - len("#"))
@@ -71,7 +67,6 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	if _, held, err := graphstore.ReadNode(ctx, tx, BlockNodeKind, address); err != nil || !held {
 		t.Fatalf("the store holds the citing block's node %t (err %v), want it", held, err)
 	}
-	// The in_document tuple is written; the mention tuple to the over-bound target is not.
 	inDocument, err := graphstore.History(ctx, tx, BlockNodeKind, address, TupleInDocument)
 	if err != nil {
 		t.Fatalf("read the block's in_document tuples: %v", err)

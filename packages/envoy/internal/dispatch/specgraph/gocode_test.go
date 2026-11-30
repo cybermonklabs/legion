@@ -19,8 +19,6 @@ func citationsRepo() *GoCode {
 	return &GoCode{Dir: "testdata/citations/repo", Env: []string{"GOWORK=off"}}
 }
 
-// Find counts the top-level tests of the selector's name that the real go command lists in the
-// selector's package (R48: "a check whose test is not in the code at that commit").
 func TestGoCodeFindsTests(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -50,10 +48,6 @@ func TestGoCodeFindsTests(t *testing.T) {
 	}
 }
 
-// A GoCode lists and parses each package once: a later ask of the package, for another name or the
-// same one, reads the counts of the first ask. The module's directory is gone before the later
-// asks, so an ask that ran go list would fail; the control is a new GoCode over the same gone
-// directory, which fails.
 func TestGoCodeListsEachPackageOnce(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "repo")

@@ -86,8 +86,6 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 		t.Fatalf("whoami after the sign-in: %d %s, want %s", status, answer, cookiePerson)
 	}
 
-	// The token endpoint goes down and the person's confirmation lapses: the page route and the API
-	// answer 503 with the same cookie, which is not ended, and 200 once the issuer answers.
 	if _, err := database.Pool.Exec(context.Background(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, cookiePerson); err != nil {
 		t.Fatalf("date the confirmation two hours back: %v", err)
 	}
@@ -124,8 +122,6 @@ func bearerWhoami(t *testing.T, p *dispatchProcess, token string) (int, string) 
 	return response.StatusCode, string(body)
 }
 
-// cookieGet is GET path on the process from a browser holding the session cookie, answering its
-// body and status.
 func cookieGet(t *testing.T, p *dispatchProcess, path string, session *http.Cookie) (string, int) {
 	t.Helper()
 	response := browserGet(t, p.url(path), session)
@@ -134,7 +130,6 @@ func cookieGet(t *testing.T, p *dispatchProcess, path string, session *http.Cook
 	return strings.TrimSpace(string(body)), response.StatusCode
 }
 
-// errorCodeOf is the code of a JSON error body, empty when it names none.
 func errorCodeOf(body string) string {
 	var answer struct {
 		Code string `json:"code"`
@@ -142,8 +137,6 @@ func errorCodeOf(body string) string {
 	_ = json.Unmarshal([]byte(body), &answer)
 	return answer.Code
 }
-
-// ───── shared with multiprocess_test.go ─────────────────────────────────────
 
 // The sign-in client the fake issuer serves, the group it admits, and the callback the client
 // registers there for a process with no DISPATCH_SERVER_URL: such a process builds its callback
@@ -157,9 +150,6 @@ const (
 	loopbackCallback   = "http://127.0.0.1/auth/callback"
 )
 
-// signInThrough signs cookiePerson in on the process, the whole code flow a browser walks:
-// /auth/start for the issuer's authorization URL and the state cookie, the issuer's own sign-in,
-// then /auth/callback, which answers the session cookie. It returns that cookie.
 func signInThrough(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer) *http.Cookie {
 	t.Helper()
 	issuer.SignInAs(map[string]any{
@@ -214,7 +204,6 @@ func browserGet(t *testing.T, target string, cookie *http.Cookie) *http.Response
 	return response
 }
 
-// whoami asks the process who the session cookie names, and answers its body and status.
 func whoami(t *testing.T, p *dispatchProcess, session *http.Cookie) (string, int) {
 	t.Helper()
 	return cookieGet(t, p, "/auth/whoami", session)

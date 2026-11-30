@@ -6,14 +6,12 @@ import (
 	"time"
 )
 
-// SetSweepBatch sets sweepBatch to n for the rest of t.
 func SetSweepBatch(t *testing.T, n int) {
 	old := sweepBatch
 	sweepBatch = n
 	t.Cleanup(func() { sweepBatch = old })
 }
 
-// SetSweepMaxBatches sets sweepMaxBatches to n for the rest of t.
 func SetSweepMaxBatches(t *testing.T, n int) {
 	old := sweepMaxBatches
 	sweepMaxBatches = n
@@ -35,7 +33,6 @@ type SweepStatement struct {
 	PicksBatch bool
 }
 
-// SweepStatements answers Sweep's statements, in the order it runs them.
 func SweepStatements() []SweepStatement {
 	out := make([]SweepStatement, 0, len(sweepStatements)+2)
 	for _, q := range sweepStatements {

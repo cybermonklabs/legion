@@ -106,8 +106,6 @@ func TestAWSGenerateWritesTheBareSeedWithTheFirstVersionTokenAndReadsItBack(t *t
 	require.Equal(t, firstVersionToken, f.tokens[0])
 }
 
-// awsStoreOn serves f and opens the AWS store against it, in the test's region, with no account.
-// f answers version listings, which through the command only generate makes.
 func awsStoreOn(t *testing.T, f *fakeAWS) Store {
 	t.Helper()
 	f.generating = true
@@ -332,8 +330,6 @@ func TestAWSVerify(t *testing.T) {
 		require.Empty(t, out)
 		require.Equal(t, "refused: get-secret-value "+awsSecret+" failed: AccessDeniedException\n", errs)
 	})
-	// generate waits on a store that serves no version yet; verify, which reads only after
-	// DescribeSecret named an AWSCURRENT version, refuses it at once, naming the AWS error.
 	t.Run("the read finds no AWSCURRENT version", func(t *testing.T) {
 		f := newFakeAWS(t).holding(seedValue)
 		f.failures = map[string]awsFailure{"GetSecretValue": {"ResourceNotFoundException", "no version has the staging label AWSCURRENT"}}
@@ -565,8 +561,6 @@ func TestAWSResolvedConfigurationAndEndpointsHoldNoSeed(t *testing.T) {
 	require.Empty(t, endpointSeed(ctx, secrets(nil), identity(nil)))
 }
 
-// configCase is the AWS configuration one row of TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall
-// builds: the fake every endpoint points at, and a directory for the row's files.
 type configCase struct {
 	t   *testing.T
 	f   *fakeAWS
@@ -580,7 +574,6 @@ func (c configCase) env(pairs ...string) {
 	}
 }
 
-// file writes text to name in the row's directory and returns its path.
 func (c configCase) file(name, text string) string {
 	c.t.Helper()
 	path := filepath.Join(c.dir, name)
@@ -598,7 +591,6 @@ func (c configCase) credentials(text string) {
 // the provider a row configures supplies them.
 func (c configCase) noEnvCredentials() { c.env("AWS_ACCESS_KEY_ID", "", "AWS_SECRET_ACCESS_KEY", "") }
 
-// withRole is a profile "example" assuming awsRoleARN from a profile "base" with static keys.
 func withRole(extra string) string {
 	return "[profile example]\nrole_arn = " + awsRoleARN + "\nsource_profile = base\n" + extra +
 		"\n[profile base]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = example-signing-key\n"
@@ -612,7 +604,6 @@ func caBundle(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
 }
 
-// percentEncoded spells every byte of text as %XX.
 func percentEncoded(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
@@ -657,7 +648,6 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		// false where the SDK stops before any request with that configuration, clean or not.
 		reach bool
 	}{
-		// The environment.
 		{name: "AWS_REGION", setup: func(c configCase, v string) { c.env("AWS_REGION", v) }, want: "AWS_REGION", clean: awsRegion, reach: true},
 		{name: "AWS_REGION, lowercase", setup: func(c configCase, v string) { c.env("AWS_REGION", strings.ToLower(v)) },
 			want: "AWS_REGION", clean: awsRegion, reach: true},
@@ -757,7 +747,6 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		{name: "an AWS_ variable the SDK does not read", setup: func(c configCase, v string) { c.env("AWS_EXAMPLE_UNREAD", v) },
 			want: "AWS_EXAMPLE_UNREAD", clean: "example", reach: true},
 
-		// The shared config and credentials files.
 		{name: "the default profile's region", setup: func(c configCase, v string) {
 			c.env("AWS_REGION", "")
 			c.config("[default]\nregion = " + v + "\n")
@@ -870,7 +859,6 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 					c := configCase{t: t, f: f, url: server.URL, dir: t.TempDir()}
 					home := filepath.Join(c.dir, "home")
 					require.NoError(t, os.Mkdir(home, 0o700))
-					// Every endpoint a credential provider may call is the fake, so no run reaches AWS.
 					c.env("HOME", home, "AWS_REGION", awsRegion, "AWS_ENDPOINT_URL_STS", server.URL,
 						"AWS_ENDPOINT_URL_SSO", server.URL, "AWS_ENDPOINT_URL_SSO_OIDC", server.URL)
 					row.setup(c, run.value)

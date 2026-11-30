@@ -45,7 +45,6 @@ func (m *metadataServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sendStand is a listener stand-in recording each send's Authorization and role mark.
 type sendStand struct {
 	mu    sync.Mutex
 	calls []identityCall
@@ -68,14 +67,6 @@ func (s *sendStand) taken() []identityCall {
 	return calls
 }
 
-// On Google Cloud, Dispatch presents its machine's service account (WithGoogleIdentity): the
-// metadata server mints an identity token for the listener's audience, which Dispatch keeps until
-// shortly before its own exp, and a send for a role is made on it, marked. A metadata server that
-// does not answer at a call fails that call as ErrAccountToken, which the delivery tries again,
-// never as ErrNoListenerIdentity and never on the shared token; a send with no role mark - the control -
-// is made on the shared token. Whether the machine has a metadata server at all is decided at
-// Dispatch's start (CheckGoogleIdentity): a machine with none refuses to start, naming the
-// setting, and one with a metadata server starts.
 func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testing.T) {
 	stand := &sendStand{}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
@@ -195,8 +186,6 @@ func TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared(t 
 		defer open()
 		t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
 		identity := &googleIdentity{audience: "envoy-listener"}
-		// The first caller's context ends at the moment the row chooses: once its mint has reached
-		// the metadata server, so the caller is waiting on a mint in flight.
 		short, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		shortAnswer := make(chan error, 1)

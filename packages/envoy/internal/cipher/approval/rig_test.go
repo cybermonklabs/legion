@@ -83,13 +83,6 @@ type rig struct {
 	accountToken string
 }
 
-// rigSetup is what a test changes of the broker newRig wires: secrets served beside the four
-// every rig serves, the client of Dispatch's project access the request machine and the
-// enrollment ask (nil for none, as on a broker with no BROKER_PROJECT_ACCESS_URL), a profiles
-// file ("" for none), whose kinds the request machine reads from the live policy as cmd/cipherd's
-// does (requests.Machine.AirlockRules), the group reader every decision site asks (nil for none),
-// and the hold gate (withHold). A rig holding a client serves a secret tagged with a project, as
-// cmd/cipherd's does (Loader.ProjectChecks).
 type rigSetup struct {
 	secrets  []memory.Secret
 	projects projectaccess.Access
@@ -114,8 +107,6 @@ func withHold(build func(*store.Store) *hold.Gate) func(*rigSetup) {
 	return func(s *rigSetup) { s.hold = build }
 }
 
-// newRig wires the broker as cmd/cipherd does, its approval page signed in at a provider of the
-// test's own, changed by each of setups.
 func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 	t.Helper()
 	var setup rigSetup
@@ -214,7 +205,6 @@ func (r *rig) retag(t *testing.T, changed ...memory.Secret) {
 	}
 }
 
-// call sends a JSON request to the broker with headers and answers its status and body.
 func (r *rig) call(t *testing.T, method, path string, headers map[string]string, body any) (int, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -323,8 +313,6 @@ func (r *rig) revokeSubject(t *testing.T, person, subject, holder string) int {
 	return revoked.ApprovalSessions
 }
 
-// enroll logs a machine of ben's on host in, approved by ben as Dispatch relays a machine login,
-// and enrolls a session under it stating sessionID (none when empty) with runtimeID.
 func (r *rig) enroll(t *testing.T, host, runtimeID, sessionID string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	machineKey := newKey(t)
@@ -359,7 +347,6 @@ func (r *rig) enroll(t *testing.T, host, runtimeID, sessionID string) (string, *
 	}](t, body).EnrollmentID, sessionKey
 }
 
-// pending is one pending agent_secret request and its record.
 type pending struct{ requestID, recordID string }
 
 // ask has the session POST a signed agent_secret request for names with reason, lifetime (nil
@@ -419,15 +406,11 @@ func (r *rig) requestDenied(t *testing.T, enrollmentID string, key *ecdsa.Privat
 	return *created.Detail
 }
 
-// benSession is a session of ben's machine on host, stating no session id.
 func (r *rig) benSession(t *testing.T, host string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return r.enroll(t, host, host+"-session", "")
 }
 
-// --- reading the broker's own state ---
-
-// state is the record's state as the broker reads it.
 func (r *rig) state(t *testing.T, recordID string) string {
 	t.Helper()
 	detail, err := r.machine.ReadRecord(context.Background(), recordID)
@@ -437,7 +420,6 @@ func (r *rig) state(t *testing.T, recordID string) string {
 	return detail.State
 }
 
-// count answers a count(*) query.
 func (r *rig) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -462,7 +444,6 @@ func (r *rig) terminalEvents(t *testing.T, recordID string) int {
 	return r.count(t, `select count(*) from credential_request_events where record_id = $1 and event in ('approved','denied','expired','cancelled')`, recordID)
 }
 
-// requirePending fails t unless the record is still pending with no grant.
 func (r *rig) requirePending(t *testing.T, recordID string) {
 	t.Helper()
 	if state, grants := r.state(t, recordID), r.grants(t, recordID); state != "pending" || grants != 0 {
@@ -470,9 +451,6 @@ func (r *rig) requirePending(t *testing.T, recordID string) {
 	}
 }
 
-// --- reading what the broker logged, through a logtest.Recorder the test made the default ---
-
-// logFields is a logged record's attributes by key.
 func logFields(line slog.Record) map[string]any {
 	fields := map[string]any{}
 	line.Attrs(func(a slog.Attr) bool { fields[a.Key] = a.Value.Any(); return true })
@@ -491,9 +469,6 @@ func requireNoErrorLine(t *testing.T, what string, lines []slog.Record) {
 	}
 }
 
-// --- the browser: ciphertest.Browser, every answer of the broker held to the page's headers ---
-
-// browser is a person's browser on the rig's broker, trusting its TLS test server.
 func (r *rig) browser(t *testing.T) *ciphertest.Browser {
 	t.Helper()
 	b := ciphertest.NewBrowser(t, r.url, r.srv.Client().Transport, r.issuer)
@@ -501,7 +476,6 @@ func (r *rig) browser(t *testing.T) *ciphertest.Browser {
 	return b
 }
 
-// pageHeaders are the headers every answer of the approval page must carry.
 var pageHeaders = map[string]string{
 	"Content-Security-Policy": approval.ContentSecurityPolicy,
 	"X-Frame-Options":         "DENY",
@@ -510,7 +484,6 @@ var pageHeaders = map[string]string{
 	"X-Content-Type-Options":  "nosniff",
 }
 
-// checkPageHeaders checks an answer of the broker carries the page's headers and no CORS header.
 func checkPageHeaders(t *testing.T, req *http.Request, res ciphertest.Response) {
 	t.Helper()
 	for name, want := range pageHeaders {
@@ -538,8 +511,6 @@ func requireSignInLink(t *testing.T, res ciphertest.Response, recordID string) {
 	}
 }
 
-// --- reading the page ---
-
 var (
 	person       = ciphertest.Person
 	pageText     = ciphertest.PageText
@@ -548,8 +519,6 @@ var (
 	recordBlock  = ciphertest.RecordBlock
 )
 
-// approveAll is the page's "Approve all N shown" form and its button's label, nil when it offers
-// none.
 func approveAll(t *testing.T, body string) (url.Values, string) {
 	t.Helper()
 	for _, f := range ciphertest.Forms(t, body) {
@@ -586,7 +555,6 @@ func encodePending(t *testing.T, fields map[string]string) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// getWith GETs target with exactly the cookies given, from a browser holding none.
 func (r *rig) getWith(t *testing.T, target string, cookies ...*http.Cookie) ciphertest.Response {
 	t.Helper()
 	return r.browser(t).Get(t, target, cookies...)

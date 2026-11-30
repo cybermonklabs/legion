@@ -152,8 +152,6 @@ func TestTheGitHubStandsServeOneStandInOverPlainAndTLS(t *testing.T) {
 	}
 }
 
-// installationsHeld reads the GitHub stand's installations listing as what each owner's
-// installation holds, by owner.
 func installationsHeld(t *testing.T, url string) map[string]map[string]string {
 	t.Helper()
 	status, body := callGitHub(t, http.DefaultClient, url, http.MethodGet, "/app/installations", "")
@@ -188,8 +186,6 @@ func mintAt(t *testing.T, url string, installation int, asked string) (int, stri
 	return send(t, http.DefaultClient, request)
 }
 
-// callGitHub makes one call of the GitHub stand with token as its bearer, none for "", and
-// answers its status and body.
 func callGitHub(t *testing.T, client *http.Client, url, method, path, token string) (int, string) {
 	t.Helper()
 	var body io.Reader

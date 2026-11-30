@@ -29,9 +29,6 @@ const sessionFixturePath = "../../contracts/fixtures/session-grant.json"
 // session's id token by token, so it is one subject token and appears in no other token.
 const sessionFixtureID = "ses_fixture_placeholder"
 
-// sessionFixture is the fixture's shape: the id it was written for, then the grant, its deny lists
-// included. Session sets no deny entry today, so the encoder leaves both out (omitempty); one it
-// gains is written, and sessionGrantConfig renders it.
 type sessionFixture struct {
 	SessionID     string   `json:"session_id"`
 	Publish       []string `json:"publish"`

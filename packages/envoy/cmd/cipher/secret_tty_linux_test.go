@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/secret_tty_linux_test.go
 //go:build linux && (amd64 || arm64)
 
 // The value prompt's reader (readHidden) at a real pseudo-terminal: what a person types or pastes
@@ -61,7 +60,6 @@ func openPTY(t *testing.T) (controller *os.File, terminal int) {
 	return ptmx, fd
 }
 
-// lflag is the terminal's local mode flags.
 func lflag(t *testing.T, fd int) uint32 {
 	t.Helper()
 	tio, err := unix.IoctlGetTermios(fd, unix.TCGETS)
@@ -82,7 +80,6 @@ func testBinary(t *testing.T) string {
 	return path
 }
 
-// promptRead is what readHidden returned.
 type promptRead struct {
 	line []byte
 	err  error
@@ -525,7 +522,6 @@ func unread(t *testing.T, fd int) int {
 	return n
 }
 
-// shown is what the terminal wrote back to the controller, which the person would see: an echo.
 func shown(t *testing.T, controller *os.File) []byte {
 	t.Helper()
 	if err := controller.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
@@ -542,9 +538,6 @@ func shown(t *testing.T, controller *os.File) []byte {
 	}
 }
 
-// TestPromptReadsOneTypedLineWithEchoOff: Enter ends the value, which is never echoed; the reader
-// asks the terminal to bracket pastes while it reads and to stop once it is done, and leaves it as
-// it was, echo on.
 func TestPromptReadsOneTypedLineWithEchoOff(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	controller, terminal, got := typeAtPrompt(t, "typed value\r")
@@ -616,10 +609,6 @@ func TestPromptCtrlDEndsTheValue(t *testing.T) {
 	}
 }
 
-// TestPromptRefusesAPasteOfMoreThanOneLineAndLeavesNothingForTheShell: a paste of a value of more
-// than one line, as a terminal sends it (each line ended by a carriage return, the last one with
-// or without), is refused rather than cut at its first line, and none of it is left for the shell
-// to read once the form exits, nor echoed.
 func TestPromptRefusesAPasteOfMoreThanOneLineAndLeavesNothingForTheShell(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, paste := range []string{
@@ -656,9 +645,6 @@ func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
 	}
 }
 
-// TestPromptAcceptsABracketedPasteOfOneLine: a bracketed paste of one line is the value, never its
-// marks: ending in a line ending, which is dropped, or followed by Enter, with its marks whole or
-// split across reads.
 func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, writes := range [][]string{
@@ -677,8 +663,6 @@ func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 	}
 }
 
-// TestPromptWordEraseAndControlBytes: the terminal's configured word erase removes the word it
-// would in canonical mode, and another control byte cannot become an invisible byte in a secret.
 func TestPromptWordEraseAndControlBytes(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPrompt, main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPrompt, main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	_, terminal, got := typeAtPrompt(t, "abc def\x17ghi\r")
@@ -840,9 +824,6 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 			go func() { done <- cmd.Wait(); close(waited) }()
 			t.Cleanup(func() { endChild(t, cmd, waited) })
 			awaitEchoOff(t, terminal)
-			// TestASignalTestThatGivesUpLeavesNoPromptRunning reruns this case with
-			// AGENT_SECRETS_SIGNAL_TEST_GIVES_UP: no key is sent, and the case takes the branch a
-			// wait that gave up takes, at once, while the prompt still reads.
 			givesUp := os.Getenv("AGENT_SECRETS_SIGNAL_TEST_GIVES_UP") != ""
 			ok := false
 			if givesUp {

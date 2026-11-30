@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestParseConfigNeedsTheFile: the memory store reads its secrets from the file
-// BROKER_MEMORY_SECRETS_FILE names, so a start with none is refused naming it.
 func TestParseConfigNeedsTheFile(t *testing.T) {
 	_, err := memory.Backend{}.ParseConfig(prefix, func(string) string { return "" })
 	if want := "BROKER_MEMORY_SECRETS_FILE is required with BROKER_SECRETS_STORE=memory"; err == nil || err.Error() != want {
@@ -19,8 +17,6 @@ func TestParseConfigNeedsTheFile(t *testing.T) {
 	}
 }
 
-// TestTheBackendOpensItsFile: the memory store's entry parses the file's path into its one
-// settings field, opens the store over that file, and is the one development store.
 func TestTheBackendOpensItsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeFile(t, path, `{"secrets": [{"name": "example/agent-secrets/deel-api-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "v"}]}`)

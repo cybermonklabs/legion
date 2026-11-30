@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/waits_test.go
-//
-// The waits this package's tests share. A test waits for a fact it expects: a line on a terminal,
-// a process's end, a file, a request a fake saw. Such a wait has one bound, the moment every such
-// wait gives up (waitsGaveUp, testwait.UntilGiveUp), and no span of its own. A row whose claim is
-// that code honours a deadline of its own, or waits for nothing, times that code against its
-// deadline instead, allowing for the time this process was held up meanwhile (requireOnTime,
-// endsByItsDeadline, over testwait.StallMeter).
 package main
 
 import (
@@ -33,10 +25,6 @@ import (
 // ends, so a margin those steps outlast loses the text that names the wait. It is testwait's.
 const waitMargin = testwait.Margin
 
-// waitsGaveUp reports whether the moment every wait for a fact in these tests gives up has passed
-// (testwait.UntilGiveUp). Under -timeout 0 it never has. The prompt job helper has the deadline
-// helperTimeout gives it, so its waits give up before the test's. When it has passed, it notes so
-// on stderr (testwait.NoteGaveUp) before the caller fails the test with its own text.
 func waitsGaveUp(t *testing.T) bool {
 	if testwait.UntilGiveUp(t) > 0 {
 		return false

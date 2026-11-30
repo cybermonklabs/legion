@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// journalBindingRows are TestTheHoldJournal's rows of a journal bound to its history: each entry
-// names the hold row it was written under (Operation.Row, the row Admit read for an intent, the row
-// read when a done or stop entry is written), and the restore reads a journal as unknown (409
-// below_floor, naming the hold, the entry and the hand repair) when an entry's row is not in the
-// verified log, or when an entry names no row. Another history's journal of the live hold, written
-// over this one's at a higher gen without the log entries it names, then frees no client; put back
-// together with them, it binds and stores (residualRows' FORK-WHOLE, which B5-JOURNAL controls).
 func journalBindingRows(t *testing.T) {
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
@@ -76,12 +69,6 @@ func journalBindingRows(t *testing.T) {
 	})
 
 	t.Run("a journal entry that names no hold row it was written under is unknown", func(t *testing.T) {
-		// Claude's round-10 probe B5-JOURNAL as written: h-live's journal with entries appended
-		// that name no row (create done, then hold release), signed by the operator at a higher
-		// gen. Every entry the operator's client writes names its row, and this PR writes the
-		// first journals, so an entry that names none is no journal of the routes. Fails with no
-		// binding check, as at 886868daac: released is stored on the replica that never
-		// restarted.
 		r := newRig(t)
 		c := r.client(t)
 		liveHold(t, c)

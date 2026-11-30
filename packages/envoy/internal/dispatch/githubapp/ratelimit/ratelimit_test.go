@@ -75,7 +75,6 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 		t.Fatalf("eight strikes recorded %d strikes waiting %s, want 8 at the 64-minute ceiling", at64.Strikes, at64.Wait)
 	}
 
-	// An hour and a minute with no strike, which is also an hour past the limit this run left.
 	quiet(t, store, StrikeReset+time.Minute)
 	if _, err := store.pool.Exec(t.Context(), `update github_rate_limits set until = now() - interval '1 minute' where scope = $1`, scope); err != nil {
 		t.Fatalf("let the last limit pass: %v", err)
@@ -118,8 +117,6 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
 	quiet(t, store, StrikeReset+time.Minute)
-	// An ordinary REST limit of that scope, recorded an hour after the strike and a moment
-	// before the next one.
 	if err := store.Record(t.Context(), scope, time.Minute); err != nil {
 		t.Fatalf("record a limit of %s: %v", scope, err)
 	}
@@ -138,7 +135,6 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 // GitHub has already given, because the wait the row carries is the later of the two.
 func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
-	// A limit of two hours, which is longer than the quiet hour that follows it.
 	if _, err := store.Strike(t.Context(), scope, 2*time.Hour); err != nil {
 		t.Fatalf("strike %s: %v", scope, err)
 	}

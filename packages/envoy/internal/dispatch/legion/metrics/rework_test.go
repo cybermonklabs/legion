@@ -1,5 +1,3 @@
-// rework_test.go holds the tests of metric 3, rework: review rounds, send-backs, and the
-// implementing and testing hours after an issue's first review.
 package metrics
 
 import (
@@ -9,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// TestReviewRoundsAndSendBacksComeFromThePhaseTimeline: metric 3 over an observed issue that was
-// reviewed twice and sent back once, with the implementing and testing hours after its first
-// review.
 func TestReviewRoundsAndSendBacksComeFromThePhaseTimeline(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(6)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
@@ -45,7 +40,6 @@ func TestASendBackThatWaitedOnChildrenIsCounted(t *testing.T) {
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(1), "testing").
 		observeString(legion.FieldPhase, hour(2), "reviewing").
-		// The reviewer requested changes while a child of the issue was open.
 		observeString(legion.FieldPhase, hour(3), "awaiting_children").
 		observeString(legion.FieldPhase, hour(5), "implementing").
 		observeString(legion.FieldPhase, hour(6), "testing").
@@ -90,7 +84,6 @@ func TestASendBackOutOfRetroIsCountedOnTheObservedTimeline(t *testing.T) {
 		observeString(legion.FieldPhase, hour(1), "testing").
 		observeString(legion.FieldPhase, hour(2), "reviewing").
 		observeString(legion.FieldPhase, hour(3), "retro").
-		// The head started conflicting with its base during retro.
 		observeString(legion.FieldPhase, hour(4), "implementing").
 		observeString(legion.FieldPhase, hour(6), "done")
 	straight := newIssue("INFRA-2").worked("implementer", hour(0)).closedAt(hour(6)).
@@ -122,7 +115,6 @@ func TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline(t *t
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(5)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(1), "testing").
-		// The tester failed the change.
 		observeString(legion.FieldPhase, hour(2), "implementing").
 		observeString(legion.FieldPhase, hour(3), "testing")
 	if row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
@@ -151,12 +143,6 @@ func TestAMoveOutOfEachSendBackPhaseToImplementingIsASendBack(t *testing.T) {
 	}
 }
 
-// TestASendBackWhereTheEventLogMeetsTheObservationsIsCounted: a send-back is read off the status
-// history before the issue's first observation and off the observed timeline from it on
-// (sentBackOnce), and the move can fall between the two. The issue below is in `testing` by its
-// status at hour 1, and Dispatch's first read of it finds it implementing at hour 2, with no
-// `in_progress` before that read in its status history: the move from the event log's last phase
-// into the first observed one is the send-back, and the status half has none to count.
 func TestASendBackWhereTheEventLogMeetsTheObservationsIsCounted(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(4)).
 		statusAt(hour(1), "testing").

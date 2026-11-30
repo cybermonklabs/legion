@@ -50,12 +50,10 @@ func readersDiffer(frag *crdt.YXmlFragment) string {
 	return ""
 }
 
-// isMarkValueError reports whether err is a read's refusal of a mark value that is not an object.
 func isMarkValueError(err error) bool {
 	return strings.Contains(err.Error(), " attributes: want object, got ")
 }
 
-// readRefuses reports whether Read refuses frag with message in some of many reads.
 func readRefuses(frag *crdt.YXmlFragment, message string) bool {
 	for range 200 {
 		if _, err := Read(frag); err != nil && err.Error() == message {
@@ -187,11 +185,8 @@ var craftedItems = []craftedItem{
 	{"deleted", func(e *encoding.Encoder) byte { e.WriteVarUint(2); return 1 }},
 }
 
-// craftedClient is the client the crafted updates come from.
 const craftedClient crdt.ClientID = 9
 
-// appendCrafted applies the update a crafted client sends to append item after text's last item,
-// returning ygo's error applying it. A text with no items yet takes none.
 func appendCrafted(doc *crdt.Doc, text *crdt.YXmlText, item craftedItem) error {
 	var origin *crdt.Item
 	for at := yTextStart(text); at != nil; at = at.Right {
@@ -218,7 +213,6 @@ func appendCrafted(doc *crdt.Doc, text *crdt.YXmlText, item craftedItem) error {
 	return crdt.ApplyUpdateV1(doc, update, nil)
 }
 
-// paletteIndex is the operand naming value among palette.
 func paletteIndex[T any](palette []T, matches func(T) bool) byte {
 	index := slices.IndexFunc(palette, matches)
 	if index < 0 {
@@ -326,7 +320,6 @@ type textScriptCase struct {
 	script []byte
 }
 
-// textScriptCases are texts as a browser's edits leave them, and as crafted updates do.
 func textScriptCases() []textScriptCase {
 	steps := func(steps ...[]byte) []byte { return slices.Concat(steps...) }
 	return []textScriptCase{
@@ -522,7 +515,6 @@ func TestReadUnsharedReadsWhatReadReads(t *testing.T) {
 	}
 }
 
-// updatedDoc is a document Update wrote tree into.
 func updatedDoc(t *testing.T, tree *Node) *crdt.Doc {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))

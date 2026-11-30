@@ -81,13 +81,10 @@ func rulesProfiles(t *testing.T, rules proxyrules.Rules, apps ...string) string 
 	return policytest.KindsFileOf(kinds, entries...)
 }
 
-// bound is rules of policytest.Kinds that put each of names behind its kind (rulesProfiles).
 func bound(names ...proxyrules.Binding) proxyrules.Rules {
 	return proxyrules.Rules{Names: names}
 }
 
-// appNames is the name of each of stored that is a github-app secret, which newPlaceholderFixture
-// serves through a profile.
 func appNames(stored ...memory.Secret) []string {
 	var apps []string
 	for _, secret := range stored {
@@ -105,7 +102,6 @@ func rule(name, kind string) proxyrules.Binding {
 	return proxyrules.Binding{Name: name, Kind: kind}
 }
 
-// deliveries reads what each name of a request was released as: 'inject' or 'proxy'.
 func deliveries(t *testing.T, m *Machine, requestID string) map[string]string {
 	t.Helper()
 	rows, err := m.Store.Pool.Query(t.Context(), `select name, delivery from request_secrets where request_id=$1`, requestID)
@@ -127,8 +123,6 @@ func deliveries(t *testing.T, m *Machine, requestID string) map[string]string {
 	return out
 }
 
-// placeholderRows reads the grant's rows as "<name>/<slot>" -> placeholder, which is what says
-// whether a second release minted anything.
 func placeholderRows(t *testing.T, m *Machine, grantID string) map[string]string {
 	t.Helper()
 	held, err := placeholdersOf(t.Context(), m.Store.Pool, grantID)
@@ -144,7 +138,6 @@ func placeholderRows(t *testing.T, m *Machine, grantID string) map[string]string
 	return out
 }
 
-// wellFormed fails t unless got is a placeholder: the prefix and 32 characters of the alphabet.
 func wellFormed(t *testing.T, what, got string) {
 	t.Helper()
 	rest, ok := strings.CutPrefix(got, placeholder.Prefix)
@@ -167,8 +160,6 @@ func holdsNothingOf(t *testing.T, release Release, secret string) {
 	}
 }
 
-// grantOf creates a request for names and answers its request and grant ids, failing t unless the
-// policy granted it at once.
 func grantOf(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, reason string, names ...string) (requestID, grantID string) {
 	t.Helper()
 	request, err := m.Create(t.Context(), enrollmentID, signRequest(t, m, key, reason, names...), "")
@@ -178,10 +169,6 @@ func grantOf(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKe
 	return request.ID, *request.GrantID
 }
 
-// TestAReleaseHoldsBackTheAirlocksNameAndHandsOverTheRest: a grant of one name the rules name and
-// one they do not releases the ordinary value and no other, answers the proxy, the certificate,
-// the placeholder and the hosts of its kind for the name it holds back, and records which of the
-// two went out as a placeholder.
 func TestAReleaseHoldsBackTheAirlocksNameAndHandsOverTheRest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -250,9 +237,6 @@ func TestASecondReleaseHandsBackTheSamePlaceholders(t *testing.T) {
 	}
 }
 
-// TestTheReleasedShapeOfEachKind: each kind keeps the shape it releases today, with a placeholder
-// wherever its secret was and every other field as it was read or minted, and no answer carries a
-// real value anywhere.
 func TestTheReleasedShapeOfEachKind(t *testing.T) {
 	t.Parallel()
 	const (
@@ -559,7 +543,6 @@ func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Values: %v", err)
 	}
-	// AWS_KEY sorts before ZULU_TOKEN, and aws-access-key-id before aws-secret-access-key.
 	want := release.Airlock.Names["AWS_KEY"].Slots[SlotAWSAccessKeyID]
 	if release.Airlock.ProxyPassword != want {
 		t.Fatalf("proxy password = %q; want AWS_KEY's %s placeholder %q", release.Airlock.ProxyPassword, SlotAWSAccessKeyID, want)

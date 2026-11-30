@@ -208,16 +208,8 @@ var stagingNumber = regexp.MustCompile(regexp.QuoteMeta(stagingInfix) + "[0-9]+"
 // nothing, as a kill of the run after the call before it leaves the files.
 var errStopped = errors.New("the run stopped before this call")
 
-// stopCall runs one call of the seam, do, of the method op on path, or answers an error in its
-// place and changes nothing.
 type stopCall = func(op, path string, do func() error) error
 
-// stopRun is one run of print in TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter: before,
-// the spec directory before the run ("" for a run into a directory that does not exist); the
-// approved spec a at path, the ids of the run and the bound of one file; changes, each spec file
-// that the run with no stop must change or add, so the run is the shape that its name says; fsys,
-// the file system of the run, with each call made through call; next, the file system of the next
-// run after a stop; and code, the exit status of a run with no stop, 0 or the 2 of a refused run.
 type stopRun struct {
 	before  string
 	path    string
@@ -270,10 +262,6 @@ func (r stopRun) print(t *testing.T, dir string, fsys fileSystem) (int, string) 
 	return code, stderr.String()
 }
 
-// seamWatch watches one run of print for a change of the tree under root beside the seam: through
-// call, it compares the tree before each call of the seam with the tree after the call before it,
-// and end compares the tree at the end of the run with the tree after the last call. run names the
-// run in each fault.
 type seamWatch struct {
 	t      *testing.T
 	root   string
@@ -283,12 +271,10 @@ type seamWatch struct {
 	faults []string
 }
 
-// watch is a seamWatch of the run named run over the tree under root, from now.
 func watch(t *testing.T, root, run string) *seamWatch {
 	return &seamWatch{t: t, root: root, run: run, last: snapshot(t, root)}
 }
 
-// call is next, a call of the seam, with the tree compared before it and read after it.
 func (w *seamWatch) call(next stopCall) stopCall {
 	return func(op, path string, do func() error) error {
 		w.calls++
@@ -302,7 +288,6 @@ func (w *seamWatch) call(next stopCall) stopCall {
 	}
 }
 
-// end answers each fault of the run, with a change of the tree after its last call.
 func (w *seamWatch) end() []string {
 	if now := snapshot(w.t, w.root); !maps.Equal(now, w.last) {
 		w.faults = append(w.faults, fmt.Sprintf("%s: after the last call, %d, the tree changed beside the seam: %s", w.run, w.calls, changeOf(w.last, now)))
@@ -434,8 +419,6 @@ func (s stopFS) sync(f *os.File) error {
 	return s.call("sync", f.Name(), func() error { return noFlushFS{}.sync(f) })
 }
 
-// renamesFS is stopFS with the write of the head before this change in place of the exchange: each
-// spec file of the new directory renamed over its name in the spec directory, one call each.
 type renamesFS struct{ stopFS }
 
 func (r renamesFS) exchange(a, b string) error {
@@ -452,8 +435,6 @@ func (r renamesFS) exchange(a, b string) error {
 	return nil
 }
 
-// stopClaims is n statements, claim-aa, claim-ab and on, each with its check, by id: version 2 of
-// each statement of second, and version 1 of each other.
 func stopClaims(n int, second ...string) map[string]string {
 	documents := map[string]string{}
 	for i := range n {
@@ -474,8 +455,6 @@ func stopClaims(n int, second ...string) map[string]string {
 	return documents
 }
 
-// stopTerm is the document of the term id at version, with lines lines of definition: about 46
-// bytes each.
 func stopTerm(id string, lines, version int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\ntype: term\nid: %s\nname: %s\ndefinition:\n", id, strings.ReplaceAll(id, "-", " "))
@@ -507,8 +486,6 @@ func specFilesOf(t *testing.T, dir string) map[string]string {
 	return specFiles(t, dir)
 }
 
-// keptInodes is the inode of each entry directly in dir that is no spec file and no symbolic link,
-// by name: none for a directory that does not exist.
 func keptInodes(t *testing.T, dir string) map[string]uint64 {
 	t.Helper()
 	kept := map[string]uint64{}
@@ -569,7 +546,6 @@ func snapshot(t *testing.T, root string) map[string]string {
 	return all
 }
 
-// changeOf names the first entry, by its path, that differs between the snapshots was and now.
 func changeOf(was, now map[string]string) string {
 	names := maps.Clone(was)
 	maps.Copy(names, now)
@@ -581,7 +557,6 @@ func changeOf(was, now map[string]string) string {
 	return "no entry"
 }
 
-// filesState is one word for each spec file that files, before or after holds: how files holds it.
 func filesState(files, before, after map[string]string) string {
 	names := map[string]bool{}
 	for _, m := range []map[string]string{files, before, after} {

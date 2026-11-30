@@ -157,9 +157,6 @@ func TestParseRefusals(t *testing.T) {
 	}
 }
 
-// TestRewrite covers which subjects name a configured pair's current repository, and the subject
-// under the former name each of them answers. The length the publisher declines a rewrite past is
-// its own case (publisher_test.go), where the decline lives.
 func TestRewrite(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -243,8 +240,6 @@ func TestRewrite(t *testing.T) {
 	}
 }
 
-// TestZeroRenames covers the deployment that configures no rename: every subject is answered no,
-// and nothing is held.
 func TestZeroRenames(t *testing.T) {
 	var zero Renames
 	if !zero.IsZero() {

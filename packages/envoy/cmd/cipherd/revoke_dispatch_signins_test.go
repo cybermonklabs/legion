@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// The rows every run of the subcommand reads: two Dispatch sign-ins of one person, one approved
-// with a scope and one with none, a third whose credential has expired with its tokens still
-// live, and a machine login, which is no sign-in. Each holds one access token and one refresh
-// token of its own.
 const seedDispatchSignIns = `
 insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values
 	('rec-sign-in-person', 'body', 'launcher_credential', 'ada@example.com', 'BCDF-GHJK', now() + interval '15 minutes', '{person}'),
@@ -118,9 +114,6 @@ func TestTheBinaryRevokeDispatchSignInsEndsEverySignInAndItsTokens(t *testing.T)
 	}
 }
 
-// runRevokeDispatchSignIns runs the broker binary's revoke-dispatch-signins with
-// BROKER_DATABASE_URL and PATH as its whole environment — no sign-in, secret store or public URL
-// setting — requires the exit code wantExit, and answers everything it printed.
 func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit int) string {
 	t.Helper()
 	cmd := exec.Command(binary, revokeDispatchSignInsCommand)
@@ -132,8 +125,6 @@ func runRevokeDispatchSignIns(t *testing.T, binary, databaseURL string, wantExit
 	return string(out)
 }
 
-// exitCodeOf is the exit code a finished command's error carries, 0 for one that succeeded; any
-// other failure to run the binary fails t.
 func exitCodeOf(t *testing.T, err error) int {
 	t.Helper()
 	var exitErr *exec.ExitError

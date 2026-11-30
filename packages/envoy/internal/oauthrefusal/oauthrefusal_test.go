@@ -70,9 +70,6 @@ func TestRefusesNamesTheStatusesARefusalComesWith(t *testing.T) {
 	}
 }
 
-// TestEndsGrantIsA400Or401InvalidGrantAlone pins the one answer that ends a grant: a 400 or 401
-// naming invalid_grant, wrapped or not. Any other refusal, invalid_grant at another status, and
-// every failure that is no refusal end nothing.
 func TestEndsGrantIsA400Or401InvalidGrantAlone(t *testing.T) {
 	for _, c := range []struct {
 		name string

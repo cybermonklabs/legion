@@ -1,10 +1,5 @@
 package main
 
-// parent_status_fix_boot_test.go boots the real binary with DISPATCH_PARENT_STATUS_RULE and holds
-// R25's one-time fix at boot (api.RunParentStatusFixAtBoot) where the test can see it: the
-// process answers no request until the fix's changes and its record are stored, and a process
-// that finds the fix's lease held waits for the record that the holder writes.
-
 import (
 	"cmp"
 	"context"
@@ -37,29 +32,15 @@ var fixBootIssues = []struct{ key, status, parent string }{
 	{"ACME-4", "in_progress", "ACME-3"},
 }
 
-// fixBootRuleOn is the environment that turns the rule on, so the boot runs the fix.
 var fixBootRuleOn = map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}
 
-// fixBootAsked are the requests the test sends a booting process: the health probe, and a read of
-// the issue that the fix unlinks.
 var fixBootAsked = []string{"/healthz", "/api/v1/issues/ACME-2"}
 
-// fixBootAskBound is how long one request waits for its answer, and fixBootAskPause how long an
-// asker waits after an answer before it asks again.
 const (
 	fixBootAskBound = 250 * time.Millisecond
 	fixBootAskPause = 50 * time.Millisecond
 )
 
-// TestTheServerAnswersOnlyAfterTheParentStatusFix boots the real binary three times, one process
-// at a time, each on a fresh database whose issues break R24 (fixBootIssues) and that holds no
-// record of R25's fix. With DISPATCH_PARENT_STATUS_RULE on, main runs the fix before the process
-// serves, so no request is answered until the fix's changes and its record are stored: the first
-// boot holds the fix on a row that it writes and then on the table of its record, and the second
-// holds the fix's lease, as another process that runs the fix holds it, until the test writes the
-// record itself. With the setting off, the process answers and changes nothing. Each boot then
-// shows that the rule the boot answered reached the server: a write that breaks the rule is
-// refused with the setting on and taken with it off.
 func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 	t.Parallel()
 	t.Run("on, with a row that the fix writes locked", func(t *testing.T) {
@@ -76,7 +57,6 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 		record := holdInTransaction(t, database, `lock table parent_status_fix in exclusive mode`)
 		release(t, row)
 		waitForLockWaiter(t, process, record, "the record of the fix to wait for the lock of its table")
-		// Each change of the fix and its comment are stored, and the record is not.
 		requireFixBootIssues(t, database, fixBootFixed())
 		requireFixBootComments(t, database, "ACME-2", "ACME-3")
 		asker.waitUnanswered(t, process, "requests sent while the record of the fix waits")
@@ -90,7 +70,6 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 					answer.path, recordReleased.Sub(answer.at), answer.status, answer.body)
 			}
 		}
-		// The first answer of the read already shows the fix's change.
 		read := answers[slices.IndexFunc(answers, func(answer fixBootAnswer) bool { return answer.path == fixBootAsked[1] })]
 		var issue struct {
 			Parent *string `json:"parent"`
@@ -161,8 +140,6 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 	})
 }
 
-// breakTheRule is a fresh database whose issues are fixBootIssues and that holds no record of the
-// fix.
 func breakTheRule(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -186,8 +163,6 @@ func breakTheRule(t *testing.T) *store.Store {
 	return database
 }
 
-// fixBootLoaded is each issue as breakTheRule loads it, as "<status> <parent>", with "-" for no
-// parent.
 func fixBootLoaded() map[string]string {
 	loaded := make(map[string]string, len(fixBootIssues))
 	for _, issue := range fixBootIssues {
@@ -196,7 +171,6 @@ func fixBootLoaded() map[string]string {
 	return loaded
 }
 
-// fixBootFixed is each issue as the fix leaves it: ACME-2 with no parent, and ACME-3 in work.
 func fixBootFixed() map[string]string {
 	fixed := fixBootLoaded()
 	fixed["ACME-2"] = "backlog -"
@@ -204,7 +178,6 @@ func fixBootFixed() map[string]string {
 	return fixed
 }
 
-// requireFixBootIssues fails t unless the database holds each issue as want gives it.
 func requireFixBootIssues(t *testing.T, database *store.Store, want map[string]string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select key, status || ' ' || coalesce(parent_key, '-') from issues`)
@@ -224,8 +197,6 @@ func requireFixBootIssues(t *testing.T, database *store.Store, want map[string]s
 	}
 }
 
-// requireFixBootComments fails t unless the comments that Dispatch's system actor wrote are one
-// on each of keys, as the fix's two steps leave them.
 func requireFixBootComments(t *testing.T, database *store.Store, keys ...string) {
 	t.Helper()
 	var commented []string
@@ -240,8 +211,6 @@ func requireFixBootComments(t *testing.T, database *store.Store, keys ...string)
 	}
 }
 
-// fixBootRecords is each record of the fix in the database, as "<unlinked> <moved>", joined by
-// commas: empty when there is none.
 func fixBootRecords(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var records string
@@ -269,8 +238,6 @@ func fixBootIssueRecord(t *testing.T, database *store.Store) string {
 	return record
 }
 
-// holdInTransaction runs statement in a transaction of the test's own, which holds what the
-// statement locks until release ends it, or the test ends.
 func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -285,7 +252,6 @@ func holdInTransaction(t *testing.T, database *store.Store, statement string) pg
 	return holder
 }
 
-// release ends holder's transaction, and with it every lock that it holds.
 func release(t *testing.T, holder pgx.Tx) {
 	t.Helper()
 	if err := holder.Rollback(context.Background()); err != nil {
@@ -344,8 +310,6 @@ func holdFixLease(t *testing.T, database *store.Store) (end func() bool) {
 	return end
 }
 
-// startFixBoot starts Dispatch on database with env added to its environment, and logs its output
-// when the test fails.
 func startFixBoot(t *testing.T, database *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
@@ -357,7 +321,6 @@ func startFixBoot(t *testing.T, database *store.Store, env map[string]string) *d
 	return process
 }
 
-// requireBooting fails t when the process has exited.
 func requireBooting(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	select {
@@ -367,9 +330,6 @@ func requireBooting(t *testing.T, process *dispatchProcess) {
 	}
 }
 
-// requireTheRule fails t unless the server holds the rule as on says: a change of ACME-3 to
-// triage while ACME-4 is in work under it breaks R24, so with the rule on it is refused 409
-// PARENT_STATUS_CONFLICT, and with it off it is taken.
 func requireTheRule(t *testing.T, process *dispatchProcess, on bool) {
 	t.Helper()
 	answer := process.send(t, http.MethodPatch, "/api/v1/issues/ACME-3", `{"status":"triage"}`, asUser(dispatchTestLogin))
@@ -415,7 +375,6 @@ type fixBootAsker struct {
 	answers    []fixBootAnswer
 }
 
-// askWhileBooting starts an asker of process, which runs until untilAnswered or the test ends.
 func askWhileBooting(t *testing.T, process *dispatchProcess) *fixBootAsker {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -436,7 +395,6 @@ func askWhileBooting(t *testing.T, process *dispatchProcess) *fixBootAsker {
 	return asker
 }
 
-// ask sends request, the request of path, once, and keeps what came of it.
 func (a *fixBootAsker) ask(ctx context.Context, request *http.Request, path string) {
 	bounded, cancel := context.WithTimeout(ctx, fixBootAskBound)
 	defer cancel()
@@ -461,21 +419,17 @@ func (a *fixBootAsker) ask(ctx context.Context, request *http.Request, path stri
 	}
 }
 
-// state is what the asker has kept so far.
 func (a *fixBootAsker) state() (map[string]int, []fixBootAnswer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return maps.Clone(a.unanswered), slices.Clone(a.answers)
 }
 
-// halt stops the asker and waits for its goroutines.
 func (a *fixBootAsker) halt() {
 	a.stop()
 	a.running.Wait()
 }
 
-// waitUnanswered waits until two more requests of each path have gone unanswered, and fails t
-// when the process answers any request meanwhile: the test holds the boot before it serves.
 func (a *fixBootAsker) waitUnanswered(t *testing.T, process *dispatchProcess, what string) {
 	t.Helper()
 	before, _ := a.state()
@@ -494,9 +448,6 @@ func (a *fixBootAsker) waitUnanswered(t *testing.T, process *dispatchProcess, wh
 	})
 }
 
-// untilAnswered waits until the process has joined the registry of live server processes and
-// answered each path 200, then stops the asker and answers every answer it kept, in the order
-// they came.
 func (a *fixBootAsker) untilAnswered(t *testing.T, process *dispatchProcess) []fixBootAnswer {
 	t.Helper()
 	testwait.Eventually(t, "an answer of 200 to each request, once the process has joined the registry", func() bool {

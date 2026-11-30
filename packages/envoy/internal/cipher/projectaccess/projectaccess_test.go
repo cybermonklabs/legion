@@ -118,8 +118,6 @@ func TestAccessReadsTheK3Answer(t *testing.T) {
 	}
 }
 
-// TestAccessAnswersNotFound: a project Dispatch does not hold is ErrProjectNotFound, which no
-// transport failure is.
 func TestAccessAnswersNotFound(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
@@ -132,8 +130,6 @@ func TestAccessAnswersNotFound(t *testing.T) {
 	}
 }
 
-// TestAccessCachesThirtySeconds: an answer, a not-found and a member kind are each asked once per
-// CacheTTL, and asked again once it has passed; a failure is not remembered.
 func TestAccessCachesThirtySeconds(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
@@ -209,9 +205,6 @@ func TestAFreshQuestionIsAskedOfDispatchWhateverTheCacheHolds(t *testing.T) {
 	}
 }
 
-// TestAccessSendsTheAccountToken: every call presents the broker's own account token and puts the
-// person in the query, never in the path; any other bearer is refused, and that refusal is no
-// answer.
 func TestAccessSendsTheAccountToken(t *testing.T) {
 	type seen struct{ path, person, bearer string }
 	var requests []seen
@@ -247,8 +240,6 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 	}
 }
 
-// TestAccessWithNoPersonReadsVisibilityAlone: a question naming no person is whether the project
-// is public.
 func TestAccessWithNoPersonReadsVisibilityAlone(t *testing.T) {
 	client := clientOf(standIn(t))
 	for project, visible := range map[string]bool{"PUB": true, "PRIV": false} {
@@ -262,8 +253,6 @@ func TestAccessWithNoPersonReadsVisibilityAlone(t *testing.T) {
 	}
 }
 
-// TestVisibleNamesTheFirstProjectNotSeen: Visible refuses naming the first project of the list
-// its person may not see, and a project Dispatch does not hold is refused in the same words.
 func TestVisibleNamesTheFirstProjectNotSeen(t *testing.T) {
 	client := clientOf(standIn(t))
 	if err := projectaccess.Visible(t.Context(), client, "carol@example.com", []string{"PRIV", "PUB"}); err != nil {
@@ -287,8 +276,6 @@ func TestVisibleNamesTheFirstProjectNotSeen(t *testing.T) {
 	}
 }
 
-// recordingAccess answers member kinds from a map and records every question, for the rule that a
-// non-empty list never asks one.
 type recordingAccess struct {
 	kinds   map[string]string
 	down    bool
@@ -317,11 +304,6 @@ func (r *recordingAccess) States(context.Context, []string) (map[string]projecta
 	return nil, errors.New("not asked here")
 }
 
-// TestListAllowedRefusesAnEmptyListOnlyForARestrictedMember: an empty list is refused for a
-// restricted member alone; a full member and a person Dispatch holds no row for pass; an
-// unreachable Dispatch answers ErrUnchecked, which a caller minting as today tells from a refusal
-// and logs; Dispatch refusing the broker's own token answers ErrBrokerRefused, which no caller
-// mints through; and a non-empty list is Visible's question and never asks a member kind.
 func TestListAllowedRefusesAnEmptyListOnlyForARestrictedMember(t *testing.T) {
 	client := clientOf(standIn(t))
 	if err := projectaccess.ListAllowed(t.Context(), client, "bob@example.com", nil); !errors.Is(err, projectaccess.ErrListRequired) || !strings.Contains(err.Error(), "bob@example.com") {
@@ -356,11 +338,6 @@ func TestListAllowedRefusesAnEmptyListOnlyForARestrictedMember(t *testing.T) {
 	}
 }
 
-// TestRestrictedRefusesAKindItDoesNotKnow: Restricted decides from the three kinds alone, whatever
-// Access answers: full and none are no restricted member, restricted is one, and any other kind is
-// a MemberKindUncheckable naming the person, ErrUnknownMemberKind, in the words that say Dispatch
-// answered a kind the broker does not know. So a check that cannot decide refuses even through an
-// Access that is not this package's Client.
 func TestRestrictedRefusesAKindItDoesNotKnow(t *testing.T) {
 	recording := &recordingAccess{kinds: map[string]string{
 		"bob@example.com": projectaccess.MemberRestricted, "carol@example.com": projectaccess.MemberFull, "gus@example.com": "guest",
@@ -456,7 +433,6 @@ func TestAccessRefusesAnOversizedAnswer(t *testing.T) {
 	}
 }
 
-// fakeClock is a clock a test and the handlers it serves move together.
 type fakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -469,8 +445,6 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// projectServer answers every project route visible, after running during (which may move the
-// clock or block), and counts the questions per project.
 func projectServer(t *testing.T, during func(project string, call int) bool) (*httptest.Server, func(string) int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -489,8 +463,6 @@ func projectServer(t *testing.T, during func(project string, call int) bool) (*h
 	return server, func(project string) int { mu.Lock(); defer mu.Unlock(); return calls[project] }
 }
 
-// TestAnAnswerIsAgedFromBeforeItsQuestion: a slow answer's age runs from before the question was
-// asked, so an answer that took 20 s to arrive is kept 10 s more and no longer.
 func TestAnAnswerIsAgedFromBeforeItsQuestion(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
 	server, calls := projectServer(t, func(_ string, call int) bool {
@@ -520,10 +492,6 @@ func TestAnAnswerIsAgedFromBeforeItsQuestion(t *testing.T) {
 	}
 }
 
-// TestVisibleAsksAgainForAnAnswerThatAgedDuringTheCheck: a list is checked one project at a time,
-// so an answer that was young when the check began can be older than CacheTTL by its end; Visible
-// asks again for each such answer, so every answer it passes is younger than CacheTTL when it
-// returns.
 func TestVisibleAsksAgainForAnAnswerThatAgedDuringTheCheck(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
 	server, calls := projectServer(t, func(project string, _ int) bool {
@@ -546,12 +514,6 @@ func TestVisibleAsksAgainForAnAnswerThatAgedDuringTheCheck(t *testing.T) {
 	}
 }
 
-// TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall is the client's half of the High on
-// cybermonklabs/legion#4135 (TNDeep4135 and ReviewPR4135, round 6): States asks one project at a
-// time, so an answer that was young when the call began, TEAM's while it was public, can be older
-// than CacheTTL by its end; States asks again for each such answer, so every answer it returns is
-// younger than CacheTTL as it returns, and one whose answers go on aging out faster than Dispatch
-// answers them fails rather than answering an aged one.
 func TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall(t *testing.T) {
 	t.Run("an answer that aged is asked again", func(t *testing.T) {
 		clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
@@ -598,9 +560,6 @@ func TestStatesAsksAgainForAnAnswerThatAgedDuringTheCall(t *testing.T) {
 	})
 }
 
-// TestAnOlderAnswerDoesNotReplaceANewerOne: two questions about one project and person in flight
-// at once; the one asked first answers last, and the cache keeps the answer to the question asked
-// later.
 func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)}
 	// The first question's handler signals once it is blocked, so the second question is sent
@@ -761,11 +720,6 @@ func TestOnePersonsCallInFlightIsNoOtherPersonsAnswer(t *testing.T) {
 	}
 }
 
-// TestAFailedMemberKindReadIsTheAnswerForTwoSecondsAndNoLonger: while Dispatch does not answer, a
-// person's member-kind read that failed is the answer to the next reads of that person for
-// FailureTTL from when it came back, and they ask Dispatch nothing; once FailureTTL has passed a
-// read asks again and gets Dispatch's answer. It is the one person's: another person's read asks
-// Dispatch at once. The client reads a fake clock, so no wait decides it.
 func TestAFailedMemberKindReadIsTheAnswerForTwoSecondsAndNoLonger(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
@@ -909,9 +863,6 @@ func TestAReadWhoseCallerEndedKeepsNoFailure(t *testing.T) {
 	}
 }
 
-// TestAWrapperOfTheClientKeepsTheEmptyListsFreshRead: ListAllowed's empty list asks the member kind
-// afresh, never answered by a kept failure, through any Access that hands the context on, a
-// wrapper such as projectaccesstest.Swappable included, not only through *Client itself.
 func TestAWrapperOfTheClientKeepsTheEmptyListsFreshRead(t *testing.T) {
 	server := standIn(t)
 	wrapper := &projectaccesstest.Swappable{}

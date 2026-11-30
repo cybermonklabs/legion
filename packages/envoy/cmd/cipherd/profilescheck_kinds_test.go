@@ -35,15 +35,12 @@ import (
 	"testing"
 )
 
-// The fixtures, as the test's own directory names them.
 const (
 	proxyBlocksFixture = "testdata/profiles-proxy-blocks.json"
 	kindsFixture       = "testdata/profiles-kinds.json"
 	tagsFixture        = "testdata/secrets-tagged.json"
 )
 
-// proxiedOnMain is each name behind the proxy under profiles-proxy-blocks.json, and the kind
-// profiles-kinds.json, under secrets-tagged.json's tags, serves it behind.
 var proxiedOnMain = map[string]string{
 	"GITHUB_READ":               "github",
 	"GITHUB_ADMIN_READ":         "github",
@@ -65,14 +62,10 @@ var proxiedOnMain = map[string]string{
 	"AWS_ADMIN":                 "gcp",
 }
 
-// anthropicProfiles are the three profiles of the anthropic kind.
 var anthropicProfiles = []string{"ANTHROPIC_ADMIN_HDO", "ANTHROPIC_ADMIN_HDO_V2", "ANTHROPIC_ADMIN_PBC"}
 
-// jsonObject is a JSON object of a fixture as encoding/json decodes it.
 type jsonObject = map[string]any
 
-// kindsCopy is profiles-kinds.json with edit applied to it, written to a file of t's own, whose
-// path it answers: a changed copy of the moved file, as a pull request would write it.
 func kindsCopy(t *testing.T, edit func(file jsonObject)) string {
 	t.Helper()
 	var file jsonObject
@@ -81,8 +74,6 @@ func kindsCopy(t *testing.T, edit func(file jsonObject)) string {
 	return profilesFile(t, string(encodeFixture(t, file)))
 }
 
-// tagsCopy is secrets-tagged.json with edit applied to the annotations of each secret, by the
-// secret's id (agent-secrets-<slug>), written to a file of t's own, whose path it answers.
 func tagsCopy(t *testing.T, edit func(annotations map[string]jsonObject)) string {
 	t.Helper()
 	var list []jsonObject
@@ -100,7 +91,6 @@ func tagsCopy(t *testing.T, edit func(annotations map[string]jsonObject)) string
 	return path
 }
 
-// decodeFixture decodes the fixture at path into v.
 func decodeFixture(t *testing.T, path string, v any) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -112,7 +102,6 @@ func decodeFixture(t *testing.T, path string, v any) {
 	}
 }
 
-// encodeFixture is v as JSON.
 func encodeFixture(t *testing.T, v any) []byte {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -122,8 +111,6 @@ func encodeFixture(t *testing.T, v any) []byte {
 	return data
 }
 
-// entryOf is the entry of the file's list (kinds or profiles) of name; a fixture without it is a
-// test bug.
 func entryOf(t *testing.T, file jsonObject, list, name string) jsonObject {
 	t.Helper()
 	entries, _ := file[list].([]any)
@@ -136,7 +123,6 @@ func entryOf(t *testing.T, file jsonObject, list, name string) jsonObject {
 	return nil
 }
 
-// rows is an allow list of method and path prefix pairs, each pair's host host where it is not "".
 func rows(host string, pairs ...string) []any {
 	var out []any
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -149,7 +135,6 @@ func rows(host string, pairs ...string) []any {
 	return out
 }
 
-// linesWith is each line of out that starts with prefix, in order.
 func linesWith(out, prefix string) []string {
 	var lines []string
 	for _, line := range strings.Split(out, "\n") {
@@ -169,15 +154,6 @@ func enterpriseRows(host string) []any {
 		"GET", base+"audit-log/stream-key", "GET", base+"audit-log/streams", "POST", base+"audit-log/streams")
 }
 
-// TestProfilesCheckKeepsEveryProxiedNameOfTheMoveBehindTheProxy is the move's gate: the moved file
-// --against the deployment's file in proxy blocks, with the store's tags after the move, exits 0,
-// lists each of the 18 names behind the proxy under the old file as behind its kind under the new
-// one, by its source's tag or its proxy string, lists none leaving, and lists no widening,
-// since each narrowed profile keeps its rows as its own allow. The hosts the move adds to a name
-// are listed, not failed: the github kind's two hosts beside AIRLOCK_PROBE's api.github.com, and
-// the gws kind's *.googleapis.com in place of two Google hosts. GITHUB_ENTERPRISE_ADMIN and
-// AWS_ADMIN, every row of whose allow names a host, gain none. And it lists each secret's proxy
-// and proxy-narrowed tags.
 func TestProfilesCheckKeepsEveryProxiedNameOfTheMoveBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	code, stdout, stderr := runCheck(t, kindsFixture, "--against", proxyBlocksFixture, "--secrets-json", tagsFixture)
@@ -263,7 +239,6 @@ func TestProfilesCheckServesTheFileOfProxyBlocks(t *testing.T) {
 	}
 }
 
-// entryOfFixture is the profile name of profiles-kinds.json.
 func entryOfFixture(t *testing.T, name string) jsonObject {
 	t.Helper()
 	var file jsonObject
@@ -271,13 +246,6 @@ func entryOfFixture(t *testing.T, name string) jsonObject {
 	return entryOf(t, file, "profiles", name)
 }
 
-// TestProfilesCheckSaysUnknownOfAKindOnlyTheStoreGives: with no --secrets-json, the moved file
-// exits 3: it writes its whole report, one UNKNOWN line for each of its 19 profiles with no proxy
-// string, whose kind only its source's tag gives, and none for the four behind their proxy
-// string, which it holds to everything the file decides of them; stderr says what was not read.
-// Controls: a file whose profiles each name their kind as a string exits 0 with no UNKNOWN line,
-// and one of them with a grant cap above its kind's, which the file decides, is refused; and a
-// file that declares no kind writes none, since no tag can name a kind of it.
 func TestProfilesCheckSaysUnknownOfAKindOnlyTheStoreGives(t *testing.T) {
 	t.Parallel()
 	code, stdout, stderr := runCheck(t, kindsFixture)
@@ -449,9 +417,6 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 			}
 		})
 	}
-	// Reading what the change does to an allow needs no store: the same widening with no
-	// --secrets-json is listed for a name whose kind is its proxy string under both files. The
-	// runs exit 3 all the same, since the other profiles' kinds are their sources' tags.
 	widened := kindsCopy(t, func(file jsonObject) {
 		read := entryOf(t, file, "profiles", "GITHUB_READ")
 		read["allow"] = rows("", "GET", "/repos/")
@@ -464,14 +429,6 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags: with no --secrets-json the
-// check cannot name a stored secret behind a kind by its own proxy tag, whose allow and hosts are
-// that kind's, so it compares each kind both files declare on its own: the slack kind gains a row
-// and a host, listed as `widens kind` and `hosts kind`, and the run exits 3 naming the one kind
-// compared so, and not the tailscale kind, which the old file does not declare. Controls: the new
-// file against itself lists no kind widening and still exits 3, since the names behind slack are
-// unread there too; and with the store's tags, which hold LONE behind slack by its own tag, the
-// same change is listed under LONE's name, no kind is compared on its own, and the run exits 0.
 func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"kinds": [{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/api/"}]}], "profiles": []}`)
@@ -510,14 +467,6 @@ func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.
 	}
 }
 
-// TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover is the last step of the anthropic kind's
-// check: a copy of the moved file whose anthropic kind allows GET under /v1/organizations/ alone
-// is refused, exit 1 and no report, naming for each of the three Anthropic profiles, in the load's
-// words, its rows the kind no longer covers, POST and DELETE under /v1/organizations/, and not its
-// GET, which the kind still covers. A profile's kind is its source's proxy tag, which the store
-// holds: so the refusal needs --secrets-json, and without it the run names each profile UNKNOWN
-// and exits 3, rather than reading as a pass. A profile whose kind is its proxy string is held to
-// that kind with no store read, and refused.
 func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 	t.Parallel()
 	getOnly := kindsCopy(t, func(file jsonObject) {
@@ -537,7 +486,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		t.Errorf("the refusal is %d lines, want one for each Anthropic profile: %q", n, stderr)
 	}
 
-	// Without the store's tags the run cannot know the profiles' kind, and says so.
 	code, stdout, stderr = runCheck(t, getOnly)
 	if code != exitUnknown || !strings.Contains(stderr, "UNKNOWN: not read (no --secrets-json)") {
 		t.Fatalf("the copy with no --secrets-json = exit %d, stderr %q; want exit %d: it cannot see the kind", code, stderr, exitUnknown)
@@ -548,7 +496,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		}
 	}
 
-	// A profile's own proxy string is in the file, so its rows are held with no store read.
 	stringKind := kindsCopy(t, func(file jsonObject) {
 		entryOf(t, file, "kinds", "anthropic")["allow"] = rows("", "GET", "/v1/organizations/")
 		entryOf(t, file, "profiles", "ANTHROPIC_ADMIN_PBC")["proxy"] = "anthropic"
@@ -558,16 +505,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckReadsEachChangedCopyOfTheKindsFile runs the copies of the rules test's check
-// of the kinds file against the moved file, with the store's tags: a copy with a kind of no host,
-// and the two that name a secret in the kinds part, a kind named as a secret and a kind holding a
-// field naming one, are refused naming the kind or the field; so are a copy that is not JSON,
-// naming the position, and a copy that writes a proxy block the kinds replaced, naming kinds. The
-// copies that add a host, a header or a variable to a kind, a row to a kind's allow, or a row
-// inside its kind to a profile's allow, exit 0 and list what they change. A copy that removes a
-// kind a secret's proxy tag still names is refused, as the load refuses that secret and its
-// profile; without the tags it lists the kind removed and exits 3, since it cannot see the tag. The
-// control is the moved file against itself, which changes nothing and widens nothing.
 func TestProfilesCheckReadsEachChangedCopyOfTheKindsFile(t *testing.T) {
 	t.Parallel()
 	appendTo := func(list string, name, field string, values ...any) func(*testing.T) string {

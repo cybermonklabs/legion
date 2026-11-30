@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// liveEventSeed is one event a test writes directly, oldest first.
 type liveEventSeed struct {
 	kind    string
 	actor   string
@@ -20,7 +19,6 @@ type liveEventSeed struct {
 	at      time.Time
 }
 
-// seedLiveEvents writes each event on issue LIVE-1, oldest first, and returns the ids they took.
 func seedLiveEvents(t *testing.T, database *store.Store, seeds []liveEventSeed) []int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -48,11 +46,8 @@ func seedLiveEvents(t *testing.T, database *store.Store, seeds []liveEventSeed) 
 	return ids
 }
 
-// liveUser is the actor of the events a test writes.
 const liveUser = `{"kind":"user","id":"alice"}`
 
-// EventCursorCheck reads the newest event's id and the time of the event at the cursor; once the
-// cursor's row is gone (a reset of the log), cursorAt is nil.
 func TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -107,7 +102,6 @@ func TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow(t *testing.T) {
 	}
 }
 
-// cursorCheck is one answer of EventCursorCheck.
 type cursorCheck struct {
 	maxID    int64
 	cursorAt *time.Time
@@ -149,7 +143,6 @@ func (q *resetAfterFirstStatement) QueryRow(ctx context.Context, sql string, arg
 	}}
 }
 
-// scanThen is a row that runs after once its Scan has answered.
 type scanThen struct {
 	row   pgx.Row
 	after func()

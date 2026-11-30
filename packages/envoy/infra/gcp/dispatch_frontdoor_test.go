@@ -44,7 +44,6 @@ const (
 	frontDoorTestPod  = "example-dispatch-tailnet-"
 )
 
-// requireFrontDoorTools fails the test unless every tool the certificate scripts call is on PATH.
 func requireFrontDoorTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"sh", "curl", "openssl", "base64", "date", "sed", "tr", "grep"} {
@@ -69,8 +68,6 @@ func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, std
 	return out.String(), errOut.String(), err
 }
 
-// writeFrontDoorCert writes a self-signed certificate for name, expiring at notAfter, as
-// <dir>/<base>.crt and <base>.key, and returns its PEM.
 func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -92,8 +89,6 @@ func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time
 	return certPEM
 }
 
-// frontDoorTestToken is the ServiceAccount token newFrontDoorCertPaths mounts, the one bearer the
-// test API servers admit, so a request that carried none, or another, is refused.
 const frontDoorTestToken = "not-a-real-token"
 
 // newFrontDoorCertPaths roots a dispatchCertPaths in the test's own directories, with tailscaled's
@@ -112,10 +107,6 @@ func TestDispatchFrontDoorGraceCoversTheShutdown(t *testing.T) {
 	require.GreaterOrEqual(t, dispatchFrontDoorGraceSeconds, tailnetShutdownSeconds)
 }
 
-// cert-seed copies a published certificate, its key and the ACME account key into tailscaled's
-// cache, owner-only, before tailscaled starts, and creates the state directory as the pod's uid.
-// The negative controls: a Secret with any of the three keys missing or empty seeds nothing, and
-// the pod starts with an empty cache and no error.
 func TestDispatchCertSeedSeedsTheCacheFromThePublishedSecret(t *testing.T) {
 	requireFrontDoorTools(t)
 	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir()}
@@ -156,9 +147,6 @@ func TestDispatchCertSeedSeedsTheCacheFromThePublishedSecret(t *testing.T) {
 	}
 }
 
-// frontDoorSecretStore is the one Kubernetes Secret every front-door pod's publisher patches,
-// behind a server that applies each merge patch to it, writes it where the kubelet's mount shows
-// it, and records what was written.
 type frontDoorSecretStore struct {
 	dir    string
 	url    string
@@ -215,13 +203,11 @@ func (s *frontDoorSecretStore) count() int {
 	return len(s.writes)
 }
 
-// hold puts a certificate in the Secret, as the kubelet's mount shows it.
 func (s *frontDoorSecretStore) hold(t *testing.T, certPEM string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "tls.crt"), []byte(certPEM), 0o600))
 }
 
-// published is the certificate in the Secret now, or "" when it holds none.
 func (s *frontDoorSecretStore) published(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(s.dir, "tls.crt"))
@@ -232,7 +218,6 @@ func (s *frontDoorSecretStore) published(t *testing.T) string {
 	return string(b)
 }
 
-// publishPod is one front-door pod's publisher: its own tailscaled cache and one pass of the loop.
 type publishPod struct {
 	paths  dispatchCertPaths
 	script string
@@ -251,8 +236,6 @@ func newPublishPod(t *testing.T, store *frontDoorSecretStore) *publishPod {
 	return &publishPod{paths: paths, script: strings.TrimSuffix(script, dispatchCertPublishLoop) + "publish\n"}
 }
 
-// holds puts a certificate for name, expiring at notAfter, in this pod's cache under the Service
-// name's file, with the ACME account key beside it.
 func (p *publishPod) holds(t *testing.T, name string, notAfter time.Time) {
 	t.Helper()
 	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, name, notAfter)
@@ -267,7 +250,6 @@ func (p *publishPod) publish(t *testing.T, env ...string) {
 	require.NoError(t, err, "one pass of the publisher: %s %s", stdout, stderr)
 }
 
-// run runs passes passes in one shell, as the container does.
 func (p *publishPod) run(t *testing.T, passes int) (stdout, stderr string, err error) {
 	t.Helper()
 	return runFrontDoorScript(t, p.script+strings.Repeat("publish\n", passes-1))
@@ -363,8 +345,6 @@ func TestDispatchCertPublishReplacesACertificateForAnotherName(t *testing.T) {
 	require.Equal(t, 1, store.count(), "the pod does not rewrite its own certificate")
 }
 
-// The name match reads the subjectAltName and matches it whole: a name that only begins with the
-// Service's, or a wildcard over it, is no match, so the published certificate is replaced.
 func TestDispatchCertPublishMatchesTheNameExactly(t *testing.T) {
 	for _, name := range []string{frontDoorTestFQDN + ".other.example", "*.example-tailnet.ts.net", "x" + frontDoorTestFQDN} {
 		t.Run(name, func(t *testing.T) {
@@ -471,7 +451,6 @@ func (r *certPublishRun) output(t *testing.T) (stdout, stderr string) {
 	return string(out), string(errOut)
 }
 
-// pauses is the pid of each pause the publishing loop has begun so far, in order.
 func (r *certPublishRun) pauses(t *testing.T) []int {
 	t.Helper()
 	return recordedPIDs(t, r.loopPaused)
@@ -672,7 +651,6 @@ type frontDoorLedger struct {
 	s   ledgerState
 }
 
-// ledgerState is what a frontDoorLedger holds and counts.
 type ledgerState struct {
 	rv                  int
 	claims, nodes       string
@@ -684,7 +662,6 @@ type ledgerState struct {
 	extra               map[string]string // further annotations the GET answers, never written
 }
 
-// state is what the ledger holds, read under its lock: a copy, which no later request changes.
 func (l *frontDoorLedger) state() ledgerState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -694,7 +671,6 @@ func (l *frontDoorLedger) state() ledgerState {
 	return s
 }
 
-// change has edit change what the ledger holds, under its lock.
 func (l *frontDoorLedger) change(edit func(s *ledgerState)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -805,8 +781,6 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 // object's PartialObjectMetadata, its metadata alone.
 const partialMetadataAccept = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
 
-// gatePod is one front-door pod's view for the claim gate: its paths, rooted in the test's own
-// directories, and the files the tests read and write, taken from them.
 type gatePod struct {
 	name, flag, nodeIDFile string
 	paths                  dispatchCertPaths
@@ -821,7 +795,6 @@ func newGatePod(t *testing.T, name string) *gatePod {
 	return p
 }
 
-// gateNodeID is the node id a test pod's own tailscaled reports.
 func gateNodeID(pod string) string { return "n" + strings.TrimPrefix(pod, frontDoorTestPod) + "CNTRL" }
 
 // gate renders dispatchCertPublishScript for p against l with the claim gate's loop and the
@@ -840,8 +813,6 @@ func (p *gatePod) gate(t *testing.T, l *frontDoorLedger) (bool, string) {
 	return err == nil, stdout + stderr
 }
 
-// registeredIn reports whether nodes, a ledger's registry, names p's own current node, and only
-// once.
 func registeredIn(nodes string, p *gatePod) bool {
 	n := 0
 	for _, e := range strings.Fields(nodes) {
@@ -894,8 +865,6 @@ func TestDispatchCertificateBudgetClaims(t *testing.T) {
 	require.True(t, registeredIn(s.nodes, p))
 }
 
-// A claim older than the claim window no longer counts, and is dropped when the ledger is next
-// written. The negative control is TestDispatchCertificateBudgetClaims's full week.
 func TestDispatchCertificateBudgetForgetsOldClaims(t *testing.T) {
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 8*24*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
@@ -906,9 +875,6 @@ func TestDispatchCertificateBudgetForgetsOldClaims(t *testing.T) {
 	require.NotContains(t, s.claims, "other2")
 }
 
-// The registry is not the claims: another pod's write keeps every entry younger than the keep
-// window, so a pod gated before its claim lapsed stays named, and the writer's own entry for an
-// older node id stays too. The negative control: an entry older than the keep window is dropped.
 func TestDispatchCertificateBudgetRegistryOutlivesTheClaims(t *testing.T) {
 	old := time.Now().Add(-8 * 24 * time.Hour).Unix()
 	ancient := time.Now().Add(-31 * 24 * time.Hour).Unix()
@@ -964,10 +930,6 @@ func TestDispatchCertificateBudgetCachedCertificateSpendsNothing(t *testing.T) {
 	require.False(t, registeredIn(l.state().nodes, q))
 }
 
-// A pod whose cache is empty but whose mounted Secret holds the certificate (a pod started before
-// a publisher wrote it) copies it into the cache, owner-only for the key, and advertises with no
-// claim. The negative controls: a published certificate for another name, and one for this name
-// with 31 days or less left, are not copied and buy nothing, with every claim taken.
 func TestDispatchCertificateBudgetCopiesThePublishedCertificate(t *testing.T) {
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 3*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
@@ -1003,8 +965,6 @@ func TestDispatchCertificateBudgetCopiesThePublishedCertificate(t *testing.T) {
 	}
 }
 
-// The gate asks nothing and sets no flag before the advertiser has read this pod's own node id: a
-// pod the registry cannot name never advertises. The negative control: with the id, it does.
 func TestDispatchCertificateBudgetNeedsThePodsOwnNodeID(t *testing.T) {
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
@@ -1020,10 +980,6 @@ func TestDispatchCertificateBudgetNeedsThePodsOwnNodeID(t *testing.T) {
 	require.True(t, registeredIn(s.nodes, p), s.nodes)
 }
 
-// The gate keeps the registry naming this pod's current node: a pass with the flag set and its
-// entry in place writes nothing (the negative control), one whose entry is gone writes it again,
-// and one whose node id file names a new node records the new id and puts it first in the flag,
-// all without a claim, keeping the pod's entry for its old node id.
 func TestDispatchCertificateBudgetReRegisters(t *testing.T) {
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
@@ -1073,7 +1029,6 @@ func TestDispatchCertificateBudgetRefusesAnInjectedNodeID(t *testing.T) {
 	require.Contains(t, out, "not alphanumeric")
 }
 
-// The gate writes the two annotations it keeps and no other, under Dispatch's own keys.
 func TestDispatchCertificateBudgetWritesOnlyItsTwoAnnotations(t *testing.T) {
 	l := newFrontDoorLedger(t, "")
 	p := newGatePod(t, frontDoorTestPod+"a")

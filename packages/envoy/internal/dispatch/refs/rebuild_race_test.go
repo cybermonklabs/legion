@@ -93,7 +93,6 @@ func TestARebuildBesideADocumentEditKeepsTheEditsReferences(t *testing.T) {
 	defer gate.releaseRebuild()
 	rebuilt := gate.rebuild(t, ctx, database)
 
-	// The owner lock is what a document writer takes, so it is what this asks about.
 	owner := store.IssueOwner("ACME-1")
 	probe := beginProbe(t, ctx, database.Pool, gate)
 	locked := probeRefused(t, ctx, probe, gate, owner)
@@ -133,8 +132,6 @@ func TestARebuildBesideAProjectDocumentEditKeepsTheEditsReferences(t *testing.T)
 	defer gate.releaseRebuild()
 	rebuilt := gate.rebuild(t, ctx, database)
 
-	// The artifact's owner lock is what a writer of a project document takes, so it is what this
-	// asks about.
 	owner := store.ArtifactOwner(document)
 	probe := beginProbe(t, ctx, database.Pool, gate)
 	locked := probeRefused(t, ctx, probe, gate, owner)
@@ -168,14 +165,11 @@ func insertProjectDocument(t *testing.T, tx pgx.Tx, project, slug string) string
 	return id
 }
 
-// The texts the edits write, each naming a different issue from the text the rebuild reads.
 const (
 	editedComment  = "ACME-2 is the issue this comment names now."
 	editedDocument = "ACME-2 is the issue this document names now."
 )
 
-// readGate holds a rebuild inside its transaction, once that rebuild has read the text of the
-// source whose read statement holds match.
 type readGate struct {
 	match   string
 	once    sync.Once
@@ -192,7 +186,6 @@ func newReadGate(match string) *readGate {
 // so no rebuild is left holding a connection the pool's own close would then wait for.
 func (g *readGate) releaseRebuild() { g.freed.Do(func() { close(g.release) }) }
 
-// rebuild starts one rebuild through the gate and waits until it has read the gated text.
 func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.Store) chan error {
 	t.Helper()
 	gated := readGatePool{Pool: database.Pool, read: func(sql string) {
@@ -265,8 +258,6 @@ func probeRefused(t *testing.T, ctx context.Context, probe pgx.Tx, gate *readGat
 	return len(taken) == 0
 }
 
-// editText writes new text with one statement and then the edges of that text, as a live writer
-// of an ask, a comment or a message does, for writer, the author the source's row records.
 func editText(t *testing.T, ctx context.Context, tx pgx.Tx, sql, kind, id, body string, writer model.Actor) {
 	t.Helper()
 	if _, err := tx.Exec(ctx, sql, id, body); err != nil {
@@ -293,7 +284,6 @@ func lockOwnerOrFail(t *testing.T, ctx context.Context, tx pgx.Tx, owner store.O
 	}
 }
 
-// writeInTx runs one write in a transaction of its own and commits it.
 func writeInTx(t *testing.T, ctx context.Context, pool Pool, write func(pgx.Tx)) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -307,8 +297,6 @@ func writeInTx(t *testing.T, ctx context.Context, pool Pool, write func(pgx.Tx))
 	}
 }
 
-// wantRefs reads the edges one source stores and reports them against the ones the edited text
-// writes.
 func wantRefs(t *testing.T, q Queryer, kind, id string, want []Target) {
 	t.Helper()
 	slices.SortFunc(want, func(a, b Target) int {

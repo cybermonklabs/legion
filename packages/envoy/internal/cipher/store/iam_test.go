@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// mintCall is one token a fakeMinter minted: the endpoint and user it was asked for.
 type mintCall struct{ endpoint, user string }
 
 // fakeMinter stands in for RDS: it answers token as every connection's password and records what
@@ -84,7 +83,6 @@ func passwordRole(t *testing.T, password string) (role, adminURL, databaseURL st
 	return role, adminURL, parsed.String()
 }
 
-// endpointOf is the host:port pgx dials for databaseURL, which RDS signs a token for.
 func endpointOf(t *testing.T, databaseURL string) string {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)

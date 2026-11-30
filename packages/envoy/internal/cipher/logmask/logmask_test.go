@@ -49,8 +49,6 @@ func holdsPlaceholder(text string) bool {
 	return false
 }
 
-// prefixAt is how many bytes of text the prefix it opens with takes, read rune by rune in any
-// case, and false where text opens with no prefix.
 func prefixAt(text string) (int, bool) {
 	n := 0
 	for _, want := range placeholder.Prefix {
@@ -63,9 +61,6 @@ func prefixAt(text string) (int, bool) {
 	return n, true
 }
 
-// tailsAfterPrefix is each run of placeholder.Length characters of the alphabet the broker
-// mints from (placeholder.Alphabet) that text writes right after a prefix, with how many
-// times it is written there: what follows the prefix of a placeholder written whole.
 func tailsAfterPrefix(text string) map[string]int {
 	tails := map[string]int{}
 	for i := range text {
@@ -81,7 +76,6 @@ func tailsAfterPrefix(text string) map[string]int {
 	return tails
 }
 
-// countOverlapping is how many times s holds sub, counting each place it starts.
 func countOverlapping(s, sub string) int {
 	n := 0
 	for i := 0; ; i++ {
@@ -94,7 +88,6 @@ func countOverlapping(s, sub string) int {
 	}
 }
 
-// isSubsequence is whether every byte of sub is in s, in the same order.
 func isSubsequence(sub, s string) bool {
 	for i := range len(sub) {
 		at := strings.IndexByte(s, sub[i])
@@ -106,9 +99,6 @@ func isSubsequence(sub, s string) bool {
 	return true
 }
 
-// tailRune is whether r is a character of a placeholder past its prefix: one of the alphabet the
-// broker mints from (placeholder.Alphabet), or a letter Unicode's simple folding reads as
-// one of it, as the prefix is read.
 func tailRune(r rune) bool {
 	for _, c := range placeholder.Alphabet {
 		if strings.EqualFold(string(r), string(c)) {
@@ -118,8 +108,6 @@ func tailRune(r rune) bool {
 	return false
 }
 
-// tailRun is the run of tail characters (tailRune) text opens with, at most most of them where most
-// is not negative, and ending where a prefix starts.
 func tailRun(text string, most int) string {
 	n := 0
 	for i, r := range text {
@@ -131,8 +119,6 @@ func tailRun(text string, most int) string {
 	return text
 }
 
-// runsAfterMarks is, for each Mark text holds, the run of tail characters it writes right after
-// it, with how many times each run is written there.
 func runsAfterMarks(text string) map[string]int {
 	runs := map[string]int{}
 	for i := strings.Index(text, Mark); i >= 0; {
@@ -147,10 +133,6 @@ func runsAfterMarks(text string) map[string]int {
 	return runs
 }
 
-// leftPastPlaceholders is each run of tail characters a string that came in may have written
-// right after a Mark once its placeholders are masked: for each prefix, the run that follows the
-// placeholder.Length tail characters after it, up to the next prefix, and for each Mark
-// the string wrote itself, the run after it (runsAfterMarks).
 func leftPastPlaceholders(text string) map[string]int {
 	left := runsAfterMarks(text)
 	for i := range text {
@@ -177,8 +159,6 @@ func lineOf(t *testing.T, handler slog.Handler, with func(slog.Handler) slog.Han
 	}
 }
 
-// brokerLines is the line the broker's own handler (logging.NewCloudHandler) writes for one
-// record, alone and through the mask, each on a buffer of its own.
 func brokerLines(t *testing.T, with func(slog.Handler) slog.Handler, message string, attrs ...any) (plain, masked string) {
 	t.Helper()
 	var alone, through bytes.Buffer
@@ -187,16 +167,12 @@ func brokerLines(t *testing.T, with func(slog.Handler) slog.Handler, message str
 	return alone.String(), through.String()
 }
 
-// span is one token of a JSON line as it was written: the bytes from the end of the token before
-// it to its own end, separators included, and for a string its decoded text.
 type span struct {
 	raw      string
 	text     string
 	isString bool
 }
 
-// tokensOf is line as its tokens, read by encoding/json's decoder with each number as written, or
-// an error where line is not one JSON object: an object, and nothing after it but white space.
 func tokensOf(line string) ([]span, error) {
 	decoder := json.NewDecoder(strings.NewReader(line))
 	decoder.UseNumber()
@@ -233,21 +209,6 @@ func tokensOf(line string) ([]span, error) {
 	}
 }
 
-// maskedAsClaimed is the mask's claim for one line, against the line that came in, each read as
-// its tokens (tokensOf): the masked line is one JSON object of as many tokens; each token whose
-// decoded text holds no placeholder (holdsPlaceholder) is written byte for byte as it came, with
-// what comes before it; and a line that held none is written as it came. Each string that held one
-// is a string, after the same separator, that holds no prefix and holds Mark where a placeholder
-// was; with each Mark taken out it is a subsequence of the string that came in, shorter by at most
-// the longest opening a minted kind's prefix gives and placeholder.Length characters for each
-// Mark; no run of the minted alphabet the string wrote right after a prefix (tailsAfterPrefix) is
-// written more often than the string wrote it with no prefix before it; and no Mark is followed
-// by any run of a placeholder's characters (tailRune) but one the string itself wrote past a
-// placeholder's placeholder.Length or after a Mark of its own (leftPastPlaceholders). So a
-// caller's text
-// changes no token but its own, the mask takes out no more than the placeholders, and no
-// placeholder's characters are left in clear. It reads no pattern of the mask's. It answers how
-// many strings the mask wrote again, or why the masked line breaks the claim.
 func maskedAsClaimed(plain, masked string) (int, error) {
 	before, err := tokensOf(plain)
 	if err != nil {
@@ -299,8 +260,6 @@ func maskedAsClaimed(plain, masked string) (int, error) {
 	return rewritten, nil
 }
 
-// checkMasked is maskedAsClaimed failing t, for the line the handler wrote alone and the line it
-// wrote through the mask.
 func checkMasked(t *testing.T, plain, masked string) int {
 	t.Helper()
 	rewritten, err := maskedAsClaimed(plain, masked)
@@ -310,7 +269,6 @@ func checkMasked(t *testing.T, plain, masked string) int {
 	return rewritten
 }
 
-// decodedText is every string of line, one JSON object, keys included, decoded and joined.
 func decodedText(t *testing.T, line string) string {
 	t.Helper()
 	tokens, err := tokensOf(line)
@@ -384,7 +342,6 @@ func (r *recordedWrites) of(write func(io.Writer) int) [][]byte {
 	return r.writes
 }
 
-// splitWriter writes each Write to w as two.
 type splitWriter struct{ w io.Writer }
 
 func (s splitWriter) Write(p []byte) (int, error) {
@@ -398,7 +355,6 @@ func (s splitWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// The kinds of value a placeholder can reach a line in.
 type (
 	stringsField struct{ Host, Path string }
 	jsonHolds    struct{}
@@ -439,17 +395,6 @@ func (marshalErrHeld) MarshalJSON() ([]byte, error)   { return nil, errors.New("
 func (marshalPanicHeld) MarshalJSON() ([]byte, error) { panic(held) }
 func (errorPanicHeld) Error() string                  { panic(held) }
 
-// TestTheMaskMasksEveryPlaceAPlaceholderReachesALine is the control of the mask: the placeholder
-// planted in each place it can reach a line of the broker's own handler - the message; a string
-// value; a key; a group's name, from WithGroup and from slog.Group; a group's member, nested; a
-// logger's own attribute, its key and its value; an error; a Stringer and a Format, as a caller
-// formats them into a string, and a Stringer as the JSON handler writes it, its fields; a value's
-// MarshalJSON, its MarshalJSON hiding the placeholder in a JSON escape, its MarshalText and its
-// AppendText; a LogValuer; the text slog writes for a MarshalJSON that failed or panicked and for
-// an Error that panicked; the placeholder in upper case; and a key that holds it after a control
-// byte the handler escapes. Each row's premise is that the handler alone writes it (a row whose
-// handler's line holds no placeholder would test nothing), and each masked line is the handler's
-// own with that string, and that string alone, written again (checkMasked).
 func TestTheMaskMasksEveryPlaceAPlaceholderReachesALine(t *testing.T) {
 	withGroup := func(name string) func(slog.Handler) slog.Handler {
 		return func(h slog.Handler) slog.Handler { return h.WithGroup(name) }
@@ -519,11 +464,6 @@ func TestTheMaskMasksEveryPlaceAPlaceholderReachesALine(t *testing.T) {
 	})
 }
 
-// TestTheMaskMasksEachPlaceholderOfARun: a placeholder is the prefix and at most the minted
-// length of letters and digits after it, and it stops where the next prefix starts. So two
-// placeholders written together are two marks, as the prefix written once or twice before a
-// placeholder is, and none of them leaves the characters of the placeholder after it in clear;
-// letters past the minted length are no placeholder's, and are written as they came.
 func TestTheMaskMasksEachPlaceholderOfARun(t *testing.T) {
 	prefix := placeholder.Prefix
 	for _, c := range []struct{ name, text, want string }{
@@ -535,7 +475,6 @@ func TestTheMaskMasksEachPlaceholderOfARun(t *testing.T) {
 		{"a placeholder between words", "from " + held + "/" + other + " on", "from " + Mark + "/" + Mark + " on"},
 		// Go's case folding reads ſ as s and the Kelvin sign as k, as the prefix is read.
 		{"a placeholder whose letters hold ſ and the Kelvin sign", prefix + "AaBb\u017fCc\u212aDd" + strings.Repeat("Ee", 11), Mark},
-		// A placeholder's characters are digits as well as letters, from the first on or further in.
 		{"a placeholder whose characters start with digits", "from " + digitsFirst + " on", "from " + Mark + " on"},
 		{"a placeholder whose characters hold digits further in", "from " + digitsInside + " on", "from " + Mark + " on"},
 		// A minted grant's placeholder opens with the prefix, its kind's word and a hyphen, which
@@ -610,12 +549,6 @@ func TestTheMaskKeepsARefusalsOtherNames(t *testing.T) {
 	}
 }
 
-// FuzzTheMaskKeepsALineOneJSONObject: for any name a caller chooses - control bytes, escapes,
-// quotation marks, backslashes, a placeholder whole, in part or in any case, invalid UTF-8 - and
-// written where a caller's text reaches a line, as a value, in a list beside another name, as a
-// key and as a group's name, the masked line is one JSON object that changes only the strings
-// that hold a placeholder, and with none in it is the handler's own line byte for byte
-// (checkMasked). Its seeds run as rows of every go test.
 func FuzzTheMaskKeepsALineOneJSONObject(f *testing.F) {
 	for _, seed := range []string{
 		"\x1agent-secrets-placeholder-", "\x1a" + placeholder.Prefix, "%1A" + placeholder.Prefix, "\x1a" + held, held, strings.ToUpper(held),
@@ -634,13 +567,6 @@ func FuzzTheMaskKeepsALineOneJSONObject(f *testing.F) {
 	})
 }
 
-// FuzzTheMaskWritesEachLineAsOneJSONObject is Writer for any bytes at all, not only the lines
-// slog writes - raw escapes, invalid UTF-8, lone surrogates, several lines in one Write, text and
-// JSON values that are no object - read against encoding/json's decoder (tokensOf) and no pattern
-// of the mask's: the Write's lines come out one for one, each one JSON object; a line that came in
-// as one is masked as maskedAsClaimed claims, so it changes no token but those that held a
-// placeholder and a line that held none comes out byte for byte; and a line that came in as none
-// is NotJSON. Its seeds run as rows of every go test.
 func FuzzTheMaskWritesEachLineAsOneJSONObject(f *testing.F) {
 	var line bytes.Buffer
 	slog.New(logging.NewCloudHandler(&line)).Info("a line", "host", held+".example.net", "k", 1, "g", slog.GroupValue(slog.String("h", "v")))
@@ -689,9 +615,6 @@ func FuzzTheMaskWritesEachLineAsOneJSONObject(f *testing.F) {
 	})
 }
 
-// TestTheMaskWritesALineThatIsNoJSONObjectAsNotJSON: a line the mask cannot read as one JSON
-// object is a line it cannot mask, so it writes NotJSON in its place - a text, a JSON value that
-// is no object, an object cut short - and each line of a Write is read on its own.
 func TestTheMaskWritesALineThatIsNoJSONObjectAsNotJSON(t *testing.T) {
 	for _, c := range []struct{ name, write, want string }{
 		{"a text line", "level=INFO msg=" + held + "\n", NotJSON + "\n"},
@@ -828,7 +751,6 @@ func TestAWriteOfManyLinesKeepsEachLineAndTheCallersBytes(t *testing.T) {
 	}
 }
 
-// escapedEach is text, ASCII, with each of its bytes written as a JSON \u escape.
 func escapedEach(text string) string {
 	var escaped strings.Builder
 	for i := range len(text) {
@@ -879,12 +801,6 @@ func TestHidePeerBytesHidesFromTheFirstQuotationMark(t *testing.T) {
 	}
 }
 
-// TestStandardLogCutsSplitsAndMasksALibrarysLine: the log package's output once the broker has set
-// up its logging (StandardLog) writes each write as one line of the logger: a write of one line
-// as its message, cut to answer.FieldBytes; a write of several as its first line, cut, and the
-// rest as its stack, whole; and a write that ends in a blank line as no stack. Each run of bytes
-// a library quotes from a peer goes first (LibraryLines), and through the broker's handler each
-// placeholder is masked.
 func TestStandardLogCutsSplitsAndMasksALibrarysLine(t *testing.T) {
 	var out bytes.Buffer
 	library := log.New(StandardLog(slog.New(logging.NewCloudHandler(Writer(&out)))), "", 0)

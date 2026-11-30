@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// tokenRequest is one POST .../access_tokens the stub GitHub received: the installation it named,
-// the body it carried ("" for none) and its Content-Type.
 type tokenRequest struct {
 	installation string
 	body         string
@@ -110,8 +108,6 @@ func newProfileGitHub(t *testing.T) *profileGitHub {
 	return g
 }
 
-// heldAll reports whether an installation holding held holds every permission asked names, each
-// at the level asked or above.
 func heldAll(held, asked map[string]string) bool {
 	for permission, level := range asked {
 		if githubname.LevelRank(held[permission]) < githubname.LevelRank(level) {
@@ -121,8 +117,6 @@ func heldAll(held, asked map[string]string) bool {
 	return true
 }
 
-// setHeld makes the stub list installation as holding held, and refuse every later token request
-// for it that names a permission held does not hold at that level.
 func (g *profileGitHub) setHeld(installation string, held map[string]string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -132,29 +126,24 @@ func (g *profileGitHub) setHeld(installation string, held map[string]string) {
 	g.held[installation] = held
 }
 
-// setAnswer makes the stub answer every later token request with answer.
 func (g *profileGitHub) setAnswer(answer func(installation string, body []byte) (int, any)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.answer = answer
 }
 
-// setHeaders makes the stub send headers with every later token request's answer.
 func (g *profileGitHub) setHeaders(headers http.Header) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.headers = headers
 }
 
-// setRevokeStatus makes the stub answer every later revoke with status.
 func (g *profileGitHub) setRevokeStatus(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.revokeStatus = status
 }
 
-// takeRevoked returns the Authorization header of every revoke since the last call, and forgets
-// them.
 func (g *profileGitHub) takeRevoked() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -163,8 +152,6 @@ func (g *profileGitHub) takeRevoked() []string {
 	return revoked
 }
 
-// take returns how many requests the stub received and the token requests among them since the
-// last take, and forgets them.
 func (g *profileGitHub) take() (int, []tokenRequest) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -317,10 +304,6 @@ func TestAnEmptyCutRefusesWithNoRequestToGitHub(t *testing.T) {
 	}
 }
 
-// TestAProfileOfMetadataAloneMintsOnAnInstallationOfMetadataAlone: the empty cut is a profile
-// that asks for more than metadata and gets metadata alone. A profile that names metadata alone
-// asks for nothing the installation lacks, so its token is asked for, naming metadata, and
-// released, with nothing left out.
 func TestAProfileOfMetadataAloneMintsOnAnInstallationOfMetadataAlone(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -406,7 +389,6 @@ func TestATokenPastTheRequestIsRefusedAndRevokedForEveryProfile(t *testing.T) {
 	scope := func(permissions map[string]string, repositories ...string) *secrets.GitHubScope {
 		return &secrets.GitHubScope{Accounts: []string{"ada"}, Repositories: repositories, Permissions: permissions, Value: githubname.ValueInstallations}
 	}
-	// Every value a wider answer below holds that the request did not, so that no error quotes one.
 	gitHubValues := []string{"administration", "secrets", `"all"`, "SECRETS", "admin"}
 
 	for _, tc := range []struct {
@@ -478,8 +460,6 @@ func TestATokenPastTheRequestIsRefusedAndRevokedForEveryProfile(t *testing.T) {
 	}
 }
 
-// TestAValueTokenProfileReleasesTheBareToken: a profile whose value is githubname.ValueToken releases
-// the one account's token itself, not today's JSON of installations, with that token's expiry.
 func TestAValueTokenProfileReleasesTheBareToken(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -572,10 +552,6 @@ func TestAValueTokenProfileOfAnAccountWithTwoInstallationsIsRefusedBeforeAnyToke
 	}
 }
 
-// TestAMintWithNoProfileScopeIsRefused: every GitHub App token the broker mints is a profile's
-// (policy.ReasonGitHubAppNoProfile), so a request that carries no scope is a programming error
-// in the broker, refused (class refused) before GitHub is asked anything, for a release and a
-// check alike.
 func TestAMintWithNoProfileScopeIsRefused(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -643,9 +619,6 @@ func TestAProfileOfRepositoriesOfTwoAccountsMintsEachAccountWithItsOwn(t *testin
 	}
 }
 
-// TestAProfileAccountWithNoInstallationMintsNothing: an account the scope names that the App is
-// not installed on gets no token request, and a scope none of whose accounts has an installation
-// is refused as the App with no installation there (ErrMintNoInstallation, class refused).
 func TestAProfileAccountWithNoInstallationMintsNothing(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -672,9 +645,6 @@ func TestAProfileAccountWithNoInstallationMintsNothing(t *testing.T) {
 	}
 }
 
-// TestGitHubsRefusalOfAProfilesTokenNamesTheLikelyCause: GitHub's 422 to a profile's token
-// request is the caller's scope (class narrowing), and the error names what it likely got wrong:
-// the repositories it names, or the permissions it asks for. No error quotes GitHub's own text.
 func TestGitHubsRefusalOfAProfilesTokenNamesTheLikelyCause(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -760,9 +730,6 @@ func TestGitHubAppMintKeepsARateLimited422Upstream(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintStillRefusesWhenGitHubDoesNotRevoke: a revoke GitHub does not confirm (here a
-// 500, which the Retry asks three times, all of them the token itself) is logged at WARN, never
-// naming the token, and the wider token is still refused.
 func TestGitHubAppMintStillRefusesWhenGitHubDoesNotRevoke(t *testing.T) {
 	var logged bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))

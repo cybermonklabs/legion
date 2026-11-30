@@ -104,8 +104,6 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 	}
 }
 
-// The boot's retirement against a sign-in pool that cannot be discovered fails every token
-// without a revocation sent, leaves each in its row for the next boot, and the start goes on.
 func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()

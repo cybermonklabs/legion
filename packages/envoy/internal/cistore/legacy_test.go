@@ -48,7 +48,6 @@ func (state *headGatedState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// liveHeadGatedState is State at legion 9de053a2.
 type liveHeadGatedState struct {
 	Owner          string           `json:"owner"`
 	Repo           string           `json:"repo"`

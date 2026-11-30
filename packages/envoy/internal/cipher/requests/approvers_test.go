@@ -19,11 +19,6 @@ const (
 	bob = "bob@example.com"
 )
 
-// TestAnApprovalStopsWhenItsSecretChangesHands pins whose approval keeps a grant once a secret's
-// tags change: a grant its requester's own operator approved while the secret was shared and
-// human-tier, or that the secret's owner approved, releases nothing once the secret belongs to a
-// person who did not approve it, its rotated value included, and reuse no longer hands it back:
-// asking again is a new request to the new owner.
 func TestAnApprovalStopsWhenItsSecretChangesHands(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -142,12 +137,6 @@ func TestAPendingRequestIsApprovedByWhomTheTagsNameNow(t *testing.T) {
 	}
 }
 
-// TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord pins what a denial of a stranded
-// request leaves behind: alice denies the one waiting on her for a secret that is now bob's, and
-// mallory, its requester, denies her own waiting on anyone for a secret that is now alice's. Neither
-// releases anything, each record holds its one denied event and leaves every pending list, no one
-// decides it again, and the session's next ask for each name is a new request to the secret's new
-// owner rather than the denied one reused.
 func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -223,12 +212,6 @@ func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T
 	}
 }
 
-// TestAnOwnersApprovalSurvivesLooseningToShared pins the control: once alice's agent-tier secret
-// is shared and human-tier, whose approver is anyone, the grant alice approved keeps releasing its
-// value and is handed back by reuse of a request for its own lifetime, and a request still waiting
-// on alice is hers to decide. Raising the tier does move what a request naming no lifetime asks
-// for, from the 12-hour default to DefaultHumanGrantLifetime, and reuse matches the lifetime, so
-// such a request opens a new one rather than taking the live grant.
 func TestAnOwnersApprovalSurvivesLooseningToShared(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -300,10 +283,6 @@ func TestAnApprovalGivenWhileItsSecretWasRefusedReleasesNothing(t *testing.T) {
 	}
 }
 
-// TestAnApprovalOfASecretNoLongerServedIsLeftToItsApprover pins that the current tags constrain an
-// approval only for a secret they still serve: once ALICE_KEY leaves the namespace they name no
-// approver for it, so alice, the approver the request waits on, may still approve it, and the
-// grant releases nothing at its first read.
 func TestAnApprovalOfASecretNoLongerServedIsLeftToItsApprover(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -378,10 +357,6 @@ func TestRequestsNeedingTwoApproversAreRefused(t *testing.T) {
 	}
 }
 
-// TestReuseComparesWholeNames pins that a live grant is handed back only for exactly its names,
-// never for names nobody decided: with a grant of AUTO_TOKEN and SHARED_TOKEN live, a request for
-// the one name "AUTO_TOKEN,SHARED_TOKEN" is not that grant, and is refused as a name the policy
-// does not serve.
 func TestReuseComparesWholeNames(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)

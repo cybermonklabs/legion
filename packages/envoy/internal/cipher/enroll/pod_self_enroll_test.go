@@ -1,8 +1,3 @@
-// pod_self_enroll_test.go drives the pods a service's token login may enrol: the pod whose own
-// token made it, and the pods of an account BROKER_SERVICES binds to its service — the Legion
-// daemon's workers — and nothing else. It also drives the per-pod machine login behind the first
-// of those: every pod of an account may hold a login at the same time, each with its own key and
-// its own pod.
 package enroll
 
 import (
@@ -38,8 +33,6 @@ const (
 	strangerPodAccount = "system:serviceaccount:other:stranger"
 )
 
-// podRig is a Service with a pod verifier and the one BROKER_SERVICES binding of the deployment
-// this file models, so a test mints projected tokens and the token logins that present them.
 type podRig struct {
 	svc    *Service
 	issuer *oidctest.Issuer
@@ -67,7 +60,6 @@ func newPerPodRig(t *testing.T) podRig {
 	return r
 }
 
-// token is account's projected token, bound to pod podUID ("" for a token bound to no pod).
 func (r podRig) token(t *testing.T, account, podUID string) string {
 	t.Helper()
 	if podUID == "" {
@@ -76,14 +68,11 @@ func (r podRig) token(t *testing.T, account, podUID string) string {
 	return mintPodToken(t, r.issuer, r.key, account, podUID)
 }
 
-// login issues account's launcher credential as its token login does, from a token bound to pod
-// podUID ("" for one bound to no pod), with a fresh key, and reads it back as Create sees it.
 func (r podRig) login(t *testing.T, account, podUID string) Credential {
 	t.Helper()
 	return r.loginWithKey(t, account, podUID, newLoginKey(t))
 }
 
-// loginKey is one machine login's key, as its request object proved it.
 type loginKey struct {
 	thumbprint string
 	jwk        []byte
@@ -131,8 +120,6 @@ func (r podRig) loginWithKey(t *testing.T, account, podUID string, key loginKey)
 	return cred
 }
 
-// podEnrollment is the pod enrollment account's pod podUID presents under cred, the one row
-// enroll and enrollSession both send.
 func (r podRig) podEnrollment(t *testing.T, cred Credential, account, podUID string) Enrollment {
 	t.Helper()
 	return Enrollment{
@@ -141,7 +128,6 @@ func (r podRig) podEnrollment(t *testing.T, cred Credential, account, podUID str
 	}
 }
 
-// enroll enrols podUID under cred with the token account presents for it.
 func (r podRig) enroll(t *testing.T, cred Credential, account, podUID string) (Enrollment, error) {
 	t.Helper()
 	return r.svc.Create(context.Background(), cred, r.podEnrollment(t, cred, account, podUID))
@@ -293,7 +279,6 @@ func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 	if live := r.liveRows(t, selfAccount); live != 2 {
 		t.Fatalf("live credentials of %s = %d, want one per pod", selfAccount, live)
 	}
-	// The first pod's credential still reads back as its own, key and pod unmoved.
 	again, err := r.svc.CredentialForKey(context.Background(), first.ID.String(), firstKey.thumbprint)
 	if err != nil || again.PodUID != "pod-uid-one" {
 		t.Fatalf("the first pod's credential after the second logged in = %+v, %v; want it still pod-uid-one's", again, err)
@@ -348,9 +333,6 @@ func TestALoginRelogsInFromItsOwnPodUnderTheSameCredential(t *testing.T) {
 	}
 }
 
-// TestALaunchersLoginEnrolsThePodsItsServiceLaunches: the Legion daemon logs in as its own account
-// from its own pod and enrols pods running as the account BROKER_SERVICES binds to its service,
-// several of them, none of them its own pod.
 func TestALaunchersLoginEnrolsThePodsItsServiceLaunches(t *testing.T) {
 	r := newPodRig(t)
 	cred := r.login(t, launcherAccount, "pod-uid-daemon")
@@ -397,7 +379,6 @@ func TestAServiceLoginAPersonApprovedEnrolsPodsAsBefore(t *testing.T) {
 	}
 }
 
-// rows counts the enrollments naming podUID, live or not.
 func (r podRig) rows(t *testing.T, podUID string) int {
 	t.Helper()
 	var n int
@@ -407,7 +388,6 @@ func (r podRig) rows(t *testing.T, podUID string) int {
 	return n
 }
 
-// liveRows counts account's live launcher credentials.
 func (r podRig) liveRows(t *testing.T, account string) int {
 	t.Helper()
 	var n int
@@ -418,7 +398,6 @@ func (r podRig) liveRows(t *testing.T, account string) int {
 	return n
 }
 
-// revoked reports whether the enrollment has ended.
 func (r podRig) revoked(t *testing.T, enrollmentID string) bool {
 	t.Helper()
 	var ended bool
@@ -458,8 +437,6 @@ func TestAReplacedLauncherPodEndsItsPredecessorsEnrollments(t *testing.T) {
 	}
 }
 
-// TestALauncherStillEndsItsOwnEnrollments: the rule above adds to the enrolling credential's own
-// revoke and replaces nothing — a launcher ends the pods it enrolled itself, as before.
 func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 	r := newPodRig(t)
 	ctx := context.Background()
@@ -661,8 +638,6 @@ func TestThePreviousBrokersTokenLoginStillRunsOnTheMigratedSchema(t *testing.T) 
 	}
 }
 
-// tokenLoginOf is one token login of account from pod podUID, as machine.Service.TokenLogin
-// hands it to IssueTokenLoginTx.
 func (r podRig) tokenLoginOf(account, podUID string, key loginKey) TokenLogin {
 	expires := time.Now().Add(time.Hour)
 	return TokenLogin{

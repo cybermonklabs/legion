@@ -53,10 +53,8 @@ func TestAQuotasReadingSeesASleepAsASleep(t *testing.T) {
 	}
 }
 
-// xidQuota is the scope's quota: 10% of a CPU over a 10 ms period, cpu.max "1000 10000".
 var xidQuota = []string{"-p", "CPUQuota=10%", "-p", "CPUQuotaPeriodSec=10ms"}
 
-// xidQuotaCPUMax is the cpu.max the child's cgroup holds once xidQuota is set.
 const xidQuotaCPUMax = "1000 10000"
 
 // xidQuotaStretch is how long the child reads itself for, and xidQuotaSlack how far its run time
@@ -125,14 +123,11 @@ at1, cpu1, delay1 = clocks()
 print("XIDQUOTA clock=%d ran=%d delay=%d throttled=%d cpumax=\"%s\"" % (at1 - at0, cpu1 - cpu0, delay1 - delay0, throttled(path) - throttled_from, cpumax))
 `
 
-// xidQuotaStretchReading is the child's reading: its time on the clock, the time its thread ran
-// and waited for a CPU meanwhile, and the time its cgroup's cpu.stat says it was throttled.
 type xidQuotaStretchReading struct {
 	clock, ran, delay, throttled time.Duration
 	how                          string
 }
 
-// asleep is the stretch's time neither running nor waiting for a CPU.
 func (s xidQuotaStretchReading) asleep() time.Duration { return s.clock - s.ran - s.delay }
 
 func (s xidQuotaStretchReading) String() string {
@@ -205,8 +200,6 @@ func requireXidQuota(t *testing.T, why string) {
 	t.Skip(problem)
 }
 
-// xidQuotaLine finds the child's XIDQUOTA line in its output and answers its fields by name: each
-// name=value, a value either a decimal or a double-quoted string.
 func xidQuotaLine(output string) (map[string]string, bool) {
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	for scanner.Scan() {

@@ -97,7 +97,6 @@ func (d *droppedUpdates) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*n
 	return nil, natsgo.ErrTimeout
 }
 
-// deadlineRecorder is fatalRecorder with a test binary deadline of its own.
 type deadlineRecorder struct {
 	*fatalRecorder
 	deadline time.Time
@@ -200,8 +199,6 @@ func TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal(t *testing.T) {
 	}
 }
 
-// firstUpdateAnswered answers the first update of a stream with first, sending nothing; every later
-// update, and every other request, is js's own.
 type firstUpdateAnswered struct {
 	natsgo.JetStreamContext
 	first *natsgo.APIError
@@ -228,8 +225,6 @@ var (
 // sent the update again gives up on its read-back here, so the row fails by name either way.
 const resentWait = 10 * time.Second
 
-// An update answered with a 503, which no member applied, is sent again, one read wait later, and
-// lands; every other refusal still fails at once (TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal).
 func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
 	t.Parallel()
 	conn := Connect(t, URL(t))
@@ -262,8 +257,6 @@ func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
 	}
 }
 
-// An update answered with a 503 that is not the leaderless one, insufficient resources (10023), is
-// a refusal: it fails the test at once with the server's answer, and is not sent again.
 func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 	t.Parallel()
 	conn := Connect(t, URL(t))
@@ -296,9 +289,6 @@ func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 	}
 }
 
-// A read the server leaves unanswered, or answers with a 503, doubles the next read's wait, up to
-// jetStreamWait; a read it answers sets the next to three times that read's own time, never under
-// firstUpdateReadWait.
 func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *testing.T) {
 	t.Parallel()
 	limit := &updateReadLimit{limit: firstUpdateReadWait}
@@ -332,7 +322,6 @@ func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *te
 	}
 }
 
-// answerLost sends each update and drops its answer, as an update applied whose answer never came.
 type answerLost struct{ natsgo.JetStreamContext }
 
 func (a answerLost) UpdateStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {

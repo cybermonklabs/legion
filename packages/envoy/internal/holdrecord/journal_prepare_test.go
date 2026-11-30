@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// prepareAbortRows are TestTheHoldJournal's rows of a hold whose row was lost in prepare and
-// restored released (ReleasedPrepareAbort): hold abort is admitted on that row while the journal
-// shows prepare, its cohort delete is admitted there, and its done entry ends the journal. A
-// released row whose journal shows anything else, or no journal, deletes nothing.
 func prepareAbortRows(t *testing.T) {
 	ctx := context.Background()
 	cohort := json.RawMessage(`{"raised":["a"]}`)
@@ -86,8 +82,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("a released row whose journal shows a done hold set deletes no cohort", func(t *testing.T) {
-		// A hold that ran and was released keeps its cohort record; its row is released with its
-		// hold id. Fails while the route deletes on any released row of the hold.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-done"
@@ -160,8 +154,6 @@ func prepareAbortRows(t *testing.T) {
 	})
 
 	t.Run("a released row whose done record does not verify deletes no cohort", func(t *testing.T) {
-		// A database writer changed the journal's signature. Fails while the route reads a journal
-		// that does not verify as no journal: it deletes the cohort.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-forged"
@@ -224,8 +216,6 @@ func prepareAbortRows(t *testing.T) {
 			if !errors.As(err, &refusal) || refusal.Status != 409 || refusal.Code != "hold_mismatch" {
 				t.Errorf("RestoreRow of released with hold id %q after hold A's prepare entry answered %+v, %v; want 409 hold_mismatch", other, got, err)
 			} else if refusal.HoldID != holdA {
-				// F6: the hold id to name is in the refusal's typed field, which the client exposes;
-				// it fails while the route carries it only in the message text.
 				t.Errorf("the 409 hold_mismatch carries hold id %q, want %q, the prepared hold's", refusal.HoldID, holdA)
 			}
 			var n int

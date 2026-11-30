@@ -170,8 +170,6 @@ func commentListAnswer(bodies []string, trees bool) []byte {
 	return answer
 }
 
-// feedRow is the JSON one event of an issue's activity feed carries, whose trees ride in the
-// event's own `trees` map keyed by the payload field's path (api's eventDisplayTrees).
 type feedRow struct {
 	ID      string                     `json:"id"`
 	Type    string                     `json:"type"`
@@ -181,7 +179,6 @@ type feedRow struct {
 	At      string                     `json:"at"`
 }
 
-// activityFeedAnswer is the event log of the same thread, one comment.created event per body.
 func activityFeedAnswer(bodies []string, trees bool) []byte {
 	rows := make([]feedRow, len(bodies))
 	for index, body := range bodies {

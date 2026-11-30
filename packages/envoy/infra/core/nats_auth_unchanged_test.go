@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// hubHeader is the header the hub-shaped goldens were rendered with.
 var hubHeader = []string{"Rendered by envoy-infra from hub-shaped placeholder inputs.", "Public keys only."}
 
 // hubShaped is an authorization in the shape a hub renders (gcp authorization): keyed users with a
@@ -52,8 +51,6 @@ func hubShaped() core.Authorization {
 	}
 }
 
-// requireSameText fails the test unless got is want byte for byte, naming the first line that
-// differs (1-based) with both texts' line there, so a failure says where the rendering moved.
 func requireSameText(t *testing.T, want, got string) {
 	t.Helper()
 	if got == want {

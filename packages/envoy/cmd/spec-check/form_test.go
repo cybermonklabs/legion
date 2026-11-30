@@ -144,8 +144,6 @@ func testFormFill(t *testing.T, binary string) {
 	}
 }
 
-// writeApproved writes an approved.json of one version of each node, its document, and answers
-// its path.
 func writeApproved(t *testing.T, documents map[string]string) string {
 	t.Helper()
 	file := struct {
@@ -160,8 +158,6 @@ func writeApproved(t *testing.T, documents map[string]string) string {
 	return path
 }
 
-// notPrinted is the detail of the not-printed problem at line n, whose text is got in the file and
-// want in the documents that print writes, and which differs in the kind that difference names.
 func notPrinted(n int, got, want, difference string) string {
 	return fmt.Sprintf("not-printed: line %d is %q, and print writes %q there (%s); spec-check print writes each node in that form", n, got, want, difference)
 }

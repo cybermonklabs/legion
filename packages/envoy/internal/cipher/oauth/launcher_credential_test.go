@@ -47,8 +47,6 @@ func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 			t.Errorf("the answer carries %s %v, and a trade that declined the credential has none to name", named, value)
 		}
 	}
-	// The access token itself is whole: declining the credential costs the caller nothing it
-	// asked for.
 	answer, err := f.provider.Introspect(context.Background(), token)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
@@ -82,8 +80,6 @@ func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
 		t.Fatalf("the trade left %d launcher credentials, want %d: a trade that asks mints one", after, before+1)
 	}
 
-	// Asking in so many words is the same request, and the machine's one credential is moved
-	// rather than added to.
 	asking := machineForm(t, f, "box-session-1")
 	asking.Set(oauthwire.FormLauncherCredential, "true")
 	status, body = f.exchange(t, asking, key)
@@ -177,8 +173,6 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 	}
 }
 
-// recordSignIn writes the person_signins row the trade's own recorder stood in for, as the
-// account the fixture's person token names, and answers its id, which the revoke route takes.
 func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -228,9 +222,6 @@ func TestALauncherCredentialValueTheBrokerCannotReadIsRefused(t *testing.T) {
 	}
 }
 
-// launcherState is launcher_credentials and its audit rows as one string, each credential's id,
-// key, expiry and revocation in order and the count of audit rows a credential writes, so a test
-// can tell whether a trade left either exactly as it was.
 func (f *fixture) launcherState(t *testing.T) string {
 	t.Helper()
 	var state string
@@ -242,15 +233,6 @@ func (f *fixture) launcherState(t *testing.T) string {
 	return state
 }
 
-// TestAReadTradeMakesOrMovesNoLauncherCredential: a trade that asks for read makes, moves and
-// extends no launcher credential. A person's read token expires no later than the sign-in's
-// credential it names, so it has ended once that credential lapses, and an ordinary trade that
-// renews the credential later does not bring it back. Once the credential has lapsed, a read
-// trade is refused invalid_grant naming one ordinary trade; one ordinary trade renews the
-// credential, and a read trade then succeeds. A Google trade's and a person's read trade leave
-// launcher_credentials and its audit rows exactly as they were; launcher_credential=true beside
-// read is invalid_request; and a person's read trade on a sign-in that holds no credential is
-// invalid_grant naming `agent-secrets login`, and on a revoked sign-in invalid_grant.
 func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()

@@ -475,9 +475,6 @@ func TestTypedStringArrayAttributesUpdateAfterYjsReload(t *testing.T) {
 	}
 }
 
-// A typed block's attributes are a map, so a refusal that named the first undeclared one it met
-// named a different one from run to run; it names every undeclared attribute, sorted, reading the
-// markdown or checking a tree.
 func TestTypedBlockNamesItsUndeclaredAttributesSorted(t *testing.T) {
 	t.Parallel()
 	const want = `outside Proof schema: typed block "callout" does not declare attributes "bar", "foo"`
@@ -707,8 +704,6 @@ func TestTypedBlockDirectiveErrorsNameTheProblem(t *testing.T) {
 			want:     `line 2, ":::ask{urgency=\"med\"}", continues a paragraph`,
 		},
 		{
-			// The refusal numbers the line as the caller wrote it, front matter included, so of two
-			// identical openings it names the one that continues a paragraph.
 			name:     "an ask opening continuing a paragraph after front matter and an ask block",
 			markdown: "---\ntitle: x\n---\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nContext\n    :::ask{urgency=\"med\"}\nShip it?\n",
 			want:     `line 9, ":::ask{urgency=\"med\"}", continues a paragraph`,
@@ -768,9 +763,6 @@ func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 	}
 }
 
-// A typed block opening a writer keeps as text on purpose - escaped, standing inside a line, or
-// the whole of a replace's inline text - is stored as that text; only a line the writer broke to
-// open a block, which the parser reads as the paragraph's text anyway, is refused.
 func TestTypedBlockOpeningWrittenAsTextOnPurposeIsKept(t *testing.T) {
 	t.Parallel()
 	const opening = `:::ask{urgency="med"}`
@@ -965,8 +957,6 @@ func TestParseMintsAnOmittedTypedBlockID(t *testing.T) {
 	}
 }
 
-// A refused ask is named by the opening words of its question as well as its block id, which the
-// parser makes up when the markdown gives none.
 func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("Intro.\n\n:::ask{urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose to the partners first?\n\n```\ncode\n```\n:::\n")
@@ -985,8 +975,6 @@ func TestAskContentErrorNamesTheAskByItsQuestion(t *testing.T) {
 	}
 }
 
-// An ask holding a block its content rule does not allow is refused naming that block as a
-// reader would, with its article.
 func TestAskContentErrorNamesTheBlockThatBreaksTheRule(t *testing.T) {
 	t.Parallel()
 	paragraph := func(text string) *Node {

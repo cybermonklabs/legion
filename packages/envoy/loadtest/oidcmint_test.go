@@ -43,16 +43,12 @@ const (
 	testMintAudience    = "envoy-listener-loadtest"
 )
 
-// issuerManifest is cluster/manifests/oidc-issuer.yaml as the copy's issuer pod runs it: the
-// ConfigMap's keys, and the documents volume's mount and socat's EXEC address of its one container.
 type issuerManifest struct {
 	data      map[string]string
 	mountPath string
 	exec      string
 }
 
-// readIssuerManifest reads cluster/manifests/oidc-issuer.yaml, refusing one that holds no ConfigMap
-// with serve.sh, or no Deployment whose one container mounts that ConfigMap.
 func readIssuerManifest(t *testing.T) issuerManifest {
 	t.Helper()
 	f, err := os.Open(filepath.Join("cluster", "manifests", "oidc-issuer.yaml"))
@@ -116,15 +112,12 @@ func readIssuerManifest(t *testing.T) issuerManifest {
 	return m
 }
 
-// minted is one oidc-mint run: the key's public half and each subject's token, and, for a run
-// startCopyIssuer made, the private key, so a test can sign one more token under the served key.
 type minted struct {
 	key     oidcMintKey
 	tokens  map[string]string
 	private *ecdsa.PrivateKey
 }
 
-// mintWithKey is one run of oidc-mint's signing (mintOIDCWith) at issuer for subjects, on private.
 func mintWithKey(t *testing.T, private *ecdsa.PrivateKey, issuer string, subjects ...string) minted {
 	t.Helper()
 	opts := oidcMintOptions{issuer: issuer, audience: testMintAudience, lifetime: time.Hour}
@@ -142,8 +135,6 @@ func mintWithKey(t *testing.T, private *ecdsa.PrivateKey, issuer string, subject
 	return m
 }
 
-// mintSubjects is one oidc-mint run at issuer for subjects, through the command itself: one -sub
-// <subject>=<file> each, the key read from what it prints and each token from its file.
 func mintSubjects(t *testing.T, issuer string, subjects ...string) minted {
 	t.Helper()
 	dir := t.TempDir()
@@ -218,12 +209,6 @@ func startCopyIssuer(t *testing.T, subjects ...string) (string, minted) {
 	return issuer, run
 }
 
-// TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder: the listener's own verifier
-// (internal/oidc, the one cmd/listener builds from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE)
-// discovers the issuer oidc-issuer.yaml serves and verifies both tokens one oidc-mint run wrote,
-// each as its own subject, under the one key set served; it refuses a token of another run's key
-// and a verifier of another audience, so the pass is the served key's and the tokens' claims', not
-// a verifier that takes anything.
 func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T) {
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject)
 	// Every read below - the discovery, each verify, the refusals and the 404 - carries the shared
@@ -231,8 +216,6 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	// no read of the `sh serve.sh` issuer this test starts has a span that decides the row.
 	ctx := testwait.Context(t)
 
-	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
-	// (oidc.NewLazyVerifier), with the discovery its background run makes done here first.
 	verifier := oidc.NewLazyVerifier(issuer, testMintAudience)
 	issuerRead(t, "the listener's verifier to discover the copy's issuer", func() error { return verifier.Discover(ctx) })
 	for _, subject := range []string{testDispatchSubject, testRunnerSubject} {
@@ -315,8 +298,6 @@ func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T
 	return got.Value, got.Err
 }
 
-// issuerRead is issuerAnswered for a read whose answer is its error alone, such as Discover, and
-// fails the test, naming the fault, when the issuer answered it with anything but success.
 func issuerRead(t *testing.T, what string, read func() error) {
 	t.Helper()
 	if _, err := issuerAnswered(t, what, func() (struct{}, error) { return struct{}{}, read() }); err != nil {
@@ -480,10 +461,6 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 	stranded.WaitForOutput(t, "oidc: discover the issuer; retrying in the background", strandedIssuer)
 }
 
-// TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints: one run prints the key's public half
-// alone, its id the RFC 7638 thumbprint of its point, and writes each -sub's token to that -sub's
-// file, mode 600, each ES256 under that key id and carrying exactly its subject and the run's
-// claims, living the lifetime from the moment it was minted.
 func TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints(t *testing.T) {
 	dir := t.TempDir()
 	issuer := "http://oidc-issuer.loadtest.svc:8080"
@@ -562,10 +539,6 @@ func TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints(t *testing.T) {
 	}
 }
 
-// TestOIDCMintRefusesWhatNoListenerCouldVerify: a missing claim or -sub, a lifetime that is not
-// positive, an issuer the listener's verifier could not discover or compare byte for byte, a
-// subject the listener's account list could not name, and a subject or file given twice are
-// refused, each naming what is wrong, before any key is made.
 func TestOIDCMintRefusesWhatNoListenerCouldVerify(t *testing.T) {
 	sub := "-sub=" + testDispatchSubject + "=" + filepath.Join(t.TempDir(), "token")
 	good := []string{"-issuer", "http://oidc-issuer.loadtest.svc:8080", "-audience", testMintAudience, "-lifetime", "168h", sub}

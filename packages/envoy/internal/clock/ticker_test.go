@@ -13,11 +13,8 @@ import (
 // a minute late is taken in the minute after the one it fired in.
 var gridStart = time.Date(2026, 9, 22, 12, 0, 50, 0, time.UTC)
 
-// at is 12:minute:second on gridStart's day.
 func at(minute, second int) time.Time { return time.Date(2026, 9, 22, 12, minute, second, 0, time.UTC) }
 
-// sent is the tick on ticks' channel now, which the fake sent as it reached the tick's moment or
-// Next put there; the row fails naming what when there is none.
 func sent(t *testing.T, ticks *clock.Ticker, what string) time.Time {
 	t.Helper()
 	select {
@@ -29,7 +26,6 @@ func sent(t *testing.T, ticks *clock.Ticker, what string) time.Time {
 	}
 }
 
-// requireArmed fails naming what unless the fake's pending deadlines are exactly want.
 func requireArmed(t *testing.T, fake *clocktest.Fake, what string, want ...time.Time) {
 	t.Helper()
 	if armed := fake.Armed(); !slices.Equal(armed, want) {
@@ -37,7 +33,6 @@ func requireArmed(t *testing.T, fake *clocktest.Fake, what string, want ...time.
 	}
 }
 
-// requireFired fails naming what unless the tick handed fired at want.
 func requireFired(t *testing.T, what string, got, want time.Time) {
 	t.Helper()
 	if !got.Equal(want) {
@@ -69,7 +64,6 @@ func TestATickerHandsEachTickTheMomentItFired(t *testing.T) {
 	if taken := ticks.Took(); !taken.Equal(at(1, 50)) {
 		t.Errorf("Took read %s, want the fake's moment as the loop took the tick, 12:01:50", taken.Format(time.TimeOnly))
 	}
-	// The tick's work, which runs over the next tick and the minute's end.
 	fake.Set(at(3, 5))
 	requireArmed(t, fake, "the work of the first tick, before Next")
 	ticks.Next()
@@ -81,7 +75,6 @@ func TestATickerHandsEachTickTheMomentItFired(t *testing.T) {
 	requireArmed(t, fake, "the tick after the overrun, on the grid", at(3, 50))
 
 	fake.Set(at(3, 50))
-	// The loop comes for the tick late, past the grid moment after it.
 	fake.Set(at(5, 5))
 	const late = "the tick at 12:03:50, taken at 12:05:05"
 	requireFired(t, late, sent(t, ticks, late), at(3, 50))

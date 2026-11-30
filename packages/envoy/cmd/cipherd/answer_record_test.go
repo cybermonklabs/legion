@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTheBinaryRecordsARefusalAndCountsEveryAnswer drives the REAL compiled binary, whose API port
-// main puts behind the answer recorder. A reread of a name no secret can carry (a public route)
-// answers 400 SECRET_NAME_INVALID carrying one answer id in its X-Broker-Answer-Id header and
-// as its body's answer_id, writes exactly one record under answer.RefusalMessage at WARNING
-// naming that id, the code, the name the request named and the caller's class, and is counted on
-// the metrics port. A reread of a well-formed name the store does not hold, sent with no proof,
-// is no refusal: it answers 202 with accepted and the fixed reason, the answer every such reread
-// gets whatever it names, writes no record and is counted served.
 func TestTheBinaryRecordsARefusalAndCountsEveryAnswer(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
@@ -103,8 +95,6 @@ func TestTheBinaryKeepsARefusalsNameThatHoldsAByteItEscapes(t *testing.T) {
 	}
 }
 
-// post POSTs nothing to target and answers the status, the headers and the body as a JSON object
-// (nil for a body that is not one).
 func post(t *testing.T, target string) (int, http.Header, map[string]any) {
 	t.Helper()
 	resp, err := http.Post(target, "application/json", nil)

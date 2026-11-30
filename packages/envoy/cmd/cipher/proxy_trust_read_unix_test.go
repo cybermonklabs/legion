@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// TestReadTrustSourceRetriesAnInterruptedOpenAndFstat: an open and an fstat that each answer EINTR
-// twice before they succeed still read the file whole, after three calls each.
 func TestReadTrustSourceRetriesAnInterruptedOpenAndFstat(t *testing.T) {
 	path := writeLoginFile(t, "trust.pem", "the file's trust\n")
 	oldOpen, oldFstat := trustSourceOpen, trustSourceFstat

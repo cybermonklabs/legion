@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/api/github_app_field_test.go
-// The github_app field an agent-secrets of a release before --target sends with --github-owner,
-// --github-repo, --github-read-only and --github-token, replayed from the exact bytes released
-// clients send (oldClientBodies), against a broker serving profiles shaped as a deployment's: the
-// field is answered by default as legion-envoy-v33.7.0 answered it, BROKER_GITHUB_APP_FIELD=off
-// refuses it 400 GITHUB_APP_FIELD_REMOVED as before, and a --target request is the same either way.
 package api_test
 
 import (
@@ -42,7 +36,6 @@ type oldClientBody struct {
 	request, release  string
 }
 
-// signedRequestObject stands where the captured create body held its signed request object.
 const signedRequestObject = "SIGNED_REQUEST_OBJECT"
 
 // oldClientBodies are the bodies of `agent-secrets NAME --github-owner acme --github-repo widgets
@@ -71,7 +64,6 @@ var oldClientBodies = func() []oldClientBody {
 	return bodies
 }()
 
-// The read and write permissions of the deployment's GitHub profiles of the shared App.
 const (
 	readPermissions  = `{"actions": "read", "attestations": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}`
 	writePermissions = `{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"}`
@@ -93,12 +85,6 @@ const (
 // boxPerson is the person whose box asks for GITHUB_APP_ADA, their own App.
 const boxPerson = "ada@example.com"
 
-// oldClientProfiles are a deployment's profiles of its two github-app secrets: the shared
-// LEGION_IMPLEMENT_APP, served by its own name to one person, as GITHUB_READ to everyone and as
-// GITHUB_WRITE to Legion's pods and that person, the last two as bare tokens behind the airlock;
-// and a person's GITHUB_APP_ADA, served to that person alone, and as GITHUB_APP_ADA_AGENT, a bare
-// token behind the airlock that every agent-tier caller may ask for, as a deployment serves a
-// person's App to the agents that act for them.
 var oldClientProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+readPermissions+`, "value": "token"}, `+proxyBlock+`}`,
 	`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "token"}, `+proxyBlock+`}`,
@@ -110,8 +96,6 @@ var oldClientProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_APPROVED", "source": "LEGION_IMPLEMENT_APP", "tier": "human", "github": {"accounts": ["acme", "ada", "cybermonklabs"], "permissions": `+writePermissions+`, "value": "token"}, `+proxyBlock+`}`,
 )
 
-// gitHubAppFieldServer is a test broker serving oldClientProfiles behind an airlock, whose
-// github-app minter records each request and answers the value of the form the scope asks for.
 type gitHubAppFieldServer struct {
 	*testServer
 	mu     sync.Mutex
@@ -153,8 +137,6 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 	return s
 }
 
-// mint records req and answers a token of each account its scope names: the bare token of the
-// one account for the token form, else the installations object a release hands over.
 func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 	s.mu.Lock()
 	s.minted = append(s.minted, req)
@@ -171,7 +153,6 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 	return secrets.Minted{Value: string(value), Expires: expires}, err
 }
 
-// take returns the requests the minter was handed since the last take, and forgets them.
 func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,21 +161,16 @@ func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	return minted
 }
 
-// caller is one enrolled session: its enrollment and its key.
 type caller struct {
 	id  string
 	key *ecdsa.PrivateKey
 }
 
-// legionPod enrols a pod of oldClientService running as workerAccount, with claim, the issue
-// pod's role claim, or session, a session pod's name, as a Legion daemon's launcher enrols one.
 func (s *gitHubAppFieldServer) legionPod(t *testing.T, claim, session string) caller {
 	t.Helper()
 	return s.servicePod(t, oldClientService, workerAccount, claim, session)
 }
 
-// servicePod enrols a pod of service running as account, with claim, an issue pod's role claim,
-// or session, a session pod's name, as that service's launcher enrols one.
 func (s *gitHubAppFieldServer) servicePod(t *testing.T, service, account, claim, session string) caller {
 	t.Helper()
 	ctx := context.Background()
@@ -216,21 +192,18 @@ func (s *gitHubAppFieldServer) servicePod(t *testing.T, service, account, claim,
 	return caller{id, key}
 }
 
-// box enrols a session of person's box.
 func (s *gitHubAppFieldServer) box(t *testing.T, person string) caller {
 	t.Helper()
 	id, key := s.newSessionEnrollment(t, "box-"+uuid.NewString(), person)
 	return caller{id, key}
 }
 
-// create posts body to POST /v1/requests as c, its signed request object signed now for name.
 func (s *gitHubAppFieldServer) create(t *testing.T, c caller, name, body string) (int, []byte) {
 	t.Helper()
 	signed := signAgentSecretRequest(t, c.key, s.URL, "", name)
 	return s.session(t, c.key, c.id, http.MethodPost, "/v1/requests", json.RawMessage(strings.Replace(body, signedRequestObject, signed, 1)))
 }
 
-// release posts body to POST /v1/grants/{id}/values as c.
 func (s *gitHubAppFieldServer) release(t *testing.T, c caller, grantID, body string) (int, []byte) {
 	t.Helper()
 	return s.session(t, c.key, c.id, http.MethodPost, "/v1/grants/"+grantID+"/values", json.RawMessage(body))
@@ -247,8 +220,6 @@ func (s *gitHubAppFieldServer) grantedName(t *testing.T, requestID string) strin
 	return names[0]
 }
 
-// bodyOf is the captured body of client's run, which a test names rather than indexes; a name no
-// body has is a test bug.
 func bodyOf(t *testing.T, run string) oldClientBody {
 	t.Helper()
 	for _, body := range oldClientBodies {
@@ -344,9 +315,6 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 				if minted[0].Name != want || !slices.Equal(scope.Accounts, []string{"acme"}) || !slices.Equal(scope.Repositories, []string{"acme/widgets"}) || scope.Value != githubname.ValueInstallations {
 					t.Fatalf("the mint was %s for %+v, want %s narrowed to acme/widgets in the installations form", minted[0].Name, scope, want)
 				}
-				// A read-only body gets the earlier broker's read set, each permission the
-				// profile holds: all six of the shared App's read profile, and the three of the
-				// person's own App. Any other body gets the profile's own permissions.
 				wantPermissions := map[string]string{}
 				switch body.run {
 				case "pod read-only":
@@ -609,8 +577,6 @@ func TestNeitherFormReusesTheOthersGrant(t *testing.T) {
 	}
 }
 
-// requestTargeted requests name narrowed to locations as c, failing t on anything but an
-// automatic grant.
 func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name string, locations ...string) wireCreateRequestResponse {
 	t.Helper()
 	details := []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations}}
@@ -626,9 +592,6 @@ func (s *gitHubAppFieldServer) requestTargeted(t *testing.T, c caller, name stri
 	return created
 }
 
-// TestATargetRequestIsTheSameWithTheFieldOnAndOff: a pod's request of GITHUB_READ --target
-// acme/widgets is granted, and its release holds the name behind the airlock with the target it
-// signed, minted as the profile's bare token of acme's widgets, with the answer on and off.
 func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 	t.Parallel()
 	for _, off := range []bool{false, true} {
@@ -656,15 +619,6 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 	}
 }
 
-// TestTheOldBodyKeepsTheProfilesRefusals: an old body is served only from a profile the profiles
-// file grants the requester at once and whose scope holds the account and repositories it names,
-// and the one shared check decides that for the request and for its release alike
-// (checkGitHubAppField). A pod asking for a person's App is refused, not
-// denied, since the requester rule comes before the profiles file; an account outside every
-// profile of the App is refused for a caller the field is answered for, with nothing minted; and
-// a release whose github_app names another target than its grant's is refused. A name the field
-// may not narrow at all — a stored secret served by its own name, with no github block — is
-// refused outright: there is no fallback the release would not admit.
 func TestTheOldBodyKeepsTheProfilesRefusals(t *testing.T) {
 	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
@@ -800,8 +754,6 @@ func TestAReadOnlyBodyGetsTheReadSetOfTheEarlierBroker(t *testing.T) {
 		t.Fatalf("the read-only mint asked for %+v, want %v", minted, want)
 	}
 
-	// A profile that holds fewer of them asks for fewer: the box's own App holds no actions,
-	// checks or statuses, so its read-only token is contents, metadata and pull_requests at read.
 	box := s.box(t, boxPerson)
 	body := bodyOf(t, "box read-only")
 	status, raw = s.create(t, box, body.name, body.request)

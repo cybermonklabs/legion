@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// otherPersonsSecret is an agent-tier secret another person than the fixture's operator owns, so
-// the operator's session would have to have that person approve it.
 const otherPersonsSecret = "OTHER_PERSON_KEY"
 
 // TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait: each way a name comes to need a
@@ -87,10 +85,6 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 	}
 }
 
-// TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce: the operator's own agent-tier secret for
-// the operator's session, and a service's own secret for a pod of that service, are granted and
-// released on a broker that signs nobody in exactly as on one that does, and a request naming
-// one of them beside a name that would wait is denied whole, naming the waiting one alone.
 func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

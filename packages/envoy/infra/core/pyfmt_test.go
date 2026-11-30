@@ -134,7 +134,6 @@ func TestPyJSONRefusesAnObjectWithARepeatedKey(t *testing.T) {
 	})
 }
 
-// requirePanicNaming requires f to panic with a value whose text contains want.
 func requirePanicNaming(t *testing.T, want string, f func()) {
 	t.Helper()
 	defer func() {

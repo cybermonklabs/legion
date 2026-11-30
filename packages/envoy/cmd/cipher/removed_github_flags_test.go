@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/removed_github_flags_test.go
-//
-// The exec form's four GitHub flags of an earlier release: each exits 2, sends nothing, and names
-// what replaces it.
 package main
 
 import (
@@ -16,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestRemovedGitHubFlagsExit2NamingTheirReplacement: each of the four GitHub flags of an earlier
-// release, in every spelling the flag parser takes, before the names or after them, exits 2 with
-// the one line that names what replaces it, and the broker is asked nothing. The same word after
-// -- is an argument of the command, which runs with it.
 func TestRemovedGitHubFlagsExit2NamingTheirReplacement(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -55,8 +47,6 @@ func TestRemovedGitHubFlagsExit2NamingTheirReplacement(t *testing.T) {
 	}
 }
 
-// TestTheRunFormsHelpNamesTargetAndNoRemovedFlag: the exec form's -h shows --target in its
-// synopsis and its flags, and names none of the four removed GitHub flags.
 func TestTheRunFormsHelpNamesTargetAndNoRemovedFlag(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -84,7 +74,6 @@ func TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken(t *testing.T) {
 	if !strings.Contains(summary, "Never echo $NAME") {
 		t.Errorf("the run form's help does not say never to echo $NAME:\n%s", summary)
 	}
-	// The command is the help's indented lines, the only ones in the summary.
 	var lines []string
 	for _, line := range strings.Split(summary, "\n") {
 		if rest, indented := strings.CutPrefix(line, "  "); indented {

@@ -66,11 +66,8 @@ func newPassGate(t *testing.T) *passGate {
 	return gate
 }
 
-// arm has the gate let skip calls of its kind through and hold the next one.
 func (g *passGate) arm(skip int64) { g.due.Store(skip + 1) }
 
-// takes reports whether this call is the one the gate holds, and marks the gate reached when it
-// is.
 func (g *passGate) takes() bool {
 	if g.due.Add(-1) != 0 {
 		return false
@@ -79,8 +76,6 @@ func (g *passGate) takes() bool {
 	return true
 }
 
-// wait is the held call's wait: until the gate opens, or until ctx ends, whose error it answers.
-// An end by ctx's deadline while the gate is still shut is recorded (outlived).
 func (g *passGate) wait(ctx context.Context) error {
 	select {
 	case <-g.open:
@@ -97,11 +92,8 @@ func (g *passGate) wait(ctx context.Context) error {
 	}
 }
 
-// release opens the gate.
 func (g *passGate) release() { g.opened.Do(func() { close(g.open) }) }
 
-// requireHeld fails the row when its held call's deadline ended that call before the gate opened
-// (outlived): the row met its bound by another path than the call it names.
 func (g *passGate) requireHeld(t *testing.T) {
 	t.Helper()
 	if g.outlived.Load() {
@@ -109,8 +101,6 @@ func (g *passGate) requireHeld(t *testing.T) {
 	}
 }
 
-// gatedLanes is the kept-lane reader a process reads its kept lanes and the expiry notices through
-// (Deps.KeptLanes), with a gate in front of its stored-message reads of one subject.
 type gatedLanes struct {
 	KeptLaneReader
 	subject string
@@ -127,8 +117,6 @@ func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq u
 	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
 }
 
-// gatedClaims is the role bucket a process reads a role's claim from (Deps.RoleClaims), with a gate
-// in front of its reads of one role's claim.
 type gatedClaims struct {
 	roles.ClaimStore
 	role string

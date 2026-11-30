@@ -20,14 +20,8 @@ import (
 
 // Synthetic bundles only: every text here is made up.
 
-// rpDetIssues is how many existing issues the determinism bundle holds.
 const rpDetIssues = 24
 
-// rpDetBundle is a bundle whose window exercises every random draw of the plan: issue sampling,
-// the upload split, read counts and kinds, search words, comment and document picks, anchor
-// substitutes, edit substitutes (on existing, created and window-created documents), synthetic
-// specs and documents, and file bytes; and every kind of document write: anchored roots, a reply
-// and a resolve in an anchored thread, edits, uploads, creates and a typed ask's answer.
 func rpDetBundle(t *testing.T) *replayBundle {
 	t.Helper()
 	st := replayState{Project: "ACME", At: rpAt, Until: rpAt.Add(39 * time.Minute)}
@@ -94,8 +88,6 @@ func rpDetOptions(seed uint64) replayOptions {
 	return o
 }
 
-// actionDigests are each action's digest: its JSON (kind, offset, every request's method, path
-// template, parameters, body and file), plus, when sent, what the server received for it.
 func actionDigests(t *testing.T, p *replayPlan, sent [][]string) []string {
 	t.Helper()
 	out := make([]string, len(p.Actions))
@@ -259,7 +251,6 @@ func TestReplayCountsRequestConnectionFailure(t *testing.T) {
 	}
 }
 
-// docOrder is, per logged document, the plan indices of the write actions on it, in plan order.
 func docOrder(p *replayPlan) map[string][]int {
 	out := map[string][]int{}
 	for i, a := range p.Actions {
@@ -270,9 +261,6 @@ func docOrder(p *replayPlan) map[string][]int {
 	return out
 }
 
-// TestReplayDeterministic: one bundle, one set of inputs and one rng seed send the same requests,
-// action by action, whatever order the actions start in and however long Dispatch takes, and the
-// writes to each document reach Dispatch in log order; another rng seed sends other content.
 func TestReplayDeterministic(t *testing.T) {
 	o := rpDetOptions(7)
 	b1, b2 := rpDetBundle(t), rpDetBundle(t)
@@ -284,7 +272,6 @@ func TestReplayDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The window reaches every draw.
 	c := p1.Counts
 	for _, k := range []string{rkAnchored, rkReply, rkUpload, rkEdit, rkEditUnnamed, rkFileVersion, rkFileCreate, rkIssueCreate, rkDocCreate, rkResolve, rkStatus} {
 		if c.WritesByKind[k] == 0 {
@@ -323,7 +310,6 @@ func TestReplayDeterministic(t *testing.T) {
 			t.Fatalf("action %d (%s on %s at %s) sent other requests in the second run", i, a.Kind, a.Issue, a.Offset)
 		}
 	}
-	// Each run applied every document's writes in log order, though they started in reverse.
 	want := docOrder(p1)
 	for n, r := range []rpDetRun{r1, r2} {
 		if r.waits == 0 {
@@ -365,8 +351,6 @@ func TestReplayDeterministic(t *testing.T) {
 	}
 }
 
-// TestReplayReadsPrecedeTheirWrite: the reads before a write never pick the comment or document
-// that write creates.
 func TestReplayReadsPrecedeTheirWrite(t *testing.T) {
 	o := rpOptions()
 	o.reads = 2
@@ -440,8 +424,6 @@ func TestEndStateDigest(t *testing.T) {
 	}
 }
 
-// TestEndStateBlockIndexes: a document's blocks are indexed in document order, a table's rows and
-// cells under their table's index, and a block the live document has not stamped is left out.
 func TestEndStateBlockIndexes(t *testing.T) {
 	var served []servedBlock
 	body := `[{"id":"p1","type":"paragraph","from":0,"to":5},

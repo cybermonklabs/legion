@@ -80,8 +80,6 @@ func TestVMSampleReadingIsACgroupSampleLine(t *testing.T) {
 	}
 }
 
-// TestVMSampleUnreadableFileIsTheReadingsError: a cgroup file the VM cannot read is that
-// reading's error and no number, as the cluster sampler writes one, and it is never dropped.
 func TestVMSampleUnreadableFileIsTheReadingsError(t *testing.T) {
 	target := vmTestTarget(t)
 	at := time.Date(2026, 10, 28, 12, 0, 5, 0, time.UTC)
@@ -107,8 +105,6 @@ func TestVMSampleUnreadableFileIsTheReadingsError(t *testing.T) {
 	}
 }
 
-// TestVMSampleIncompleteReadingIsAFailedRead: a reading the script ended without every number is
-// a failed read naming what was missing, never a zero.
 func TestVMSampleIncompleteReadingIsAFailedRead(t *testing.T) {
 	target := vmTestTarget(t)
 	at := time.Date(2026, 10, 28, 12, 0, 10, 0, time.UTC)
@@ -143,8 +139,6 @@ func TestVMSampleRefusesAReadingItCannotPlace(t *testing.T) {
 	}
 }
 
-// TestVMSampleRefusesABadTarget: every -vm value the collector cannot sample is refused by name,
-// before it opens any ssh.
 func TestVMSampleRefusesABadTarget(t *testing.T) {
 	for _, tc := range []struct{ spec, want string }{
 		{"loadtest@app-vm", "names no role"},
@@ -171,10 +165,6 @@ func TestVMSampleRefusesABadTarget(t *testing.T) {
 	}
 }
 
-// TestVMSampleFileMergesIntoCgroupJSON: loadgen cgroup-merge reads the file this collector
-// writes. The readings are fake, the file is the collector's own, and the merge gives the roles
-// and the cores the pass rule judges: Dispatch's container at 2 cores of its 16, the VM itself at
-// 4 cores of its 16 processors.
 func TestVMSampleFileMergesIntoCgroupJSON(t *testing.T) {
 	target := vmTestTarget(t)
 	dir := t.TempDir()

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// insertRecord writes a credential-request record of kind naming approver, and returns its id.
 func insertRecord(t *testing.T, svc *Service, kind, approver string) string {
 	t.Helper()
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -37,8 +36,6 @@ func mintApprovedCredential(t *testing.T, svc *Service, approvedBy string, servi
 	return mintDecidedCredential(t, svc, operator, service, host, approver, approvedBy)
 }
 
-// mintDecidedCredential mints a launcher credential from a launcher_credential record naming
-// approver, with an approved event recording approvedBy, and returns it.
 func mintDecidedCredential(t *testing.T, svc *Service, operator, service *string, host, approver, approvedBy string) Credential {
 	t.Helper()
 	recordID := insertRecord(t, svc, "launcher_credential", approver)
@@ -81,8 +78,6 @@ func TestRevokeAndDecideAdmitTheSameLogins(t *testing.T) {
 	}
 }
 
-// insertLiveGrant writes a granted request and its live grant under enrollmentID directly (grant
-// issuance is requests.Machine's), and returns the grant's id.
 func insertLiveGrant(t *testing.T, svc *Service, enrollmentID uuid.UUID) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
@@ -98,7 +93,6 @@ func insertLiveGrant(t *testing.T, svc *Service, enrollmentID uuid.UUID) uuid.UU
 	return grantID
 }
 
-// liveCredentialIDs is LiveCredentials(operator) reduced to its ids, in its order.
 func liveCredentialIDs(t *testing.T, svc *Service, operator string) []uuid.UUID {
 	t.Helper()
 	creds, err := svc.LiveCredentials(context.Background(), operator)
@@ -112,10 +106,6 @@ func liveCredentialIDs(t *testing.T, svc *Service, operator string) []uuid.UUID 
 	return ids
 }
 
-// TestRevokingAMachineLoginEndsEverySessionItEnrolled: a person revoking their devbox's machine
-// login ends that credential and every session it enrolled — each session's grant revoked and
-// pending request cancelled in their name — while their other machine's session goes on; the
-// credential leaves their list and enrolls nothing more, and revoking it again changes nothing.
 func TestRevokingAMachineLoginEndsEverySessionItEnrolled(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -264,20 +254,12 @@ func TestOnlyTheApproverRevokesAMachineLogin(t *testing.T) {
 	if got := liveCredentialIDs(t, svc, "ada@example.com"); !slices.Equal(got, []uuid.UUID{service.ID, ada.ID}) {
 		t.Fatalf("LiveCredentials(ada) after revoking the expired login = %v, want the service login then her devbox", got)
 	}
-	// A service's login a broker from before this rule opened, its record naming ada: the list keys
-	// on the credential's service, not on the stored approver, so bob lists it too.
 	old := mintDecidedCredential(t, svc, nil, str("legion-daemon"), "old-cluster", "ada@example.com", "ada@example.com")
 	if got := liveCredentialIDs(t, svc, "bob@example.com"); !slices.Equal(got, []uuid.UUID{old.ID, service.ID, bob.ID}) {
 		t.Fatalf("LiveCredentials(bob) = %v, want the service login whose record names ada, the other service login, then his own", got)
 	}
 }
 
-// TestAPersonsOwnMachineLoginsLeaveOutEveryServicesLogin: OwnLiveCredentials is LiveCredentials
-// without any service's login, a person's own machines' alone, in its order; a service's login,
-// including one whose record an older broker opened naming the person, is ErrNoCredential to
-// RevokeOwnCredential, as an unknown id is, and stays live. RevokeOwnCredential keeps
-// RevokeCredential's rule for a person's machine: another person is ErrNotApprover, and the
-// person who approved it ends it.
 func TestAPersonsOwnMachineLoginsLeaveOutEveryServicesLogin(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -336,10 +318,6 @@ func TestAPersonsOwnMachineLoginsLeaveOutEveryServicesLogin(t *testing.T) {
 	}
 }
 
-// TestAnExpiredLoginLeavesTheListOnceItsLastSessionEnds: an expired login stays listed only while
-// a session it enrolled is live as Lookup means it, unrevoked with its lease unlapsed. One whose
-// session its launcher ended before the login expired is not listed, and one whose session's lease
-// has lapsed is not listed either, before the sweep ends that session: it renews no more.
 func TestAnExpiredLoginLeavesTheListOnceItsLastSessionEnds(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -375,12 +353,6 @@ func TestAnExpiredLoginLeavesTheListOnceItsLastSessionEnds(t *testing.T) {
 	}
 }
 
-// TestAnyoneRevokesAServiceLoginAndEveryPodItEnrolled: a service's login, which has no operator, is
-// listed for every person, whoever approved it, naming who did, and any person revokes it, carol,
-// who approved neither, among them, while the sentinel revokes nothing. Revoking it ends every pod
-// it enrolled — each pod's grants revoked and pending requests cancelled in the revoker's name, its
-// lease no longer renewable — while a pod another service login enrolled goes on. The audit row
-// names the revoker, the service and both pods.
 func TestAnyoneRevokesAServiceLoginAndEveryPodItEnrolled(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -516,10 +488,6 @@ func TestOnlyALaunchersOwnRecordNamesWhoMayListAndRevokeIt(t *testing.T) {
 	}
 }
 
-// TestAnEnrollmentRacingARevokeCannotLand pins the lock Create takes on the credential: a revoke
-// committing while Create is enrolling under that credential (here a transaction holding the
-// credential's row as RevokeCredential does, with revoked_at set) leaves Create refused
-// ErrUnauthenticated and no enrollment written, never a session the revoke did not end.
 func TestAnEnrollmentRacingARevokeCannotLand(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -553,10 +521,6 @@ func TestAnEnrollmentRacingARevokeCannotLand(t *testing.T) {
 	}
 }
 
-// TestARevokeEndsAnEnrollmentCreatedWhileItWaited pins the other half: RevokeCredential takes the
-// credential's row before it reads the credential's enrollments, so an enrollment being inserted
-// under it (here a transaction holding the row for share, as Create does, with its enrollment
-// written) commits first and is ended by the revoke.
 func TestARevokeEndsAnEnrollmentCreatedWhileItWaited(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -590,10 +554,6 @@ func TestARevokeEndsAnEnrollmentCreatedWhileItWaited(t *testing.T) {
 	}
 }
 
-// TestTwoRevokesOfOneLoginEndItOnce pins RevokeCredential's lock on the credential's row: two
-// revokes of one login that start while an enrollment holds that row for share (as Create does)
-// queue on it, so the second reads the credential the first revoked and changes nothing — one
-// launcher_credential.revoked row and one enrollment.revoked row, never two.
 func TestTwoRevokesOfOneLoginEndItOnce(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -634,11 +594,6 @@ func TestTwoRevokesOfOneLoginEndItOnce(t *testing.T) {
 	}
 }
 
-// TestARevokeRacingTheLaunchersOwnRevokeEndsTheSessionOnce pins RevokeCredential's lock on the
-// credential's enrollments: a launcher's own Revoke of one of them that is still committing (here
-// a transaction holding the enrollment's row and ending it, as Revoke does) leaves the machine
-// login's revoke waiting on that row; it then finds the enrollment ended and leaves it out, so the
-// session has one enrollment.revoked row, never two, and the login's audit row names no session.
 func TestARevokeRacingTheLaunchersOwnRevokeEndsTheSessionOnce(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

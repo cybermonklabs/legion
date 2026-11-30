@@ -48,8 +48,6 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 		}},
 	})
-	// K as a batch that read T-1 as of the comment recorded it: its topic family reached, the
-	// forward to the role's holder owed.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set published_destinations = array[$2], owed_keys = array[$3],
 		       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1
@@ -110,8 +108,6 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 	}
 }
 
-// afterFirstStatement is a pool on which then runs once, as the first statement's rows are
-// closed: between that statement and any the reader makes after it.
 type afterFirstStatement struct {
 	pool copyrule.Querier
 	then func()
@@ -127,7 +123,6 @@ func (q *afterFirstStatement) Query(ctx context.Context, sql string, args ...any
 	return &rowsThen{Rows: rows, then: q.then}, nil
 }
 
-// rowsThen runs then once its rows are closed.
 type rowsThen struct {
 	pgx.Rows
 	then func()

@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/reason_projects_linux_test.go
 //go:build linux
 
 // Round 4's B9 on cybermonklabs/legion#4135 through the CLI: the real agent-secrets, a real helper
@@ -20,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI: on a broker that holds a
-// project-access client, `agent-secrets request` with a reason naming the issue keys of 17
-// projects exits 1 with the broker's refusal, which names the bound, and writes nothing; the same
-// request naming 16 is granted at once. A broker with no such client takes either
-// (requests.TestABrokerWithNoProjectAccessTakesAReasonNamingAnyNumberOfProjects).
 func TestARequestWhoseReasonNamesMoreThanSixteenProjectsIsRefusedAtTheCLI(t *testing.T) {
 	t.Parallel()
 	dispatch := projectaccesstest.NewServer(t, nil, nil)

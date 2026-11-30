@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/revoke_printed_test.go
 //go:build linux
 
 package helper

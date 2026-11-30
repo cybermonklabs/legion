@@ -281,8 +281,6 @@ func TestAGitHubAppSecretWithoutOwnersIsRefused(t *testing.T) {
 	}
 }
 
-// TestGitHubOwnersAreReadWithoutRegardToCase: one list in two spellings is one policy, and a
-// google-login secret carries no owners whatever its tags say.
 func TestGitHubOwnersAreReadWithoutRegardToCase(t *testing.T) {
 	load := func(owners string) *policy.Set {
 		t.Helper()
@@ -439,8 +437,6 @@ func TestTheRollbackGuardIsRefusedByEarlierBrokersAndIgnoredHere(t *testing.T) {
 	}
 }
 
-// TestDefaultGrantTag: default-grant=session is served as SessionDefault; any other value is
-// refused default-grant-malformed.
 func TestDefaultGrantTag(t *testing.T) {
 	good := typeSecret("GOOD_KEY", policy.TypeGoogleLogin, "v")
 	good.Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession

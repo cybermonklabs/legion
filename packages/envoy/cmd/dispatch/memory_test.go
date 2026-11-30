@@ -326,8 +326,6 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 }
 
-// Two uploads at once hold at most twice the bound together: two of a cap-sized `)_`, which the
-// element limit refuses, and two of the heaviest `)_` document it admits, which are stored.
 func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
@@ -760,7 +758,6 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	memory.coldPeaks(t, "returned answers", issue.PrimaryArtifactID, sentinelEdit)
 }
 
-// sentinelEdit is a one-word edit of a document that holds "sentinel".
 var sentinelEdit = map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}
 
 // A document's margin - every comment and suggestion record, which every load of the document

@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/intermediate_test.go
-// The intermediate a broker pod asks Certificate Authority Service for: the request, the
-// answer it takes and the ones it refuses, its renewal with 2 days left, its retries, the log
-// line of each intermediate, and readiness while it holds none. The service is the stand-in
-// the local stack runs (proxyrulestest.CAStand), and the clock is a row's own.
 package proxy
 
 import (
@@ -35,12 +30,8 @@ import (
 
 const testPoolName = "projects/example-project/locations/us-west1/caPools/proxy"
 
-// podCredential is what the rig's pod presents as its own Google credential: a string of its
-// own, which opens nothing.
 const podCredential = "the-pods-own-credential"
 
-// poolRig is a pool authority against a CA stand, on a clock the row moves, logging into a
-// buffer the row reads.
 type poolRig struct {
 	stand     *proxyrulestest.CAStand
 	service   *proxyrulestest.Service
@@ -50,10 +41,8 @@ type poolRig struct {
 	pool      Pool
 }
 
-// syncBuffer is the log every rig writes, read by message.
 type syncBuffer struct{ logtest.Buffer }
 
-// lines is every logged line whose message is message, each as its fields.
 func (b *syncBuffer) lines(message string) []map[string]any {
 	var out []map[string]any
 	for line := range strings.SplitSeq(b.String(), "\n") {
@@ -87,7 +76,6 @@ func newPoolRig(t *testing.T, hosts []string, policy []string) *poolRig {
 	}
 }
 
-// run starts the authority's intermediates on the rig's pool with renewBefore, until the row ends.
 func (r *poolRig) run(t *testing.T, renewBefore time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,8 +90,6 @@ func (r *poolRig) run(t *testing.T, renewBefore time.Duration) {
 	})
 }
 
-// awaitIssued waits for the stand to have issued n certificates and the authority to sign
-// with the last of them.
 func (r *poolRig) awaitIssued(t *testing.T, n int) *x509.Certificate {
 	t.Helper()
 	var last *x509.Certificate
@@ -119,7 +105,6 @@ func (r *poolRig) awaitIssued(t *testing.T, n int) *x509.Certificate {
 	return last
 }
 
-// awaitSleeps waits for the loop to have called SleepUntil n times, and answers the last target.
 func (r *poolRig) awaitSleeps(t *testing.T, n int) time.Time {
 	t.Helper()
 	var target time.Time
@@ -144,11 +129,6 @@ func (r *poolRig) certificateRequests() []proxyrulestest.Request {
 	return out
 }
 
-// TestAPoolAuthorityAsksForAnIntermediateAndSignsWithIt: the pod sends one CSR for a key of its
-// own, with its token, asking for 7 days as an authority of path length 0 for the names of the
-// bound hosts; it signs every bound host's leaf under the answer, which chains to the stand's
-// root; it logs one line naming the serial, the names and the end; the release carries the root;
-// and it is not ready until the answer arrives.
 func TestAPoolAuthorityAsksForAnIntermediateAndSignsWithIt(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test", "*.googleapis.com"}, nil)
 	if err := r.authority.Ready(); err == nil || !strings.Contains(err.Error(), "no intermediate") {
@@ -338,7 +318,6 @@ func TestAClientHalfAMinuteBehindStillVerifiesRightAfterARenewal(t *testing.T) {
 		t.Errorf("the leaf right after the renewal is not the previous intermediate's: %v", err)
 	}
 
-	// Control: what the pod would answer without the hold, the new intermediate's own leaf.
 	r.authority.mu.Lock()
 	newest := r.authority.signer
 	r.authority.mu.Unlock()
@@ -371,7 +350,6 @@ func TestAClientHalfAMinuteBehindStillVerifiesRightAfterARenewal(t *testing.T) {
 func TestAfterAnEndedIntermediateTheNewOneSignsAtOnce(t *testing.T) {
 	hosts := []string{"s.airlock.test"}
 	r, root := newBoundedPoolRig(t, hosts, boundsAnswer{lifetime: 7 * 24 * time.Hour, names: hosts})
-	// No renewal margin: the pod asks for the next intermediate only once the first has ended.
 	r.run(t, 0)
 	testwait.Until(t, "the first intermediate", func() (string, bool) { return r.log.String(), r.authority.Certificate() != nil })
 	first := r.authority.Certificate()
@@ -398,9 +376,6 @@ func TestAfterAnEndedIntermediateTheNewOneSignsAtOnce(t *testing.T) {
 	}
 }
 
-// verifyPodLeaf signs, with the key of the pod's intermediate, as a leaked pod key could, a
-// certificate of shape under intermediate (a serverAuth leaf until shape changes it), and
-// verifies it against the stand's root alone with opts, at the rig's clock.
 func (r *poolRig) verifyPodLeaf(t *testing.T, intermediate *x509.Certificate, shape func(*x509.Certificate), opts x509.VerifyOptions) error {
 	t.Helper()
 	r.authority.mu.Lock()
@@ -466,9 +441,6 @@ func askedCertificate(t *testing.T, seen proxyrulestest.Request) *x509.Certifica
 	return cert
 }
 
-// TestThePodRenewsWithTwoDaysLeft: the loop sleeps until 2 days before the intermediate's end;
-// at 5 days and 1 minute it has a new intermediate and signs every leaf under it; the new one
-// gets its own line.
 func TestThePodRenewsWithTwoDaysLeft(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test"}, []string{"s.airlock.test"})
 	r.run(t, IntermediateRenewBefore)
@@ -494,8 +466,6 @@ func TestThePodRenewsWithTwoDaysLeft(t *testing.T) {
 	}
 }
 
-// awaitNewCertificate waits for the authority to sign with another certificate than old (nil for
-// its first), and answers it.
 func (r *poolRig) awaitNewCertificate(t *testing.T, old *x509.Certificate) *x509.Certificate {
 	t.Helper()
 	var current *x509.Certificate
@@ -563,8 +533,6 @@ func TestAOneDayIntermediateIsRenewedNoSoonerThanTheFloor(t *testing.T) {
 	}
 }
 
-// TestWithNoRenewalMarginThePodKeepsItsFirstIntermediate is the negative control: with the margin
-// at 0 the loop sleeps until the end, so at 5 days and 1 minute it still signs with the first.
 func TestWithNoRenewalMarginThePodKeepsItsFirstIntermediate(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test"}, []string{"s.airlock.test"})
 	r.run(t, 0)
@@ -582,9 +550,6 @@ func TestWithNoRenewalMarginThePodKeepsItsFirstIntermediate(t *testing.T) {
 	}
 }
 
-// TestThePodRetriesWithBackoffUntilItGetsOne: while the service fails, the pod waits 1 second,
-// then twice as long each time up to 5 minutes, and logs each failure; it gets no intermediate
-// and its leaves end no later than the one it holds; when the service answers it has a new one.
 func TestThePodRetriesWithBackoffUntilItGetsOne(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test"}, []string{"s.airlock.test"})
 	r.run(t, IntermediateRenewBefore)
@@ -639,12 +604,10 @@ func TestThePodRefusesAnAnswerItCannotSignWith(t *testing.T) {
 		t.Fatal("Ready after a refused answer = nil; want not ready")
 	}
 	r.stand.SetNames([]string{"s.airlock.test", "u.airlock.test"})
-	// The retry's own moment, once the loop is asleep until it.
 	r.clock.set(r.awaitSleeps(t, 1))
 	first := r.awaitIssued(t, 2)
 	verifyLeaf(t, r.authority, "u.airlock.test", r.stand.Root().Certificate(), r.clock.Now())
 
-	// Another root: a new stand on the same address, its own root.
 	other, err := proxyrulestest.NewCAStand(proxyrulestest.CAOptions{Names: []string{"s.airlock.test", "u.airlock.test"}, Now: r.clock.Now})
 	if err != nil {
 		t.Fatal(err)

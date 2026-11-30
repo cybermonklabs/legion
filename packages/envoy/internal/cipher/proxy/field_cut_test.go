@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/field_cut_test.go
-//
-// The cut of each field the caller wrote, on every line of the airlock: every line the proxy
-// writes fits one Cloud Logging entry whatever the caller sends, driven on the real proxy of the
-// rig, field by field.
 package proxy
 
 import (
@@ -108,7 +103,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		bodyOf(t, response)
 		return response
 	}
-	// bound is one call to the bound host through the proxy, as a command's client makes it.
 	bound := func(r *rig, method, path string) *http.Response {
 		response, _ := r.do(r.client(workerPlaceholder), method, "https://"+boundHost+path, "", "Authorization", "Bearer "+workerPlaceholder)
 		return response
@@ -182,7 +176,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// net/http's text for it, which names the client's address as handshakeError does.
 	const panicked = "the clock the panic row hands the proxy panicked"
 	var panicError string
-	// fields is every field of each line that holds the caller's text, each of which a row drives.
 	fields := map[string][]string{
 		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
 		callMessage:           {"method", "path"},
@@ -203,8 +196,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		// heldBy, where set, answers held once send has run, for a field whose text names what
 		// only the row's own dial picks.
 		heldBy func() string
-		// frame, where set, is the function the line's stack must name: the handler that
-		// panicked. A row that sets none writes a line with no stack.
 		frame  string
 		status int
 		// options is the rig's; the zero value is the plain rig every other row drives. rules is
@@ -259,8 +250,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		{name: "a tunnel's host: a CONNECT to a name the proxy may dial that a service answers", message: tunnelMessage, field: "host",
 			held: sent, status: http.StatusOK,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// The name resolves to a public address wired to the echo service, so the
-				// CONNECT opens a tunnel and the proxy writes that tunnel's one line.
 				r.addresses[sent] = []netip.Addr{public}
 				r.dialTo[net.JoinHostPort(public.String(), "443")] = r.dialTo[net.JoinHostPort(echoHost, "443")]
 				response, _, _ := r.connectRaw(sent+":443", basic(workerPlaceholder))
@@ -280,7 +269,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		{name: "an upstream failure's host: a plain proxy request to a name that resolves and answers nothing", message: upstreamMessage, field: "host",
 			held: sent, status: http.StatusBadGateway,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// The name resolves to an address the proxy may dial and no service answers on.
 				r.addresses[sent] = []netip.Addr{public}
 				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
 				return response
@@ -288,8 +276,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		{name: "an upstream failure's error: a name that answers the check and nothing the transport's own lookup", message: upstreamMessage, field: "error",
 			held: sent + " resolves to no address", status: http.StatusBadGateway,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// One answer for servePlain's check and none for the transport's lookup, whose
-				// error names the host the caller asked for.
 				r.answers[sent] = [][]netip.Addr{{public}, {}}
 				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
 				return response
@@ -298,8 +284,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			heldBy: func() string { return handshakeError }, status: http.StatusOK,
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
-				// net/http names the client by the address its CONNECT came from, this end of the
-				// connection, and crypto/tls lists every cipher suite the client offered.
 				handshakeError = fmt.Sprintf("http: TLS handshake error from %s: tls: no cipher suite supported by both client and server; client offered: %x",
 					conn.LocalAddr(), suites)
 				conn.SetDeadline(readDeadline(t))
@@ -315,12 +299,8 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
-				// net/http names the client as the handshake row's line does, and the value the
-				// handler panicked with beside it.
 				panicError = fmt.Sprintf("http: panic serving %s: %s", conn.LocalAddr(), panicked)
 				client := tls.Client(conn, &tls.Config{ServerName: boundHost, RootCAs: r.trust})
-				// A call to the bound host: serveBound reads the grant, chooses the name the call is
-				// for (choosePair) and asks for the grant's values, whose first read of the clock panics.
 				call := "GET /v1/things HTTP/1.1\r\nHost: " + boundHost + "\r\nAuthorization: Bearer " + workerPlaceholder + "\r\n\r\n"
 				if _, err := client.Write([]byte(call)); err != nil {
 					t.Fatalf("write the call on the bound connection: %v", err)
@@ -328,8 +308,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				if answered, err := http.ReadResponse(bufio.NewReader(client), nil); err == nil {
 					t.Fatalf("the call whose handler panicked was answered %d; want the connection closed with no answer", answered.StatusCode)
 				}
-				// The panic left no lock of the proxy's held: the next call, whose read of the
-				// clock answers, reads the grant's values and is answered.
 				if again := bound(r, http.MethodGet, "/v1/things"); again.StatusCode != http.StatusOK {
 					t.Fatalf("the call after the panic was answered %d; want 200: a clock that panicked left the proxy's held values locked", again.StatusCode)
 				}

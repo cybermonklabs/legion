@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestCarryHoldLogsEveryKindThatDecidesNothing: carryHold leaves a carried call alone whenever the
-// gate's verdict decides nothing, but it logs that read, as a failed read is logged. A served
-// person logs nothing. Dispatch refusing the broker's own account (hold.BrokerRefused), which a
-// verdict now reports apart from hold.Uncheckable, leaves the call alone and is logged.
-//
-// The fault: logging only hold.DeadlinePassed and hold.Uncheckable; the broker-refused carried
-// call passes with no line, and the test fails naming the missing record.
 func TestCarryHoldLogsEveryKindThatDecidesNothing(t *testing.T) {
 	const operator = "ada@example.com"
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{operator: projectaccess.MemberFull})

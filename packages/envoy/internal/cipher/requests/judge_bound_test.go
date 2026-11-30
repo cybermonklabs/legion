@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 )
 
-// slowAccess answers each question takes later, or gives up when its context ends first, as a
-// Dispatch that is slow to answer does. asked, when set, counts the questions it was asked.
 type slowAccess struct {
 	inner projectaccess.Access
 	takes time.Duration
@@ -116,9 +114,6 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 	}
 }
 
-// boundLog is askLog for the judge's path: every question asked of Dispatch, under which of the
-// machine's judge methods, whether it was asked under JudgeDispatch's bound, and that bound's
-// deadline, so two reads under one bound show the same deadline.
 type boundLog struct {
 	inner projectaccess.Access
 	mu    sync.Mutex
@@ -166,7 +161,6 @@ func (b *boundLog) States(ctx context.Context, projects []string) (map[string]pr
 	return b.inner.States(ctx, projects)
 }
 
-// teamJudgeReason is the reason of judgeHeldTeamRequest's request, naming TEAM's issue.
 const teamJudgeReason = "TEAM-7: rotate the deploy key"
 
 // judgeHeldTeamRequest is a machine that runs a model judge, its fixture operator's session, and

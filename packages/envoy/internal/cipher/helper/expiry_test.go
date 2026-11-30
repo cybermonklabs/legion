@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/expiry_test.go
 //go:build linux
 
 package helper

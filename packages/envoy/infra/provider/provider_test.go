@@ -41,7 +41,6 @@ type property struct {
 	} `json:"items"`
 }
 
-// schema is the part of the plugin's schema the tests read.
 type schema struct {
 	PluginDownloadURL string `json:"pluginDownloadURL"`
 	Language          struct {
@@ -62,7 +61,6 @@ type schema struct {
 	} `json:"types"`
 }
 
-// servedSchema is schemaJSON decoded.
 func servedSchema(t *testing.T) schema {
 	t.Helper()
 	var s schema
@@ -76,8 +74,6 @@ func TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath(t *testing.T) {
 	require.Equal(t, "github.com/sjawhar/envoy/infra/sdk/go/envoyinfra", s.Language.Go.ImportBasePath)
 }
 
-// The schema's types are exactly the components' own, and the rules and the authorization callout
-// every NATS component shares under nats, which names no cloud.
 func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
 	require.ElementsMatch(t, []string{
@@ -192,7 +188,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// Generated SDKs append Args to an object type's name for its input type, so the Go names
 	// ClusteredHubTailnetArgs and ClusteredHubListenerArgs would reach consumers doubled.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
-	// The hub's own listener is the type tailnet.listener takes, declared beside the entry.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
 	tailnet := s.Types["envoy-infra:gcp:ClusteredHubTailnet"]
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", tailnet.Properties["listener"].Ref)
@@ -438,11 +433,8 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	for _, direction := range []string{"publish", "subscribe"} {
 		require.Equal(t, "#/types/envoy-infra:nats:Rules", s.Types["envoy-infra:aws:User"].Properties[direction].Ref, "aws:User's %s", direction)
 	}
-	// The callout is the shared nats:AuthCallout, as the hubs' authCallout is.
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
-	// Every input is required but the authorization and what belongs to it, and the optional
-	// settings.
 	require.ElementsMatch(t, []string{
 		"authorization", "configHeader", "configPath", "tailnetEphemeral", "waitForSteadyState", "adopt",
 	}, optionalInputs(nats.InputProperties, nats.RequiredInputs))

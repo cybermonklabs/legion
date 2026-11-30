@@ -45,15 +45,9 @@ var tradeKinds = map[string][]string{
 
 // narrowingRow is how the narrowing tests trade one kind of tradeKinds.
 type narrowingRow struct {
-	// trade is one trade of the row's kind on a narrowing fixture (newNarrowingFixture), asking
-	// for no scope. Each call mints the trade's subject token and keys afresh, and makes whatever
-	// the trade needs first, so a test calls it once for each trade it sends.
 	trade func(t *testing.T, f *signInFixture) narrowingTrade
 }
 
-// narrowingTrade is one trade a narrowing test sends (exchangeFixture.send): its form, asking for
-// no scope; the key its DPoP proof is signed with; the key its DPoP-Holder proof is signed with
-// when it asks for read, nil for a trade that sends none; and the session name its token carries.
 type narrowingTrade struct {
 	form    url.Values
 	key     *ecdsa.PrivateKey
@@ -61,8 +55,6 @@ type narrowingTrade struct {
 	session string
 }
 
-// readKey is the key tr's token is bound to when it asks for read: its holder's, and its DPoP
-// proof's for a trade that sends no holder proof.
 func (tr narrowingTrade) readKey() *ecdsa.PrivateKey {
 	if tr.holder != nil {
 		return tr.holder
@@ -70,8 +62,6 @@ func (tr narrowingTrade) readKey() *ecdsa.PrivateKey {
 	return tr.key
 }
 
-// The session names the narrowing rows trade under, one for each kind, and the pod uid of the pod
-// entry's row.
 const (
 	narrowedPodUID        = "pod-uid-narrowed"
 	narrowedPodSession    = "narrowed-pod"
@@ -174,9 +164,6 @@ func (f *signInFixture) personTrade(t *testing.T, session string) url.Values {
 	return signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), session)
 }
 
-// send posts tr asking for the scopes scope names ("" for none) and the cut cut ("" for none),
-// with a DPoP proof signed by tr.key and, when it asks for read and has a holder, a DPoP-Holder
-// proof signed by tr.holder, and answers the status and the JSON body.
 func (f *exchangeFixture) send(t *testing.T, tr narrowingTrade, scope, cut string) (int, map[string]any) {
 	t.Helper()
 	form := maps.Clone(tr.form)
@@ -193,8 +180,6 @@ func (f *exchangeFixture) send(t *testing.T, tr narrowingTrade, scope, cut strin
 	return f.postWithHeaders(t, form, headers)
 }
 
-// postWithHeaders posts form to the token endpoint with headers, and answers the status and the
-// JSON body.
 func (f *fixture) postWithHeaders(t *testing.T, form url.Values, headers http.Header) (int, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, f.url+"/token", strings.NewReader(form.Encode()))
@@ -219,7 +204,6 @@ func (f *fixture) postWithHeaders(t *testing.T, form url.Values, headers http.He
 	return resp.StatusCode, body
 }
 
-// tokenRows is how many access tokens either table holds.
 func (f *fixture) tokenRows(t *testing.T) int {
 	t.Helper()
 	return f.count(t, "oauth_access_tokens") + f.count(t, "oauth_narrowed_access_tokens")
@@ -317,15 +301,6 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 	}
 }
 
-// TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead: every kind of trade, asking for read, is
-// answered a token that introspects as its golden answer in
-// internal/ciphertoken/testdata/narrowed-answers.json, the file every reader of a narrowed token
-// is held to: the narrowed word of its project scope, the scope read, or read person for a token
-// that acts for its person, bound to the holder's key where the trade sent a holder proof and to
-// its DPoP proof's key where it sent none. It names the same session, person, service, machine
-// and projects as the same trade asking for no scope, the narrowed word's base is that trade's
-// word, and no answer holds approve. The token answer names the scope it holds and no launcher
-// credential. A machine login's trade that names a cut is held to its own golden answer.
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	type kindCase struct{ answer, kind, cut string }
@@ -419,9 +394,6 @@ func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
 	}
 }
 
-// TestTheMachineLoginTradeMayAskForRead: a machine login is granted the scope machine alone, and
-// its token as the subject may still ask for read, alone or beside machine, and narrows; asking
-// for approve, alone or beside read, is invalid_scope and mints nothing.
 func TestTheMachineLoginTradeMayAskForRead(t *testing.T) {
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	row := narrowingRows["machine-login"]
@@ -449,8 +421,6 @@ func TestTheMachineLoginTradeMayAskForRead(t *testing.T) {
 	}
 }
 
-// sameAnswer fails the test unless the read trade was answered as the plain one: the same status,
-// and for a refusal the same code and description.
 func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus int, read map[string]any) {
 	t.Helper()
 	if readStatus != plainStatus || read["error"] != plain["error"] || read["error_description"] != plain["error_description"] {
@@ -459,13 +429,6 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 	}
 }
 
-// TestANarrowedTradeIsCheckedAsItsBaseWord: the project check reads a narrowed token's base word,
-// so under each branch of projectAccess a trade asking for read is answered as the same trade
-// asking for none. A pod entry naming a project mints with no check configured and with a check
-// that sees it, and is refused naming the project with a check that does not; an entry naming no
-// project mints while Dispatch cannot be asked, logging the unchecked mint for each trade; a
-// person's trade naming a project with no check configured is refused naming the setting. A
-// read-named token stored with no list of projects introspects not live, as a named one does.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	row := narrowingRows["pod-entry"]
 	both := func(t *testing.T, f *signInFixture, trade func() narrowingTrade) (map[string]any, int, map[string]any) {
@@ -630,7 +593,6 @@ func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 		{"a machine login's access token", func(t *testing.T, at time.Time) narrowingTrade {
 			machine, credential := newKey(t), f.newCredential(t)
 			subject := f.devBoxTokenOf(t, machine, person, credential)
-			// A minute left on the login's token, in its row and in its stored session alike.
 			if _, err := f.pool.Exec(context.Background(), `update oauth_access_tokens set expires_at = $2,
 				request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($3::text))
 				where credential_id = $1`, credential, at, at.UTC().Format(time.RFC3339Nano)); err != nil {

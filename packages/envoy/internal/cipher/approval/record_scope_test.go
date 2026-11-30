@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestThePagePrintsTheKindAsTheRecordReadIt: the page prints each name's kind, hosts and allow
-// rows from the record it read (requests.RecordProfile), which carries the kind's name and the
-// fingerprint beside them from one policy set, and reads the policy no second time. So when the
-// live policy moves after the record was read, here to serve DEEL_TOKEN and DEEL_READ behind
-// another kind, the page still prints one reading of each name, the record's. Each allow row is
-// printed as policy.RowWords words it, a row of the profile's own host included.
 func TestThePagePrintsTheKindAsTheRecordReadIt(t *testing.T) {
 	const live = `[{"name": "open", "hosts": ["api.open.example"], "ways": ["swap"]}]`
 	local := memory.New(

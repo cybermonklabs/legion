@@ -86,9 +86,7 @@ func TestParseRefusesWhatIsNoBrowsersOrigin(t *testing.T) {
 		{"https://outside.ab--cd.com", reserved("ab--cd")},
 		{"https://xn--a.example.com", fakeALabel("xn--a")},
 		{"https://xn--1ug.example.com", fakeALabel("xn--1ug")},
-		// "xn--" ends in a hyphen, so the DNS label rule refuses it before the reserved-label one.
 		{"https://xn--.example.com", notLabel("xn--")},
-		// The review's table: each of these resolved and rendered as written at 5cbf7456a0.
 		{"https://dispatch-outside.example.com:443", notCanonical("https://dispatch-outside.example.com")},
 		{"https://outside.test:443", notCanonical("https://outside.test")},
 		{"http://dispatch-outside.example.com:80", notCanonical("http://dispatch-outside.example.com")},
@@ -146,9 +144,6 @@ func TestGoogleRedirectHostTakesAHostUnderAPublicSuffix(t *testing.T) {
 	}
 }
 
-// GoogleRedirectHost refuses each host Google refuses in an OAuth redirect URI, with the reason and
-// no setting named: an IP address, a single label, and a top-level domain off the public suffix
-// list's ICANN section, the special-use and private-use names among them.
 func TestGoogleRedirectHostRefusesWhatGoogleRefuses(t *testing.T) {
 	ip := func(host string) string {
 		return "host " + host + " is an IP address, which Google refuses as the host of an OAuth redirect URI, so browser sign-in at it could not complete: name the origin by a DNS name"
@@ -176,9 +171,6 @@ func TestGoogleRedirectHostRefusesWhatGoogleRefuses(t *testing.T) {
 	}
 }
 
-// SameHost compares two hosts as a request's Host names one: the name without regard to case,
-// brackets or a trailing dot, and the port as a number, a scheme's default port equal to none; and
-// SameHostName compares the names alone, at any port. Each row is a pair and what each answers.
 func TestSameHostComparesNameAndPortAndSameHostNameTheNameAlone(t *testing.T) {
 	for _, row := range []struct {
 		a, b               string
@@ -209,7 +201,6 @@ func TestSameHostComparesNameAndPortAndSameHostNameTheNameAlone(t *testing.T) {
 			require.Equal(t, row.sameName, weborigin.SameHostName(b, a), "SameHostName, the other way round")
 		})
 	}
-	// A request's Host names an origin's host when SameHost holds under the origin's own scheme.
 	origin := &url.URL{Scheme: "https", Host: "b.example.test"}
 	for host, names := range map[string]bool{"b.example.test": true, "B.EXAMPLE.TEST.": true, "b.example.test:443": true, "b.example.test:8443": false} {
 		require.Equal(t, names, weborigin.SameHost(origin, &url.URL{Scheme: origin.Scheme, Host: host}), "Host %s", host)

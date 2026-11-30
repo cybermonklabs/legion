@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// dispatchMembers is the group rule the Cognito tests sign in under.
 var dispatchMembers = GroupRule{Group: "dispatch-members"}
 
 func TestPersonIsTheLowercasedEmailTheProviderUsernameCarries(t *testing.T) {
@@ -59,7 +58,6 @@ func TestPersonRefusesAUsernameNoProviderIssued(t *testing.T) {
 	}
 }
 
-// workspace is the domain rule the Google tests sign in under.
 var workspace = DomainRule{Domain: "example.com"}
 
 // googleAccount is a verified Google ID token's claims, as a domain-mode code flow reads them, for
@@ -68,8 +66,6 @@ func googleAccount() oidc.Claims {
 	return oidc.Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: "example.com"}
 }
 
-// Under the domain rule a person is the lowercased email of a token whose hd is the domain and
-// whose email Google has verified.
 func TestPersonUnderTheDomainIsTheVerifiedEmailOfTheDomain(t *testing.T) {
 	email, err := workspace.Person(googleAccount())
 	if err != nil || email != "a.person@example.com" {
@@ -110,8 +106,6 @@ func TestPersonUnderTheDomainRefusesEachWayWithItsReason(t *testing.T) {
 	}
 }
 
-// The domain rule reads none of a Cognito token's claims: a username and groups a pool issued sign
-// nobody in, and the group rule reads none of the Workspace claims.
 func TestEachRuleReadsOnlyItsOwnClaims(t *testing.T) {
 	cognito := oidc.Claims{Username: "ExampleIdP_a@example.com", Groups: []string{"dispatch-members"}, Providers: []string{"ExampleIdP"}, Subject: "pool-subject"}
 	if _, err := workspace.Person(cognito); !errors.Is(err, ErrNoEmail) {

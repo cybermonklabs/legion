@@ -29,7 +29,6 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		`{"type":"events_start","sub":"events","since":"40","replay_complete":false}`,
 		`{"type":"heartbeat"}`,
 		event(41, `,"created_at":"2026-10-27T05:00:00.123456789Z","payload":{"body":"`+markerTag(nonce, 1234)+` hello"}`),
-		// Another subscription's event frame: not the events view's.
 		`{"type":"event","sub":"timeline","id":"99","event":{"id":99,"created_at":"2026-10-27T05:00:00Z"}}`,
 		// Another run's marker, with the same counter: not this run's; and its id is below 41.
 		event(40, `,"created_at":"2026-10-27T05:00:01Z","payload":{"body":"`+markerTag(nonce+1, 1234)+`"}`),
@@ -204,11 +203,8 @@ func TestLiveSocketURL(t *testing.T) {
 
 func TestSummarizeLive(t *testing.T) {
 	writes := []writeRec{
-		// A comment answered 201 at 1100 ms: its primary event is 10.
 		{Marker: 1, Kind: kindComment, InWindow: true, Response: 1100 * msNs, Status: 201},
-		// An edit that hit the client timeout but committed: no response to time from.
 		{Marker: 2, Kind: kindEdit, InWindow: true, Response: 32000 * msNs, TransportErr: "context deadline exceeded"},
-		// Before the window.
 		{Marker: 3, Kind: kindComment, InWindow: false, Response: 20 * msNs, Status: 201},
 	}
 	commits := []commitRow{

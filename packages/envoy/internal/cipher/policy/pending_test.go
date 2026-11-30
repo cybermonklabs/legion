@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// pendingLine is the one line Current writes when it first finds the secret whose whole name in the
-// store is id waiting for its value, owned by owner, on the pod's first load or not.
 func pendingLine(id, owner string, firstLoad bool) string {
 	return "INFO " + policy.PendingMessage + " name=" + id + " reason=" + policy.ReasonPendingValue + " owner=" + textValue(owner) + " first_load=" + strconv.FormatBool(firstLoad) + "\n"
 }
@@ -119,9 +117,6 @@ func TestAStrandedSecretIsRefusedButNeverDeleted(t *testing.T) {
 	})
 }
 
-// TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines: a pending secret whose value lands
-// within the window is served at the next reread, writing nothing beyond the one pending line;
-// one deleted within the window leaves the policy writing nothing either.
 func TestAPendingSecretThatGetsItsValueIsServedWithNoMoreLines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()
@@ -207,11 +202,6 @@ func TestAPendingAnswerEndsAtTenMinutesWithoutAReload(t *testing.T) {
 	})
 }
 
-// TestTheLoadAndThePendingAnswerReadOneClock: the ten-minute rule is one rule on one clock,
-// Current's: a load, a reread and the PENDING_VALUE answer all read the age of a secret waiting for
-// its value by it. Moved ten minutes past the secret's creation, it makes the load and the reread
-// refuse the secret no-current-value and the answer say it is no longer pending, though the wall
-// clock has not moved.
 func TestTheLoadAndThePendingAnswerReadOneClock(t *testing.T) {
 	created := time.Now()
 	store := memory.New(createdWithoutValue("WAITING_KEY", created))

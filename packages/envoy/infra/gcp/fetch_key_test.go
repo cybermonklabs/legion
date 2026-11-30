@@ -31,7 +31,6 @@ const (
 	accessPath  = "/v1/projects/example-project/secrets/" + fetchSecret + "/versions/latest:access"
 )
 
-// fetchScript returns the content the golden cloud-config writes to /etc/envoy/fetch-secret.
 func fetchScript(t *testing.T) string {
 	t.Helper()
 	var doc gcp.CloudConfig
@@ -39,7 +38,6 @@ func fetchScript(t *testing.T) string {
 	return fileOf(t, doc, "/etc/envoy/fetch-secret")
 }
 
-// accessResponse is Secret Manager's answer to an access call for a version holding payload.
 func accessResponse(payload string) string {
 	return `{
   "name": "projects/123456789012/secrets/` + fetchSecret + `/versions/1",
@@ -60,9 +58,6 @@ const permissionDenied = `{
 }
 `
 
-// fakeGCP is a metadata server, which answers only with the Metadata-Flavor header, and a Secret
-// Manager, which answers access calls carrying the metadata server's token with access, called
-// with the 1-based number of the call.
 type fakeGCP struct {
 	metadata, secrets *httptest.Server
 	accessCalls       atomic.Int32
@@ -101,8 +96,6 @@ func newFakeGCP(t *testing.T, access func(w http.ResponseWriter, call int32)) *f
 	return f
 }
 
-// fetchRun is one run of the script: its output, its exit code, the directory holding the key
-// file, and the argument of each sleep it ran, in order.
 type fetchRun struct {
 	stdout, stderr string
 	exitCode       int
@@ -160,8 +153,6 @@ func fetch(t *testing.T, f *fakeGCP) fetchRun {
 	return run
 }
 
-// requireNothingSecretPrinted requires neither the key, its base64 form nor the token on the
-// script's output.
 func requireNothingSecretPrinted(t *testing.T, run fetchRun) {
 	t.Helper()
 	for _, secret := range []string{authKey, base64.StdEncoding.EncodeToString([]byte(authKey)), token} {
@@ -170,8 +161,6 @@ func requireNothingSecretPrinted(t *testing.T, run fetchRun) {
 	}
 }
 
-// requireOnlyTheKeyFile requires the key file's directory to hold the key file alone, with mode
-// 0600 and content want.
 func requireOnlyTheKeyFile(t *testing.T, run fetchRun, want string) {
 	t.Helper()
 	entries, err := os.ReadDir(run.dir)

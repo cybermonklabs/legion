@@ -72,11 +72,6 @@ func TestGiveBackRevokesEveryTokenOfAReleasedValue(t *testing.T) {
 	}
 }
 
-// TestGiveBackRevokesTheBareTokenOfAValueTokenProfile: a value-token profile's release is the one
-// account's token itself, not an object of installations, and GiveBack revokes it as that token.
-// It reads the value as the form its caller hands it says (the profile's github.value), never as
-// the value's text looks: the same bare token handed as the installations form names no
-// installation, so nothing is revoked, and handed as the token form it is revoked.
 func TestGiveBackRevokesTheBareTokenOfAValueTokenProfile(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {

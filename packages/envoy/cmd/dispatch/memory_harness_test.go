@@ -126,8 +126,6 @@ func (h *memoryHarness) waitForSettled(t *testing.T, artifactID string) {
 	})
 }
 
-// memoryTestCollectEnv makes a memory test's server collect its heap each time it is sent SIGUSR1
-// and then report that collection on its standard error (collectOnSignal).
 const memoryTestCollectEnv = "DISPATCH_MEMORY_TEST_COLLECT_ON_SIGNAL"
 
 // collectedLine is the line a server running with memoryTestCollectEnv writes once the collection
@@ -720,7 +718,6 @@ func (p *memoryServer) upload(t *testing.T, mode, issue, markdown string) upload
 	return result
 }
 
-// tryUpload is upload for a goroutine other than the test's.
 func (p *memoryServer) tryUpload(mode, issue, markdown string) (uploadResult, error) {
 	return p.tryUploadNamed(mode, issue, fmt.Sprintf("memory-%d.md", time.Now().UnixNano()), markdown)
 }
@@ -785,11 +782,6 @@ func (p *memoryServer) tryUploadNamed(mode, issue, name, markdown string) (uploa
 	return result, nil
 }
 
-// uploadBase is the token an upload of the document the issue holds under name must name: the one
-// that document carries now, read as every reader of it reads it. It answers nothing where the
-// issue holds no document under that name, since such an upload is the document's first version
-// and replaces nothing. Any other answer is this reader's error: it cannot know what the upload
-// should name.
 func (p *memoryServer) uploadBase(issue, name string) (map[string]string, error) {
 	answer, err := p.trySend(http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/"+name+"/text", "", nil,
 		http.Header{"Authorization": {"Bearer " + memoryTestToken}})
@@ -1035,7 +1027,6 @@ func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []str
 	return ids
 }
 
-// createdIssue is an issue a memory test created, and its primary document.
 type createdIssue struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`

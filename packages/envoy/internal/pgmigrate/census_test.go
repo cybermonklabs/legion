@@ -124,7 +124,6 @@ func TestADroppedTableReachesTheTablesItsForeignKeysReference(t *testing.T) {
 	}
 }
 
-// An index a migration drops or alters is named, so CensusTables can resolve it to its table.
 func TestTouchedIndexesFindsDropAndAlterIndex(t *testing.T) {
 	t.Parallel()
 	got := touchedIndexes("drop index asks_search;\nalter index messages_reply_to rename to messages_in_reply_to;")
@@ -133,10 +132,6 @@ func TestTouchedIndexesFindsDropAndAlterIndex(t *testing.T) {
 	}
 }
 
-// The foreign keys a pending migration adds are read from its create table and alter table
-// statements, from the statement's table, cascading when the statement says on delete cascade,
-// wherever the statement stands: inside a DO block too, behind the usual guard on pg_constraint. A
-// references inside a literal or another statement adds none.
 func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]foreignKey{
@@ -145,7 +140,6 @@ func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 		"alter table things add column note text; create table notes (body text default 'references things');":                   nil,
 		"create table a (id int primary key);\ncreate table b (a_id int references a, c_id int references c on delete cascade);": {{from: "b", to: "a", onDelete: "c"}, {from: "b", to: "c", onDelete: "c"}},
 
-		// Inside a DO block, and behind the usual guard on pg_constraint.
 		"do $$ begin alter table things add column parent_id integer references parent on delete cascade; end $$;": {{from: "things", to: "parent", onDelete: "c"}},
 		"do $$ begin if not exists (select from pg_constraint where conname = 'k') then " +
 			"alter table things add constraint k foreign key (parent_id) references parent; end if; end $$;": {{from: "things", to: "parent", onDelete: "a"}},
@@ -156,9 +150,6 @@ func TestAddedForeignKeysReadsTheKeysAMigrationAdds(t *testing.T) {
 	}
 }
 
-// The report is one census: line per fact, each refusal under its migration, ending with the
-// verdict; a lock holder is named by its session metadata and never its query. A table a foreign
-// key reaches says from where, and a size above the limit never prints as the limit itself.
 func TestReportWritesCountsAndEndsWithTheVerdict(t *testing.T) {
 	t.Parallel()
 	count := int64(3)
@@ -229,7 +220,6 @@ func TestReportPrintsAnExemptMigrationsLargeTable(t *testing.T) {
 	}
 }
 
-// A fresh database's report is one line and the verdict.
 func TestReportOfAFreshDatabaseIsOneLine(t *testing.T) {
 	t.Parallel()
 	var out strings.Builder

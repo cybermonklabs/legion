@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// movedOtherProject is a second prefix in another project than movedConfigured's, which a move
-// between two projects reaches.
 const movedOtherProject = "projects/111111111111/secrets/cipher-"
 
 // TestSourceRuleOnSecretManagerSources holds sourceRule.counts, built as the broker builds it on
@@ -147,13 +145,11 @@ func storeRule(t *testing.T, b secretstore.Backend, prefix, second string, vars 
 	return sourceRule{prefix: configured, second: moved}
 }
 
-// memoryRule is storeRule on the memory store.
 func memoryRule(t *testing.T, prefix, second string) sourceRule {
 	t.Helper()
 	return storeRule(t, memory.Backend{}, prefix, second, map[string]string{"BROKER_MEMORY_SECRETS_FILE": "memory-secrets.json"})
 }
 
-// gcpRule is storeRule on Google Cloud Secret Manager.
 func gcpRule(t *testing.T, prefix, second string) sourceRule {
 	t.Helper()
 	return storeRule(t, gcp.Backend{}, prefix, second, map[string]string{

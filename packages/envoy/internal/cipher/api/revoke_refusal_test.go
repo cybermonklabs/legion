@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// TestARevokeRefusalAnswersItsOwnCode: each refusal RevokeByApprover answers, wrapped as it wraps
-// it, gets its own status and code. A grant that moved to another box each time the revoke
-// read it (requests.ErrGrantMoving) is 409 GRANT_MOVING with the sentence that says to run the
-// revoke again, and a transaction that failed because its caller hung up (context.Canceled) is 503
-// REQUEST_ENDED, not the 500 INTERNAL every unnamed error gets; that one is the control.
 func TestARevokeRefusalAnswersItsOwnCode(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// apiV1EndRouter is a router with no store and the test hooks mounted, whose /api/v1 ends at end
-// (zero for no end) by a clock that reads *now, so a test moves the time without a restart.
 func apiV1EndRouter(t *testing.T, end time.Time, now *time.Time) http.Handler {
 	t.Helper()
 	people := newMemoryPeople()
@@ -43,8 +41,6 @@ var (
 	testEndedReason = "/api/v1 ended at 2027-01-01T09:00:00+09:00; GET /api/v2 lists every route"
 )
 
-// apiV1Request is one request the tests send under /api/v1, the status it is answered before the
-// end, and the Link that answer carries.
 type apiV1Request struct {
 	what, method, path string
 	status             int
@@ -65,10 +61,6 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 	return response
 }
 
-// A /api/v1 answer, an unknown path's and a test hook's included, carries Deprecation dated
-// 00:00Z of the day apiV1DeprecatedAt names and a Link to its successor, and Sunset naming the
-// end while it is ahead (R3.1, R3.4); with the end unset it carries no Sunset, and an unknown path
-// still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of the three.
 func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
@@ -164,10 +156,6 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 	}
 }
 
-// Once the instant the end names has passed, every path under /api/v1 - a route's, an unknown
-// one, a test hook's - answers 410 API_V1_ENDED pointing to GET /api/v2, and no route runs (R3.4).
-// The router reads its clock on each request, so the router that served /api/v1 a moment before
-// the instant answers 410 at it, with no restart, while /api/v2 still serves.
 func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)

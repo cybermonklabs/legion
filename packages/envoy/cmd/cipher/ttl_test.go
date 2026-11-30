@@ -121,7 +121,6 @@ func newTTLBroker(t *testing.T) *ttlBroker {
 	return b
 }
 
-// take returns what the broker recorded since the last take, and forgets it.
 func (b *ttlBroker) take() (posts int, lifetimes []int, verifyErr error, revoked, cancelled []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -175,9 +174,6 @@ func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 	}
 }
 
-// TestABadTTLExitsTwo: a --ttl that is not a positive whole number of seconds, or is past the most
-// the broker records, is a usage error (exit 2) on `request` and on the exec form, and nothing
-// reaches the broker or runs.
 func TestABadTTLExitsTwo(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

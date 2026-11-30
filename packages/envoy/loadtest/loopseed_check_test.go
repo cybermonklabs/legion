@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// loopCheckFound is the whole seed found: a loopFound that matches a plan exactly, which each
-// verdict test then moves one number of.
 func loopCheckFound(p *loopPlan) loopFound {
 	return loopFound{
 		Issues:          len(p.Proposals),
@@ -77,7 +75,6 @@ func TestLoopSeedCheckExpectedFromPlan(t *testing.T) {
 			t.Errorf("%s is judged at %v, want %v", c.name, lines[i].Tolerance, c.tolerance)
 		}
 	}
-	// A plan of other counts expects those: the numbers are read, not held.
 	small := loopTestPlanOf(t, 1, loopTestRows(), map[int]int{0: 2})
 	if got := loopCheckNamed(t, loopCheckLines(small, loopFound{}), "proposal issues").Expected; got != 3 {
 		t.Errorf("a three-proposal plan expects %d issues, want 3", got)
@@ -87,8 +84,6 @@ func TestLoopSeedCheckExpectedFromPlan(t *testing.T) {
 	}
 }
 
-// TestLoopSeedCheckVerdicts: each line's tolerance. An exact line fails on one object; a line at
-// 1% holds a difference of 1% and fails just past it; an expected zero is met by zero alone.
 func TestLoopSeedCheckVerdicts(t *testing.T) {
 	p := loopPlanned(t)
 	full := loopCheckFound(p)
@@ -121,14 +116,12 @@ func TestLoopSeedCheckVerdicts(t *testing.T) {
 				c.what, line.Name, line.Expected, line.Found, line.ok(), c.ok, line.delta())
 		}
 	}
-	// A found number beside an expected zero is infinitely far off, not a division by zero.
 	over := loopCheckNamed(t, loopCheckLines(p, loopFound{OverCap: 3}), "documents past a cap")
 	if d := over.delta(); d <= 0 || !strings.Contains(fmt.Sprintf("%+.2f", d), "Inf") {
 		t.Errorf("3 documents past a cap against an expected 0 is delta %v, want +Inf", d)
 	}
 }
 
-// TestLoopSeedCheckPrints: the check's table and its verdict line, as a reader sees them.
 func TestLoopSeedCheckPrints(t *testing.T) {
 	p := loopPlanned(t)
 	var pass strings.Builder
@@ -174,8 +167,6 @@ func TestLoopSeedCheckPrints(t *testing.T) {
 	}
 }
 
-// --- the check against a live Postgres -------------------------------------------------------
-
 // loopCheckSchemaDDL is the part of Dispatch's own schema the check reads
 // (internal/dispatch/store/migrations/0001_init.up.sql: projects, issues, artifacts,
 // artifact_versions and comments), with the columns readLoopFound names and no other. A full
@@ -197,10 +188,6 @@ create table public.comments (
   id uuid primary key, issue_key text not null references public.issues(key), body text not null,
   anchor jsonb, reply_to uuid references public.comments(id), resolved boolean not null default false)`
 
-// TestLoopSeedCheckLive: the check's own queries, over a database holding a seed. A plan is
-// written through the stub, every object it created is stored as Dispatch stores it, and the check
-// finds exactly what the plan expected; then a document is taken past each cap and the check sees
-// both.
 func TestLoopSeedCheckLive(t *testing.T) {
 	pool := loopTestDB(t)
 	ctx := context.Background()
@@ -233,8 +220,6 @@ func TestLoopSeedCheckLive(t *testing.T) {
 	}
 	t.Logf("over a live database:\n%s", out.String())
 
-	// A seed of another plan in the same database counts for nothing: the check reads the rows
-	// its own id map names.
 	other := loopTestPlanOf(t, 18, loopTestRows(), map[int]int{0: 3})
 	empty, err := readLoopFound(ctx, pool, loopPlanID(other))
 	if err != nil {
@@ -280,9 +265,6 @@ func TestLoopSeedCheckLive(t *testing.T) {
 	}
 }
 
-// loopStoreSeed stores everything the stub was sent as Dispatch stores it: the project, the
-// issues, each document with its version 1 markdown, each thread root with its anchor and each
-// reply under it. It walks public.loadtest_loop_ids, so what it stores is exactly what the run recorded.
 func loopStoreSeed(ctx context.Context, t *testing.T, pool *pgxpool.Pool, planID string, stub *loopStub) {
 	t.Helper()
 	// In the order the seed writes them, so an issue is there before its documents and a thread
@@ -307,8 +289,6 @@ func loopStoreSeed(ctx context.Context, t *testing.T, pool *pgxpool.Pool, planID
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	// The issue each object belongs to, by the path's proposal: the id map names the object, and
-	// the writer sent it to that proposal's issue.
 	issueOf := map[string]string{}
 	for _, o := range objects {
 		if o.kind == loopKindIssue {
@@ -423,7 +403,6 @@ func TestLoopSeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Fatalf("the shadowed session's search_path is %q, want one that resolves \"$user\" first", path)
 	}
 
-	// The seed, written and stored over that session.
 	p := loopTestPlanOf(t, 29, loopTestRows(), map[int]int{0: 2})
 	planID := loopPlanID(p)
 	ids, err := loadLoopIDStore(ctx, shadowed, planID)
@@ -454,7 +433,6 @@ func TestLoopSeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 			publicIssues, publicMap, len(p.Proposals))
 	}
 
-	// The check reads the seed's own rows, not the empty copies.
 	found, err := readLoopFound(ctx, shadowed, planID)
 	if err != nil {
 		t.Fatalf("read what the database holds under the shadow: %v", err)
@@ -467,7 +445,6 @@ func TestLoopSeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Fatalf("%d checks failed under a schema named as the login:\n%s", failed, out.String())
 	}
 
-	// So does the export: the id map it joins the plan to is public's.
 	exported, err := readLoopIDs(ctx, shadowed, planID)
 	if err != nil {
 		t.Fatalf("read the id map under the shadow: %v", err)
@@ -520,8 +497,6 @@ func TestLoopSeedCheckNamesARehearsal(t *testing.T) {
 	}
 }
 
-// loopSeedCheckResolve parses args as `loadgen loop-seed-check` parses them and resolves the
-// flags, so a test reads what a command line resolves to without a database to connect to.
 func loopSeedCheckResolve(t *testing.T, args ...string) (loopSeedCheckFlags, error) {
 	t.Helper()
 	fs := flag.NewFlagSet("loop-seed-check", flag.ContinueOnError)
@@ -561,8 +536,6 @@ func TestLoopSeedCheckReadsItsPostgresURLFromAFile(t *testing.T) {
 		t.Errorf("-pg given with -pg-file too: refusal %v, want one naming the two forms", err)
 	}
 
-	// A file that cannot be read, and one that holds no credential: each refused by the flag and
-	// the path, before the first connection.
 	absent := filepath.Join(t.TempDir(), "absent-pg")
 	for _, bad := range []string{absent, credentialFileAt(t, "empty-pg", "\n")} {
 		_, err := loopSeedCheckResolve(t, "-plan", "loopseed.plan.json", "-pg-file", bad)
@@ -571,8 +544,6 @@ func TestLoopSeedCheckReadsItsPostgresURLFromAFile(t *testing.T) {
 		}
 	}
 
-	// Neither form: refused naming both, so a caller that gave no credential reads which flags
-	// it has.
 	if _, err := loopSeedCheckResolve(t, "-plan", "loopseed.plan.json"); err == nil ||
 		!strings.Contains(err.Error(), "-pg (or -pg-file)") {
 		t.Errorf("no -pg and no -pg-file: refusal %v, want one naming both forms", err)

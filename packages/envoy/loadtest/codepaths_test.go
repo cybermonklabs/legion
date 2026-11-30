@@ -15,14 +15,11 @@ import (
 	"github.com/google/pprof/profile"
 )
 
-// cpStack is one synthetic stack, root first as a reader writes it, with its sample's values.
 type cpStack struct {
 	frames []string
 	values []int64
 }
 
-// cpProfile builds a profile of the sample types (type, unit pairs) holding each stack as one
-// sample: one function and one location per distinct frame name, locations leaf first.
 func cpProfile(types [][2]string, stacks ...cpStack) *profile.Profile {
 	p := &profile.Profile{DurationNanos: 600e9}
 	for _, st := range types {
@@ -55,7 +52,6 @@ func cpuStack(n int64, frames ...string) cpStack {
 	return cpStack{frames: frames, values: []int64{n, n * 10e6}}
 }
 
-// httpRoot is the frames of a request goroutine down to the API middleware, root first.
 var httpRoot = []string{
 	"runtime.goexit", "net/http.(*conn).serve", "net/http.serverHandler.ServeHTTP", "net/http.(*ServeMux).ServeHTTP",
 	"net/http.HandlerFunc.ServeHTTP", dispatchPkg + "accesslog.HandlerFunc.func1", apiPkg + "routeContext.func1",
@@ -64,8 +60,6 @@ var httpRoot = []string{
 
 func request(frames ...string) []string { return append(slices.Clone(httpRoot), frames...) }
 
-// cpuFixture is a stack for each entry point the acceptance names, an unknown one, and one holding
-// both a handler frame and a fold frame; want is each row's samples.
 func cpuFixture() (*profile.Profile, map[string]int64) {
 	p := cpProfile(cpuTypes,
 		cpuStack(7, request(apiPkg+"(*server).getIssueReferences-fm", apiPkg+"(*server).getIssueReferences",
@@ -127,7 +121,6 @@ func TestCodepathsAssignsEverySampleToOneEntryPoint(t *testing.T) {
 			t.Errorf("row %q: %d samples, want none", row, n)
 		}
 	}
-	// Every fixed row is in the table even with no sample, after the handlers, `other` last.
 	var labels []string
 	for _, r := range c.Rows {
 		labels = append(labels, r.Row)
@@ -220,11 +213,6 @@ func heapFixtures() (start, end *profile.Profile) {
 	return start, end
 }
 
-// TestCodepathsMemoryRowsSumToTheWorkingSet: the rows sum to the working set with and without
-// HeapReleased. With it, heap idle retained and non-Go memory leave the released pages out, so a
-// large HeapReleased under a working set that covers the resident memory (Sys - HeapReleased)
-// gives a non-negative non-Go row where working set - Sys would be negative. Without it, the old
-// formula holds and a note says so.
 func TestCodepathsMemoryRowsSumToTheWorkingSet(t *testing.T) {
 	start, end := heapFixtures()
 	const (
@@ -243,8 +231,6 @@ func TestCodepathsMemoryRowsSumToTheWorkingSet(t *testing.T) {
 	}{
 		{old, 1200 * mib1, oldIdleRow, oldNonGoRow, 200 * mib1, 200 * mib1},
 		{old, 900 * mib1, oldIdleRow, oldNonGoRow, 200 * mib1, -100 * mib1},
-		// Resident 1600 - 700 = 900 MiB: a 1,000 MiB working set leaves 100 MiB non-Go, where
-		// working set - Sys would be -600 MiB.
 		{released, 1000 * mib1, retainedRow, nonGoRow, 100 * mib1, 100 * mib1},
 		{released, 850 * mib1, retainedRow, nonGoRow, 100 * mib1, -50 * mib1},
 	} {
@@ -308,7 +294,6 @@ func TestCodepathsMemoryWithoutInputsShowsNoNumber(t *testing.T) {
 	}
 }
 
-// outageCgroup is a dispatch role with 40 minutes, minute i at i cores and i GiB, minute 7 null.
 func outageCgroup() *cgroupFile {
 	r := cgroupRole{CoresMean: new(12.0), WorkingSetBytesMax: new(int64(40 << 30))}
 	for i := range 40 {
@@ -341,12 +326,10 @@ func TestCodepathsOutageBuckets(t *testing.T) {
 			OutageMemoryGiB: 13.8, ReplayMemorySource: wsSource}, buckets, cf, cores, coresWhy, ws)
 	}
 	o := outage(0)
-	// 23:00 is minutes 5-14 without the null minute 7: mean (5+6+8+...+14)/9, max 14.
 	b := o.Buckets[0]
 	if mean := (95.0 - 7) / 9; b.ReplayMinutes != 9 || !nearPtr(b.ReplayCoresMean, mean) || !nearPtr(b.ReplayCoresMax, 14) || !nearPtr(b.ReplayWSGiBMean, mean) || !nearPtr(b.ReplayWSGiBMax, 14) {
 		t.Errorf("23:00: %+v; want 9 minutes, mean %v, max 14", b, mean)
 	}
-	// 23:30 is minutes 35-44, of which 35-39 exist.
 	b = o.Buckets[3]
 	if b.ReplayMinutes != 5 || !nearPtr(b.ReplayCoresMean, 37) || !nearPtr(b.ReplayCoresMax, 39) || b.OutageCoresMean != 13.79 {
 		t.Errorf("23:30: %+v; want 5 minutes, mean 37, max 39 beside 13.79", b)
@@ -354,7 +337,6 @@ func TestCodepathsOutageBuckets(t *testing.T) {
 	if !nearPtr(o.ReplayCores, 12) || !nearPtr(o.ResidualCoresLow, -0.9) || !nearPtr(o.ResidualCoresHigh, 1.8) || !nearPtr(o.ReplayMemoryGiB, 39) || !nearPtr(o.ResidualMemoryGiB, 13.8-39) {
 		t.Errorf("totals: cores %v, residual %v to %v, memory %v, residual %v", deref(o.ReplayCores), deref(o.ResidualCoresLow), deref(o.ResidualCoresHigh), deref(o.ReplayMemoryGiB), deref(o.ResidualMemoryGiB))
 	}
-	// A window starting at 23:00 puts the 23:00 bucket at its minutes 0-9, and 23:30 past its end.
 	o = outage(5)
 	if b := o.Buckets[0]; b.ReplayMinutes != 9 || !nearPtr(b.ReplayCoresMean, (45.0-7)/9) {
 		t.Errorf("23:00 at window offset 5: %+v", b)
@@ -371,7 +353,6 @@ func TestCodepathsOutageBuckets(t *testing.T) {
 	}
 }
 
-// cpWriteProfile writes p to path as pprof writes it (gzipped protobuf).
 func cpWriteProfile(t *testing.T, path string, p *profile.Profile) {
 	t.Helper()
 	f, err := os.Create(path)
@@ -430,10 +411,6 @@ func TestCodepathsParsesMemStats(t *testing.T) {
 	}
 }
 
-// TestCodepathsCommandTakesACutHeapTxt: a heap.txt cut before its runtime.MemStats block, as a
-// fetch that ran out of time leaves it, still gives CODEPATHS.md: the CPU tables, and the Go heap
-// rows by entry point with heap-end's inuse_space shares, while every figure from runtime.MemStats
-// shows `-` with a note naming why. A runtime.MemStats block that lacks a figure still fails.
 func TestCodepathsCommandTakesACutHeapTxt(t *testing.T) {
 	step, out := filepath.Join(t.TempDir(), "r16"), t.TempDir()
 	if err := os.MkdirAll(step, 0o755); err != nil {
@@ -513,7 +490,6 @@ func TestCodepathsCommand(t *testing.T) {
 	p, _ := cpuFixture()
 	cpWriteProfile(t, filepath.Join(step, "cpu.pprof"), p)
 
-	// With only the CPU profile, the cores and every memory and replay figure are `-`, never 0.
 	if err := runCodepaths([]string{"-step", step, "-out", out}); err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +526,6 @@ func TestCodepathsCommand(t *testing.T) {
 		}
 	}
 
-	// With every input: heap-end falls back to heap.pprof, and the notes' list lines are copied.
 	start, end := heapFixtures()
 	cpWriteProfile(t, filepath.Join(step, "heap-start.pprof"), start)
 	cpWriteProfile(t, filepath.Join(step, "heap.pprof"), end)

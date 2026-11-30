@@ -1,11 +1,5 @@
 package routes_test
 
-// routes record's refusals, and the cluster record and check name, through the fake kubectl: tests
-// from the independent test of the route check. TestKubectlRecordRefusesARollThatHasNotFinished and
-// TestCheckRefusesARecordOfAnotherContext each failed at 5fcd79511e, and
-// TestRecordAndCheckRunWithoutAKubeconfig and TestKubectlRecordWaitsForTheControllerToObserveTheSpec
-// at 94f77f274d; TestKubectlRecordNeedsBothHalvesOfAFinishedRoll is a lock, which passed there.
-
 import (
 	"bytes"
 	"context"

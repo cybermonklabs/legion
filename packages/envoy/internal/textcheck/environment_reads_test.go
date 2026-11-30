@@ -47,7 +47,6 @@ func environmentReads(roots ...string) (reads, storetestImporters []string, err 
 		if len(importNames(file, storetestImport)) > 0 {
 			storetestImporters = append(storetestImporters, at)
 		}
-		// The name each environment-reading package has in this file.
 		packages := map[string]string{}
 		for _, importPath := range readers {
 			for name := range importNames(file, importPath) {
@@ -132,7 +131,6 @@ func importNames(file *ast.File, importPath string) map[string]bool {
 	return names
 }
 
-// writeFile writes contents under a test directory and returns its path.
 func writeFile(t *testing.T, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)

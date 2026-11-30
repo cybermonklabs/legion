@@ -293,7 +293,6 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 				select {
 				case <-release:
 				case <-r.Context().Done():
-					// Dispatch gave the send up: the listener never answers it.
 					return
 				}
 			}
@@ -434,7 +433,6 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 				select {
 				case <-release:
 				case <-r.Context().Done():
-					// Dispatch gave the recipient up: the listener never answers it.
 					return
 				}
 			}
@@ -755,8 +753,6 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
 	}
 }
 
-// intakeLeasesOf reserves the intakes' callers of pool's lease pool, as main does while it wires
-// the server (delivery.ReserveIntakeLeases).
 func intakeLeasesOf(t *testing.T, pool *store.Pool) delivery.IntakeLeases {
 	t.Helper()
 	callers, err := pool.Leases()
@@ -1240,8 +1236,6 @@ type databaseRelay struct {
 
 func (r *databaseRelay) freeze() { r.once.Do(func() { close(r.frozen) }) }
 
-// startDatabaseRelay starts a relay to the database databaseURL names and returns it with url, the
-// same URL through the relay.
 func startDatabaseRelay(t *testing.T, databaseURL string) *databaseRelay {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
@@ -1504,7 +1498,6 @@ const dispatchTestLogin = "alice"
 // starts trusts: a bearer caller presenting it acts as the session its request body names.
 const dispatchTestAgentToken = "shutdown-test-token"
 
-// dispatchProcess is a Dispatch binary a test started, serving on the loopback port port.
 type dispatchProcess struct {
 	*cmdtest.Process
 	port int
@@ -1524,7 +1517,6 @@ type dispatchProcess struct {
 // attempt copies it.
 type outputs []labelledProcess
 
-// labelledProcess is one process of outputs and what a failure calls it.
 type labelledProcess struct {
 	label   string
 	process *dispatchProcess
@@ -1549,15 +1541,12 @@ type withOutput[T any] struct {
 	output fmt.Stringer
 }
 
-// readWith is read, with output after it, as a wait's reading (withOutput).
 func readWith[T any](read T, output fmt.Stringer) withOutput[T] {
 	return withOutput[T]{read: read, output: output}
 }
 
 func (r withOutput[T]) String() string { return fmt.Sprintf("%+v\n%s", r.read, r.output) }
 
-// dispatchOptions is what a test varies about the Dispatch process it starts. Its zero value is
-// the shutdown tests' process: no NATS, no DISPATCH_SIGNING_KEY, the default settle delay.
 type dispatchOptions struct {
 	// NATSURL is the NATS server the process publishes to and reads its durables from. Empty
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
@@ -1819,9 +1808,6 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	return failed
 }
 
-// exitCause is the reason a process that exited before it was healthy gives in its output: the
-// first line where Postgres refused it a connection for too many clients, with what the server
-// says of its connections now (connectionRefusalCause), or else its last exitCauseLines lines.
 func (p *dispatchProcess) exitCause() string {
 	output := strings.TrimRight(p.Output.String(), "\n")
 	if strings.TrimSpace(output) == "" {
@@ -1863,14 +1849,12 @@ func asKeyed(login, key string) http.Header {
 	return header
 }
 
-// httpAnswer is one answer of a process's API.
 type httpAnswer struct {
 	status int
 	header http.Header
 	body   []byte
 }
 
-// code is the answer's error code ({"code": ...}), or "" for an answer that names none.
 func (a httpAnswer) code() string {
 	var coded struct {
 		Code string `json:"code"`
@@ -1883,7 +1867,6 @@ func (a httpAnswer) String() string {
 	return fmt.Sprintf("%d %s", a.status, strings.TrimSpace(string(a.body)))
 }
 
-// call sends body as the test's login and requires status, returning the response body.
 func (p *dispatchProcess) call(t *testing.T, method, path, body string, status int) []byte {
 	t.Helper()
 	answer := p.send(t, method, path, body, asUser(dispatchTestLogin))
@@ -1893,7 +1876,6 @@ func (p *dispatchProcess) call(t *testing.T, method, path, body string, status i
 	return answer.body
 }
 
-// send is trySend on the test's goroutine: a process it cannot reach fails the test.
 func (p *dispatchProcess) send(t *testing.T, method, path, body string, header http.Header) httpAnswer {
 	t.Helper()
 	answer, err := p.trySend(method, path, body, header)
@@ -1903,8 +1885,6 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 	return answer
 }
 
-// trySend sends body to path as JSON, under header, and answers whatever the process answers. It
-// never fails the test, so a goroutine may call it.
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
 	request, err := http.NewRequest(method, p.url(path), strings.NewReader(body))
 	if err != nil {
@@ -1926,8 +1906,6 @@ func (p *dispatchProcess) trySend(method, path, body string, header http.Header)
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: answer}, nil
 }
 
-// createIssue creates a project and an issue whose spec is one word, returning the issue's key and
-// its spec document's id.
 func (p *dispatchProcess) createIssue(t *testing.T) (key, artifactID string) {
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`, http.StatusCreated)
@@ -1942,7 +1920,6 @@ func (p *dispatchProcess) createIssue(t *testing.T) (key, artifactID string) {
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-// editOwingSettlement edits the document and requires the edit to have left it owing a settlement.
 func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
@@ -1952,7 +1929,6 @@ func (p *dispatchProcess) editOwingSettlement(t *testing.T, database *store.Stor
 	}
 }
 
-// streamEnd is when a socket stopped and the read error that stopped it.
 type streamEnd struct {
 	at  time.Time
 	err error
@@ -1983,8 +1959,6 @@ func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	return conn
 }
 
-// watchAgent subscribes conn, a live socket, to session's agent view, as an agent's page does,
-// returning once Dispatch has answered whether the session is responding (the view's first frame).
 func (p *dispatchProcess) watchAgent(t *testing.T, conn *gws.Conn, session string) {
 	t.Helper()
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": session}}); err != nil {
@@ -2010,7 +1984,6 @@ func (p *dispatchProcess) watchAgent(t *testing.T, conn *gws.Conn, session strin
 	_ = conn.SetReadDeadline(time.Time{})
 }
 
-// socketEnd reads conn until it ends, reporting when and how on the returned channel.
 func socketEnd(conn *gws.Conn) <-chan streamEnd {
 	ended := make(chan streamEnd, 1)
 	go func() {

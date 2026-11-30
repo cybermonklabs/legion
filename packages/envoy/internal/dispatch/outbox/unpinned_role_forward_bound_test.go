@@ -34,7 +34,6 @@ func agedUnnamedAttempts(t *testing.T, database *store.Store, commentID string, 
 	}
 }
 
-// heldDestinations lists the destinations of commentID that comment_fallback_copies rows own.
 func heldDestinations(t *testing.T, database *store.Store, commentID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

@@ -25,7 +25,6 @@ func TestARunsEndIsAnInputTheFactsAreClosedAt(t *testing.T) {
 	if got, want := timelineOf(population, issue), []string{"implementing 0-2", "testing 2-4", "step:checker 4-30", "implementing 30-36"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
-	// The computation itself reads the run's end: the checker holds the 26 hours its run held.
 	if checker := factsAt(population, nil)[issue.Key].Bars["checker"].Hours; checker != 26 {
 		t.Fatalf("the computation at hour 36 gives the checker %g hours, want 26", checker)
 	}

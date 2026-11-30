@@ -100,9 +100,6 @@ func TestShownBodyCutsAtTheBoundOfRunesAndNeverInsideOne(t *testing.T) {
 	}
 }
 
-// refusingGitHub is a client of a GitHub that answers every request with a 500 and largeRefusal;
-// where the App answers, its installation lookup and token mint of acme/widgets answer as GitHub
-// does, so a call gets to the read after them.
 func refusingGitHub(t *testing.T, appAnswers bool) *githubapp.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

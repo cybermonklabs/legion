@@ -23,7 +23,6 @@ import (
 // resultsBoundHost: a name under the same parent, which a CI step could own.
 const otherResultsHost = "evil.ci-results.test"
 
-// withoutSettings is env with every entry of the named settings taken out.
 func withoutSettings(env []string, names ...string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
@@ -34,8 +33,6 @@ func withoutSettings(env []string, names ...string) []string {
 	return out
 }
 
-// resultsProfilesBinding is resultsProfiles with DISPATCH_RESULTS_TOKEN's proxy block binding hosts
-// (a JSON list's inside) and the extra profiles after it.
 func resultsProfilesBinding(hosts string, extra ...string) string {
 	profiles := append([]string{`{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": [` + hosts + `], "headers": ["Authorization"],
 	"allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}], "kind": "dpop"}}`}, extra...)
@@ -108,7 +105,6 @@ func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(
 		})
 	}
 
-	// Control: A's own profile and destination start, and B serves A's grant to Dispatch.
 	env := append(append([]string{}, base...), "BROKER_PROFILES_FILE="+profilesFile(t, resultsProfiles), resultsUpstream)
 	process := startBroker(t, brokerOptions{Binary: binary, Env: env})
 	thumbprint, _ := process.AwaitRecord(t, dpopKeyLine, nil)["thumbprint"].(string)

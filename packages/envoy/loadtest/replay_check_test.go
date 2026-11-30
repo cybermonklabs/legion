@@ -107,7 +107,6 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Fatalf("the shadowed session's search_path is %q, want one that resolves \"$user\" first", path)
 	}
 
-	// The seed's own DDL, over that session: it creates no schema, so it can shadow none.
 	if _, err := shadowed.Exec(ctx, replayIDsDDL); err != nil {
 		t.Fatalf("create the replay's tables under the shadow: %v", err)
 	}
@@ -119,8 +118,6 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Fatalf("replayIDsDDL created %d schema named loadtest; the seed must create none", schemas)
 	}
 
-	// The seed writes its id map and its anchors over the same session: an empty map first, as a
-	// resumed seed reads it, then one row per created object and one per anchor it placed.
 	ids, err := loadIDStore(ctx, shadowed)
 	if err != nil {
 		t.Fatalf("read the id map under the shadow: %v", err)
@@ -161,7 +158,6 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Fatalf("public holds %d id-map rows and %d anchors, want the seed's 3 and 2", publicIDs, publicAnchors)
 	}
 
-	// What the run and the check read is the seed's own rows, not the empty copies.
 	got, err := readReplayIDs(ctx, shadowed)
 	if err != nil {
 		t.Fatalf("read the id map under the shadow: %v", err)
@@ -184,7 +180,6 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 		t.Fatalf("under a schema named as the login the anchors read %v, want the seed's %v", anchors, wantAnchors)
 	}
 
-	// And a resumed seed reads the map it wrote, so it skips what is already there.
 	resumed, err := loadIDStore(ctx, shadowed)
 	if err != nil {
 		t.Fatalf("resume under the shadow: %v", err)

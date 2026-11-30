@@ -31,10 +31,6 @@ import (
 // Go suite is the half that exists today; the TypeScript suite reads it by relative path.
 const corpusPath = "testdata/wire.json"
 
-// tokenFieldNames maps each field of Token to the name the corpus gives it in expect.token.
-// Every field corpusFields answers must be named here: a field added to Token without an entry
-// fails TestTheCorpusNamesEveryFieldAClientReads, which is how "the corpus is the whole of what a
-// client reads" is kept true as this package changes.
 var tokenFieldNames = map[string]string{
 	"AccessToken":         "acc" + "ess_token",
 	"TokenType":           "token_type",
@@ -117,8 +113,6 @@ func readCorpus(t *testing.T) corpus {
 	return read
 }
 
-// TestTheWireCorpusHoldsThisClient drives this client through every exchange the corpus names and
-// asserts the request it made and the answer it took, whole.
 func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 	read := readCorpus(t)
 	for _, exchange := range read.Exchanges {
@@ -203,9 +197,6 @@ func corpusActor(t *testing.T, spec *corpusToken) Source {
 	return corpusSource(t, *spec)
 }
 
-// metadataSource serves one Compute Engine metadata server answering token, and the identity
-// that reads it. It asserts the reader asked the way the contract says: the identity path, the
-// Metadata-Flavor header, format=full and the audience.
 func metadataSource(t *testing.T, token string) Source {
 	t.Helper()
 	const audience = "example-machine-audience"
@@ -214,9 +205,6 @@ func metadataSource(t *testing.T, token string) Source {
 	return NewMetadataIdentity(audience)
 }
 
-// actionsSource serves GitHub's OIDC token endpoint answering token, and the identity of the run
-// that reads it. It refuses a request that does not ask the way the contract says: the request
-// token as its bearer and the audience in its query.
 func actionsSource(t *testing.T, token string) Source {
 	t.Helper()
 	const audience = "https://cipher.example"
@@ -234,8 +222,6 @@ func actionsSource(t *testing.T, token string) Source {
 	return &GitHubActionsIdentity{RequestURL: server + "/idtoken", RequestToken: actionsRequestToken, Audience: audience, HTTP: HTTPClient()}
 }
 
-// checkRequest holds one trade to the corpus entry: the endpoint, the whole form, and the whole
-// proof.
 func checkRequest(t *testing.T, read corpus, exchange corpusExchange, request stubRequest) {
 	t.Helper()
 	if request.Method != read.Endpoint.Method || request.Path != read.Endpoint.Path {
@@ -268,9 +254,6 @@ func checkRequest(t *testing.T, read corpus, exchange corpusExchange, request st
 	checkProof(t, exchange, request)
 }
 
-// checkProof holds the DPoP proof to the corpus: its header and claim sets whole, the literal
-// claims, and the shape of each placeholder — including that the embedded key carries no private
-// member, which is the whole of what the broker may ever receive of a client's key.
 func checkProof(t *testing.T, exchange corpusExchange, request stubRequest) {
 	t.Helper()
 	checkNames(t, "the proof's header", keysOf(exchange.Proof.Header), keysOf(request.ProofHeader))
@@ -309,8 +292,6 @@ func checkProof(t *testing.T, exchange corpusExchange, request stubRequest) {
 	}
 }
 
-// checkPublicJWK is the contract's own clause that only the public half of a key ever leaves the
-// process: the embedded JWK is an EC P-256 public key, and carries no d member whatever.
 func checkPublicJWK(t *testing.T, embedded any) {
 	t.Helper()
 	jwk, ok := embedded.(map[string]any)
@@ -332,9 +313,6 @@ func checkPublicJWK(t *testing.T, embedded any) {
 	}
 }
 
-// checkToken holds what the client took out of the answer to the corpus's expect.token, whole:
-// every field corpusFields answers is read through tokenFieldNames, so a field this package adds
-// without an entry in the corpus is caught here as well as in the name test below.
 func checkToken(t *testing.T, exchange corpusExchange, token *Token) {
 	t.Helper()
 	got := tokenAsCorpus(t, token)
@@ -378,8 +356,6 @@ func tokenAsCorpus(t *testing.T, token *Token) map[string]any {
 	return read
 }
 
-// checkRefusal holds a refused exchange: no token at all, the broker's own words in the error,
-// and whether the client reads the refusal as one no retry can cure.
 func checkRefusal(t *testing.T, exchange corpusExchange, token *Token, err error) {
 	t.Helper()
 	if err == nil {
@@ -445,8 +421,6 @@ func keysOf[V any](m map[string]V) []string {
 	return names
 }
 
-// checkNames is the set equality every assertion of this contract rests on: what the corpus
-// names and what the client sent or read, neither more nor less.
 func checkNames(t *testing.T, what string, want, got []string) {
 	t.Helper()
 	if slices.Equal(want, got) {
@@ -455,8 +429,6 @@ func checkNames(t *testing.T, what string, want, got []string) {
 	t.Errorf("%s carries %v, and the corpus names %v: a field one client sends or reads must be in testdata/wire.json, or the other client is held to nothing about it", what, got, want)
 }
 
-// resolvePlaceholder is the corpus value with this exchange's own substitution applied, and
-// reports whether it was one of the placeholders a form field may carry.
 func resolvePlaceholder(exchange corpusExchange, value string) (string, bool) {
 	switch value {
 	case "${subject_token}":

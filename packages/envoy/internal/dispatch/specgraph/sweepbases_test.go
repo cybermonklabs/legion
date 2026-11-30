@@ -1,8 +1,5 @@
 package specgraph
 
-// The bases that the sweeps of sweep_test.go and blocksweep_test.go read (sweepBases), the helpers
-// that build and check them, and the test of specgraphtest.As, through which some of them are built.
-
 import (
 	"fmt"
 	"io/fs"
@@ -35,8 +32,6 @@ func sweepBases(t *testing.T) map[string]fstest.MapFS {
 	return bases
 }
 
-// sweepBasesHeld holds the bases of sweepBases once a build of them has passed, for each later
-// caller in the test process to copy; no code writes them after the build.
 var sweepBasesHeld struct {
 	sync.Mutex
 	bases map[string]fstest.MapFS
@@ -63,8 +58,6 @@ func heldSweepBases(t *testing.T) map[string]fstest.MapFS {
 	return bases
 }
 
-// sweepBaseNames is the name of each base that the sweeps read, sorted: each scenario of
-// testdata/scenarios, and each base that no scenario holds (builtBases).
 func sweepBaseNames(t *testing.T) []string {
 	t.Helper()
 	dirs, err := filepath.Glob(filepath.Join("testdata", "scenarios", "*"))
@@ -194,9 +187,6 @@ func builtBases() map[string]builtBase {
 		}, func(t *testing.T, name string, fsys fstest.MapFS) {
 			readsAt(t, name, fsys, code, CheckState{State: checkUnknown, Reason: reasonCIFault}, "m2")
 		}},
-		// The two of wait-cycle read, at m1, the own check of envoy-delivers-messages false and the
-		// check of a-message-survives-a-restart true, or that check false and the one added beside it
-		// true.
 		"wait-cycle with the outcomes of its two first runs swapped": {"wait-cycle", func(t *testing.T, fsys fstest.MapFS) (fstest.MapFS, fstest.MapFS) {
 			from := cloneFiles(fsys)
 			fsys = editTree(t, fsys, "results.json", firstOutcomesSwapped())
@@ -213,8 +203,6 @@ func builtBases() map[string]builtBase {
 			readsAt(t, name, fsys, "a-restart-keeps-the-order", passedAtM1, "m1")
 		}},
 	}
-	// has is whether s holds a result of code of kind with outcome, at commit, planted on plantedOn,
-	// with seq.
 	has := func(s Scenario, kind ResultKind, outcome Outcome, commit, plantedOn string, seq int64) bool {
 		return slices.ContainsFunc(s.Results, func(r Result) bool {
 			return r.Check == code && r.Kind == kind && r.Outcome == outcome && r.Commit == commit && r.PlantedOn == plantedOn && r.Seq == seq
@@ -420,22 +408,16 @@ func builtBases() map[string]builtBase {
 	return table
 }
 
-// fileEdit is one edit of a base that builtBases states: the JSON file that it writes, and the
-// function of the package that gives its writer.
 type fileEdit struct {
 	file   string
 	writer func() treeEdit
 }
 
-// addedResult is a record that resultsAdded adds to results.json: a copy of the record at from with
-// the members of set.
 type addedResult struct {
 	from int
 	set  map[string]any
 }
 
-// resultsAdded is the writer of results.json that adds to the tree that it is handed a record for
-// each of adds.
 func resultsAdded(adds []addedResult) treeEdit {
 	return func(v any) any {
 		results := v.([]any)
@@ -448,10 +430,6 @@ func resultsAdded(adds []addedResult) treeEdit {
 	}
 }
 
-// lastPlantedOnLeftOut is the writer of results.json that leaves the planted_on of its last record
-// out; caughtFailingExampleUnplanted is the one that writes each caught failing example of carry at
-// the commit that it was planted on, with no planted_on and no fault path, so that no record of the
-// scenario says where a step planted a fault.
 func lastPlantedOnLeftOut() treeEdit {
 	return func(v any) any {
 		results := v.([]any)
@@ -475,8 +453,6 @@ func caughtFailingExampleUnplanted() treeEdit {
 	}
 }
 
-// firstOutcomesSwapped is the writer of wait-cycle's results.json that writes its run of seq 1 as
-// a failure and its run of seq 5 as a pass.
 func firstOutcomesSwapped() treeEdit {
 	return func(v any) any {
 		for _, r := range v.([]any) {
@@ -491,8 +467,6 @@ func firstOutcomesSwapped() treeEdit {
 	}
 }
 
-// testCommitOnFailingRuns is the writer of results.json that writes test_commit c1 on each failing
-// run of the check id.
 func testCommitOnFailingRuns(id string) treeEdit {
 	return func(v any) any {
 		for _, r := range v.([]any) {
@@ -504,11 +478,6 @@ func testCommitOnFailingRuns(id string) treeEdit {
 	}
 }
 
-// withSecondCheck is wait-cycle, base, with a-restart-keeps-the-order, a check of the code that
-// passes, under a-message-survives-a-restart beside its failing check: a copy of
-// a-late-session-gets-the-message with its results and its ties. The document of the copy is built
-// from a decode of base's approved.json of its own, before any writer runs, and written by the
-// writers of the package (nodeCopied, resultsCopied, tiesCopied) and in m1's spec file.
 func withSecondCheck(t *testing.T, base fstest.MapFS) fstest.MapFS {
 	t.Helper()
 	const old, added = "a-late-session-gets-the-message", "a-restart-keeps-the-order"
@@ -531,8 +500,6 @@ func withSecondCheck(t *testing.T, base fstest.MapFS) fstest.MapFS {
 	return fsys
 }
 
-// nodeCopied is the writer of approved.json that adds a copy of the node old, as the node added of
-// one version, its first, with the document document.
 func nodeCopied(old, added, document string) treeEdit {
 	return func(v any) any {
 		nodes := v.(map[string]any)["nodes"].([]any)
@@ -551,9 +518,6 @@ func nodeCopied(old, added, document string) treeEdit {
 	}
 }
 
-// resultsCopied is the writer of results.json that adds a copy of each result of the check old as
-// one of the check added, with the next seq; tiesCopied is the writer of ties.json that gives added
-// the tie of old at each commit.
 func resultsCopied(old, added string) treeEdit {
 	return func(v any) any {
 		results := v.([]any)
@@ -636,19 +600,6 @@ func readsAs(t *testing.T, name string, fsys fs.FS, id string, procedure Procedu
 	return s
 }
 
-// specgraphtest.As, the one conversion through which the sweeps' bases and the command's tests
-// write a check of a scenario as another kind, writes each kind that it is asked for: each
-// procedure of each subject (R6), from the check that the tests convert to it, refusal's program
-// check of the code for a kind of the code, production-and-graph's program check of production for
-// a program check of production or of the graph, and its query of the graph for a query or an agent
-// of production or of the graph. Each converted scenario reads with the check as that kind, in the
-// approved spec and in the files of each commit (readsAs), and each run of the check reads the
-// subject of the kind: a commit and no deploy or transaction for the code, as refusal's runs of it
-// do, the deploy d1 and no transaction for production, and the transaction tx1 and no deploy for
-// the graph. Each failing example of a check of the code reads as its kind counts it: for a
-// program check, refusal's own record, the fault's commit f1, planted on c1 with one fault path;
-// for a query or an agent, the commit c1 and no planted_on or fault path, since such a check counts
-// a failing example at its commit. So a fault of As for any one kind fails the row of that kind.
 func TestAsWritesACheckOfEachKind(t *testing.T) {
 	t.Parallel()
 	for _, subject := range []Subject{SubjectCode, SubjectProduction, SubjectGraph} {

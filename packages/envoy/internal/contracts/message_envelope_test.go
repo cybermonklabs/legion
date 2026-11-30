@@ -66,9 +66,6 @@ func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	}
 }
 
-// A sender that names no source is a session's own message, and an urgency, an expects_reply or a
-// payload it did not name is absent from the envelope on the wire, as the listener has always
-// written it.
 func TestMessageEnvelopeLeavesOutWhatTheSenderDidNotName(t *testing.T) {
 	t.Parallel()
 	item := AgentSendEnvelope("ses_a", "k", Message{Text: "hi"})
@@ -96,9 +93,6 @@ func TestMessageEnvelopeLeavesOutWhatTheSenderDidNotName(t *testing.T) {
 	}
 }
 
-// The summary is the text's first non-empty line, cut to 160 runes; the payload is the text whole
-// where the summary is not all of it, unless the sender gave a payload, which is kept as given,
-// an empty one too.
 func TestMessageEnvelopeReadsTheSummaryAndPayloadFromTheText(t *testing.T) {
 	t.Parallel()
 	empty, frame := "", `{"delivery":{"id":"att-1"}}`

@@ -1,9 +1,5 @@
 //go:build twobuild
 
-// The bus half of the two-build suite: the messages and subscription settings the two builds pass
-// and reconcile while both serve one NATS (twobuild_harness_test.go holds the harness both halves
-// start their builds with).
-
 package main
 
 import (
@@ -43,7 +39,6 @@ const settingsPolls = 2*30*time.Second + 5*time.Second
 // (delivery.consumerGenerationKey, unexported).
 const consumerGenerationKey = "dispatch.consumer-generation"
 
-// consumerSettings is what a delivery durable's settings must keep while two builds run.
 type consumerSettings struct {
 	FilterSubject string
 	AckWait       time.Duration
@@ -51,7 +46,6 @@ type consumerSettings struct {
 	Generation    string
 }
 
-// streamSettings is what the notification stream's settings must keep while two builds run.
 type streamSettings struct {
 	MaxAge     time.Duration
 	Duplicates time.Duration
@@ -288,7 +282,6 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 // behind when it stopped has lapsed within it, so a take-over that waits for that lapse is seen.
 const standbyWindow = 15*time.Second + 2*2*time.Second + 3*time.Second
 
-// consumerBinding is where the durable delivers and whether a subscriber is bound there.
 func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) string {
 	t.Helper()
 	info, err := js.ConsumerInfo(bus.Stream, durable)

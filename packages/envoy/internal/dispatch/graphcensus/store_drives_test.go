@@ -107,10 +107,6 @@ const (
 // read for the kinds of tuple it appends.
 const drivenReceipt = int64(9700001)
 
-// graphstoreDrives are the drives of graphstore's own writers run on their own, over a database
-// of their own: who wrote a comment a build before the store wrote, as "Dana", whose canonical
-// login is dana, so the write states the recorded_as alias beside the authored_by; a sent
-// attempt's session; a session a write records; and a person's node held for its cause.
 func graphstoreDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -231,7 +227,6 @@ const (
 // 0.000001, with one issue, its issue links index past the issues it has.
 const seedScale = "0.0002"
 
-// seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
 // seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
@@ -269,8 +264,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		}
 		return tx
 	}
-	// queuedAt waits for the seed to queue behind holder, and fails if it exits first or waits at
-	// any statement but one that starts as statement does.
 	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
 		t.Helper()
 		testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {

@@ -12,22 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles is the defect
-// the check c-person-graph found in production: a mention whose attempt settled
-// sent after the outbox had published its comment was recorded nowhere - no delivered_to tuple,
-// no page of the session and no part_of under it - because the comment's batch reads the
-// attempts as they stand when it runs, and nothing holds a comment back for a mention of a
-// session it sends no copy to. The delivery is recorded under the attempt's own comment.delivery
-// receipt (deliveredGraph, mentionReached), whenever the outbox reads that receipt.
-//
-// The run publishes the comment while both of its mentions are still being sent, which records
-// nothing of either. It then settles one attempt sent and the other failed, as the API's sender
-// settles them (settleMention), and scans again. The sent attempt is the comment's delivered_to
-// tuple into its session, the session's node, the session's page and the page's part_of, and the
-// tuples and the page are caused by that attempt's receipt. The failed attempt is nothing at
-// all. A third scan sends all three events again: the comment's batch now reads its attempt
-// sent, as an attempt that settled before its comment was read leaves it, and the receipt's
-// batch states its delivery once more. The store gains no row.
 func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *testing.T) {
 	t.Parallel()
 	const reached, unreached = "session-late-reader", "session-never-reached"
@@ -80,10 +64,6 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	}
 }
 
-// TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce is the other order: the attempt
-// settled sent before the outbox read its comment, so the batch reads the comment with that
-// attempt sent and the receipt beside it. The delivery is stated once, under the receipt, and the
-// comment's own event states no second row of it.
 func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	t.Parallel()
 	const reached = "session-early-reader"
@@ -106,15 +86,6 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	requireMentionRecorded(t, database, commentID, reached, sent.ID)
 }
 
-// TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the other half of
-// c-person-graph's "a session that claimed no role carries its own page and no part_of tuple": a
-// session that claimed a role carries no page of its own, the role's page being its page. An
-// earlier batch resolved the role to the session - a message on another issue routed to the role
-// - so the batch that records the mention's receipt resolves no role itself, and what it knows of
-// the claim is what the store holds (sessionsInARole). The mention settles sent after its
-// comment's batch, as in TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles, and
-// its receipt records the delivered_to tuple and no page of the session: the session stays
-// part_of its role and nothing else.
 func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.T) {
 	t.Parallel()
 	// The holder is the session recordingPublisher acknowledges a role forward to, so the routed
@@ -221,10 +192,6 @@ func settleMention(t *testing.T, database *store.Store, broker *events.Broker, c
 	return appended
 }
 
-// requireMentionRecorded fails unless the store holds what a mention of commentID delivered to a
-// session that claimed no role states, each fact once and every tuple and the page caused by the
-// receipt cause: the comment's delivered_to tuple into the session, the session's node, the
-// session's own page, and that page's part_of the session, with the session part of no role.
 func requireMentionRecorded(t *testing.T, database *store.Store, commentID, session string, cause int64) {
 	t.Helper()
 	requireDeliveredOnce(t, database, commentID, session, cause)
@@ -243,8 +210,6 @@ func requireMentionRecorded(t *testing.T, database *store.Store, commentID, sess
 	}
 }
 
-// requireDeliveredOnce fails unless the comment's one delivered_to tuple is into session, written
-// by the outbox and caused by the receipt cause.
 func requireDeliveredOnce(t *testing.T, database *store.Store, commentID, session string, cause int64) {
 	t.Helper()
 	delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo)
@@ -255,7 +220,6 @@ func requireDeliveredOnce(t *testing.T, database *store.Store, commentID, sessio
 	}
 }
 
-// history is every tuple of one node under one kind, in the order the log holds them.
 func history(t *testing.T, database *store.Store, fromKind, fromID, kind string) []graphstore.Tuple {
 	t.Helper()
 	tuples, err := graphstore.History(context.Background(), database.Pool, fromKind, fromID, kind)
@@ -265,7 +229,6 @@ func history(t *testing.T, database *store.Store, fromKind, fromID, kind string)
 	return tuples
 }
 
-// requireLiveNode fails unless the store holds the node live, and returns it.
 func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graphstore.Node {
 	t.Helper()
 	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id)
@@ -278,7 +241,6 @@ func requireLiveNode(t *testing.T, database *store.Store, kind, id string) graph
 	return node
 }
 
-// requireNoNode fails if the store holds the node.
 func requireNoNode(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	if _, held, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id); err != nil || held {
@@ -286,7 +248,6 @@ func requireNoNode(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
-// storeRows counts every node and every tuple the store holds.
 func storeRows(t *testing.T, database *store.Store) (nodes, tuples int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

@@ -165,8 +165,6 @@ func TestTheSevenBarsPartitionTheWorkTimeOnTheFallbackTimeline(t *testing.T) {
 // identity above would be satisfied by dropping the whole admitted stretch from both sides, so
 // this pins which part of it is design and which is queue.
 func TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue(t *testing.T) {
-	// Admitted from the start; the slot arrives at hour 2 and the architect speaks at hour 1,
-	// so the work time opens at hour 1 and the queue hours 1-2 come out of it.
 	root := newIssue("INFRA-1").worked("architect", hour(1)).closedAt(hour(8)).
 		observeString(legion.FieldPhase, hour(0), "admitted").
 		observe(legion.FieldSlot, hour(2), "0").
@@ -292,8 +290,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 			work:     6, queued: 0, architect: 6,
 		},
 		{
-			// The slot alone goes `null` at hour 2, in a read that still carries the root: a
-			// release, and the root waits in the queue from there.
 			name: "a release in a read that still carries the root",
 			issue: admitted().
 				observe(legion.FieldSlot, hour(2), "null"),
@@ -358,8 +354,6 @@ func TestANullSlotMarkIsAReleaseOnlyInAReadThatStillCarriesTheIssue(t *testing.T
 	}
 }
 
-// partitionsItsWorkTime is the identity itself: an issue's seven bars add up to its own
-// work-time row, and its five segments add up to its seven bars.
 func partitionsItsWorkTime(t *testing.T, issue *Issue) {
 	t.Helper()
 	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)

@@ -126,9 +126,6 @@ func TestAPodDropsTheNotificationItSentItself(t *testing.T) {
 	}
 }
 
-// TestAnUnreadablePayloadIsDroppedAndTheListenerGoesOn pins that a payload this build cannot read
-// - anything another writer of the database sends on the channel - costs the listener nothing but
-// the one line it logs.
 func TestAnUnreadablePayloadIsDroppedAndTheListenerGoesOn(t *testing.T) {
 	st, refreshed := listener(t, "pod-a")
 	ctx := context.Background()

@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// The broker's runner judges what broker_schema_migrations records of each version against the
-// set's file of that version before it applies anything, by the rule
-// pgmigratetest.RunIdentityChecks holds it to.
 func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
 	pgmigratetest.RunIdentityChecks(t, versionTable, func(t *testing.T) (pgmigratetest.Database, pgmigratetest.Migrate) {
 		s := emptySchemaStore(t)

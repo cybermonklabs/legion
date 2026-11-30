@@ -38,7 +38,6 @@ func (g *periodGate) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	return true
 }
 
-// periods is the period every pass so far served, in order.
 func (g *periodGate) periods() []time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// loggedLine is one captured log line: its attributes by key, and the level it was written at.
 type loggedLine struct {
 	attrs map[string]any
 	level slog.Level
@@ -49,8 +48,6 @@ func loggedLines(t *testing.T, capture *logtest.Recorder, message string) []logg
 	return lines
 }
 
-// newGrantLogFixture is newFixture with every log line captured and its enrollment named as a
-// session, which is where the route reads the session fields from.
 func newGrantLogFixture(t *testing.T, sessionID string) (*logtest.Recorder, *Machine, string, *ecdsa.PrivateKey, string) {
 	t.Helper()
 	capture := &logtest.Recorder{}
@@ -74,7 +71,6 @@ func nameSession(t *testing.T, m *Machine, enrollmentID, sessionID string) {
 // so one read still answers everything it wrote.
 const grantLogPage = 100
 
-// readGrantLog is the grant-log route's read of everything the test has written.
 func readGrantLog(t *testing.T, m *Machine, since time.Time) []store.GrantLogEvent {
 	t.Helper()
 	events, err := store.ReadGrantLog(context.Background(), m.Store.Pool, store.GrantLogQuery{
@@ -119,7 +115,6 @@ func routeLine(t *testing.T, capture *logtest.Recorder, ev store.GrantLogEvent) 
 	return lines[before]
 }
 
-// lineFor is the one captured line naming kind and request.
 func lineFor(t *testing.T, lines []loggedLine, kind, requestID string) loggedLine {
 	t.Helper()
 	var found []loggedLine
@@ -134,7 +129,6 @@ func lineFor(t *testing.T, lines []loggedLine, kind, requestID string) loggedLin
 	return found[0]
 }
 
-// eventFor is the one audit row of that kind and request as the route reads it.
 func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string) store.GrantLogEvent {
 	t.Helper()
 	var found []store.GrantLogEvent
@@ -160,9 +154,6 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-drift")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	// The three shapes a decision comes in: the policy granting a person's session at once, the
-	// policy granting a service's pod at once (where the verified service and the credential's
-	// own claim both have a value), and a person's approval of a pending request.
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
 
@@ -227,14 +218,10 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	}
 }
 
-// loggedKind reports whether an audit row of that kind is one the broker logs a grant-log line
-// for: a request decision and a grant's end, never a release (grant.used) and never an
-// enrollment's own row.
 func loggedKind(kind string) bool {
 	return strings.HasPrefix(kind, "request.") || kind == "grant.revoked" || kind == "grant.withheld"
 }
 
-// auditTrail is every audit row the test wrote, oldest first, as kind, request and grant.
 func auditTrail(t *testing.T, m *Machine) [][3]string {
 	t.Helper()
 	rows, err := m.Store.Pool.Query(context.Background(),
@@ -257,7 +244,6 @@ func auditTrail(t *testing.T, m *Machine) [][3]string {
 	return trail
 }
 
-// loggedRows are the audit rows a grant-log line is written for, in the table's own order.
 func loggedRows(trail [][3]string) [][3]string {
 	var logged [][3]string
 	for _, row := range trail {
@@ -268,8 +254,6 @@ func loggedRows(trail [][3]string) [][3]string {
 	return logged
 }
 
-// linedRows are the captured lines in the same shape as loggedRows, so one compares with the
-// other.
 func linedRows(t *testing.T, lines []loggedLine) [][3]string {
 	t.Helper()
 	var lined [][3]string
@@ -429,12 +413,6 @@ func TestGrantLogLogsOneLinePerAuditRowAndNotOnePerTransaction(t *testing.T) {
 	}
 }
 
-// TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment: any enrollment of the
-// owner that made a request cancels it (OwnerAndState), and the request.cancelled audit row names the
-// enrollment the request hangs off. The grant-log line carries the ids that row names, so it names
-// that enrollment too, not the caller's, while the actor on both is the caller's session; and the
-// request's detail says another session of the owner cancelled it. The request's own session
-// cancelling still reads as before.
 func TestACancelByAnotherEnrollmentOfTheOwnerNamesTheRequestsEnrollment(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-owner-cancel")

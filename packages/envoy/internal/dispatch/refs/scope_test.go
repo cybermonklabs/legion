@@ -71,9 +71,6 @@ func insertScopeBlockAsk(t *testing.T, tx pgx.Tx, issueKey any, artifactID, bloc
 	`, issueKey, blockID, artifactID)
 }
 
-// One fixture of every shape ScopeOf names, each with the document it belongs to; ScopeSources of
-// each document lists exactly the sources ScopeOf puts in it, and a direct message, like a reply
-// whose thread loops back on itself before naming a document, belongs to none.
 func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -299,7 +296,6 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 	}
 }
 
-// ownerCommentOf is a comment the document artifactID owns, which is on no issue.
 func ownerCommentOf(t *testing.T, tx pgx.Tx, artifactID string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "owner-document comment", `
@@ -308,7 +304,6 @@ func ownerCommentOf(t *testing.T, tx pgx.Tx, artifactID string) string {
 	`, artifactID)
 }
 
-// askReplyOf is a reply of ACME-1 to the ask askID.
 func askReplyOf(t *testing.T, tx pgx.Tx, askID string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "ask reply", `
@@ -317,7 +312,6 @@ func askReplyOf(t *testing.T, tx pgx.Tx, askID string) string {
 	`, askID)
 }
 
-// replyToOf is a reply of ACME-1 to the comment parent.
 func replyToOf(t *testing.T, tx pgx.Tx, parent string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "thread reply", `

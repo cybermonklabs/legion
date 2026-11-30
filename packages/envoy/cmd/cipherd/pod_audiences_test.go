@@ -29,9 +29,6 @@ import (
 )
 
 const (
-	// podAudienceNew and podAudienceOld are the two audiences these tests list in
-	// BROKER_K8S_OIDC_AUDIENCE, the one the callers move to first, and podAudienceList is the
-	// setting's value that lists them, white space between them.
 	podAudienceNew  = "example-pod-new"
 	podAudienceOld  = "example-pod-old"
 	podAudienceList = podAudienceNew + " " + podAudienceOld
@@ -65,9 +62,6 @@ func clusterToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, acc
 	return cluster.Mint(t, key, claims)
 }
 
-// tokenLoginAt posts a token login to the broker listening at addr, presenting token for
-// registrarService under a request object signed by a fresh key, as podBroker.logIn signs one,
-// and answers the broker's status and body: the login a refusal row reads, where logIn fails.
 func tokenLoginAt(t *testing.T, addr, token string) (int, []byte) {
 	t.Helper()
 	base := "http://" + addr
@@ -80,23 +74,18 @@ func tokenLoginAt(t *testing.T, addr, token string) (int, []byte) {
 	return podBroker{t: t, base: base}.post("/v1/launcher-credentials/token", nil, map[string]any{"token": token, "request": request})
 }
 
-// podTokenKind is one kind of cluster token a row presents: of audience, and past its expiry
-// where expired is set.
 type podTokenKind struct {
 	name     string
 	audience string
 	expired  bool
 }
 
-// readerRefusal is how a reader refused a token: the status, the refusal's code and its text.
 type readerRefusal struct {
 	status int
 	code   string
 	text   string
 }
 
-// readerWant is what a reader must answer a token: take it, where takes is set, or refuse it with
-// status and code, in a text holding each of says.
 type readerWant struct {
 	takes  bool
 	status int
@@ -104,11 +93,8 @@ type readerWant struct {
 	says   []string
 }
 
-// podTokenReader is a reader of BROKER_K8S_OIDC_AUDIENCE: a route that verifies a cluster token,
-// and how a row drives it.
 type podTokenReader struct {
 	name string
-	// take presents a token of kind, which the reader must take, and fails t unless it does.
 	take func(t *testing.T, kind podTokenKind)
 	// refuse presents a token of kind and answers the reader's refusal.
 	refuse func(t *testing.T, kind podTokenKind) readerRefusal
@@ -134,14 +120,11 @@ func listedAudienceReader(expired, invalid readerWant, also string) func(podToke
 	}
 }
 
-// refusalFromBody is a refusal the broker answered as bytes, in the JSON every refusal of the API
-// is written in (brokerRefusal).
 func refusalFromBody(status int, answer []byte) readerRefusal {
 	code, text := brokerRefusal(answer)
 	return readerRefusal{status: status, code: code, text: text}
 }
 
-// refusalFromJSON is a refusal the broker answered as decoded JSON.
 func refusalFromJSON(status int, body map[string]any) readerRefusal {
 	code, _ := body["code"].(string)
 	text, _ := body["error"].(string)
@@ -198,7 +181,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		// After the rig's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_SERVICE_LOGINS=" + registrarService + "=" + registrarAccount,
-		// The account the enrolled pods run as, bound to the service the daemon logs in as.
 		"BROKER_SERVICES=" + registrarService + "=" + podAccount,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
 		"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + podAccount,
@@ -261,8 +243,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
 	pendingPath := "/v1/pending?approver=" + url.QueryEscape(person)
 	const repositoriesPath = "/v1/project-repositories?project=PRIV"
-	// The refusals of the routes that authenticate a caller's own token (serviceAuth,
-	// accountAuth and edgeListenerAuth).
 	accountExpired := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_EXPIRED"}
 	accountInvalid := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_INVALID"}
 	podExpired := readerWant{status: http.StatusForbidden, code: "POD_TOKEN_EXPIRED"}
@@ -385,8 +365,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			text, _ := body["error_description"].(string)
 			return readerRefusal{status: status, code: code, text: text}
 		},
-		// The exchange keeps its one audience: it mints for a sound token of it and refuses a
-		// pod's sound token of each listed audience as minted for another.
 		wants: func(kind podTokenKind) (readerWant, bool) {
 			switch {
 			case kind.expired:
@@ -399,7 +377,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			return readerWant{}, false
 		},
 	}
-	// The readers of BROKER_K8S_OIDC_AUDIENCE, M1 to M7 and X1, in one list.
 	members := []podTokenReader{m1, m2, m3, m4, m5, m6, m7, x1}
 
 	rows := map[string]int{}
@@ -536,8 +513,6 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	key := cluster.PublishKey(t, "signing-key")
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" operator/-/*="+operatorAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
-	// load is config.Load of a whole configuration: productionEnv's, a database and an address
-	// nothing reaches, and each of settings.
 	load := func(t *testing.T, settings ...[]string) config.Config {
 		t.Helper()
 		env := map[string]string{"BROKER_DATABASE_URL": "postgres://unused", "BROKER_PUBLIC_URL": "https://secrets.internal.example"}

@@ -39,8 +39,6 @@ func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration)
 	return instance
 }
 
-// deregisterProcess deletes a process's registry row, which is what Deregister does once a
-// process's HTTP drain has ended, and what a restart leaves behind.
 func deregisterProcess(t *testing.T, pool *store.Pool, instance string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `delete from server_processes where instance = $1`, instance); err != nil {
@@ -74,7 +72,6 @@ func rowCount(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// recent is the passes of the last day as the API answers them.
 func recent(t *testing.T, pool *store.Pool) []PassRecord {
 	t.Helper()
 	passes, err := RecentPasses(t.Context(), pool)
@@ -84,7 +81,6 @@ func recent(t *testing.T, pool *store.Pool) []PassRecord {
 	return passes
 }
 
-// passOf is the row of one id among those, and fails when the answer does not hold it.
 func passOf(t *testing.T, passes []PassRecord, id int64) PassRecord {
 	t.Helper()
 	for _, pass := range passes {
@@ -96,11 +92,6 @@ func passOf(t *testing.T, passes []PassRecord, id int64) PassRecord {
 	return PassRecord{}
 }
 
-// holdLease takes the `ci-reconcile` lease exactly as the loop takes it -- duty.Exclusive, on a
-// connection of its own -- runs body under it, and holds it until the returned function is
-// called or the test ends. taken is closed once the lease is held and before body starts, and
-// finished once body has returned; a nil body holds the lease and does nothing, which is what a
-// test standing for a session the database has not reaped wants.
 func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (release func(), taken, finished <-chan struct{}) {
 	t.Helper()
 	// The lease pool is handed out as reservations, one per caller that can be inside a lease
@@ -252,7 +243,6 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	if pass.Counts == nil {
 		t.Fatal("a pass its bound cut short recorded no counts")
 	}
-	// The one page it did read, which the log line reports as the same number.
 	if pass.Counts.Heads != pullsPerQuery {
 		t.Errorf("the row records %d heads, want the %d of the page the pass finished", pass.Counts.Heads, pullsPerQuery)
 	}
@@ -262,7 +252,6 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	if line := h.passLine(); line["heads"] != float64(pass.Counts.Heads) {
 		t.Errorf("the row records %d heads and the line %v: the row carries the count the line carries", pass.Counts.Heads, line["heads"])
 	}
-	// The cursor the next pass takes up: the page this one did not finish.
 	if pass.Cursor == nil || pass.Cursor.Repository != rowRepository {
 		t.Errorf("the row's cursor is %+v, want the repository the pass was cut short in", pass.Cursor)
 	}
@@ -434,7 +423,6 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 
 	h.pass()
 
-	// The process stops: its drain ends, it deregisters, and the pod is replaced.
 	deregisterProcess(t, h.pool, before)
 	after := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return after }
@@ -445,7 +433,6 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 	if len(passes) != 2 {
 		t.Fatalf("the read answered %d passes, want the two this test ran: %+v", len(passes), passes)
 	}
-	// Newest first.
 	if passes[0].Instance != after || passes[1].Instance != before {
 		t.Fatalf("the passes read %q then %q, want the newest first: %q then %q", passes[0].Instance, passes[1].Instance, after, before)
 	}

@@ -12,10 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// The profiles of a file written before the kinds, one proxy block of each kind a block took then
-// and one of a GitHub App's profile, each a profile of the name its tests serve.
 const (
-	// legacyPAT is a stored token's profile of its own name, behind a block of no kind.
 	legacyPAT = `{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com", "uploads.github.com"], "headers": ["Authorization"]}}`
 	// legacyRows is a stored token's profile of its own name, behind a block of no kind with an
 	// allow and no headers, which is the default header.
@@ -30,9 +27,6 @@ const (
   "proxy": {"hosts": ["api.github.com"], "headers": ["Authorization"]}}`
 )
 
-// legacySources is the store behind the legacy profiles: each profile's source, none with a proxy
-// tag, as no secret carried one before the kinds, and UNPROXIED_TOKEN, a stored token no profile
-// names.
 func legacySources() []memory.Secret {
 	return []memory.Secret{
 		policytest.Secret("GITHUB_ADMIN_PAT", appOwner, policy.TierAgent, "pat-v1"),
@@ -270,9 +264,6 @@ func TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestAFileOfKindsServesItsProfilesByTheKinds: a file that declares kinds is read by its kinds
-// alone. A profile whose proxy string names a kind is behind that kind of the file, in its
-// source's way, and the rules hold the file's kinds and no other.
 func TestAFileOfKindsServesItsProfilesByTheKinds(t *testing.T) {
 	file := policytest.KindsFile(`{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}`, readProfile)
 	declared := policytest.Profiles(t, file, daemonService).Kinds()

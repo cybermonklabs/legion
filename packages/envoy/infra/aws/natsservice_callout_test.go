@@ -30,8 +30,6 @@ func authServiceUser() envoyaws.UserArgs {
 	}
 }
 
-// privateNatsService is the one aws:NatsService R12 lets hold a private project: the auth
-// service's user alone behind the callout, and no noAuthUser.
 func privateNatsService() *envoyaws.NatsServiceArgs {
 	args := exampleArgs()
 	args.Authorization = &envoyaws.AuthorizationArgs{
@@ -42,7 +40,6 @@ func privateNatsService() *envoyaws.NatsServiceArgs {
 	return args
 }
 
-// natsContainer is the NATS container the run registered.
 func natsContainer(t *testing.T, args *envoyaws.NatsServiceArgs) map[string]any {
 	t.Helper()
 	m, _, err := run(t, args, true)
@@ -65,13 +62,6 @@ func natsCommand(t *testing.T, args *envoyaws.NatsServiceArgs) []any {
 	return natsContainer(t, args)["command"].([]any)
 }
 
-// TestPrivateProjectsNeedTheAuthService (c-private-needs-callout, R12), for aws:NatsService, whose
-// authorization input mirrors core.Authorization: privateProjects beside a noAuthUser, whom a
-// client presenting no credential becomes, beside a client user with a seed, without a callout,
-// and with a service user granted more than an auth service needs, is each refused as a
-// core.InputError naming authorization, with the user or the missing callout in its message; with
-// the callout and the service's user alone, it registers. The hub components' rows are in
-// gcp/private_projects_test.go, under the same name, and its comment names the negative controls.
 func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	for _, row := range []struct {
 		name, who string
@@ -97,7 +87,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 			want: "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout",
 		},
 		{
-			// A client's user named as the auth service's: it keeps the client's grant and seed.
 			name: "with a client user as the auth service's user", who: `the user "example-listener" as the auth service's user`,
 			edit: func(a *envoyaws.AuthorizationArgs) {
 				a.Users = []envoyaws.UserArgs{exampleAuthorization().Users[0]}
@@ -127,8 +116,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	})
 }
 
-// The callout reaches the NATS container's start script as core renders it, and without one the
-// script is the golden's (TestNatsServiceRegistersTheReferenceChildren holds the rest unchanged).
 func TestNatsServiceRendersTheCallout(t *testing.T) {
 	args := privateNatsService()
 	authorization := core.Authorization{

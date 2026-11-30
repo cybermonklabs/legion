@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// authorizeAt sends the authorization request a browser follows for clientID to redirect to
-// redirectURI, and answers the status, the Location the issuer sent the browser to and the body,
-// following no redirect.
 func authorizeAt(t *testing.T, issuer *Issuer, clientID, redirectURI string) (status int, location, body string) {
 	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -26,8 +23,6 @@ func authorizeAt(t *testing.T, issuer *Issuer, clientID, redirectURI string) (st
 	return response.StatusCode, response.Header.Get("Location"), string(raw)
 }
 
-// wantRedirectedTo fails the test unless the authorization answered 302 to target with a code and
-// the request's state, and nothing else in its query.
 func wantRedirectedTo(t *testing.T, status int, location, body, target string) {
 	t.Helper()
 	sent, err := url.Parse(location)
@@ -51,9 +46,6 @@ func wantRefusedMismatch(t *testing.T, redirectURI string, status int, location,
 	}
 }
 
-// TestAClientWithNoRedirectURIIsRedirectedNowhere arms the code flow for a client that registers
-// no redirect URI: its authorization is refused, whatever address it names, and the browser is
-// sent nowhere. A client whose callback is unregistered cannot complete a sign-in.
 func TestAClientWithNoRedirectURIIsRedirectedNowhere(t *testing.T) {
 	issuer := New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret")
@@ -63,10 +55,6 @@ func TestAClientWithNoRedirectURIIsRedirectedNowhere(t *testing.T) {
 	wantRefusedMismatch(t, foreign, status, location, body)
 }
 
-// TestAnAuthorizationRedirectsOnlyToARegisteredRedirectURI registers one callback: an
-// authorization naming it is redirected there with its code and state, and one naming any other
-// address, another path or another host or the same address with a query or fragment added, is
-// refused 400 and sent nowhere.
 func TestAnAuthorizationRedirectsOnlyToARegisteredRedirectURI(t *testing.T) {
 	const callback = "https://dispatch.example/auth/callback"
 	issuer := New(t)

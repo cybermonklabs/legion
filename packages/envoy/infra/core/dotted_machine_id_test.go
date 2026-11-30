@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// A listener whose machine id is a fully qualified host name starts and delivers, and the grant
-// envoy-infra builds for it lets it do so: the machine-id rule accepts the id, and every grant of a
-// user that runs a listener names the durable and the queue group the listener creates
-// (bus.ListenerDurable, bus.ListenerQueue), each a name NATS takes and one token of its subject.
-// cmd/listener's test of this name runs that listener.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	const machineID = "host.example.internal"
 	require.NoError(t, core.CheckMachineID("machineId", machineID))

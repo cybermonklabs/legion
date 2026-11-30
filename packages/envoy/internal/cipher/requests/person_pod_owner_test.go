@@ -1,9 +1,3 @@
-// person_pod_owner_test.go drives whose requests a person's pod reads and cancels
-// (Machine.owner). A pod whose account BROKER_POD_OPERATORS maps to a person records that person
-// as its owner, as the person's dev box does. So each of the two reads and cancels the requests of
-// the other. The pod has that owner only while the setting still maps its account to the person.
-// After the setting drops the account, or maps it to another person, the pod reads and cancels its
-// own requests alone.
 package requests
 
 import (
@@ -15,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// samisOwner is the owner that enroll's ownerKey records for each enrollment of a credential whose
-// operator is fixtureOperator: sami's box and sami's mapped pod.
 var samisOwner = exchange.PersonPrincipal(fixtureOperator)
 
 // samisBoxAndPod is newPersonPodFixture with a box session of sami's beside the pod. personPod.enroll
@@ -56,7 +48,6 @@ func askPending(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) Req
 	return req
 }
 
-// enrollmentOwner is EnrollmentOwner(enr), and it fails t on an error.
 func enrollmentOwner(t *testing.T, m *Machine, enr string) string {
 	t.Helper()
 	owner, err := m.EnrollmentOwner(context.Background(), enr)
@@ -66,7 +57,6 @@ func enrollmentOwner(t *testing.T, m *Machine, enr string) string {
 	return owner
 }
 
-// requestOwner is the owner that OwnerAndState reads for request id, and it fails t on an error.
 func requestOwner(t *testing.T, m *Machine, id string) string {
 	t.Helper()
 	owner, _, _, err := m.OwnerAndState(context.Background(), id)
@@ -76,7 +66,6 @@ func requestOwner(t *testing.T, m *Machine, id string) string {
 	return owner
 }
 
-// requestState reads the state of request id.
 func requestState(t *testing.T, m *Machine, id string) string {
 	t.Helper()
 	var state string
@@ -86,9 +75,6 @@ func requestState(t *testing.T, m *Machine, id string) string {
 	return state
 }
 
-// TestPersonPodSharesItsPersonsRequestsWhileMapped: while BROKER_POD_OPERATORS maps the pod's
-// account to sami, the pod has sami's owner. The pod reads the request of sami's box and cancels
-// it. Sami's box reads the request of the pod.
 func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

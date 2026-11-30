@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchSeedGrantsByUID are the NATS seed's grants by uid, each with the ServiceAccount it
-// names.
 var dispatchSeedGrantsByUID = map[string]string{
 	"example-dispatch-nats-seed-uid-accessor":          "example-dispatch",
 	"example-dispatch-listener-nats-seed-uid-accessor": "example-dispatch-listener",
@@ -35,7 +33,6 @@ func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) 
 	return m
 }
 
-// previewDispatch previews args on m with the three providers a Dispatch program declares.
 func previewDispatch(t *testing.T, m *pulumitest.Mocks, args *gcp.DispatchArgs) error {
 	t.Helper()
 	m.Preview = true
@@ -97,9 +94,6 @@ func TestConstructPreviewWithNoDryRunLeavesServiceAccountUidUnknown(t *testing.T
 	require.Equal(t, mockServiceAccountUID("example-dispatch"), uid.AsString())
 }
 
-// In an update, a ServiceAccount the API server gave no uid fails the apply, naming the account,
-// since neither a grant by uid nor the component's output of its uid can name it. Only the app's
-// account answers no uid here, so the refusal names it and not the listener's.
 func TestDispatchRefusesAnAccountWithNoUIDInAnUpdate(t *testing.T) {
 	m := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch")
 	err := runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)

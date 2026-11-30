@@ -30,9 +30,6 @@ const (
 	eventPlanFiller           = 5000
 )
 
-// eventPlanRead is one of the backfill's reads of events, the index it must probe for each event it
-// reads, and how many times the plan must run that probe for the seed: once for each event the
-// first batch resolves.
 type eventPlanRead struct {
 	name, index string
 	statement   explaintest.Statement
@@ -134,9 +131,6 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	}
 }
 
-// planReads is what relationReads found of one relation's reads in a plan: each probe and each
-// other read, as a failure or a log names it; how many times the probes and the other reads ran
-// in all; and how many rows the reads answered in all, over every time each ran.
 type planReads struct {
 	probed, unprobed          []string
 	probeLoops, unprobedLoops float64
@@ -179,8 +173,6 @@ func relationReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessa
 	return reads
 }
 
-// seedEventPlan writes the seed TestTheBackfillsEventReadsProbeTheirIndexes reads (the constants
-// above say what it holds) and analyzes the tables its reads plan over.
 func seedEventPlan(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -256,7 +248,6 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// eventsByKey reads query, a select of a key and an event id, into a map.
 func eventsByKey(t *testing.T, pool *store.Pool, query string) map[string]int64 {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query)

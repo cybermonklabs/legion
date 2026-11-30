@@ -1,7 +1,3 @@
-// result_grant_test.go drives `agent-secrets result-grant -- COMMAND` as a GitHub job runs it: the
-// built binary, a stand-in for the runner's OIDC token endpoint, and a stand-in broker whose token
-// endpoint answers the run's trade. The child is `env`, which prints the environment the command
-// was given.
 package main
 
 import (
@@ -26,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// The grant the stand-in broker answers: its placeholder, its id and the one host its entry binds.
 const (
 	resultPlaceholder = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 	resultGrantID     = "result:00000000-0000-4000-8000-000000000001"
@@ -38,7 +33,6 @@ const (
 // that no line reads as a credential.
 var runnerRequestToken = strings.Repeat("r", 24)
 
-// resultBroker is the stand-in broker: what each trade sent, and the answer it gives.
 type resultBroker struct {
 	*httptest.Server
 	mu     sync.Mutex
@@ -66,9 +60,6 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 	return b
 }
 
-// placeholderGrant is the token endpoint's answer to a result entry's run (C8), with an airlock
-// authority whose certificate the command's trust bundle can hold, its entry binding hosts, or
-// resultHost alone when none is given.
 func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
 	t.Helper()
 	if len(hosts) == 0 {
@@ -105,15 +96,11 @@ func runnerTokenEndpoint(t *testing.T) *httptest.Server {
 	return server
 }
 
-// runResultGrant runs the built `agent-secrets result-grant -- env` against broker as a GitHub
-// job, with extra on top, and answers its stdout, its stderr and its exit status.
 func runResultGrant(t *testing.T, broker *resultBroker, extra ...string) (string, string, int) {
 	t.Helper()
 	return runResultGrantCommand(t, broker, []string{"env"}, extra...)
 }
 
-// runResultGrantCommand runs the built `agent-secrets result-grant -- COMMAND` as runResultGrant
-// does, with argv as COMMAND.
 func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, extra ...string) (string, string, int) {
 	t.Helper()
 	runner := runnerTokenEndpoint(t)
@@ -139,8 +126,6 @@ func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, ex
 	}
 }
 
-// childVar is the value the child's environment, as `env` printed it, gives name, and whether
-// it gives one.
 func childVar(stdout, name string) (string, bool) {
 	for _, line := range strings.Split(stdout, "\n") {
 		if value, ok := strings.CutPrefix(line, name+"="); ok {
@@ -150,11 +135,6 @@ func childVar(stdout, name string) (string, bool) {
 	return "", false
 }
 
-// TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy: the run's token is traded at the
-// broker's token endpoint for the proxy placeholder, with a DPoP proof the endpoint takes; the
-// command runs with the placeholder in DISPATCH_RESULTS_TOKEN, the proxy in HTTPS_PROXY with the
-// placeholder as its password, and the trust bundle, and with no machine identity of its own to
-// trade.
 func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
 	stdout, stderr, exit := runResultGrant(t, broker)

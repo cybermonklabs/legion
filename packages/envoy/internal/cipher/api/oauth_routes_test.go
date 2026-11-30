@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// withProvider wires the broker's OAuth provider on the test server's own database. adjust, nil
-// for none, changes the configuration before the provider is built, which is where a test states
-// the one thing it needs of it.
 func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	t.Helper()
 	return func(d *api.Deps) {
@@ -50,8 +47,6 @@ func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	}
 }
 
-// withOAuth is withProvider with the machine-login routes' own device login and token hooks: the
-// device login answers deviceLogin, and each hook answers without changing anything.
 func withOAuth(t *testing.T, deviceLogin func(context.Context, url.Values, string) error) func(*api.Deps) {
 	t.Helper()
 	provider := withProvider(t, nil)
@@ -183,8 +178,6 @@ func TestTheTokenRouteIsTheProvidersTokenEndpoint(t *testing.T) {
 	}
 }
 
-// TestTheOAuthRoutesCapTheirBodies: a form past 64 KiB is refused 400 invalid_request at both
-// OAuth routes before the provider parses or stores it, and the device login never runs.
 func TestTheOAuthRoutesCapTheirBodies(t *testing.T) {
 	t.Parallel()
 	ran := false
@@ -206,12 +199,8 @@ func TestTheOAuthRoutesCapTheirBodies(t *testing.T) {
 	}
 }
 
-// tokenForm is a device code grant for a code no login issued, which the provider answers 400.
 var tokenForm = url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {"no-such-code"}, "client_id": {oauthwire.ClientID}}
 
-// TestATokenRequestSpendsItsAddressesTokenBucket: POST /v1/oauth/token spends its source
-// address's own bucket before the provider does any work, and a refused request is OAuth's JSON,
-// 429 invalid_request RATE_LIMITED with Retry-After.
 func TestATokenRequestSpendsItsAddressesTokenBucket(t *testing.T) {
 	t.Parallel()
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })

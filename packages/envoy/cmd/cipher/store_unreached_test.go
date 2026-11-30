@@ -43,9 +43,6 @@ import (
 // which gax reads to stop retrying a call.
 const unknownAuthority = "x509: certificate signed by unknown authority"
 
-// gcpInterceptor is the interceptor a GCP writer's Secret Manager client calls every call through,
-// which words each failure, as OpenWriter builds it under a lent token: the client dial it hands it
-// to (gcp.Options.ClientDial) keeps it and dials nothing a call reaches.
 func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 	t.Helper()
 	stores := newTestStores(t)
@@ -69,8 +66,6 @@ func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 	return interceptor
 }
 
-// unreachedTarget is a Secret Manager address no call reaches, with the dial options that make it
-// so, and the texts of it no line may print.
 type unreachedTarget struct {
 	target string
 	opts   []grpc.DialOption
@@ -88,7 +83,6 @@ func tlsUnreached(t *testing.T) unreachedTarget {
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{}))}, []string{addr}}
 }
 
-// refusedUnreached is a loopback port that refuses every dial for the whole test.
 func refusedUnreached(t *testing.T) unreachedTarget {
 	addr := testport.Refused(t)
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{addr}}
@@ -122,7 +116,6 @@ func init() {
 	balancer.Register(base.NewBalancerBuilder(baseBalancerName, firstReady{}, base.Config{}))
 }
 
-// firstReady picks a ready connection, the one the base balancer gives it.
 type firstReady struct{}
 
 func (firstReady) Build(info base.PickerBuildInfo) balancer.Picker {
@@ -132,14 +125,12 @@ func (firstReady) Build(info base.PickerBuildInfo) balancer.Picker {
 	return base.NewErrPicker(balancer.ErrNoSubConnAvailable)
 }
 
-// pickOnly picks sc for every call.
 type pickOnly struct{ sc balancer.SubConn }
 
 func (p pickOnly) Pick(balancer.PickInfo) (balancer.PickResult, error) {
 	return balancer.PickResult{SubConn: p.sc}, nil
 }
 
-// baseBalancedRefused is a refused loopback port dialed under baseBalancerName.
 func baseBalancedRefused(t *testing.T) unreachedTarget {
 	addr := testport.Refused(t)
 	return unreachedTarget{addr, []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()),

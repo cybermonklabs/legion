@@ -78,14 +78,6 @@ func accountCall(t *testing.T, ts *testServer, introspect bool, bearer, address 
 	return resp.StatusCode, resp.Header, answer
 }
 
-// TestAForgedAccountTokenFloodStopsReachingTheVerifier: tokens that name the listed account, the
-// issuer and the audience, but that a key the issuer never published signed, are each refused 401
-// while their address's bucket lasts — every one costing a verification and a fetch of the
-// issuer's keys — and 429 RATE_LIMITED with Retry-After once it is empty, on every route of the
-// class alike, reaching neither the verifier nor the issuer again. The bucket is keyed on the
-// caller's own address behind the trusted proxy, not on the proxy's, so the listed caller arriving
-// through the same proxy from its own address is still served, on the relay route and on
-// introspection, each spending one request of its bucket and no more.
 func TestAForgedAccountTokenFloodStopsReachingTheVerifier(t *testing.T) {
 	t.Parallel()
 	var counting *countingAccountTokens
@@ -136,9 +128,6 @@ func TestAForgedAccountTokenFloodStopsReachingTheVerifier(t *testing.T) {
 	}
 }
 
-// TestAListedCallersOrdinaryTrafficIsNotRefused: at the default size (api.DefaultAccountLimit),
-// the listed caller sending a whole burst at once from one address, relaying a person's page and
-// introspecting in turn, is refused nothing, and every request is verified.
 func TestAListedCallersOrdinaryTrafficIsNotRefused(t *testing.T) {
 	t.Parallel()
 	var counting *countingAccountTokens
@@ -193,13 +182,6 @@ func forgedFlood(t *testing.T, issuer *oidctest.Issuer, count int) []string {
 	return flood
 }
 
-// TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute: the bucket above bounds one
-// address, and a flood spread over many defeats it — each address gets its own burst, so every
-// forgery passes the limit and is verified. What bounds the issuer's cost then is the key cache
-// the account verifier reads through (internal/oidc.Keys): sixty tokens signed by keys the issuer
-// never published, every one from a different address through the trusted proxy header, are each
-// refused 401 ACCOUNT_TOKEN_INVALID — so the flood really did reach the verification this counts —
-// and together cost the issuer one read of its key set, not one per request.
 func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *testing.T) {
 	t.Parallel()
 	var counting *countingAccountTokens
@@ -310,13 +292,6 @@ func browserCall(t *testing.T, ts *testServer, path, address string) (int, http.
 	return resp.StatusCode, resp.Header, answer
 }
 
-// TestAFloodedPageAnswersThePagesOwn429AndNamesNoToken: the approval page's routes spend the
-// bucket the routes a ServiceAccount token authenticates spend, and past it a browser gets the
-// page's own refusal — 429 with Retry-After, under the headers every answer of a page route
-// carries, saying in the page's HTML that too many requests came from this address and naming
-// neither a ServiceAccount nor a token it never sent. GET /signin/status, being JSON, is refused
-// in JSON, and names the address rather than a token too. The page's stylesheet is refused at no
-// point, since it spends nothing, and inside the burst no route of either kind is refused.
 func TestAFloodedPageAnswersThePagesOwn429AndNamesNoToken(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {

@@ -86,7 +86,6 @@ func ageHeartbeat(t *testing.T, database *store.Store, id string, age time.Durat
 	}
 }
 
-// liveIDs is the instance id of every live process.
 func liveIDs(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
@@ -100,7 +99,6 @@ func liveIDs(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-// rowExists reports whether the registry holds a row for id, live or not.
 func rowExists(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
 	var exists bool
@@ -111,8 +109,6 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
-// A registered process is live and reads back as it registered: its build, its dashboard and its
-// key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -135,7 +131,6 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
-// liveProcess is id's row as Live reads it.
 func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
@@ -214,8 +209,6 @@ func TestARefreshWritesTheSchemaNumbersTheProcessServesNow(t *testing.T) {
 	waitForLive(t, database, registration.ID, "a process whose row was pruned after a refresh")
 	numbers("the row written again after a prune", 4, 3)
 
-	// A refresh to the numbers it last wrote writes nothing, so a row changed behind the
-	// registration keeps what it was changed to.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `update server_processes set schema_version = 9 where instance = $1`, registration.ID); err != nil {
 			t.Fatalf("change the row behind the registration: %v", err)
@@ -558,7 +551,6 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes the row, as the prune loop does once its heartbeat is PruneAge old.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
 	tag, err := tx.Exec(context.Background(), `delete from server_processes where instance = $1`, id)
@@ -825,8 +817,6 @@ func TestARefreshAndALapsedHeartbeatAtOnceBothFinish(t *testing.T) {
 	}
 }
 
-// waitForConnectionHeld waits until the registry's pool has its one connection out, which is
-// what renew holds from the moment its transaction begins.
 func waitForConnectionHeld(t *testing.T, registration *Registration) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

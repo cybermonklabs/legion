@@ -1,9 +1,3 @@
-// session_held_test.go pins what POST /v1/enrollments answers a launcher reaching for a session
-// name another principal already holds (dispatch://INFRA-1167): 403 SESSION_HELD, the session
-// named so the operator reading it knows which name is taken, and nothing of whoever holds it.
-// It also pins the one principal that takes such a name rather than being refused it, an account
-// BROKER_SESSION_ACCOUNT_PAIRS pairs with the holder (dispatch://INFRA-3891), and what that
-// enrollment then holds.
 package api_test
 
 import (
@@ -83,10 +77,6 @@ func TestEnrollingUnderANameAnotherPrincipalHoldsIs403SessionHeld(t *testing.T) 
 func TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries(t *testing.T) {
 	t.Parallel()
 	const session = "implementer-session-1"
-	// replaced is one arm's server and what its replaced pod left dormant for the session: the
-	// daemon's login, which enrols both accounts' pods, the grant testApprover approved for
-	// DEEL_API_KEY, and the request for SHARED_KEY still waiting on a person. WORKER_TOKEN, which
-	// every pod gets at once, is withheld from it.
 	type replaced struct {
 		ts      *testServer
 		daemon  launcherLogin
@@ -122,8 +112,6 @@ func TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries(t *testing.T) {
 		}
 		return replaced{ts: ts, daemon: daemon, grant: grant, waiting: waiting}
 	}
-	// enrolNext has the daemon enrol the role's next pod, a pod of otherAccount, under the session
-	// name, and answers the broker's status and body beside the enrollment (postPodEnrolment).
 	enrolNext := func(t *testing.T, r replaced) (int, []byte, enrolled) {
 		t.Helper()
 		return r.ts.postPodEnrolment(t, r.daemon, podEnrolment{account: otherAccount, podUID: uuid.NewString(), session: session})

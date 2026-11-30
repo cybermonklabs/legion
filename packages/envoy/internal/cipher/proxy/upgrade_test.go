@@ -46,18 +46,11 @@ func upgradeStandIn(t *testing.T, r *rig) {
 	r.answerWith(proxyrulestest.NewUpgradeStand(proxyrulestest.UpgradeOptions{Path: upgradePath}).Answer)
 }
 
-// upgradeThrough opens a connection to the bound host through the proxy, sends the upgrade
-// request on it as a GET at upgradePath, and answers the 101 and the connection the frames pass
-// on.
 func upgradeThrough(t *testing.T, r *rig) (*http.Response, net.Conn, *bufio.Reader) {
 	t.Helper()
 	return upgradeThroughPath(t, r, workerPlaceholder, http.MethodGet, upgradePath)
 }
 
-// upgradeThroughPath is upgradeThrough with placeholder as the proxy password and the upgrade's
-// own Authorization, at the method and path given, for a row whose point is one of the three: the
-// grant whose person the hold asks about (held_test.go), and the method and the path a joined
-// connection's line writes (refusal_record_test.go's clip table).
 func upgradeThroughPath(t *testing.T, r *rig, placeholder, method, path string) (*http.Response, net.Conn, *bufio.Reader) {
 	t.Helper()
 	answer, conn, _ := r.connectRaw(net.JoinHostPort(boundHost, "443"), basic(placeholder))
@@ -88,10 +81,6 @@ func upgradeThroughPath(t *testing.T, r *rig, placeholder, method, path string) 
 	return upgraded, decrypted, reader
 }
 
-// TestAWebSocketUpgradeIsSwappedAndThenJoined: an upgrade is a request like any other until the
-// service answers 101 - so the value reaches the service in the header the entry names, and the
-// Upgrade and Connection headers survive the swap - and after the 101 the two connections are
-// one and the frames cross it both ways.
 func TestAWebSocketUpgradeIsSwappedAndThenJoined(t *testing.T) {
 	r := newRig(t, Options{})
 	upgradeStandIn(t, r)
@@ -238,10 +227,6 @@ func TestTheIdleLimitEndsAQuietUpgradedConnection(t *testing.T) {
 // interval, long enough that a handful of them are a handful of reads and not a busy loop.
 const watchFast = 20 * time.Millisecond
 
-// cutWait is the span the rows still on the wall clock (enrollment_test.go and held_test.go) take
-// their read deadline, their select's give-up and their request's context (twice it) from while
-// they wait for an event they expect, and in enrollment_test.go's cut row the bound its verdict
-// holds the cut to (took > cutWait).
 const cutWait = 5 * time.Second
 
 // frameStand is the stand-in service the rows below pass frames to. proxyrulestest's own stand
@@ -250,8 +235,6 @@ const cutWait = 5 * time.Second
 // back which frames reached that service, since the frame a closed connection did not carry is
 // what says it was closed.
 type frameStand struct {
-	// path is the path this stand answers 101 at; a request to any other path is the stand-in
-	// service's own line.
 	path string
 
 	mu     sync.Mutex
@@ -271,14 +254,11 @@ func (f *frameStand) finish() {
 	f.doneOnce.Do(func() { close(f.done) })
 }
 
-// waitDone waits for that answer to return, woken by the stand's own goroutine.
 func (f *frameStand) waitDone(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the service's answer to return once the join was over", f.done)
 }
 
-// Answer is proxyrulestest.Answer: 101 at the stand's path, and then one line back for each line
-// in, as proxyrulestest's own stand answers its one.
 func (f *frameStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyrulestest.Request) bool {
 	if seen.Path != f.path {
 		return false
@@ -349,8 +329,6 @@ func joinedThroughPath(t *testing.T, r *rig, method, path string) (*frameStand, 
 	return stand, conn, reader, upgraded
 }
 
-// frame writes one frame on a joined connection and reads the service's answer to it, which is
-// what says the join is carrying bytes.
 func frame(t *testing.T, conn net.Conn, reader *bufio.Reader, line string) {
 	t.Helper()
 	if err := conn.SetReadDeadline(readDeadline(t)); err != nil {
@@ -368,9 +346,6 @@ func frame(t *testing.T, conn net.Conn, reader *bufio.Reader, line string) {
 	}
 }
 
-// waitClosed reads the joined connection until it ends, which is what the proxy's close looks
-// like from the command's side. A connection the close missed sits here until the shared wait
-// gives up (readDeadline) and answers a timeout instead, which fails the row.
 func waitClosed(t *testing.T, conn net.Conn, reader *bufio.Reader) {
 	t.Helper()
 	if err := conn.SetReadDeadline(readDeadline(t)); err != nil {
@@ -487,12 +462,6 @@ func TestAJoinedConnectionIsClosedWhenTheCurrentPolicyRefusesItsGrant(t *testing
 	}
 }
 
-// TestAJoinedConnectionIsClosedWhenTheBrokerNoLongerReleasesItsSlot: a joined connection decided
-// for one github-app installation's slot is closed once the broker's read of the name no longer
-// releases that slot - the installation has gone - on the rule a new call of that slot is refused
-// by (serveBound): the frames stop, and a frame written after that reaches no service. Before
-// this, the watcher read the name alone, and the join ran on with the gone installation's token.
-// The named revert: proxy-carry-ignores-slot.
 func TestAJoinedConnectionIsClosedWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	const carried = "a frame while the broker releases this slot"
 	r := newRig(t, Options{Clock: fakeClock()})
@@ -532,8 +501,6 @@ func TestAJoinedConnectionIsClosedAtItsGrantsExpiry(t *testing.T) {
 	stand, conn, reader := joinedThrough(t, r)
 	frame(t, conn, reader, "a frame before the grant expires")
 
-	// The watch's next read falls at the expiry, and the grant has ended by the proxy's own
-	// clock when it runs.
 	fake.AwaitArmed(t, "the watch of the joined connection", 1)
 	fake.Set(expires)
 	waitClosed(t, conn, reader)
@@ -701,7 +668,6 @@ func (c *heldConn) Close() error {
 	return c.Conn.Close()
 }
 
-// waitClosing waits for the cut's close to reach the socket.
 func (c *heldConn) waitClosing(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the cut's close to reach the socket under the joined connection", c.closing)
@@ -751,8 +717,6 @@ func (c *heldConn) waitReturned(t *testing.T, read int) {
 	})
 }
 
-// copySink stands for the service at the far end of a join: it holds every byte the copy from
-// the command carried to it. The bytes it holds are logtest.Buffer's.
 type copySink struct {
 	logtest.Buffer
 }
@@ -763,7 +727,6 @@ func (s *copySink) read() string {
 	return s.String()
 }
 
-// waitFor waits until the service holds want.
 func (s *copySink) waitFor(t *testing.T, want, when string) {
 	t.Helper()
 	testwait.Until(t, when+" the service to hold "+want, func() (string, bool) {

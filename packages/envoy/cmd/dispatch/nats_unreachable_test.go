@@ -209,8 +209,6 @@ type agentViewFrame struct {
 	Code   string          `json:"code"`
 }
 
-// startAgentView opens GET /ws/live as the test's login and subscribes it to streamedSessionID's
-// agent view, as an agent's page does. The socket closes when the test ends.
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
 	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", http.Header{
@@ -248,7 +246,6 @@ func (p *dispatchProcess) nextAgentViewFrame(t *testing.T, conn *gws.Conn) agent
 	}
 }
 
-// openAgentView subscribes a new live socket to the agent view and returns the view's first frame.
 func (p *dispatchProcess) openAgentView(t *testing.T) agentViewFrame {
 	t.Helper()
 	conn := p.startAgentView(t)
@@ -290,8 +287,6 @@ func (p *dispatchProcess) requireAgentViewRelays(t *testing.T, conn *natsgo.Conn
 		return
 	}
 }
-
-// ───── shared with multiprocess_test.go and the two-build tests (processes_test.go) ──
 
 // logLines is every line of the process's output that holds all of parts, which is how a slog
 // text line is matched: the message and the attribute that narrows it.
@@ -372,8 +367,6 @@ func readStreamFrom(t *testing.T, js natsgo.JetStreamContext, head uint64) []con
 	return items
 }
 
-// streamMessage is one envelope the stream retains, the subject it is stored on and its sequence
-// there.
 type streamMessage struct {
 	seq     uint64
 	subject string

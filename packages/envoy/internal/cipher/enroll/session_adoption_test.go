@@ -1,7 +1,3 @@
-// session_adoption_test.go is the carry's second half: the next enrollment of a session name
-// under the same principal takes what the box the session left still holds, and nothing else
-// takes anything (dispatch://INFRA-1167). The first half, what an end leaves standing, is
-// session_carry_test.go, whose fixtures these tests build on.
 package enroll
 
 import (
@@ -63,7 +59,6 @@ func endsOfTheBox() []endOfTheBox {
 	}
 }
 
-// grantHolder is the enrollment a grant hangs off now.
 func grantHolder(t *testing.T, svc *Service, grant uuid.UUID) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -73,8 +68,6 @@ func grantHolder(t *testing.T, svc *Service, grant uuid.UUID) uuid.UUID {
 	return holder
 }
 
-// heldBySession is how many request and grant rows hang off every enrollment carrying the session
-// name, the count that says whether the session asked again or took what it had.
 func heldBySession(t *testing.T, svc *Service, session string) (requests, grants int) {
 	t.Helper()
 	if err := svc.Store.Pool.QueryRow(context.Background(), `select
@@ -86,7 +79,6 @@ func heldBySession(t *testing.T, svc *Service, session string) (requests, grants
 	return requests, grants
 }
 
-// carryPrincipalOf is the principal an enrollment records, "" for none.
 func carryPrincipalOf(t *testing.T, svc *Service, id uuid.UUID) string {
 	t.Helper()
 	var principal *string
@@ -99,8 +91,6 @@ func carryPrincipalOf(t *testing.T, svc *Service, id uuid.UUID) string {
 	return *principal
 }
 
-// withholdSecret records that the session of enrollment id asked for name and its operator took
-// it back, the row requests.Machine evaluates a later request with.
 func withholdSecret(t *testing.T, svc *Service, id uuid.UUID, name string) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `insert into withheld_secrets (enrollment_id, name) values ($1,$2)`, id, name); err != nil {
@@ -452,8 +442,6 @@ func TestAnAdoptedPredecessorIsNoLongerDormantSoTheCarrySweepTakesNothing(t *tes
 	}
 }
 
-// sessionIDName names a session id for a subtest's name: "none" for a launcher that stated no field at all
-// and "empty" for one that stated "".
 func sessionIDName(name *string) string {
 	if name == nil {
 		return "none"

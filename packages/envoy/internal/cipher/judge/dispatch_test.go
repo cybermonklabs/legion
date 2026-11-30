@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// newDispatchClient is the judge's Dispatch pointed at the stand-in, with a token file holding
-// token.
 func newDispatchClient(t *testing.T, d *dispatchStandIn, token string) Dispatch {
 	t.Helper()
 	return Dispatch{
@@ -160,8 +158,6 @@ func TestIssueTellsAMissingIssueFromAFailedRead(t *testing.T) {
 	}
 }
 
-// TestAnIssueWithNoSpecDocumentIsNoFailure: the spec read answering 404, or saying what it holds
-// is no document, leaves HasSpec false and the issue itself intact.
 func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusBadRequest} {
 		stand := newDispatch(t, "doing", testSpec)
@@ -210,10 +206,6 @@ func TestIssueRefusesAnUnreadableToken(t *testing.T) {
 	}
 }
 
-// TestAssigneeReadsTheIssueAlone: the broker asks Dispatch whose issue a Legion pod's claim names
-// in one GET of the issue, with the projected token, and never reads its spec. The answer is the
-// issue's assignee, and an issue nobody is assigned to answers "". A 404 is ErrNoIssue and any
-// other refusal a failure of the read, as for Issue.
 func TestAssigneeReadsTheIssueAlone(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	stand.issue["assignee"] = "ada@example.com"
@@ -239,9 +231,6 @@ func TestAssigneeReadsTheIssueAlone(t *testing.T) {
 	}
 }
 
-// TestTheJudgesIssueReadDoesNotReadTheAssignee: the judge's Issue decodes the issue's key, title
-// and status and nothing else, so an assignee Dispatch answers in another shape than a string
-// leaves the judge's read as it is, and fails the assignee read alone.
 func TestTheJudgesIssueReadDoesNotReadTheAssignee(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
 	stand.issue["assignee"] = map[string]any{"login": "ada@example.com"}
@@ -254,10 +243,6 @@ func TestTheJudgesIssueReadDoesNotReadTheAssignee(t *testing.T) {
 	}
 }
 
-// TestDispatchReadsAnAsk: the third read, GET /api/v1/asks/{id}, which the judge makes when a
-// request's reason cites an ask. It presents the same projected token, reads the ask
-// out of the body the route answers with, tells an ask Dispatch does not hold (404, ErrNoAsk)
-// from a read that failed, and refuses an answer that is no JSON object.
 func TestDispatchReadsAnAsk(t *testing.T) {
 	t.Run("the route, the token and the fields", func(t *testing.T) {
 		stand := newDispatch(t, "doing", testSpec)

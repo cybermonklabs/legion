@@ -35,8 +35,6 @@ const (
 	azureAuthorityHost = "login.example.net"
 )
 
-// azureRulesBindingAnAuthority is azureRules with the azure kind bound to two hosts:
-// azureAuthorityHost, the token authority, and the rig's bound host beside it.
 func azureRulesBindingAnAuthority() proxyrules.Rules {
 	rules := azureRules()
 	rules.Kinds[0].Hosts = []string{azureAuthorityHost, boundHost}
@@ -86,8 +84,6 @@ func boundRefusal(t *testing.T, r *rig, answer *http.Response, body, code, field
 	}
 }
 
-// noExchange fails t unless nothing reached the token endpoint or any other part of the bound
-// host, and the broker was asked for no access placeholder.
 func noExchange(t *testing.T, r *rig, stand *proxyrulestest.MicrosoftStand) {
 	t.Helper()
 	if sent := stand.Exchanges(); len(sent) != 0 {
@@ -101,9 +97,6 @@ func noExchange(t *testing.T, r *rig, stand *proxyrulestest.MicrosoftStand) {
 	}
 }
 
-// sentForm fails t unless sent, the form the token endpoint was sent, is want field for field
-// with the real federated token as its assertion, and holds no field want does not. A failure
-// names the fields and prints no assertion.
 func sentForm(t *testing.T, sent, want url.Values) {
 	t.Helper()
 	wanted := append(slices.Collect(maps.Keys(want)), "client_assertion")
@@ -184,8 +177,6 @@ func TestAzureExchangeIsBoundToItsDocument(t *testing.T) {
 			field: "tenant", stored: azureTenantID, sent: azureOtherTenantID,
 		},
 		{
-			// A tenant that only opens with the document's is another tenant: the path is read
-			// whole, not by its prefix.
 			name:  "a tenant that opens with the document's own",
 			path:  "/" + azureTenantID + "-and-more/oauth2/v2.0/token",
 			field: "tenant", stored: azureTenantID,
@@ -265,10 +256,7 @@ func TestAnExchangeSendsTheEndpointAFormOfItsOwn(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		path string
-		// form writes the row's own fields over tokenForm's.
 		form func(url.Values)
-		// want is every field the endpoint must be sent but the assertion, which is the real
-		// federated token on every row.
 		want url.Values
 	}{
 		{

@@ -168,16 +168,12 @@ func sweepFloors() map[string]map[string]sweepFloor {
 	}
 }
 
-// sweepFloor is the floor of one sweep of one base: the inputs that the reader and the derivation
-// read, as the base or as another state, and the inputs that they refused (sweepCount).
 type sweepFloor struct{ read, refused int }
 
 // markReadingsFloor is the count of readings of a member left out that
 // TestAMemberLeftOutOfAFileIsReadByItsMark read when the floor was written.
 const markReadingsFloor = 82
 
-// atFloor fails the test unless, of the inputs of the base name that the sweep judged (n), the reader
-// read at least the floor's count and refused at least the floor's count (sweepFloors).
 func atFloor(t *testing.T, sweep, name string, n sweepCount) {
 	t.Helper()
 	floor, held := sweepFloors()[sweep][name]
@@ -187,8 +183,6 @@ func atFloor(t *testing.T, sweep, name string, n sweepCount) {
 	}
 }
 
-// floorsCover fails the test unless the sweep has a floor of inputs for each base of bases and for
-// no other (sweepFloors).
 func floorsCover(t *testing.T, sweep string, bases map[string]fstest.MapFS) {
 	t.Helper()
 	if got, want := slices.Sorted(maps.Keys(sweepFloors()[sweep])), slices.Sorted(maps.Keys(bases)); !slices.Equal(got, want) {

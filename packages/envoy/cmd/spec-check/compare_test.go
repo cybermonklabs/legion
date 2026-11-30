@@ -17,29 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// The Detail of each rule of specgraph.Compare, as the command prints it.
 const (
 	unapprovedID   = "unapproved-id: the approved spec never held this id"
 	unapprovedText = "unapproved-text: the approved spec never held this text"
 	removedID      = "removed-id: the approved spec removed this id and never held this text for it"
 )
 
-// ciRefusal is what compare writes, and all it writes, when GITHUB_ACTIONS is true.
 const ciRefusal = "spec-check: compare does not run in a CI job (GITHUB_ACTIONS=true): R2 gives the comparison of the files with the approved spec at each push to Dispatch\n"
 
-// timeForm is a time as the forms of the JSON files name its type: Z or an offset, and an
-// upper-case T.
 const timeForm = `<RFC 3339 time with an upper-case T, and Z or an offset such as +01:00>`
 
-// approvedForm is the form of approved.json, as compare and print name it before the place of a
-// value of another type.
 const approvedForm = `{"nodes":[{"id":"<id>","removed":<true or false>,"partly_checked":<true or false>,"versions":[{"version":<whole number from 1>,"at":"` + timeForm + `","document":"<document>"}, …]}, …]}`
 
-// testCompare runs compare over each fixture of specgraph's comparison tests (testdata/compare),
-// each the approved spec and the files of one change: a node in a text that the approved spec
-// never held fails the comparison, and the command names it with its file and line; the files
-// that hold only approved texts pass, and the command names each approved node that the files do
-// not hold at its current text, of each kind.
 func testCompare(t *testing.T, binary string) {
 	covered := map[string]bool{}
 	for _, row := range []struct {
@@ -73,8 +62,6 @@ func testCompare(t *testing.T, binary string) {
 	}{
 		{"approved-text", "3 of 3", nil},
 		{"two-checks", "3 of 3", nil},
-		// R28: the files hold a statement and its check that the approved spec removed, in a text
-		// that it held. The comparison passes (R2) and names each of them.
 		{"removed-kept", "3 of 3", []string{
 			"statement an-order-is-paid-once: the files hold it, and the approved spec removed it",
 			"check a-second-payment-is-refused: the files hold it, and the approved spec removed it",
@@ -174,8 +161,6 @@ func testCompare(t *testing.T, binary string) {
 			if n.ID != "a-restart-keeps-each-order" && n.ID != "shipping" && n.ID != "orders-to-billing" && n.ID != "order" {
 				return
 			}
-			// Version 2 adds one word to the first line of the text of version 1 that ends a
-			// sentence.
 			n.Versions = append(n.Versions, specgraph.ApprovedVersion{
 				Version:  2,
 				At:       time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
@@ -279,10 +264,6 @@ func testCompare(t *testing.T, binary string) {
 				"spec-check: " + dir + noComparison,
 		})
 	})
-	// compare compares files whose only problems of Parse keep each node (specgraph.KeepsEachNode),
-	// each file in its printed form: a value that the schema refuses and the node keeps, and an empty
-	// file. Beside each, a text that the approved spec never held still fails the comparison (R2), so
-	// a compare that passed whenever such a problem stands fails here.
 	t.Run("compare fails on a text never approved beside a problem of Parse that keeps each node", func(t *testing.T) {
 		t.Parallel()
 		approved := fixture(t, "compare", "approved-text", "approved.json")
@@ -355,7 +336,6 @@ func testCompare(t *testing.T, binary string) {
 			stdout: "spec-check: " + empty + held + notInFiles,
 			stderr: "spec-check: " + empty + ": holds no spec file, so compare reads it as the empty tree\n",
 		})
-		// Over files, --allow-empty changes nothing.
 		dir := fixture(t, "compare", "approved-text", "spec")
 		expect(t, runBinary(t, binary, "", "compare", "--allow-empty", "--dir", dir, "--approved", approved), result{stdout: passLine(dir, "3 of 3")})
 	})
@@ -373,8 +353,6 @@ func testCompare(t *testing.T, binary string) {
 			code:   2,
 			stderr: "spec-check: " + bad + `: specgraph: approved node "order": it has no version` + "\n",
 		})
-		// A value of another type than the form needs is named by its place and the form, in the
-		// words of the package, for compare and print alike.
 		wrong := filepath.Join(t.TempDir(), "approved.json")
 		writeFile(t, wrong, []byte(`{"nodes":[{"id":"order","versions":[{"version":"1","at":"2026-11-10T00:00:00Z","document":""}]}]}`))
 		wrongType := "spec-check: " + wrong + ": specgraph: approved spec: it is not in the form " + approvedForm + `: the value at "/nodes/0/versions/0/version" is of another type` + "\n"
@@ -390,15 +368,10 @@ func testCompare(t *testing.T, binary string) {
 		for _, env := range [][]string{{"GITHUB_ACTIONS=true"}, {"GITHUB_ACTIONS=true", "CI=true"}} {
 			expect(t, runBinaryIn(t, binary, "", env, "compare", "--dir", dir, "--approved", approved), result{code: 2, stderr: ciRefusal})
 		}
-		// Only GITHUB_ACTIONS=true names a CI job: the comparison runs with CI=true alone, and where
-		// GITHUB_ACTIONS holds another value.
 		for _, env := range [][]string{{"CI=true"}, {"GITHUB_ACTIONS=false", "CI=true"}} {
 			expect(t, runBinaryIn(t, binary, "", env, "compare", "--dir", dir, "--approved", approved), result{stdout: passLine(dir, "3 of 3")})
 		}
 	})
-	// The refusal is the first thing compare does, so a CI job gets it, and nothing more, whatever
-	// the arguments: none, -h, a flag it does not take, files that do not exist, or an argument
-	// besides the flags.
 	t.Run("compare refuses in a CI job before it reads an argument", func(t *testing.T) {
 		t.Parallel()
 		missing := filepath.Join(t.TempDir(), "missing")
@@ -488,7 +461,6 @@ func passLine(dir, held string) string {
 	return "spec-check: " + dir + ": the approved spec held every text that the files hold; " + held + " approved statements are in the files at their current text\n"
 }
 
-// approvedOf is the approved spec of the compare fixture name, as compare's readApproved reads it.
 func approvedOf(t *testing.T, name string) specgraph.Approved {
 	t.Helper()
 	var stderr strings.Builder
@@ -499,8 +471,6 @@ func approvedOf(t *testing.T, name string) specgraph.Approved {
 	return a
 }
 
-// approvedCopy is the path of a copy of the approved.json of the compare fixture name, with edit
-// applied to each node before specgraph.WriteApproved writes the copy.
 func approvedCopy(t *testing.T, name string, edit func(n *specgraph.ApprovedNode)) string {
 	t.Helper()
 	a := approvedOf(t, name)
@@ -517,9 +487,6 @@ func approvedCopy(t *testing.T, name string, edit func(n *specgraph.ApprovedNode
 	return path
 }
 
-// editApproved decodes the approved.json at path as the approved nodes of specgraph, lets edit
-// change, add or take out nodes, and writes back the nodes that edit returns, each with removed and
-// partly_checked. A test of a file that is not valid edits its bytes instead (replaceIn).
 func editApproved(t *testing.T, path string, edit func(nodes []specgraph.ApprovedNode) []specgraph.ApprovedNode) {
 	t.Helper()
 	var file struct {
@@ -530,9 +497,6 @@ func editApproved(t *testing.T, path string, edit func(nodes []specgraph.Approve
 	writeJSONFile(t, path, file)
 }
 
-// compare and print read approved.json through the one strict JSON reader, as state does: a member
-// written in other letters or given two times, and a byte that is not UTF-8, are exit 2 with one
-// line that names the file.
 func TestTheApprovedSpecIsReadStrictly(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -555,7 +519,6 @@ func TestTheApprovedSpecIsReadStrictly(t *testing.T) {
 	}
 }
 
-// noComparison is the last line of compare for files that it does not compare, after the directory.
 const noComparison = ": the files do not parse, or are not as print writes them, so no comparison was made\n"
 
 // compare makes no comparison of a file that is not in its printed form:
@@ -576,7 +539,6 @@ func TestCompareMakesNoComparisonOfAFileThatIsNotPrinted(t *testing.T) {
 		return "---\ntype: term\nid: a-day\n" + name + "\ndefinition:\n" + definition + "\n"
 	}
 	const day = "  - A day is a unit of time."
-	// readsAs is the document that Print writes for the term that yaml.v3 reads from file.
 	readsAs := func(t *testing.T, file string) string {
 		t.Helper()
 		tree, _ := specgraph.Parse(map[string][]byte{"terms.yaml": []byte(file)})
@@ -592,10 +554,6 @@ func TestCompareMakesNoComparisonOfAFileThatIsNotPrinted(t *testing.T) {
 		}
 		return document
 	}
-	// row is one file and its approved text ("" for yaml.v3's reading of it, readsAs), and the
-	// not-printed line that compare and tree print for it: line is got in the file, print writes
-	// want there, and why names what differs. A row with no got takes any not-printed line of the
-	// term that names the way out.
 	type row struct {
 		name, approved, file string
 		line                 int
@@ -660,8 +618,6 @@ func TestCompareMakesNoComparisonOfAFileThatIsNotPrinted(t *testing.T) {
 	})
 }
 
-// withoutDocument is text, a spec file, with the document of the node id taken out, from its
-// "---" line to the next.
 func withoutDocument(t *testing.T, text, id string) string {
 	t.Helper()
 	var kept []string

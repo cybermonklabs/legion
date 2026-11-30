@@ -23,15 +23,6 @@ import (
 // last bubble; a bubble begun later would give up as it began, which fails the row by name.
 const awaitChildGuard = time.Minute
 
-// A wait on what is armed whose timer no one arms waits on the fake's signal until the end of the
-// wait the tests share, and fails its row there by name, with what its last reading saw: AwaitArmed,
-// AwaitArmedAt and AwaitArmedCountAt each, in a child of this binary
-// (TestAWaitForATimerNoOneArmsChild). Each of the child's waits runs in a synctest bubble, and
-// another goroutine of the bubble logs that the wait was still waiting once every other goroutine
-// of the bubble had blocked; the bubble's clock then moves to the wait's end, its one timer, where
-// the wait reads once more, writes its line to stderr and fails the child's row with the same text.
-// A wait that gave up at its first reading, before its end, logs no such line; one that never gave
-// up holds the child to its guard; one that gave up with another text writes no line the row reads.
 func TestAWaitForATimerNoOneArmsGivesUpByName(t *testing.T) {
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], awaitChildGuard, "^TestAWaitForATimerNoOneArmsChild$", childEnv+"=1")
 	if err == nil {
@@ -171,12 +162,6 @@ func closedOnceBlocked(returned <-chan struct{}) bool {
 	}
 }
 
-// TestAWaitForATimerNoOneArmsChild is the child of TestAWaitForATimerNoOneArmsGivesUpByName: each
-// row waits in a synctest bubble (testwait.Bubble) for a timer no one arms, beside a timer due
-// elsewhere where the wait looks for one deadline, or beside one fewer at its deadline than it
-// counts, and so fails at the shared wait's end. Another goroutine of the bubble logs, once every
-// other goroutine of the bubble has blocked, that the wait was still waiting. It runs only when the
-// parent re-executes this binary.
 func TestAWaitForATimerNoOneArmsChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestAWaitForATimerNoOneArmsGivesUpByName")

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/broker_test.go
 //go:build linux
 
 package helper
@@ -293,9 +292,6 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		rid, _ := body["runtime_id"].(string)
 		if existingID, ok := f.runtimeIDToID[rid]; ok {
 			if _, live := f.enrolled[existingID]; live {
-				// The runtime_id-keyed conflict path (enroll.go's recoverConflict): a different
-				// key for a runtime that already has a live row is refused outright, not handed
-				// a fresh enrollment.
 				f.conflicts++
 				writeJSON(w, 409, map[string]string{"code": "ALREADY_ENROLLED", "error": "this runtime is already enrolled and live"})
 				return
@@ -632,10 +628,6 @@ func fakeConfirmationCode() string {
 	return string(code[:4]) + "-" + string(code[4:])
 }
 
-// lastProofSubject verifies the Proof header the fake's most recent Enroll call carried against
-// the thumbprint of the key that logged in for the credential this fake issued — exactly as the
-// real broker's AuthenticateLauncher would, via proof.Verifier.LookupLauncher — and returns its
-// Subject. It fails the test on any verification error.
 func (f *fakeBroker) lastProofSubject(t *testing.T) proof.Subject {
 	t.Helper()
 	f.mu.Lock()
@@ -694,7 +686,6 @@ func operatorFile(t *testing.T, operator string) string {
 	return of
 }
 
-// machineFilePath is a machine file path in a fresh temp directory, for a test Broker's MachineFile.
 func machineFilePath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(t.TempDir(), "agent-secrets", "machine.json")

@@ -65,8 +65,6 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		f.requireDocumentWritten(t, index)
 	})
 
-	// The steps the write takes, in the order it takes them, each with the statement that takes
-	// it, the table a lock on which says it has run, and how it is held for document index.
 	holdTable := func(table string) func(*testing.T, pgx.Tx, int) {
 		return func(t *testing.T, holder pgx.Tx, _ int) {
 			t.Helper()
@@ -175,8 +173,6 @@ func (f *seedLockFixture) holdIndexTuple(t *testing.T, holder pgx.Tx, index int)
 	}
 }
 
-// documentRefKey is the ref_key of document index as writeDocument addresses its node
-// (graphstore.ArtifactRefKey): its issue's key and its slug.
 func (f *seedLockFixture) documentRefKey(index int) string {
 	document := f.run.plan.documents[index]
 	return graphstore.ArtifactRefKey(f.run.plan.issues[document.Issue].Key, f.run.plan.projects[document.Project].Key, "", document.Slug)
@@ -236,9 +232,6 @@ func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 	return tables
 }
 
-// requireDocumentWritten holds a write to what it writes: every block row of the document naming
-// its block's node, a node of the store for each, and the in_document tuple of each, so the write
-// the test followed is the one that committed.
 func (f *seedLockFixture) requireDocumentWritten(t *testing.T, index int) {
 	t.Helper()
 	document := f.run.plan.documents[index].ID

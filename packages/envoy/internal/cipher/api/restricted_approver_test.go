@@ -41,14 +41,6 @@ import (
 // restricted member.
 const restrictedGuest = "guest@outside.example"
 
-// TestTheApproverRoutesGiveARestrictedMemberNothing: two grants of SHARED_KEY the model judge
-// approved in anyone's stead, and an expired request for it, all of PRIV, whose list names carol
-// and restrictedGuest. restrictedGuest's grant list does not hold the first grant, and their revoke
-// of it and their dismissal of the request are 403 NOT_APPROVER, each saying that a restricted
-// member is no approver of a secret, with nothing written. While Dispatch answers carol's member
-// kind with one this broker does not know, her dismissal and her revoke of the second grant are
-// 503 MEMBER_KIND_UNCHECKABLE with nothing written. The control: once Dispatch calls carol a full
-// member, her grant list holds the first grant, and she dismisses the request and ends that grant.
 func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
@@ -155,13 +147,6 @@ func TestTheApproverRoutesGiveARestrictedMemberNothing(t *testing.T) {
 	})
 }
 
-// TestARestrictedMemberDeniesNoServicesLoginOnTheRoute: a service's login a broker from before
-// token logins opened, still pending, which anyone signed in may deny
-// (TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved). POST
-// /v1/credential-requests/{record}/deny relayed for restrictedGuest is 403 NOT_APPROVER, and for
-// carol while Dispatch answers her a member kind this broker does not know 503
-// MEMBER_KIND_UNCHECKABLE, each deciding nothing; for bob, a full member, the control, it is 200
-// denied.
 func TestARestrictedMemberDeniesNoServicesLoginOnTheRoute(t *testing.T) {
 	t.Parallel()
 	access := &projectaccesstest.Swappable{}
@@ -208,9 +193,6 @@ func requireRestrictedWords(t *testing.T, what string, got answerRead, verb stri
 	}
 }
 
-// insertLegacyServiceLogin writes the Legion daemon's machine login on cluster.example as a broker
-// from before token logins opened it, waiting on anyone, with the user code code and the deadline
-// expires, and answers its record's id.
 func (ts *testServer) insertLegacyServiceLogin(t *testing.T, code string, expires time.Time) string {
 	t.Helper()
 	body := record.Body{
@@ -229,9 +211,6 @@ func (ts *testServer) insertLegacyServiceLogin(t *testing.T, code string, expire
 	return body.ID()
 }
 
-// restrictedStand is a Dispatch stand-in that calls restrictedGuest a restricted member and carol
-// and bob full members, behind a client a test swaps, and a broker that asks it from both the
-// request machine and the enroll service.
 func restrictedStand(t *testing.T) (*testServer, *projectaccesstest.Swappable, *projectaccesstest.Server) {
 	t.Helper()
 	access := &projectaccesstest.Swappable{}
@@ -248,12 +227,6 @@ func restrictedStand(t *testing.T) (*testServer, *projectaccesstest.Swappable, *
 	return ts, access, stand
 }
 
-// TestAServicesLegacyLoginIsOnNoRestrictedMembersList: a service's machine login a broker from
-// before token logins opened waits on anyone, so it is on every signed-in person's Inbox, pending
-// and, once its deadline passed, expired until somebody dismisses it, which takes it off every
-// list. A person Dispatch calls a restricted member is no approver of it: GET /v1/pending lists
-// them neither record, and their dismissal of the expired one is 403 NOT_APPROVER, saying why,
-// dismissing nothing. The control: bob, a full member, lists both and dismisses the expired one.
 func TestAServicesLegacyLoginIsOnNoRestrictedMembersList(t *testing.T) {
 	t.Parallel()
 	ts, _, _ := restrictedStand(t)
@@ -301,7 +274,6 @@ func TestAServicesLegacyLoginIsOnNoRestrictedMembersList(t *testing.T) {
 	})
 }
 
-// machineLoginIDs is the ids of the machine logins GET /v1/launcher-credentials lists to person.
 func (ts *testServer) machineLoginIDs(t *testing.T, person string) []string {
 	t.Helper()
 	var ids []string
@@ -311,15 +283,12 @@ func (ts *testServer) machineLoginIDs(t *testing.T, person string) []string {
 	return ids
 }
 
-// revokeMachineLoginAs is POST /v1/launcher-credentials/{id}/revoke-by-approver relayed for
-// person.
 func (ts *testServer) revokeMachineLoginAs(t *testing.T, person, id string) answerRead {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodPost, "/v1/launcher-credentials/"+id+"/revoke-by-approver", map[string]any{"approver": person})
 	return answerOf(t, status, body)
 }
 
-// machineLoginLive reports whether machine login id has not been revoked.
 func (ts *testServer) machineLoginLive(t *testing.T, id string) bool {
 	t.Helper()
 	return slices.Equal(ts.column(t, `select (revoked_at is null)::text from launcher_credentials where id=$1`, id), []string{"true"})
@@ -530,9 +499,6 @@ func TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine(t *testing.T) {
 	}
 }
 
-// hangsUpAfterKinds is a projectaccess.Access whose member-kind read is answered, and whose
-// caller hangs up just after: hangUp runs once the answer is in hand, before the read returns.
-// Every other question it answers as answers does.
 type hangsUpAfterKinds struct {
 	answers projectaccess.Access
 	hangUp  func()

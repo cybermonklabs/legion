@@ -271,7 +271,6 @@ func TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax(t *testing.T) {
 	}
 }
 
-// flatText is every text node's text in document order.
 func flatText(node *Node) string {
 	if node.Type == "text" {
 		return node.Text
@@ -866,7 +865,6 @@ func TestRenderEscapesASetextUnderlineAfterAHardBreak(t *testing.T) {
 	}
 }
 
-// blockKindsOf is the block types of doc, depth first.
 func blockKindsOf(doc *Node) string {
 	var kinds []string
 	var walk func(*Node)
@@ -960,17 +958,12 @@ func TestRenderKeepsStoredMarkdownThatReadsBack(t *testing.T) {
 		// stays as the writer before sjawhar/legion#1464 wrote it.
 		"- a\n\n  :::callout{#t1 kind=\"note\" title=\"T\"}\n  ```\n  \n  ```\n  :::\n",
 		"1. a\n\n   :::callout{#t1 kind=\"note\" title=\"T\"}\n   ```\n   \n   ```\n   :::\n2. b\n",
-		// No blank lines after an item that ends in a list in a quote, where that list is spread by
-		// the one blank line after its own first item, written as the quote's marker alone.
 		"> - a\n>   - b\n>\n>   - c\n> - z\n",
-		// A blank line after a list in a typed block in a footnote definition, where it spreads a last
-		// item that is spread already.
 		"ref[^n] here.\n\n[^n]: :::callout{#c kind=\"note\" title=\"\"}\n    - a\n\n      > q\n\n    > q\n    :::\n\n    tail\n",
 		// Reference-shaped text whose label lowercases to a defined label's, which the writer
 		// before sjawhar/legion#1464 escaped: the engine keeps `İ` apart from `i`, and the escaped
 		// text reads back as the same text.
 		"Ref[^i] and \\[^İ] text.\n\n[^i]: Def.\n",
-		// A link labelled with an address, to the address itself or to its mailto: URL.
 		"Write to [a@b.test](a@b.test).\n",
 		"Write to [a@b.test](mailto:a@b.test).\n",
 	} {

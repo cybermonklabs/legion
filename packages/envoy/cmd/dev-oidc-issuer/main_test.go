@@ -188,8 +188,6 @@ func startRunLogging(t *testing.T, args ...string) (string, *lockedBuffer) {
 	return awaitListening(t, &stderr), &stderr
 }
 
-// discoveryEndpoints reads the issuer's discovery document and answers the authorization and
-// token endpoints it names, failing the test unless they are the issuer's own.
 func discoveryEndpoints(t *testing.T, issuerURL string) (authorization, token string) {
 	t.Helper()
 	response, err := http.Get(issuerURL + "/.well-known/openid-configuration")
@@ -208,7 +206,6 @@ func discoveryEndpoints(t *testing.T, issuerURL string) (authorization, token st
 	return discovery.AuthorizationEndpoint, discovery.TokenEndpoint
 }
 
-// secretFile writes content to a file of t's own and answers its path.
 func secretFile(t *testing.T, content string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "client-secret")
@@ -218,14 +215,10 @@ func secretFile(t *testing.T, content string) string {
 	return file
 }
 
-// authorizeURL is the authorization request the confidential client clientID sends the browser
-// to, naming testRedirect.
 func authorizeURL(endpoint, clientID, state, nonce string) string {
 	return authorizeURLTo(endpoint, clientID, testRedirect, state, nonce)
 }
 
-// authorizeURLTo is the authorization request the confidential client clientID sends the browser
-// to, naming redirect as its redirect URI.
 func authorizeURLTo(endpoint, clientID, redirect, state, nonce string) string {
 	return endpoint + "?" + url.Values{
 		"client_id":     {clientID},
@@ -237,8 +230,6 @@ func authorizeURLTo(endpoint, clientID, redirect, state, nonce string) string {
 	}.Encode()
 }
 
-// authorize follows authURL as a browser does and answers the code the issuer redirects back to
-// testRedirect with, failing unless it redirects there with state.
 func authorize(t *testing.T, authURL, state string) string {
 	t.Helper()
 	response, err := noRedirects.Get(authURL)
@@ -259,8 +250,6 @@ func authorize(t *testing.T, authURL, state string) string {
 	return query.Get("code")
 }
 
-// postAs posts form to endpoint as clientID authenticating with secret, and answers the status
-// and the body.
 func postAs(t *testing.T, endpoint, clientID, secret string, form url.Values) (int, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
@@ -278,8 +267,6 @@ func postAs(t *testing.T, endpoint, clientID, secret string, form url.Values) (i
 	return response.StatusCode, body
 }
 
-// exchangeCode posts code to the token endpoint as clientID authenticating with secret, and
-// answers the status and body.
 func exchangeCode(t *testing.T, endpoint, clientID, code, secret string) (int, []byte) {
 	t.Helper()
 	return postAs(t, endpoint, clientID, secret, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {testRedirect}})
@@ -494,12 +481,6 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 	}
 }
 
-// TestRunRefusesACodeFlowItCannotServe pins the usage refusals of --code-flow, --device-flow and
-// --sign-in-as, each exit 2 naming what is wrong before any issuer runs: a --code-flow with no
-// secret file or no callback, a callback that is not an absolute http or https URL or that
-// carries a fragment (RFC 6749 section 3.1.2), a secret file that cannot be read or holds only
-// whitespace, one client id named twice by either flag or once by each, --sign-in-as with no flow
-// to sign in at, and a --sign-in-as that is not an email address.
 func TestRunRefusesACodeFlowItCannotServe(t *testing.T) {
 	secret := secretFile(t, testClientSecret)
 	client := testClientID + "=" + secret + "=" + testCallback
@@ -534,7 +515,6 @@ func TestRunRefusesACodeFlowItCannotServe(t *testing.T) {
 	}
 }
 
-// deviceAuthorization is the answer a device authorization request gets (RFC 8628 section 3.2).
 type deviceAuthorization struct {
 	DeviceCode              string `json:"device_code"`
 	UserCode                string `json:"user_code"`
@@ -544,9 +524,6 @@ type deviceAuthorization struct {
 	Interval                int    `json:"interval"`
 }
 
-// deviceEndpoint reads the issuer's discovery document and answers the device authorization
-// endpoint it names, failing the test unless it is the issuer's own and the document names the
-// device code grant among the grants it supports.
 func deviceEndpoint(t *testing.T, issuerURL string) string {
 	t.Helper()
 	response, err := http.Get(issuerURL + "/.well-known/openid-configuration")
@@ -578,15 +555,11 @@ func deviceAuthorize(t *testing.T, endpoint, clientID string) (int, []byte) {
 	return response.StatusCode, body
 }
 
-// pollDevice polls the token endpoint with deviceCode as clientID authenticating with secret,
-// the way a device waiting on a person does, and answers the status and the body.
 func pollDevice(t *testing.T, endpoint, clientID, deviceCode, secret string) (int, []byte) {
 	t.Helper()
 	return postAs(t, endpoint, clientID, secret, url.Values{"grant_type": {deviceCodeGrant}, "device_code": {deviceCode}})
 }
 
-// approveDeviceCode asks the issuer's loopback control route to approve userCode, as the person
-// who read it off the device types it in, and answers the status and the body.
 func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"user_code": userCode})
@@ -753,13 +726,8 @@ const (
 	testGitHubAudience = "legion-broker-github"
 )
 
-// actionsLine is the line the issuer logs for each --actions-token: the request token's file,
-// the run, and the request URL a job's ACTIONS_ID_TOKEN_REQUEST_URL takes.
 var actionsLine = regexp.MustCompile(`dev-oidc-issuer: (\S+) holds the request token of (\S+)'s Actions run \(request URL (\S+)\)`)
 
-// askActions asks requestURL for a run's token as a job's client asks GitHub: GET, with audience
-// added to the URL's own query ("" for none) and bearer as the request token ("" for no
-// Authorization header at all). It answers the status, the content type and the body.
 func askActions(t *testing.T, requestURL, audience, bearer string) (int, string, []byte) {
 	t.Helper()
 	target := requestURL
@@ -821,8 +789,6 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		t.Fatalf("the request token file holds %q with mode %v, want a token readable by its owner alone", requestToken, info.Mode().Perm())
 	}
 
-	// minted asks for audience with the request token and answers the claims of the token the
-	// answer's value holds, once that token verifies against the issuer for that audience.
 	minted := func(audience, verifiedFor string) map[string]any {
 		t.Helper()
 		status, contentType, body := askActions(t, requestURL, audience, requestToken)

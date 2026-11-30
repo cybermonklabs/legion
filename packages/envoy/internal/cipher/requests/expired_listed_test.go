@@ -25,8 +25,6 @@ import (
 // Dispatch's list asks.
 var bothStates = PendingStates{Pending: true, Expired: true}
 
-// listedStates is login's list in the states asked, each row as "<record id>=<state>" in the
-// list's own order.
 func listedStates(t *testing.T, m *Machine, login string, states PendingStates) []string {
 	t.Helper()
 	rows, err := m.PendingForApprover(context.Background(), login, states)
@@ -40,8 +38,6 @@ func listedStates(t *testing.T, m *Machine, login string, states PendingStates) 
 	return out
 }
 
-// listedRow is login's row for recordID in the states asked; ok is false when the list does not
-// hold it.
 func listedRow(t *testing.T, m *Machine, login string, states PendingStates, recordID string) (row PendingSummary, ok bool) {
 	t.Helper()
 	rows, err := m.PendingForApprover(context.Background(), login, states)
@@ -56,11 +52,8 @@ func listedRow(t *testing.T, m *Machine, login string, states PendingStates, rec
 	return PendingSummary{}, false
 }
 
-// listing is one "<record id>=<state>" row as listedStates writes it.
 func listing(recordID, state string) string { return recordID + "=" + state }
 
-// pastDeadline moves request requestID's pending_expires_at an hour into the past, as though its
-// deadline had passed with no sweep run since, and answers the deadline it now has.
 func pastDeadline(t *testing.T, m *Machine, requestID string) time.Time {
 	t.Helper()
 	var deadline time.Time
@@ -71,8 +64,6 @@ func pastDeadline(t *testing.T, m *Machine, requestID string) time.Time {
 	return deadline
 }
 
-// requestRow is request requestID's whole row as text, which a change to any of its columns
-// changes.
 func requestRow(t *testing.T, m *Machine, requestID string) string {
 	t.Helper()
 	var row string
@@ -113,8 +104,6 @@ func insertMachineLogin(t *testing.T, m *Machine, approver, host, code string, e
 	return insertLoginRecord(t, m, approver, approver, record.AuthorizationDetail{Type: record.KindLauncherCredential, Identifier: host}, code, expires)
 }
 
-// insertLoginRecord writes a machine login's record waiting on approver, its request object signed
-// with loginHint for detail, with the deadline expires and the user code code, and answers its id.
 func insertLoginRecord(t *testing.T, m *Machine, approver, loginHint string, detail record.AuthorizationDetail, code string, expires time.Time) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -141,14 +130,10 @@ func insertLoginRecord(t *testing.T, m *Machine, approver, loginHint string, det
 	return body.ID()
 }
 
-// machineLogins is the machine-login service over m's store, as the broker wires it for decisions
-// and for the sweep.
 func machineLogins(m *Machine) *machine.Service {
 	return &machine.Service{Store: m.Store, Audience: m.Audience, Skew: m.Skew}
 }
 
-// linesOf are the lines capture holds whose message is message, each as its attributes and its
-// level under "level".
 func linesOf(capture *logtest.Recorder, message string) []map[string]string {
 	var lines []map[string]string
 	for _, r := range capture.Records() {
@@ -162,14 +147,6 @@ func linesOf(capture *logtest.Recorder, message string) []map[string]string {
 	return lines
 }
 
-// TestExpiredSecretRequestStaysListedUntilDismissed is check c-expired-request-listed's sequence
-// for a secret request. Two requests wait on one approver, both enrollments live, and one is moved
-// past its deadline with no sweep run. The list that asks for both states holds both, the moved one
-// expired and the other pending, the pending one first; approving or denying the moved one is
-// ErrExpired and changes nothing. After the sweep both are still listed as they were, and the other
-// request is untouched. The approver's dismissal takes the moved one out, and a second dismissal
-// answers the first one's values and writes nothing; each is logged once. The list that asks for
-// no state holds the overdue request before the sweep and not after it, as it always did.
 func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
@@ -255,10 +232,6 @@ func TestExpiredSecretRequestStaysListedUntilDismissed(t *testing.T) {
 	}
 }
 
-// TestExpiredMachineLoginStaysListedUntilDismissed is the same sequence for a machine login, as
-// Verification v2 asks: two machine logins wait on one approver, one written with a deadline
-// already passed. Its decisions are machine.ErrLoginExpired, the machine-login form of the refusal
-// the check calls ErrExpired, and write no event; the sweep is machine.Service.ExpirePending.
 func TestExpiredMachineLoginStaysListedUntilDismissed(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -350,11 +323,6 @@ func TestExpiredRowsAreListedAfterThePendingOnesEachNewestFirst(t *testing.T) {
 	}
 }
 
-// TestExpiredDismissRefusesWhatIsNotAnExpiredRecordOfTheLogin pins Dismiss's refusals: an id that
-// names no record is pgx.ErrNoRows; a login whose list does not hold the record, an empty login
-// and the anyone sentinel are record.ErrNotApprover; a record whose deadline is still ahead is
-// ErrNotExpired; and a decided record is ErrTerminal, whether its deadline has passed since or
-// not. None of them writes a dismissal.
 func TestExpiredDismissRefusesWhatIsNotAnExpiredRecordOfTheLogin(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)
@@ -400,12 +368,6 @@ func TestExpiredDismissRefusesWhatIsNotAnExpiredRecordOfTheLogin(t *testing.T) {
 	}
 }
 
-// TestExpiredSharedRequestOneLoginDismissesLeavesEveryList pins decision 3 under the notify rule
-// (credential_requests.notify): a request for a shared secret waits on anyone, and once it
-// expires it stays on the lists it was on while pending. One nobody is responsible for is on every
-// signed-in person's list, and one with a responsible person on that person's alone. Anyone may
-// dismiss it either way, and the first person's dismissal takes it out of every list; a second
-// person's dismissal answers the first one's.
 func TestExpiredSharedRequestOneLoginDismissesLeavesEveryList(t *testing.T) {
 	t.Parallel()
 	const bob, carol = "bob@example.com", "carol@example.com"
@@ -457,11 +419,6 @@ func TestExpiredSharedRequestOneLoginDismissesLeavesEveryList(t *testing.T) {
 	})
 }
 
-// TestExpiredRequestWhoseSessionEndedIsListedAndDismissed pins decision 6 for both ways a session
-// ends its request before any expiry sweep: its own cancel (Machine.Cancel), and its enrollment's
-// end (enroll.Service.EndLapsed), each of which cancels a pending request whatever its deadline.
-// A request cancelled after its deadline had passed is still listed expired, a decision of it
-// is ErrTerminal, its record reads cancelled, and the approver dismisses it like any other.
 func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 	t.Parallel()
 	ends := map[string]func(t *testing.T, m *Machine, enrollmentID, requestID string){
@@ -519,9 +476,6 @@ func TestExpiredRequestWhoseSessionEndedIsListedAndDismissed(t *testing.T) {
 	}
 }
 
-// TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed is decision 6's other half: a request
-// its session cancelled while its deadline was still ahead never reached the deadline, so no list
-// holds it and it has nothing to dismiss.
 func TestExpiredRequestCancelledBeforeItsDeadlineIsNotListed(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -578,11 +532,6 @@ func TestExpiredRecordLeftOutOfAStatesListIsNotLogged(t *testing.T) {
 	}
 }
 
-// TestReadRecordReadsAnOverdueRecordExpiredBeforeTheSweep pins t4: a record still pending past its
-// deadline reads expired with no decision, before the sweep has ended it, for a secret request and
-// for a machine login, and a record before its deadline reads pending. A secret request's
-// ExpiresAt is its request's pending_expires_at, the deadline its decision compares. Once the
-// sweep has run, the secret request's expired event says the same.
 func TestReadRecordReadsAnOverdueRecordExpiredBeforeTheSweep(t *testing.T) {
 	t.Parallel()
 	m, _, _, approver := newFixture(t)

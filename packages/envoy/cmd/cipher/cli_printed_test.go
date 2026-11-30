@@ -53,7 +53,6 @@ func useBareEnvironment(t *testing.T) {
 	t.Cleanup(func() { passwdHome = original })
 }
 
-// runIn runs `agent-secrets args...` in-process.
 func runIn(args ...string) (stdout, stderr string, code int) {
 	var out, errOut bytes.Buffer
 	code = run(args, &out, &errOut)
@@ -147,9 +146,6 @@ func TestHelpNamesTheKeyDirVariableNotItsValue(t *testing.T) {
 	}
 }
 
-// TestEnrollWaitRefusalNamesTheRuleNotTheValue: an AGENT_SECRETS_ENROLL_WAIT that is no duration
-// is refused naming the variable and the rule it broke, never its value, by a use command and by
-// `identity --source` alike, exit 2; a duration still bounds the wait (the control).
 func TestEnrollWaitRefusalNamesTheRuleNotTheValue(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at cli_printed_test.go:167); it signals the test process or changes its signal handling (main.runIn, main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.useBareEnvironment, passwdHome set at cli_printed_test.go:52).
 	const secret = "hunter2pw-enrollwait-6a2d90"
@@ -181,8 +177,6 @@ func TestEnrollWaitRefusalNamesTheRuleNotTheValue(t *testing.T) {
 	}
 }
 
-// wantUnexpectedArgument is the refusal of an argument a form does not take, as every form prints
-// it, written out by hand.
 const wantUnexpectedArgument = "unexpected argument (not printed: an argument this form does not take may be a credential pasted in the wrong place)"
 
 // TestAnUnexpectedArgumentIsNotPrinted: a form that takes no such argument refuses it, exit 2,
@@ -371,7 +365,6 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		_, _ = w.Write([]byte(`{"partial":`))
 	}))
 	t.Cleanup(cutOff.Close)
-	// refused is a port this test holds that refuses each dial.
 	refused := "http://" + testport.Refused(t)
 	for _, broker := range []struct{ name, url, says string }{
 		{"nothing answers", refused, "the connection was refused"},

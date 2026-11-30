@@ -36,7 +36,6 @@ func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string)
 	}
 }
 
-// markedItemsOfKind is every item of kind whose state row carries the window arm's marker.
 func markedItemsOfKind(t *testing.T, database *store.Store, kind ItemKind) []string {
 	t.Helper()
 	tables, err := kind.tables()
@@ -55,7 +54,6 @@ func markedItemsOfKind(t *testing.T, database *store.Store, kind ItemKind) []str
 	return marked
 }
 
-// markedDocuments is every document whose version row carries the marker.
 func markedDocuments(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -210,8 +208,6 @@ func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 	}
 }
 
-// The same for the documents' backfill, whose arm reads the version where the items' reads the
-// sum.
 func TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowBackfillStates)

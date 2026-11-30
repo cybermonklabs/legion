@@ -14,7 +14,6 @@ import (
 	"testing"
 )
 
-// machineIdentities is testdata/machine-identities.json.
 type machineIdentities struct {
 	Identities []struct {
 		Kind      string   `json:"kind"`
@@ -26,10 +25,6 @@ type machineIdentities struct {
 	} `json:"identities"`
 }
 
-// TestEveryMachineIdentityReadsTheCorpusVariablesInOrder: for each kind the corpus says this
-// client takes, MachineIdentity given none of its variables refuses the first, given that one
-// refuses the next, and given all of them builds the identity; and the refusal of a kind it does
-// not know lists exactly the corpus's kinds.
 func TestEveryMachineIdentityReadsTheCorpusVariablesInOrder(t *testing.T) {
 	raw, err := os.ReadFile("testdata/machine-identities.json")
 	if err != nil {

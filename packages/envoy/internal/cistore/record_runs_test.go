@@ -22,7 +22,6 @@ const (
 	recordRunsSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 )
 
-// recordRunsCheck is one check run of recordRunsHead.
 func recordRunsCheck(name string, id uint64, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner:      recordRunsOwner,
@@ -52,10 +51,6 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
-// A head's runs are one write, and every rule a run meets written alone holds inside it: a queued
-// run never replaces the same run finished (observationMayReplace), an older run never replaces a
-// newer one of its name (checkRunIDIsOlder), and a run the record lacks is recorded. The write
-// moves the record's revision once, and a batch that changes nothing writes nothing.
 func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

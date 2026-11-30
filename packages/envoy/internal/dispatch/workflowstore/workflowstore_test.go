@@ -32,8 +32,6 @@ var t0 = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 
 func minute(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
-// implementer is the identity every write of the implementer's step of LEG-1 carries: task
-// default, step 2, kind step, role implementer, type implementation, its agent and generation 1.
 func implementer(id string) StepWrite {
 	return StepWrite{
 		ID:         id,
@@ -48,21 +46,17 @@ func implementer(id string) StepWrite {
 	}
 }
 
-// startOf is the write that starts a step: its identity and the moment it started.
 func startOf(identity StepWrite, started time.Time) StepWrite {
 	identity.StartedAt = new(started)
 	return identity
 }
 
-// endOf is the write that ends a step: its identity, its result and the moment it ended.
 func endOf(identity StepWrite, result string, ended time.Time) StepWrite {
 	identity.Result = new(result)
 	identity.EndedAt = new(ended)
 	return identity
 }
 
-// A step's start is one node of kind step, part of its issue by one asserted relation tuple, and
-// the read of that issue lists it, with attempt 1. The read of another issue lists nothing.
 func TestAStepIsANodePartOfItsIssue(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -103,9 +97,6 @@ func TestAStepIsANodePartOfItsIssue(t *testing.T) {
 	}
 }
 
-// The end of a step keeps every field its start wrote and adds its own: its result, its end, the
-// place it returned to, the model that answered and the handoff it reported, which is one
-// `reports` relation to that handoff.
 func TestTheEndWriteKeepsTheStart(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id, report := uuid.NewString(), uuid.NewString()
@@ -146,9 +137,6 @@ func TestTheEndWriteKeepsTheStart(t *testing.T) {
 	}
 }
 
-// A report that is empty states nothing, as an absent one: the end that carries one is taken
-// with its other fields, the node holds no report and the log no report tuple and no `reports`
-// relation, so the handoff a later write names is the run's report.
 func TestAnEmptyReportStatesNone(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id, report := uuid.NewString(), uuid.NewString()
@@ -213,8 +201,6 @@ func TestAnEndBeforeItsStartMakesTheNode(t *testing.T) {
 	}
 }
 
-// A second end of one step is taken and changes nothing: the first result and its time stand, and
-// the log gains no tuple.
 func TestAnEndAfterAnEndKeepsTheFirst(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -307,9 +293,6 @@ func TestARunKeepsTheDestinationOfTheEndThatSetItsResult(t *testing.T) {
 	}
 }
 
-// A write that names another value for a field the node holds leaves the held value, whichever of
-// the start and the end came first, and appends no tuple for it: the first value of each field
-// stands, in the write's answer and in the issue's read.
 func TestAHeldFieldKeepsItsFirstValue(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first := func(id string) StepWrite {
@@ -362,10 +345,6 @@ func TestAHeldFieldKeepsItsFirstValue(t *testing.T) {
 	}
 }
 
-// A write that does not name a field the node holds leaves it: the report the daemon writes to a
-// run that already ended names its identity and the report alone, and the run keeps the session
-// and the model its end wrote, in the write's answer, in the issue's read and in the log. An empty
-// session states nothing, as an absent one.
 func TestALateReportKeepsTheEndedRunsSession(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for name, session := range map[string]*string{"no session": nil, "an empty session": new("")} {
@@ -440,8 +419,6 @@ func TestAWriteThatMakesANodeNamesItsIdentity(t *testing.T) {
 	}
 }
 
-// An id is one step of one issue: a write of that id naming another issue is refused
-// ErrStepOtherIssue and moves neither the node nor the log.
 func TestAnIDOfAnotherIssueIsRefused(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -526,9 +503,6 @@ func TestTwoWritesOfOneIDAtOneTimeKeepBoth(t *testing.T) {
 	}
 }
 
-// Two ends of a run that started reach Dispatch at one time, neither naming the run's identity, so
-// neither makes the node. The second waits for the first, then reads its end and leaves it: the run
-// keeps the first end, and the log one tuple of each of its fields.
 func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -612,17 +586,14 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(1)),
 		inTask("docs", startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(1).Add(30*time.Second))),
 		startOf(ofKind(StepKindStep, 3, "tester", 1), minute(2)),
-		// A plan may name one role at two places: each place counts its own runs.
 		startOf(ofKind(StepKindStep, 4, "tester", 1), minute(2).Add(30*time.Second)),
 		startOf(ofKind(StepKindRetro, 0, "implementer", 1), minute(3)),
 		startOf(ofKind(StepKindMerge, 0, "merger", 1), minute(4)),
-		// The merge returned the task.
 		startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(5)),
 		inTask("docs", startOf(ofKind(StepKindStep, 2, "implementer", 1), minute(5).Add(30*time.Second))),
 		startOf(ofKind(StepKindStep, 3, "tester", 1), minute(6)),
 		startOf(ofKind(StepKindRetro, 0, "implementer", 1), minute(7)),
 		startOf(ofKind(StepKindMerge, 0, "merger", 1), minute(8)),
-		// A record of the next generation whose start never arrived: it is still the third.
 		ofKind(StepKindStep, 2, "implementer", 2),
 	}
 	// Written last first, so the order the read answers comes from the records and not from the
@@ -727,8 +698,6 @@ func TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID(t *testing.T) {
 	}
 }
 
-// Nothing a write does updates or deletes a tuple: each write appends, above every seq before it,
-// and every row an earlier write appended is still there with every column as it was.
 func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -886,11 +855,6 @@ func TestARetroOrAMergeTakesNoType(t *testing.T) {
 	}
 }
 
-// A run keeps the experiment its issue was drawn into and the variant drawn, as it keeps every
-// field, once: a start that names them sets both, an end that names none keeps them, and a later
-// write naming another variant changes nothing and appends nothing. The two are stated together:
-// a write naming one alone is refused, and so is a name outside the daemon's rule for the names its
-// settings declare; each refusal names the field and writes nothing.
 func TestAStepKeepsItsVariant(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -943,7 +907,6 @@ func TestAStepKeepsItsVariant(t *testing.T) {
 	}
 }
 
-// put writes one step in a transaction of its own and commits it, as the route does.
 func put(t *testing.T, pool *store.Pool, write StepWrite, at time.Time) Step {
 	t.Helper()
 	written, err := tryPut(pool, write, at)
@@ -953,8 +916,6 @@ func put(t *testing.T, pool *store.Pool, write StepWrite, at time.Time) Step {
 	return written
 }
 
-// committed runs write in a transaction of its own, commits it when the write is taken, and rolls
-// it back and answers the refusal when it is not, as the route does.
 func committed[T any](pool *store.Pool, write func(ctx context.Context, tx pgx.Tx) (T, error)) (T, error) {
 	ctx := context.Background()
 	var none T
@@ -970,7 +931,6 @@ func committed[T any](pool *store.Pool, write func(ctx context.Context, tx pgx.T
 	return written, tx.Commit(ctx)
 }
 
-// tryPut runs one step write in a transaction of its own (committed).
 func tryPut(pool *store.Pool, write StepWrite, at time.Time) (Step, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) { return PutStep(ctx, tx, write, daemon, at) })
 }
@@ -984,7 +944,6 @@ func issueSteps(t *testing.T, pool *store.Pool, issue string) []StepRead {
 	return steps
 }
 
-// stepOf is the run id as the read of issue lists it; a read that does not list it fails the test.
 func stepOf(t *testing.T, pool *store.Pool, issue, id string) StepRead {
 	t.Helper()
 	steps := issueSteps(t, pool, issue)
@@ -1016,7 +975,6 @@ type loggedTuple struct {
 	asserted                             bool
 }
 
-// wholeLog is every tuple row of the database in the order it was appended.
 func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
@@ -1082,7 +1040,6 @@ func tableShape(t *testing.T, pool *store.Pool, table string) shape {
 	}
 }
 
-// valueTuples counts the value tuples the log holds of one attribute of one step.
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
 	t.Helper()
 	var count int
@@ -1095,7 +1052,6 @@ func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
 	return count
 }
 
-// destination is a run's returned_to as a failure message prints it.
 func destination(returned *int) string {
 	if returned == nil {
 		return "none"

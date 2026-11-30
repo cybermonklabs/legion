@@ -41,8 +41,6 @@ import (
 // acme is the import path of the packages of testdata/gotest/cases, before the package's name.
 const acme = "example.com/acme/gotest/"
 
-// Each top-level test gives one entry with its outcome, in the order the tests ran. Under
-// -count=2 each test runs two times, and each run is an entry of its own.
 func TestReadGoTestJSONReadsEachOutcome(t *testing.T) {
 	t.Parallel()
 	readReports(t, []reportRow{
@@ -272,8 +270,6 @@ func TestOutputKeepsItsStartAndItsEnd(t *testing.T) {
 	}
 }
 
-// The bound counts bytes, and each part starts and ends at a whole UTF-8 character: a character
-// that the cut falls inside goes with the cut bytes.
 func TestOutputIsCutAtItsBound(t *testing.T) {
 	t.Parallel()
 	x := strings.Repeat
@@ -302,9 +298,6 @@ func TestOutputIsCutAtItsBound(t *testing.T) {
 	}
 }
 
-// While the report is read, a run keeps the first 4 KiB of what its test wrote and at most twice
-// the last 60 KiB after them, however much the test writes: 1 MiB written through one run keeps
-// 4,096 bytes and at most 122,880 more.
 func TestARunKeepsABoundedPartOfItsOutput(t *testing.T) {
 	t.Parallel()
 	var r run
@@ -317,7 +310,6 @@ func TestARunKeepsABoundedPartOfItsOutput(t *testing.T) {
 	}
 }
 
-// A report with a line that is no JSON value is refused. An empty report holds no test.
 func TestReadGoTestJSONRefusesALineThatIsNoEvent(t *testing.T) {
 	t.Parallel()
 	if _, err := ReadGoTestJSON(strings.NewReader("{\"Action\":\"run\",\"Package\":\"p\",\"Test\":\"TestA\"}\nok  \tp\t0.1s\n")); err == nil {
@@ -344,9 +336,6 @@ func TestAReportOfAGoBefore127IsRefused(t *testing.T) {
 	}
 }
 
-// A JSON value that decodes and is no event, a null or an object with no Action, is refused too,
-// alone, before an event and after one. The control, the same report with each such value left
-// out, reads with no error.
 func TestReadGoTestJSONRefusesAValueWithNoAction(t *testing.T) {
 	t.Parallel()
 	const event = `{"Action":"run","Package":"p","Test":"TestA"}` + "\n" +
@@ -371,13 +360,11 @@ func TestReadGoTestJSONRefusesAValueWithNoAction(t *testing.T) {
 	}
 }
 
-// reportRow is a report of testdata/gotest and the entries that ReadGoTestJSON gives for it.
 type reportRow struct {
 	file string
 	want []string // "<package> <test> <outcome>"
 }
 
-// readReports reads each row's report in a subtest named for its file.
 func readReports(t *testing.T, rows []reportRow) {
 	t.Helper()
 	for _, row := range rows {
@@ -390,7 +377,6 @@ func readReports(t *testing.T, rows []reportRow) {
 	}
 }
 
-// readReport reads testdata/gotest/<file> through ReadGoTestJSON.
 func readReport(t *testing.T, file string) []TestOutcome {
 	t.Helper()
 	f, err := os.Open("testdata/gotest/" + file)
@@ -429,7 +415,6 @@ func reportOf(output string) string {
 	return b.String()
 }
 
-// outcomes is "<package> <test> <outcome>" for each entry, in order.
 func outcomes(report []TestOutcome) []string {
 	var all []string
 	for _, o := range report {

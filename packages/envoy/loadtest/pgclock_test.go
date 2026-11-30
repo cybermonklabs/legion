@@ -48,9 +48,6 @@ func newFakePGClock(ahead time.Duration) *fakePGClock {
 	}
 }
 
-// TestPGClockOffsetIsPostgresMinusTheMidpointOfTheFastestRead: the offset is positive when
-// Postgres's clock is ahead and negative when it is behind, and comes from the read with the
-// smallest round trip.
 func TestPGClockOffsetIsPostgresMinusTheMidpointOfTheFastestRead(t *testing.T) {
 	for _, c := range []struct {
 		ahead time.Duration
@@ -71,8 +68,6 @@ func TestPGClockOffsetIsPostgresMinusTheMidpointOfTheFastestRead(t *testing.T) {
 	}
 }
 
-// TestPGClockFailedReadGivesAnErrorAndNoNumber: one failed read leaves the reading with its error
-// and no offset or round trip, in meta.json too.
 func TestPGClockFailedReadGivesAnErrorAndNoNumber(t *testing.T) {
 	clk := newFakePGClock(time.Second)
 	clk.failAt = 3
@@ -91,8 +86,6 @@ func TestPGClockFailedReadGivesAnErrorAndNoNumber(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsAFailedPGClockRead: collectMeta takes pg_clock.start on -pg; a Postgres that does
-// not answer gives start.error and no number.
 func TestMetaRecordsAFailedPGClockRead(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	var logged bytes.Buffer

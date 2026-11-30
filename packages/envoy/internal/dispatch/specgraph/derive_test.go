@@ -138,8 +138,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 		{name: "an approved parent that names a check", change: func(in *Input) {
 			approveText(in, func(s *Statement) { s.Parent = checkStateCheck.ID })
 		}, want: `specgraph: approved node "a-stored-message-survives-a-restart" version 1: bad-approved-document: parent "a-restart-loses-no-message" names a check, not a statement (line 1 of its document)`},
-		// R5: "The parent and support relations taken together form no cycle, and Dispatch refuses a
-		// change that makes one."
 		{name: "a loop of parents in the approved spec", change: func(in *Input) {
 			top := checkStateTop
 			top.Parent = checkStateLeaf.ID
@@ -260,8 +258,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			want: "specgraph: it sets no JobRuns; an Input at a commit where no job ran sets an empty list"},
 		{name: "no map of the checks that CI refused", change: func(in *Input) { in.Uncited = nil },
 			want: "specgraph: it sets no Uncited; an Input in whose history CI refused no check sets an empty map"},
-		// R48: a refusal of CI names the rule that refused the check, and a commit with no refusal
-		// has an empty map, or no key: a map that is nil, or a rule "", names nothing.
 		{name: "control: a commit of Uncited with an empty map", change: func(in *Input) { in.Uncited = map[string]map[string]string{"c2": {}} }},
 		{name: "a commit of Uncited with no map", change: func(in *Input) { in.Uncited = map[string]map[string]string{"c2": nil} },
 			want: `specgraph: uncited: commit "c2": it sets no map of the checks that CI refused there, and a commit where CI refused no check has an empty map or no key`},
@@ -428,9 +424,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 			in.Results = append(in.Results, Result{Check: checkStateCheck.ID, CheckDigest: "an-older-text", Kind: ResultRun, Outcome: OutcomePass,
 				Commit: "c1", Job: "go-checks", Leg: "linux", At: checkStateRun, Seq: 3})
 		}, want: `specgraph: result 3: it sets the leg "linux", and job run 1 of its job "go-checks" at the commit "c1" sets the leg ""; one job at one commit has legs or it has none, and "" is the leg of no matrix`},
-		// A run result that names no job, or no commit of its job's run, is a record of no job at one
-		// commit: the rule reads none of them. Each is of an older text, so no rule of its text asks a
-		// job or a commit of it.
 		{name: `control: run results of no job at one commit, in the leg "" and in a named leg`, change: func(in *Input) {
 			for i, leg := range []string{"", "linux"} {
 				in.Results = append(in.Results, Result{Check: checkStateCheck.ID, CheckDigest: "an-older-text", Kind: ResultRun, Outcome: OutcomePass,
@@ -513,8 +506,6 @@ func TestTheDerivationRefusesAnInputThatIsNotWhole(t *testing.T) {
 	}
 }
 
-// approveText makes the leaf of TestCheckState, with change, the one approved text of its node in
-// in, as the approval of its base wrote it.
 func approveText(in *Input, change func(s *Statement)) {
 	leaf := checkStateLeaf
 	change(&leaf)
@@ -569,8 +560,6 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 			nodes[id] = n
 		}
 	}
-	// twoVersions gives id two approved versions at the time of its one version, the first with the
-	// parent first and the second with the parent second, where "" keeps the block as written.
 	twoVersions := func(id, first, second string) func(nodes map[string]ApprovedNode) {
 		return func(nodes map[string]ApprovedNode) {
 			n := nodes[id]
@@ -586,10 +575,6 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 			nodes[id] = n
 		}
 	}
-	// components adds dispatch and envoy, two components, envoy-to-dispatch, a component at version 1
-	// and the interface between them at version 2, and envoy-delivery, a component under first at
-	// version 1, and under second at version 2 where second is not "", removed where it is; each
-	// version approved a day after the one before, from the approval of envoy-delivers-messages.
 	components := func(first, second string) func(nodes map[string]ApprovedNode) {
 		return func(nodes map[string]ApprovedNode) {
 			at := nodes["envoy-delivers-messages"].Versions[0].At
@@ -707,7 +692,6 @@ func TestTheEntryRefusesARelationOfNoNodeOfItsKindAndALoopOfTheApprovedSpec(t *t
 	}
 }
 
-// derive is Derive(in), and fails the test when Derive refuses in.
 func derive(t *testing.T, in Input) State {
 	t.Helper()
 	state, err := Derive(in)
@@ -717,8 +701,6 @@ func derive(t *testing.T, in Input) State {
 	return state
 }
 
-// checkStates is the states that deriveChecks gives for in, and fails the test when deriveChecks
-// refuses in.
 func checkStates(t *testing.T, in Input) []CheckState {
 	t.Helper()
 	_, states, err := deriveChecks(in)
@@ -733,7 +715,6 @@ type historyOfTheCaller func(from, to string) ([]string, bool, error)
 
 func (h historyOfTheCaller) Changed(from, to string) ([]string, bool, error) { return h(from, to) }
 
-// historyWithPath is a history of the one commit c1, whose tree holds go.work and path.
 func historyWithPath(path string) *FixtureHistory {
 	return &FixtureHistory{Commits: []FixtureCommit{{ID: "c1", Files: map[string]string{"go.work": "1", path: "1"}}}}
 }

@@ -13,12 +13,8 @@ import (
 	"time"
 )
 
-// curveWinStart is the window start of the curves fixtures.
 var curveWinStart = time.Date(2026, 10, 28, 14, 0, 0, 0, time.UTC)
 
-// curveFixture writes the step directory root/name as a cluster step leaves it: summary.json from
-// sum (its config.step set to name), meta.json with a window of the summary's duration, cgroup.json
-// from cg when not nil, and step-failed.json with reasons when there are any.
 func curveFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile, reasons ...stepFailedReason) string {
 	t.Helper()
 	dir := filepath.Join(root, name)
@@ -51,9 +47,6 @@ func writeFixtureJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// withCopyMeta rewrites the step directory's meta.json with the copy a cluster step records
-// (cluster.sh's write_copy_meta): the phase, the reads-only flag and the copy's Postgres tier.
-// It returns dir.
 func withCopyMeta(t *testing.T, dir, phase string, readsOnly bool, pgCPUs string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
@@ -83,8 +76,6 @@ func withCopyMetaNoPhase(t *testing.T, dir, pgCPUs string) string {
 	return dir
 }
 
-// goodSummary is a 10-minute step at factor f that passes every criterion: all events committed
-// and delivered within 180 ms at p99, every request 2xx at its target, no pool waiter.
 func goodSummary(f float64) summary {
 	const dur = 600.0
 	ev, req := 4*f, 60*f
@@ -119,7 +110,6 @@ func goodSummary(f float64) summary {
 	}
 }
 
-// collapsed is goodSummary(f) whose committed events fell to a tenth of the offered.
 func collapsed(f float64) summary {
 	s := goodSummary(f)
 	s.Events.CommittedPerS = s.Events.OfferedPerS / 10
@@ -139,7 +129,6 @@ func fixtureCgroup(dispatchCores float64) *cgroupFile {
 	}}
 }
 
-// curves runs loadgen curves on dirs and returns the output directory.
 func curves(t *testing.T, dirs ...string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "curves")
@@ -158,7 +147,6 @@ func readText(t *testing.T, path string) string {
 	return string(b)
 }
 
-// curvesCSV reads curves.csv: the step names in row order, and each step's cells by column.
 func curvesCSV(t *testing.T, out string) ([]string, map[string]map[string]string) {
 	t.Helper()
 	f, err := os.Open(filepath.Join(out, "curves.csv"))
@@ -183,9 +171,6 @@ func curvesCSV(t *testing.T, out string) ([]string, map[string]map[string]string
 	return order, byStep
 }
 
-// TestCurvesNameTheKneeWhereCommitsCollapse: 1x passes and 2x commits a tenth of what it offers:
-// one knee at 2x, bracket (1, 2), the committed rates at both steps as its limit, and no
-// refinement for a bracket 1.0 wide.
 func TestCurvesNameTheKneeWhereCommitsCollapse(t *testing.T) {
 	root := t.TempDir()
 	out := curves(t,
@@ -219,7 +204,6 @@ func TestCurvesNameTheKneeWhereCommitsCollapse(t *testing.T) {
 	}
 }
 
-// TestCurvesNameAKneeAtAFailingFirstStep: when 1x fails, the knee is 1x, with no passing step.
 func TestCurvesNameAKneeAtAFailingFirstStep(t *testing.T) {
 	root := t.TempDir()
 	bad := goodSummary(1)
@@ -242,9 +226,6 @@ func TestCurvesNameAKneeAtAFailingFirstStep(t *testing.T) {
 	}
 }
 
-// TestCurvesShowAFailedRowWithoutNumbers: a step whose container restarted fails (f), shows its
-// failure kind and no number in any series table or in curves.csv, and is no knee: KNEES.md
-// lists it as not judged.
 func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 	root := t.TempDir()
 	out := curves(t,
@@ -286,10 +267,6 @@ func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 	}
 }
 
-// TestCurvesWalkTheKneesPastAFailedRow: 1x, 2x and 3x pass, 5x failed its sampler and 7x has a
-// delivery p99 of 5,000 ms: the knee is 7x over the bracket (3, 7), the last judged step that
-// passed; 5x is listed as not judged and ends no bracket, so the refinement narrows (3, 7) and
-// not (3, 5).
 func TestCurvesWalkTheKneesPastAFailedRow(t *testing.T) {
 	root := t.TempDir()
 	slow := goodSummary(7)
@@ -327,10 +304,6 @@ func TestCurvesWalkTheKneesPastAFailedRow(t *testing.T) {
 	}
 }
 
-// TestCurvesTakeAStepsKindFromTheRun: with meta.json's copy, the run says where a step sits, not
-// its name: a step on a 4 vCPU copy is the db4 row however it is named, a step named -db4 on the
-// series' 16 vCPU copy is in the knee series, the phase soak is the hour, and a reads-only step
-// is the control.
 func TestCurvesTakeAStepsKindFromTheRun(t *testing.T) {
 	root := t.TempDir()
 	out := curves(t,
@@ -354,10 +327,6 @@ func TestCurvesTakeAStepsKindFromTheRun(t *testing.T) {
 	}
 }
 
-// TestCurvesNameTheKindOfACopyWithoutAPhase: a copy from before cluster.sh recorded the phase
-// names the series' 16 vCPU Postgres for every step, so it says nothing about where a step sits;
-// the names do, as they always did. A quick 10x-hour is the hour, with TREND.md over it, and not
-// a second factor-10 step of the knee series, and 1x-db4 is the 4 vCPU database row.
 func TestCurvesNameTheKindOfACopyWithoutAPhase(t *testing.T) {
 	root := t.TempDir()
 	quickHour := goodSummary(10)
@@ -382,8 +351,6 @@ func TestCurvesNameTheKindOfACopyWithoutAPhase(t *testing.T) {
 	}
 }
 
-// TestCurvesFailARoleAtNinetyFivePercentOfItsLimit: Dispatch at 0.95 of its 16-core limit fails
-// (d), and KNEES.md names the role, its cores and its limit; 0.85 of it passes.
 func TestCurvesFailARoleAtNinetyFivePercentOfItsLimit(t *testing.T) {
 	root := t.TempDir()
 	out := curves(t,
@@ -398,9 +365,6 @@ func TestCurvesFailARoleAtNinetyFivePercentOfItsLimit(t *testing.T) {
 	}
 }
 
-// TestCurvesRefineAWideKneeAtMostTwice: a 7-10 knee asks for 8.5; a knee at the 8.5 refinement
-// step, bracket (7, 8.5), asks for 8; once two refinement steps lie in the 7-10 interval, a knee
-// still 2.0 wide asks for nothing.
 func TestCurvesRefineAWideKneeAtMostTwice(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -427,9 +391,6 @@ func TestCurvesRefineAWideKneeAtMostTwice(t *testing.T) {
 	}
 }
 
-// TestCurvesJudgeTheReadsOnlyControlAndOrderTheRows: the reads-only control is n/a on (a) and (c);
-// rows go in factor order, then the control, the hour and the 4 vCPU database; the Control section
-// puts 10x beside 10x-reads and 1x beside 1x-db4.
 func TestCurvesJudgeTheReadsOnlyControlAndOrderTheRows(t *testing.T) {
 	root := t.TempDir()
 	reads := goodSummary(10)
@@ -472,7 +433,6 @@ func TestCurvesJudgeTheReadsOnlyControlAndOrderTheRows(t *testing.T) {
 	}
 }
 
-// linearPoints are minutes trendFrom to trendTo of v(hours).
 func linearPoints(v func(h float64) float64) []trendPoint {
 	var pts []trendPoint
 	for m := trendFrom; m < trendTo; m++ {
@@ -481,9 +441,6 @@ func linearPoints(v func(h float64) float64) []trendPoint {
 	return pts
 }
 
-// TestTrendRecoversALinearSlopeAndIgnoresFlatNoise: a series rising 0.6 per hour from 2 gives its
-// slope within 1% and is upward; a flat series with noise is not; the t quantiles match the
-// table's.
 func TestTrendRecoversALinearSlopeAndIgnoresFlatNoise(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	fit, ok := fitTrend(linearPoints(func(h float64) float64 { return 2 + 0.6*h + 0.002*rng.NormFloat64() }))
@@ -504,9 +461,6 @@ func TestTrendRecoversALinearSlopeAndIgnoresFlatNoise(t *testing.T) {
 	}
 }
 
-// TestCurvesWriteTheHoursTrend: the hour step's cgroup minutes and samples.json heap rise, so all
-// three TREND.md rows are upward over 55 minutes, less a null minute; a 10-minute grid step writes
-// no TREND.md.
 func TestCurvesWriteTheHoursTrend(t *testing.T) {
 	root := t.TempDir()
 	cg := fixtureCgroup(2)
@@ -575,10 +529,6 @@ func olderRunStep(t *testing.T, dir string, heap stat, ss map[time.Time]float64)
 	writeFixtureJSON(t, filepath.Join(dir, "samples.json"), samples)
 }
 
-// TestHeapOfAnOlderRunRendersUnderItsOwnLabel: a step directory from before the sampler read the
-// heap profile (MemStats HeapInuse) and one from after (the profile's in-use bytes) render side by
-// side, each under its own label: their own curves.csv and CURVES.md columns, the Resources cell
-// marked as MemStats with its note, and the hour's TREND.md series named for its metric.
 func TestHeapOfAnOlderRunRendersUnderItsOwnLabel(t *testing.T) {
 	root := t.TempDir()
 	newDir := curveFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))
@@ -633,7 +583,6 @@ func TestHeapOfAnOlderRunRendersUnderItsOwnLabel(t *testing.T) {
 	}
 	checkRowWidths(t, md)
 
-	// The hour: an older run's samples.json, with heap_inuse in the samples themselves.
 	hour := goodSummary(10)
 	hour.Config.DurationS = 3600
 	hourDir := curveFixture(t, t.TempDir(), "10x-hour", hour, fixtureCgroup(2))
@@ -649,8 +598,6 @@ func TestHeapOfAnOlderRunRendersUnderItsOwnLabel(t *testing.T) {
 	}
 }
 
-// TestCgroupMergeGivesEachMinute: a constant 2 cores gives each of the window's 10 minutes 2 cores
-// and the working set; a 45 s hole in the samples nulls the minutes the gap reaches.
 func TestCgroupMergeGivesEachMinute(t *testing.T) {
 	cf, _ := mergeLines(t, defaultSeries("dispatch", 2).lines(nil, nil))
 	mins := cf.Roles["dispatch"].Minutes
@@ -676,8 +623,6 @@ func TestCgroupMergeGivesEachMinute(t *testing.T) {
 	}
 }
 
-// loopCurves runs loadgen curves on dirs under the spec loop's series rule and returns the output
-// directory.
 func loopCurves(t *testing.T, dirs ...string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "curves")
@@ -687,9 +632,6 @@ func loopCurves(t *testing.T, dirs ...string) string {
 	return out
 }
 
-// withCloudSQLCPU writes the step directory's cloudsql-cpu.json as loadgen cloudsql-cpu leaves
-// it: the instance's CPU over the window, as a fraction of its vCPUs and as cores of them. It
-// returns dir.
 func withCloudSQLCPU(t *testing.T, dir string, coresMean, limitCores float64) string {
 	t.Helper()
 	writeFixtureJSON(t, filepath.Join(dir, "cloudsql-cpu.json"), cloudsqlCPUFile{
@@ -702,8 +644,6 @@ func withCloudSQLCPU(t *testing.T, dir string, coresMean, limitCores float64) st
 	return dir
 }
 
-// generatorCgroup is fixtureCgroup(2) with the generator VM's own series beside the containers:
-// the role loadgen vm-sample gives a machine, at share of its processors.
 func generatorCgroup(role string, share, processors float64) *cgroupFile {
 	cg := fixtureCgroup(2)
 	cores := share * processors
@@ -711,8 +651,6 @@ func generatorCgroup(role string, share, processors float64) *cgroupFile {
 	return cg
 }
 
-// generatorStep is a step at factor f whose run names role as its generator, with that generator
-// at share of its processors.
 func generatorStep(t *testing.T, root, name string, f, share float64, role string) string {
 	t.Helper()
 	sum := goodSummary(f)
@@ -737,9 +675,6 @@ func loopFixture(t *testing.T, root, name string, sum summary, cg *cgroupFile) s
 	return curveFixture(t, root, name, sum, cg)
 }
 
-// TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne: a step whose run was told which factor of its
-// grid it stands at reads at that factor, and a step without one reads at its rates over the
-// cluster series' baseline, as every step always has.
 func TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -793,10 +728,6 @@ func TestCurvesTakeTheLoopFactorOfAStepThatCarriesOne(t *testing.T) {
 	}
 }
 
-// TestCurvesLeaveAStepThatDroveNoLoopLoadOutOfTheKneeWalk: a loop-series baseline of ten
-// minutes beside a 1x that fails. The baseline carries no loop factor, so it is a control row
-// and no point of the curve: the knee at 1x has no step passing before it and nothing under it
-// is refined.
 func TestCurvesLeaveAStepThatDroveNoLoopLoadOutOfTheKneeWalk(t *testing.T) {
 	root := t.TempDir()
 	baseline := goodSummary(1)
@@ -820,10 +751,6 @@ func TestCurvesLeaveAStepThatDroveNoLoopLoadOutOfTheKneeWalk(t *testing.T) {
 	}
 }
 
-// TestCurvesFailAStepThatLostANotification: criterion (g) fails the step whose loop sessions were
-// owed a notification that never arrived, and names the class that lost it; a class that lost
-// none passes however many of its writes landed on the boundary of a session's life, and a step
-// with no loop session class is n/a.
 func TestCurvesFailAStepThatLostANotification(t *testing.T) {
 	root := t.TempDir()
 	kept := goodSummary(1)
@@ -864,9 +791,6 @@ func TestCurvesFailAStepThatLostANotification(t *testing.T) {
 	}
 }
 
-// TestCurvesFailTheCloudSQLInstanceAtNineTenthsOfItsVCPUs: criterion (h) reads cloudsql-cpu.json
-// by criterion (d)'s rule, a cores mean at 0.9 of the limit; a step with no such file is n/a, and
-// one whose file cannot be read is an error, never a silent n/a.
 func TestCurvesFailTheCloudSQLInstanceAtNineTenthsOfItsVCPUs(t *testing.T) {
 	root := t.TempDir()
 	const vcpus = 16.0
@@ -909,9 +833,6 @@ func TestCurvesFailTheCloudSQLInstanceAtNineTenthsOfItsVCPUs(t *testing.T) {
 	}
 }
 
-// TestCurvesVoidAStepWhoseGeneratorWasStarved: the generator VM's own role at 0.7 of its
-// processors voids the step, 0.69 of them does not; a void step reads as void in the Pass table
-// and in curves.csv, each naming the role and the share that voided it.
 func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 	root := t.TempDir()
 	const role = "vm-gen1"
@@ -955,9 +876,6 @@ func TestCurvesVoidAStepWhoseGeneratorWasStarved(t *testing.T) {
 	}
 }
 
-// TestCurvesTakeNoKneeFromAVoidStep: a void step is neither a pass nor a failure: it ends no
-// bracket, so the knee after it brackets back to the last step that passed, and a void first step
-// is no knee of its own. KNEES.md says of each what a reader does with it.
 func TestCurvesTakeNoKneeFromAVoidStep(t *testing.T) {
 	root := t.TempDir()
 	const role = "vm-gen1"
@@ -1029,9 +947,6 @@ func TestCurvesJudgeEachSeriesByItsOwnGrid(t *testing.T) {
 	}
 }
 
-// TestCurvesRefineALoopKneeToHalfAStep: the loop refines a knee until its bracket is 0.5 wide, so
-// a bracket of 1.0 that the cluster rule leaves alone asks for its midpoint, and a bracket already
-// 0.5 wide asks for nothing.
 func TestCurvesRefineALoopKneeToHalfAStep(t *testing.T) {
 	for _, c := range []struct {
 		name               string
@@ -1055,9 +970,6 @@ func TestCurvesRefineALoopKneeToHalfAStep(t *testing.T) {
 	}
 }
 
-// TestCurvesKeepTheClusterSeriesPassRule: the default series judges the six criteria it always
-// has, and carries neither the loop's two nor its void column; the loop series carries both. A
-// series no rule is written for is refused by name.
 func TestCurvesKeepTheClusterSeriesPassRule(t *testing.T) {
 	root := t.TempDir()
 	dir := curveFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2))
@@ -1146,8 +1058,6 @@ func TestCurvesVoidAStepThatRecordedNoGenerator(t *testing.T) {
 	if got := rows["2x"]; got["passes"] != "true" || got["void"] != "" {
 		t.Errorf("the step whose generator kept up reads passes %q, void %q; want true and no reason", got["passes"], got["void"])
 	}
-	// A void step ends no bracket and is no knee (findKnees), so the series' first step cannot
-	// be read as its first failure either.
 	if knees := readText(t, filepath.Join(out, "KNEES.md")); strings.Contains(knees, "## Knee at") {
 		t.Errorf("the void step was taken for a knee:\n%s", knees)
 	}

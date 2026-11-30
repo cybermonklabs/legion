@@ -27,9 +27,6 @@ func leaderReadUnanswered(sessionID string) error {
 	return fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, errors.New("nats: no responders available for request"))
 }
 
-// requireLegionBusUnavailable fails the test unless recorder is the bus-unavailable 503 the Legion
-// agent routes give a registry read that did not answer (writeLegionAgentError): 503 with
-// Retry-After: 1.
 func requireLegionBusUnavailable(t *testing.T, recorder *httptest.ResponseRecorder, path string) {
 	t.Helper()
 	if recorder.Code != http.StatusServiceUnavailable {
@@ -86,12 +83,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 		})
 	}
 
-	// The replacement path: showsAgentConfirmed confirms an agent's replacement
-	// (agent.ReplacedBy) by its own leader read (sessionInProject). An older agent of the same role
-	// token is replaced by a newer; the session route of the older reaches the older's own
-	// confirmation (which answers) and then the newer's, the replacement's. With only the newer's
-	// leader read refused, the older's session route answers the bus-unavailable 503, and the
-	// control, with no seam, answers 200 naming the newer as the replacement.
 	t.Run("the replacement", func(t *testing.T) {
 		const older, newer, replIssue, replRole = "ses_lr_older", "ses_lr_newer", "PRIV-10", "legion-priv-priv-10-tester"
 		rig.placeElsewhere(t, older, "PRIV")
@@ -116,18 +107,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 	})
 }
 
-// R8-T: every edge decision that shows or sends to a session re-judges its scope on the record the
-// stream's leader holds for the session's key, never on the cached entry (edgeScope.showsConfirmed,
-// through session.SessionRegistry.StoredByWriter). When the cache trails the bucket - a RePublished
-// record listing a project the token holds is cached, then the session's own writer record listing
-// another project is stored - the edge must follow the leader's record and hide the session, not the
-// cache's. The divergence is forced through the registry's leader-read seam: the cached entry lists
-// PRIV (placeElsewhere, which the PRIV token would show), while the leader read returns a writer's
-// record listing PUB alone. The list, the full registry view and the send route must all hide the
-// session. The control in each row is the same route before the seam, when the cache and the leader
-// agree on PRIV, which every route shows. The revert-control the slice owner named - showsConfirmed
-// judging the cached entry (s.shows(entry)) rather than the leader's record (s.shows(stored)) - shows
-// the session on every route, which this test then catches.
 func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -149,8 +128,6 @@ func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 		t.Fatalf("control: the send to %s: status %d (%s), want 200", peer, rec.Code, rec.Body.String())
 	}
 
-	// The leader read returns a writer's record of the peer's key listing PUB alone, a project the
-	// PRIV token does not hold, while the cache still lists PRIV.
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(peer,
 		session.SessionEntry{SessionID: peer, MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
 	defer restore()
@@ -186,7 +163,6 @@ func putEdgeLegionAgent(t *testing.T, rig *edgeRig, issue, roleToken, sessionID,
 	}
 }
 
-// legionSessionIDs is the session ids a Legion agent listing answers.
 func legionSessionIDs(t *testing.T, recorder *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var answer listenerwire.LegionAgentList

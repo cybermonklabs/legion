@@ -109,9 +109,6 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 	}
 }
 
-// At each reference that ExtractAt finds in a body of the shared text table, ReferenceAt is the
-// reference Extract read: a URL's own words, and for any other a text that ExtractAt reads as that
-// one reference alone.
 func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
@@ -149,10 +146,6 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	}
 }
 
-// A `dispatch://` address's span runs from its first byte to the end of the reference as
-// spanReference leaves it, whether or not it names anything - a link's address to the link's own
-// `)`, so an email typed straight after the link is outside it; a `dispatch://` inside a URL is
-// part of that URL's span, never an address of its own, and a text holding no address has no span.
 func TestDispatchSpansAreTheTrimmedAddresses(t *testing.T) {
 	person := "dispatch://person/john.doe@example.com"
 	rows := []struct {
@@ -338,8 +331,6 @@ func TestMentionsMatchesTheSharedTextTable(t *testing.T) {
 	}
 }
 
-// tableRefs is each reference a row of the shared table writes, parsed as Extract reads that
-// address on its own.
 func tableRefs(t *testing.T, written []string, server string) []Ref {
 	t.Helper()
 	refs := []Ref{}
@@ -422,7 +413,6 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 			t.Errorf("FormatBlockRef(%#v) = %q, %t; want %q", tc.ref, got, ok, tc.want)
 			continue
 		}
-		// What it writes is the one reference text reads back, and canonical.
 		if read, ok := CanonicalBlockRef(got); !ok || read != tc.ref {
 			t.Errorf("CanonicalBlockRef(%q) = %#v, %t; want %#v", got, read, ok, tc.ref)
 		}
@@ -532,9 +522,6 @@ func TestExtractParsesItemBlockReferences(t *testing.T) {
 	}
 }
 
-// A comment block's id past MaxBlockIDBytes is cited by no text: the `dispatch://` text names
-// nothing and the comment's page names the comment. A request (ParseRef) reads the block whatever
-// the length of its id.
 func TestAnItemBlockIDPastTheBoundIsCitedByNoText(t *testing.T) {
 	const server = "https://dispatch.test"
 	const comment = "11111111-1111-4111-8111-111111111111"

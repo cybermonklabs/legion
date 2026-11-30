@@ -187,7 +187,6 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	}
 }
 
-// withdrawnRequest is an issue and the approval request of its spec that its close withdrew.
 type withdrawnRequest struct{ issue, ask string }
 
 // withdrawnRequestUnderTheRoot makes an issue outside every root whose spec holds statement, opens
@@ -198,7 +197,6 @@ func (p *dispatchProcess) withdrawnRequestUnderTheRoot(t *testing.T, title, stat
 	return p.withdrawnSpecUnderTheRoot(t, title, "# Spec\n\n:::requirement{#store-comment}\n"+statement+"\n:::\n")
 }
 
-// withdrawnSpecUnderTheRoot is withdrawnRequestUnderTheRoot for an issue whose whole spec is spec.
 func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec string) withdrawnRequest {
 	t.Helper()
 	key, artifactID := p.createIssueIn(t, "ACME", title, spec)
@@ -241,7 +239,6 @@ func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, a
 	}
 }
 
-// readRepairedAsk is the ask as the process's API reads it (GET /api/v1/asks/{id}).
 func (p *dispatchProcess) readRepairedAsk(t *testing.T, askID string) model.Ask {
 	t.Helper()
 	answer := p.call(t, http.MethodGet, "/api/v1/asks/"+askID, "", http.StatusOK)

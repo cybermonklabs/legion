@@ -120,9 +120,6 @@ func TestANodeWritesProjectCheckReadsItsBatchOnce(t *testing.T) {
 	}
 }
 
-// projectCheckStatement is a pgx tracer that keeps the node write's project check, the one
-// statement of a batch that reads the incoming nodes' projects back, with the arguments it was
-// sent with.
 type projectCheckStatement struct {
 	mu   sync.Mutex
 	sql  string

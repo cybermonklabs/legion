@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// xactTimeline is one transaction across the samples, one character per 10 ms sample: '.' not
-// seen, 'a' active and 'i' idle in transaction without a transaction id, 'X' active and 'I' idle
-// in transaction with one.
 type xactTimeline struct {
 	pid     int32
 	startMs int // xact_start, ms from the first sample

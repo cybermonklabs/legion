@@ -26,7 +26,6 @@ type tableHost struct {
 	otherPort bool
 }
 
-// tableHosts are the Hosts each member is driven at.
 var tableHosts = []tableHost{
 	{"a.example.test", "canonical", false},
 	{"a.example.test:8443", "canonical", true},
@@ -38,15 +37,10 @@ var tableHosts = []tableHost{
 	{"other.example.test:8443", "unknown", true},
 }
 
-// noServedOrigin is the answer of publicOrigin that names none of the origins the server answers
-// at: the canonical and the served origin.
 const noServedOrigin = "(none of the server's origins)"
 
-// sameOriginWrite is the write enforceCookieOrigin admits with no Origin, the browser saying with
-// Sec-Fetch-Site that it is same-origin.
 const sameOriginWrite = "no Origin, Sec-Fetch-Site: same-origin"
 
-// requestAt is a request of method for path whose Host is host.
 func requestAt(method, host, path string) *http.Request {
 	return httptest.NewRequest(method, "http://"+host+path, nil)
 }
@@ -99,8 +93,6 @@ func TestOneTableAnswersEachPickByHost(t *testing.T) {
 			},
 		},
 		{
-			// The callback the Google sign-in's start sends the issuer (redirect_uri), or the 404
-			// a path no route serves answers.
 			name: "callbackURL",
 			answer: func(t *testing.T, host string) string {
 				response := httptest.NewRecorder()
@@ -128,8 +120,6 @@ func TestOneTableAnswersEachPickByHost(t *testing.T) {
 			},
 		},
 		{
-			// The writes carrying a session cookie that the check lets through: each Origin of the
-			// server's addresses and of another site, and a write with no Origin.
 			name: "enforceCookieOrigin",
 			answer: func(t *testing.T, host string) string {
 				var admitted []string
@@ -168,7 +158,6 @@ func TestOneTableAnswersEachPickByHost(t *testing.T) {
 			},
 		},
 		{
-			// Whether the Google sign-in's start and callback are served, or answer 404.
 			name: "googleSignInHere",
 			answer: func(t *testing.T, host string) string {
 				response := httptest.NewRecorder()

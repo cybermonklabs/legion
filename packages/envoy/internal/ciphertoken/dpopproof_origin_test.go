@@ -25,7 +25,6 @@ const (
 	publicResults = dispatchOrigin + "/api/v1/projects/P/results"
 )
 
-// recordingTransport keeps the request a client's transport would send, and sends nothing.
 type recordingTransport struct{ last *http.Request }
 
 func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -33,11 +32,6 @@ func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
 }
 
-// TestAProofForDispatchsOriginIsAcceptedWhereverTheRequestArrives: a results token's write that
-// arrives at the in-cluster address verifies when its proof names Dispatch's own origin plus the
-// path, and the token's hash. A proof naming the in-cluster URL is refused, and so is the proof
-// cipherclient's transport signs for a request it sends to that URL, since it signs the URL it
-// sends to; so is a proof whose ath names another token.
 func TestAProofForDispatchsOriginIsAcceptedWhereverTheRequestArrives(t *testing.T) {
 	key, err := proof.NewKey()
 	if err != nil {

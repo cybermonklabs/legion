@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// header is the header the goldens were rendered with.
 var header = []string{"Rendered by envoy-infra from placeholder inputs.", "Public keys only."}
 
 // placeholder is the authorization the goldens were rendered from by the reference implementation.
@@ -239,7 +238,6 @@ func TestValidateAccepts(t *testing.T) {
 	}
 }
 
-// Render refuses a header line holding a line break; StartScript refuses it as configHeader.
 func TestRenderRefusesAHeaderLineWithALineBreak(t *testing.T) {
 	for _, line := range []string{"one\ntwo", "one\rtwo"} {
 		_, err := placeholder().Render([]string{"fine", line})
@@ -318,10 +316,6 @@ func TestStartScriptAcceptsOtherArguments(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The start script, run by /bin/sh as a container's `sh -c` runs it, writes exactly Render's text to
-// its path and execs nats-server with --config, the path and the server arguments. A stand-in
-// nats-server on PATH records the arguments it was given. The path holds a space and a quote, so
-// it reaches the shell only through quoting.
 func TestStartScriptWritesRenderTextAndExecsTheServer(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")

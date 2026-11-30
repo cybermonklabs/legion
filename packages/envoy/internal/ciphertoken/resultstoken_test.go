@@ -1,6 +1,3 @@
-// resultstoken_test.go drives the verifier with the token a result entry of the broker mints (a
-// results token): which verifier serves one, the caller it answers, and each other shape of the
-// token it refuses. The signer and the rig are brokertoken_test.go's.
 package ciphertoken_test
 
 import (
@@ -85,11 +82,6 @@ func TestAResultsTokenIsRefusedWhereNotServed(t *testing.T) {
 	}
 }
 
-// TestAResultsTokenIsServedAsResultsOnly: a verifier whose service asked for results tokens
-// (Options.ServesResults) answers one as a Caller marked results-only, naming the session, the
-// person, the one project whose results it writes, the project scope results and the run it was
-// minted for, read whole: its workflow's path and its three numbers read out, and never marked
-// read-only.
 func TestAResultsTokenIsServedAsResultsOnly(t *testing.T) {
 	rig := newRig(t, func(options *ciphertoken.Options) { options.ServesResults = true })
 	caller := newSigner(t)

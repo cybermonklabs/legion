@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// segmentHours is one segment's hours of a bar, so a test names a segment rather than a field.
 func segmentHours(segments Segments, segment Segment) float64 {
 	switch segment {
 	case SegmentWaitingOnPerson:
@@ -30,8 +29,6 @@ var segmentOrder = []Segment{
 	SegmentWaitingOnPerson, SegmentInATurn, SegmentWaitingOnChildren, SegmentIdle,
 }
 
-// holdSegment makes a segment hold over [hour(1), hour(2)) of a root whose implementing phase runs
-// from hour(0) to hour(3). Idle holds wherever nothing else does, so it arranges nothing.
 var holdSegment = map[Segment]func(root, child *Issue){
 	SegmentWaitingOnPerson: func(root, _ *Issue) {
 		root.asked(hour(1), hour(2))
@@ -51,14 +48,11 @@ var holdSegment = map[Segment]func(root, child *Issue){
 	SegmentIdle: func(_, _ *Issue) {},
 }
 
-// claimedHour is legion-phase-time's implementer bar over a root whose implementing phase runs
-// hour(0) to hour(3), with each named segment made to hold over hour(1) to hour(2).
 func claimedHour(t *testing.T, segments ...Segment) BarFold {
 	t.Helper()
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(3)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(3), "done")
-	// The child does nothing of its own until the waiting-on-children rule gives it a phase.
 	child := newIssue("INFRA-2").under("INFRA-1")
 	for _, segment := range segments {
 		holdSegment[segment](root, child)
@@ -67,10 +61,6 @@ func claimedHour(t *testing.T, segments ...Segment) BarFold {
 	return barOf(t, windowOf(population, ScopeAll), "implementer")
 }
 
-// TestEachOrderedPairOfSegmentsGivesTheHourToTheEarlierOne is the precedence itself, over the six
-// ordered pairs of the four segments the split walks: with both of a pair holding through the
-// same hour of one phase, that hour belongs to whichever the spec names first ("Each hour goes to
-// the first that holds"), and the two hours no segment holds through are idle.
 func TestEachOrderedPairOfSegmentsGivesTheHourToTheEarlierOne(t *testing.T) {
 	pairs := 0
 	for first := range segmentOrder {
@@ -122,10 +112,6 @@ func TestASegmentAloneClaimsItsHour(t *testing.T) {
 	}
 }
 
-// TestCIWaitIsEmptyOnEveryRead is segment 3 as the spec's phase time has it: CI wait is not
-// measured, because cybermonklabs/legion#2539 took the required-check mark and the CI verdict out
-// of the daemon's state, so an issue whose pull request stands open the whole phase still books no
-// CI-wait hour, and the bar's three hours are idle.
 func TestCIWaitIsEmptyOnEveryRead(t *testing.T) {
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(3)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
@@ -140,8 +126,6 @@ func TestCIWaitIsEmptyOnEveryRead(t *testing.T) {
 	}
 }
 
-// TestTheRootRecordedInAwaitingPersonClaimsItsChildsHours is segment 1's other half: the wait the
-// daemon recorded on the root, which claims the hours of a child in a phase of its own.
 func TestTheRootRecordedInAwaitingPersonClaimsItsChildsHours(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).
 		observeString(legion.FieldPhase, hour(0), "planning").
@@ -156,8 +140,6 @@ func TestTheRootRecordedInAwaitingPersonClaimsItsChildsHours(t *testing.T) {
 	}
 }
 
-// TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered: an ask nothing answered in the event log
-// still ends where the daemon's own `waitingOn.answeredAt` says the person answered.
 func TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered(t *testing.T) {
 	answered := hour(2).Format(time.RFC3339)
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(3)).

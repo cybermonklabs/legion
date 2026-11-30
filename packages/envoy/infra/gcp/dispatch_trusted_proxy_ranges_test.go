@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// trustedProxyRanges renders DISPATCH_TRUSTED_PROXY_RANGES wherever it is set, in every mode that
-// runs the app, beside whatever else is set: the entries comma-joined in the order given, right
-// after the last of Dispatch's address settings, DISPATCH_SERVER_URL or the served and former
-// lists after it. Unset, no variable renders in any mode. The input changes no other object: the
-// declaration and every registration but the app's Deployment carry what the same mode carries
-// without it, and that Deployment differs by the one variable alone.
-//
-// Control: render nothing for the input, and every row that sets it fails on the missing
-// variable; render it while it is unset, and every unset row fails; render it into the listener
-// or the front door too, and requireOnlyTheAppEnvDiffers fails on that object.
 func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
 	ranges := []string{"10.129.0.0/23", "2001:db8:100::/48", "192.0.2.7/32"}
 	const joined = "10.129.0.0/23,2001:db8:100::/48,192.0.2.7/32"
@@ -70,10 +60,6 @@ func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
 	}
 }
 
-// requireOnlyTheAppEnvDiffers holds changed to base's render but for the app's environment: the
-// same declaration, every registration but the app's Deployment carrying the same values, and that
-// Deployment's spec the same once the variables names lists are taken out of its envoy-dispatch
-// container's environment in both.
 func requireOnlyTheAppEnvDiffers(t *testing.T, base, changed *pulumitest.Mocks, names ...string) {
 	t.Helper()
 	require.Equal(t, dispatchRegistrations(base), dispatchRegistrations(changed), "the same objects are declared")
@@ -87,8 +73,6 @@ func requireOnlyTheAppEnvDiffers(t *testing.T, base, changed *pulumitest.Mocks, 
 	require.Equal(t, appSpecWithout(t, base, names...), appSpecWithout(t, changed, names...), "the app's Deployment differs in %v alone", names)
 }
 
-// appSpecWithout is the app's Deployment spec, as deploymentSpec renders it, with the variables
-// names lists taken out of its envoy-dispatch container's environment.
 func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[string]any {
 	t.Helper()
 	spec := deploymentSpec(t, m, "example-dispatch")
@@ -162,7 +146,6 @@ func TestDispatchRefusesTrustedProxyRangesItCannotUse(t *testing.T) {
 	}
 	t.Run("a seed in an entry", func(t *testing.T) {
 		_, err := gcp.ResolveDispatch(with(dispatchArgs, "192.0.2.0/24", strings.ToLower(seed))())
-		// The message names the entry by its path; the core.InputError names the list.
 		require.EqualError(t, err, "trustedProxyRanges[1] holds an nkey seed (not echoed)")
 		requireInputError(t, err, "trustedProxyRanges")
 	})

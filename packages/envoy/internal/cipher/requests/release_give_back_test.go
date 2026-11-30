@@ -45,16 +45,11 @@ type giveBackFixture struct {
 	minted []string
 }
 
-// newGiveBackFixture is the fixture of APP_KEY served through a profile of its own name, with each
-// name rules binds behind its binding's kind of policytest.Kinds, by its secret's proxy tag.
 func newGiveBackFixture(t *testing.T, rules proxyrules.Rules) *giveBackFixture {
 	t.Helper()
 	return newGiveBackFixtureOf(t, rules, policytest.KindsFile(policytest.AppProfile("APP_KEY")))
 }
 
-// newGiveBackFixtureOf is newGiveBackFixture serving APP_KEY through the profiles of file, which
-// declares the kinds the bindings of rules name: each binding is the proxy tag its secret carries
-// (policytest.Proxied), so the policy puts that name behind that kind.
 func newGiveBackFixtureOf(t *testing.T, rules proxyrules.Rules, file string) *giveBackFixture {
 	t.Helper()
 	st := storetest.Open(t)
@@ -334,7 +329,6 @@ func TestAGiveBackIsHandedTheProfilesValueForm(t *testing.T) {
 	}
 }
 
-// errAnyFailure is a row's want for a failure whose error is the store's own.
 var errAnyFailure = errors.New("any failure")
 
 // renameTable takes table out of the fixture's own schema, so the release's write to it cannot be

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// thePeersTold is the reread's notice to the other pods, as TestStopWaitsForARereadRunAfterItsAnswer
-// records it beside the stop's own steps.
 const thePeersTold = "the other pods were told to reread"
 
 // TestStopWaitsForARereadRunAfterItsAnswer: a reread the API answered 202 for runs after its

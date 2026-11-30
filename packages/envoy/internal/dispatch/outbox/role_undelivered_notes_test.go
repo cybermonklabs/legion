@@ -47,13 +47,11 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	return deps
 }
 
-// systemMessage is one message an outbox's system actor posted on an issue.
 type systemMessage struct {
 	id   string
 	body string
 }
 
-// systemMessages is every message on issue key written by a system actor, oldest first.
 func systemMessages(t *testing.T, database *store.Store, key string) []systemMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -74,9 +72,6 @@ func systemMessages(t *testing.T, database *store.Store, key string) []systemMes
 	return found
 }
 
-// expireToTheBound ends eventID's copies for role undelivered: it runs the event's copies through
-// every keep of the bound (expireUpTo), so the outbox keeps the event again until its bound and
-// then records it undelivered.
 func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64) {
 	t.Helper()
 	expireUpTo(t, rig, outbox, unfenced{}, role, eventID, maxRoleKeeps)
@@ -85,7 +80,6 @@ func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, e
 	}
 }
 
-// endWindows moves every unposted window of role back past its hour, as the hour passing would.
 func endWindows(t *testing.T, database *store.Store, role string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -157,8 +151,6 @@ func TestAnIssueEventARoleNeverTookIsToldOnTheIssueWhenItsWindowEnds(t *testing.
 	}
 }
 
-// Two events one role did not take on one issue within the window's hour are named in one message.
-// With the window pass taken away, nothing is posted.
 func TestTwoEventsOneRoleDidNotTakeWithinTheHourAreNamedInOneMessage(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -186,9 +178,6 @@ func TestTwoEventsOneRoleDidNotTakeWithinTheHourAreNamedInOneMessage(t *testing.
 	}
 }
 
-// An event a role did not take after its window's hour has ended opens a window of its own, posted
-// in a message of its own once that hour ends; the first window's message names the first event
-// alone. With the window pass taken away, nothing is posted.
 func TestAnEventARoleDidNotTakeAfterItsWindowEndedOpensANewWindow(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)

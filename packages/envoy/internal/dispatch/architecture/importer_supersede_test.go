@@ -70,11 +70,6 @@ const reSave = `
 
 var reSaveArgs = []any{"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`}
 
-// A process loads a freshly saved source (last_sync_at null) and is held in its blob reads at the
-// older head; another process imports the newer head; the person then re-saves the same repository
-// and branch, which sets last_sync_at back to null. Once released, the held process must not
-// record the older head it read before both of those writes: the row, the components and the
-// events must stay at the newer head.
 func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
@@ -274,8 +269,6 @@ func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothi
 		t.Fatalf("the pass whose superseded try's head lookup GitHub never answered, and whose retry asked GitHub nothing, recorded %+v; "+
 			"want one failed %s attempt whose cause is that lookup's deadline", got, githubreads.ArchitectureImport)
 	}
-	// The save superseded the first try, which so recorded nothing on the row, and the retry
-	// ended before it had anything to record.
 	var lastCommit, lastError string
 	if err := database.Pool.QueryRow(context.Background(),
 		`select coalesce(last_commit, ''), coalesce(last_error, '') from architecture_sources where project_key = 'CORE'`).Scan(&lastCommit, &lastError); err != nil {

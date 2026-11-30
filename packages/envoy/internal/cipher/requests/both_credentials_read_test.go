@@ -20,8 +20,6 @@ import (
 func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 	t.Parallel()
 	t.Run("a pending request now on a credential naming PRIV", func(t *testing.T) {
-		// The request comes from a pod that names no person, so every signed-in person's list
-		// reads it (everyonesPod).
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, podKey := everyonesPod(t, m, "pod-r-shared", "")
 		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "")

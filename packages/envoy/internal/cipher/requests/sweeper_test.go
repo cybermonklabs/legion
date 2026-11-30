@@ -27,11 +27,6 @@ type wakeCall struct {
 	enrollmentID, requestID, state string
 }
 
-// TestSweeperTickExpiresPendingRequestsAndMachineLogins exercises one Tick's whole contract: an
-// overdue pending agent_secret request is expired and its owner woken exactly once, a request
-// still inside its deadline is left alone and never woken, an overdue pending machine login
-// gets its own 'expired' event, and spent OAuth state is deleted (oauthstore's own tests pin
-// which rows count as spent).
 func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -138,8 +133,6 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 	}
 }
 
-// TestSweeperTickDeletesExpiredBrowserSessions pins that one Tick deletes a browser session whose
-// expiry has passed and keeps a live one signed in.
 func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -255,12 +248,6 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 	tick("a second tick over the store that answers", nil)
 }
 
-// TestSweeperEndsLapsedEnrollments pins that one Tick ends an enrollment whose lease has lapsed,
-// as a launcher's revoke ends one: its live grant is revoked, its pending request is cancelled and
-// its record closed, so the approver's pending list (GET /v1/pending) stops offering it. That
-// request is past its own deadline too, and is still cancelled rather than expired, with no wake:
-// Tick ends lapsed enrollments before it expires requests. An enrollment still within its lease
-// keeps its grant and its pending request, and a second Tick changes nothing.
 func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	t.Parallel()
 	m, gone, goneKey, approver := newFixture(t)
@@ -350,8 +337,6 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	}
 }
 
-// endedState reads what an enrollment holds: whether it has ended, its pending requests, and its
-// live grants.
 func endedState(t *testing.T, m *Machine, enrollmentID string) (ended bool, pending, liveGrants int) {
 	t.Helper()
 	if err := m.Store.Pool.QueryRow(context.Background(), `select revoked_at is not null,
@@ -363,11 +348,6 @@ func endedState(t *testing.T, m *Machine, enrollmentID string) (ended bool, pend
 	return ended, pending, liveGrants
 }
 
-// TestCreateWritesNothingOnAnEnrollmentTheSweepEnded is a request racing the lapse sweep, one step
-// at a time: Create reads the enrollment live, its lease then lapses and a Tick ends it, and only
-// then does Create write. Create refuses as not live (pgx.ErrNoRows), for a request that needs
-// approval and for an automatic grant alike, and the ended enrollment holds no pending request
-// and no live grant.
 func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"DEEL_API_KEY", "AUTO_TOKEN"} {
@@ -395,11 +375,6 @@ func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 	}
 }
 
-// TestCreateWaitsOutTheSweepItRaces is the same race with the two transactions overlapping:
-// Create's write transaction begins while the lease is still ahead, the lease lapses, the sweep
-// locks the enrollment and is held part-way through ending it, and Create's write reaches the
-// enrollment while the sweep holds it. Create waits for the sweep and, once the sweep commits,
-// refuses as not live rather than committing a pending request on the enrollment the sweep ended.
 func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -408,8 +383,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	if err != nil || granted.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v, want a grant", granted, err)
 	}
-	// The lock holders and the watcher each get a connection of their own, outside the pool Create
-	// and the sweep draw on.
 	connect := func() *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig)
@@ -465,7 +438,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}()
 	sweepPID := storetest.AwaitLockWaiters(t, watch, holdGrant, 1)[0]
 
-	// Create's write goes on and reaches the enrollment the sweep holds; then the sweep commits.
 	if err := holdAdvisory.Rollback(ctx); err != nil {
 		t.Fatalf("release the advisory lock: %v", err)
 	}

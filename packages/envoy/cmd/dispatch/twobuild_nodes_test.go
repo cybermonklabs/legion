@@ -278,8 +278,6 @@ func documentNodeState(t *testing.T, builds *twoBuilds, ref string) string {
 	return held
 }
 
-// requireDocumentNodeState fails unless the store holds the document node at ref in state, or
-// holds none when state is noDocumentNode.
 func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string) {
 	t.Helper()
 	if held := documentNodeState(t, builds, ref); held != state {
@@ -308,8 +306,6 @@ func awaitTheTicksCure(t *testing.T, builds *twoBuilds, ref string) {
 	}
 }
 
-// incompleteLinesNaming is every `census: project incomplete` line of the census that names the
-// document at ref, without that head.
 func incompleteLinesNaming(census, ref string) []string {
 	var lines []string
 	for _, line := range incompleteLines(census) {
@@ -320,8 +316,6 @@ func incompleteLinesNaming(census, ref string) []string {
 	return lines
 }
 
-// requireIncompleteLinesNaming fails the test, and answers false, unless the census named exactly
-// want as incomplete of the document at ref, in that order; lines naming other rows are not read.
 func requireIncompleteLinesNaming(t *testing.T, census, ref string, want ...string) bool {
 	t.Helper()
 	got := incompleteLinesNaming(census, ref)
@@ -347,8 +341,6 @@ func runTwoBuildStoreCensus(t *testing.T, builds *twoBuilds) string {
 	return census
 }
 
-// runCurrentCommand runs this tree's envoy-dispatch with args against the pair's database and
-// answers its output, failing the test unless it exits with one of wants.
 func runCurrentCommand(t *testing.T, builds *twoBuilds, wants []int, args ...string) string {
 	t.Helper()
 	return runCommand(t, builds, wants, strings.Join(args, " "), exec.Command(builds.binary, args...))
@@ -372,8 +364,6 @@ func runCommand(t *testing.T, builds *twoBuilds, wants []int, shown string, comm
 	return string(output)
 }
 
-// requireProjectLine fails unless the census printed a `census: project kind=<kind>` line holding
-// every field of want.
 func requireProjectLine(t *testing.T, census, kind string, want ...string) {
 	t.Helper()
 	for _, line := range strings.Split(census, "\n") {
@@ -391,7 +381,6 @@ func requireProjectLine(t *testing.T, census, kind string, want ...string) {
 	t.Errorf("the census printed no line for the project kind %s:\n%s", kind, census)
 }
 
-// incompleteLines is every `census: project incomplete` line of the census, without that head.
 func incompleteLines(census string) []string {
 	var lines []string
 	for _, line := range strings.Split(census, "\n") {

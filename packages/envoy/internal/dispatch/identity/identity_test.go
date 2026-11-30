@@ -54,10 +54,6 @@ func (s *testSessionStore) generation(login string) int64 {
 	return s.generations[login]
 }
 
-// testPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does. now
-// stands in for the database's clock: it dates each sign-in and confirmation, and Membership
-// answers a confirmation's age by it; nil is time.Now.
 type testPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]testPerson
@@ -65,8 +61,6 @@ type testPeopleStore struct {
 	now      func() time.Time
 }
 
-// testPerson is one person's row in testPeopleStore: ConfirmedAt is the store clock's time of
-// the last confirmation, zero for none.
 type testPerson struct {
 	RefreshToken string
 	Subject      string
@@ -165,7 +159,6 @@ func (s *testPeopleStore) get(email string) (testPerson, bool) {
 	return person, found
 }
 
-// testSigningKey is the one-key set the package's session cookies are signed with.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
 func cookieRequest(t *testing.T, email string, generation int64) *http.Request {

@@ -34,7 +34,6 @@ func TestYattrToMarkNameDropsARecordMarksDigest(t *testing.T) {
 	}
 }
 
-// Whatever the key, yattrToMarkName reads it as the pattern it replaced did.
 func FuzzYattrToMarkName(f *testing.F) {
 	for _, seed := range []string{"proofComment--AbCd12+/", "a--b--abcdefgh", "x\n--abcdefgh", "--abcdefg", "\xff\xfe--ABCDEFGH", "strong"} {
 		f.Add(seed)

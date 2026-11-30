@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestACutCommentBodyIsRebuiltFromItsFirstRevision writes a comment longer than an event carries,
-// three paragraphs and a list, as the create route writes one: its row and its block index in
-// its own transaction, with its comment.created event, whose body is cut. An edit then inserts a
-// block before the first, so the comment's row no longer holds the body the event cut. The
-// comment.created version takes its body whole from revision 1 of the comment's blocks, in their
-// order, and the row written with insertVersions holds the vector of the body the comment was
-// written with.
 func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -100,11 +93,6 @@ func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 	}
 }
 
-// TestACutBodyNoSourceHoldsKeepsItsEventsText holds the last source of a cut body: where neither
-// the comment's present row nor revision 1 of its blocks holds the body an event cut, the
-// version keeps the event's text, says so in body_from, counts in the batch's cut count and is
-// named, with its event, in a warning, once: a batch whose bound leaves the event to the next
-// batch does not warn of it.
 func TestACutBodyNoSourceHoldsKeepsItsEventsText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -129,8 +117,6 @@ func TestACutBodyNoSourceHoldsKeepsItsEventsText(t *testing.T) {
 		firstEdit := editComment(t, database, broker, comment.id, long)
 		secondEdit := editComment(t, database, broker, comment.id, "Rotated; the long plan is in the spec now.")
 
-		// A batch bound to 1 byte decides the comment.created alone and leaves the cut edit to
-		// the next batch, which is the one that warns of it.
 		batch := readLoggedEvents(t, database, comment.event, firstEdit, secondEdit)
 		var logs logtest.Buffer
 		if bounded, err := decideBoundTo1Byte(t, database, &logs, batch); err != nil || bounded != 1 {
@@ -144,11 +130,6 @@ func TestACutBodyNoSourceHoldsKeepsItsEventsText(t *testing.T) {
 	})
 }
 
-// TestACutEditThatKeepsTheBodyStartsNoVersion writes a comment longer than an event carries, and
-// a batch writes its comment.created version, whole from the comment's row. In a later batch, so
-// the comment's version is in the table and not in the batch, a comment.edited whose event cuts
-// the body writes the same body again. Its whole body, read from the row, equals the comment's
-// latest version's, so it starts no version, and the table keeps the one row.
 func TestACutEditThatKeepsTheBodyStartsNoVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -411,14 +392,6 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 	}
 }
 
-// TestAnIssueCreatedAfterItsFirstDocumentVersionIsWarnedOfOnce writes issue ACME-1 with version
-// 1 of its primary document in a transaction of its own, before the one that appends its
-// issue.created, so version 1 was not made at the event's created_at; and between the two, issue
-// ACME-2 as the create route writes one (createIssue), with version 1 in the transaction of its
-// issue.created, so ACME-1's issue.created is second in the batch. The batch warns of ACME-1's
-// event once (requireWarnedOnceByItsBatch): bound to 1 byte, it decides ACME-2's event alone and
-// logs no warning, and whole, it logs exactly one, which names ACME-1 and its event, and none of
-// ACME-2. The warning names when ACME-1's version 1 was made, and the batch starts both versions.
 func TestAnIssueCreatedAfterItsFirstDocumentVersionIsWarnedOfOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -495,9 +468,6 @@ func TestAnIssueEventBeforeAnyVersionOfItsIssueIsWarnedOfOnce(t *testing.T) {
 		if len(got.Versions) != 2 {
 			t.Fatalf("the batch's two events start %d versions, want 2", len(got.Versions))
 		}
-		// The retitle's version holds the title its event carries, which the issue's row holds
-		// too, and the version of the primary document of the issue's rows made by the event's
-		// time; the warning names where its body came from.
 		want := specVersion{artifact: issue.Artifact, number: 1}
 		v := startedBy(t, got, retitled)
 		if spec, _ := v.spec(); v.Body != title || v.BodyFrom != bodyFromEvent || spec != want {
@@ -527,9 +497,6 @@ func TestAnIssueEventBeforeAnyVersionOfItsIssueIsWarnedOfOnce(t *testing.T) {
 	})
 }
 
-// requireKeptEventText holds the version event starts of comment id, whose body was body when
-// the event was written, to the event's cut text: body_from cut, as decided and as written, one
-// cut body in the batch, and one warning, naming the comment and the event.
 func requireKeptEventText(t *testing.T, database *store.Store, got decided, logs *logtest.Buffer, id string, event int64, body string) {
 	t.Helper()
 	cut, truncated := model.EventBody(body)
@@ -564,11 +531,6 @@ func requireKeptEventText(t *testing.T, database *store.Store, got decided, logs
 	}
 }
 
-// requireWarnedOnceByItsBatch holds the warning of event, the second of batch, to the batch that
-// decides event: batch bound to 1 byte decides its first event alone and logs no warning, and the
-// whole batch, decided and written (decideAndWrite), then logs exactly one, whose message holds
-// message and which names issue and event. It answers what the whole batch decided and the
-// warning, with every attribute as its text.
 func requireWarnedOnceByItsBatch(t *testing.T, database *store.Store, batch []event, message, issue string, event int64) (decided, map[string]string) {
 	t.Helper()
 	var logs logtest.Buffer
@@ -593,9 +555,6 @@ func requireWarnedOnceByItsBatch(t *testing.T, database *store.Store, batch []ev
 	return got, warned
 }
 
-// decideBoundTo1Byte decides the versions of batch as a batch bound to 1 byte decides them, with
-// the warnings logged to logs, in a transaction it rolls back, and answers how many of batch's
-// events it decided.
 func decideBoundTo1Byte(t *testing.T, database *store.Store, logs *logtest.Buffer, batch []event) (int, error) {
 	t.Helper()
 	tx, _ := textversionstest.BeginTransaction(t, database)
@@ -639,7 +598,6 @@ func longCommentBody() string {
 	return strings.Join([]string{paragraph("alpha"), paragraph("bravo"), paragraph("charlie"), list.String()}, "\n\n")
 }
 
-// writtenComment is a comment writeOwnedComment wrote and the id of its comment.created event.
 type writtenComment struct {
 	id    string
 	event int64
@@ -652,7 +610,6 @@ type commentOwner struct {
 	issue, document *string
 }
 
-// String names the owner: its issue's key or its document's id.
 func (o commentOwner) String() string {
 	switch {
 	case o.issue != nil:
@@ -663,7 +620,6 @@ func (o commentOwner) String() string {
 	return "no owner"
 }
 
-// writeComment writes a comment of body on textversionstest.Issue (writeOwnedComment).
 func writeComment(t *testing.T, database *store.Store, broker *events.Broker, body string, indexed bool) writtenComment {
 	t.Helper()
 	return writeOwnedComment(t, database, broker, commentOwner{issue: new(textversionstest.Issue)}, body, indexed)
@@ -701,8 +657,6 @@ func writeOwnedComment(t *testing.T, database *store.Store, broker *events.Broke
 	return comment
 }
 
-// insertProjectDocument writes the row of a document of textversionstest.Project that no issue
-// owns, which is all a comment on it needs, and answers its id.
 func insertProjectDocument(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var id string
@@ -716,8 +670,6 @@ func insertProjectDocument(t *testing.T, database *store.Store) string {
 	return id
 }
 
-// indexComment indexes the blocks of comment id, whose body is body, in a transaction of its own,
-// as the block index's reconciliation indexes a comment a build without the index wrote.
 func indexComment(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
 	ctx := t.Context()
@@ -741,9 +693,6 @@ func editComment(t *testing.T, database *store.Store, broker *events.Broker, id,
 	return event
 }
 
-// writeEdit writes body as comment id's new body in tx, as the edit route does: its edited_at
-// tx's now(), its block index and its comment.edited event, which the comment's owner owns, and
-// whose id it answers.
 func writeEdit(t *testing.T, tx pgx.Tx, broker *events.Broker, id, body string) int64 {
 	t.Helper()
 	ctx := t.Context()
@@ -767,9 +716,6 @@ func appendCommentEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, eventTyp
 	return appendOwnedCommentEvent(t, tx, broker, commentOwner{issue: new(textversionstest.Issue)}, eventType, id, body, createdAt)
 }
 
-// appendOwnedCommentEvent appends the event of type of comment id, which owner owns, whose body
-// is body, through the broker, and answers its id. The event and the comment in its payload name
-// the owner, as the routes write them.
 func appendOwnedCommentEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, owner commentOwner, eventType, id, body string, createdAt time.Time) int64 {
 	t.Helper()
 	actor := model.Actor{Kind: "user", ID: "alice"}
@@ -787,9 +733,6 @@ func appendOwnedCommentEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, own
 	return appended.ID
 }
 
-// readLoggedEvents reads the events ids from the log as the fill reads it: the columns of each
-// row the rules read, its project as the log names it, and an ask's body (askBodySQL), in id
-// order.
 func readLoggedEvents(t *testing.T, database *store.Store, ids ...int64) []event {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -824,9 +767,6 @@ func readLoggedEvents(t *testing.T, database *store.Store, ids ...int64) []event
 	return read
 }
 
-// readBatch reads the events above after up to through as the fill's batch reads them, with the
-// production bounds (filler.readEvents, readEventsQuery), and fails the test where the bounds
-// leave any of them to a later batch.
 func readBatch(t *testing.T, database *store.Store, after, through int64) []event {
 	t.Helper()
 	ctx := t.Context()
@@ -842,8 +782,6 @@ func readBatch(t *testing.T, database *store.Store, after, through int64) []even
 	return read
 }
 
-// decideAndWrite decides the versions of a batch of events and writes them, in one transaction,
-// as the fill's batch does, with the warnings logged to logs.
 func decideAndWrite(t *testing.T, database *store.Store, logs *logtest.Buffer, batch []event) decided {
 	t.Helper()
 	ctx := t.Context()
@@ -861,7 +799,6 @@ func decideAndWrite(t *testing.T, database *store.Store, logs *logtest.Buffer, b
 	return got
 }
 
-// startedBy is the version event started in got.
 func startedBy(t *testing.T, got decided, event int64) version {
 	t.Helper()
 	for _, v := range got.Versions {

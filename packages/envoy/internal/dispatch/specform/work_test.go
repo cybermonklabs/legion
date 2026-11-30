@@ -31,8 +31,6 @@ const (
 	workBound = 32
 )
 
-// workJudgment builds the text of n units, which is not the judgment's work, and returns the
-// judgment of it.
 type workJudgment func(t *testing.T, n int) func() []Finding
 
 // workRow is one row of the work table: the shape of text that grows, the rule whose finding the
@@ -55,8 +53,6 @@ type workRow struct {
 // plain build is the one that holds the walks.
 const workRaceShrink = 12
 
-// workRows is the work table in a build: each row of workTable at its n, or under the race
-// detector (race) at its n over workRaceShrink, which is the one difference of the two builds.
 func workRows(race bool) []workRow {
 	rows := workTable()
 	if race {
@@ -180,14 +176,12 @@ func workRows(race bool) []workRow {
 func workTable() []workRow {
 	context := planted("ada.lovelace@example.com")
 	const id = "0195f3c2-7b1d-7c3e-9a4f-2b6d8e1f0a37"
-	// checked judges one text of kind: before, n units, then after.
 	checked := func(kind Kind, before, unit, after string) workJudgment {
 		return func(_ *testing.T, n int) func() []Finding {
 			in := Input{Texts: []Text{{Node: "n", Kind: kind, Body: before + strings.Repeat(unit, n) + after, Where: where}}}
 			return func() []Finding { return check(context, in) }
 		}
 	}
-	// extracted reads the document that markdown writes for n units, and judges it.
 	extracted := func(markdown func(n int) string) workJudgment {
 		return func(t *testing.T, n int) func() []Finding {
 			document := markdown(n)
@@ -228,7 +222,6 @@ func workTable() []workRow {
 			}
 		}
 	}
-	// units is before, n units, each written with its number, and after.
 	units := func(before, unit, after string) func(n int) string {
 		return func(n int) string {
 			var markdown strings.Builder
@@ -240,15 +233,11 @@ func workTable() []workRow {
 			return markdown.String()
 		}
 	}
-	// shared is one footnote of n units, each written with its number, and n units that refer to
-	// it, each written with its number, after head.
 	shared := func(note, head, unit string) func(n int) string {
 		return func(n int) string {
 			return units("[^shared]: ", note, "\n\n")(n) + units(head, unit, "")(n)
 		}
 	}
-	// chain is n footnotes, each of which refers to the next, and each of which holds a verb of a
-	// synonym group.
 	chain := func(n int) string {
 		var markdown strings.Builder
 		for index := 1; index <= n; index++ {
@@ -272,7 +261,6 @@ func workTable() []workRow {
 	procedureCheck := func(run string) string {
 		return fmt.Sprintf(":::check{#v run=%q}\nDispatch keeps each record.\n:::\n", run)
 	}
-	// defined judges the definitions that terms makes of n units against the list that it makes.
 	defined := func(terms func(n int) (proposed, list []Term)) workJudgment {
 		return func(_ *testing.T, n int) func() []Finding {
 			proposed, list := terms(n)
@@ -411,9 +399,6 @@ func TestTheWorkOfAJudgmentGrowsInProportionToItsText(t *testing.T) {
 	}
 }
 
-// The race build runs the rows of the plain build, each at its n over workRaceShrink, and no
-// other: workRows makes both from workTable, and this fails when a row is in one and not the
-// other, or when the race build's n of a row is any other.
 func TestTheWorkTableRunsEachRowUnderTheRaceDetector(t *testing.T) {
 	plain, race := workRows(false), workRows(true)
 	names := func(rows []workRow) []string {

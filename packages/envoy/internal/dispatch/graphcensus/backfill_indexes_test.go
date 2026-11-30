@@ -97,7 +97,6 @@ func TestTheBackfillRefusesToRunOverAnInvalidIndex(t *testing.T) {
 	}
 }
 
-// indexDefinitions reads pg_get_indexdef of each of BackfillIndexes, as the migrations built them.
 func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	t.Helper()
 	definitions := map[string]string{}
@@ -111,8 +110,6 @@ func indexDefinitions(t *testing.T, pool *store.Pool) map[string]string {
 	return definitions
 }
 
-// backfillWrites answers how many of the document's blocks name their node and how many horizons
-// graph_backfill_horizon holds: what a refused run must leave at none.
 func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (int, int) {
 	return func() (blocks, horizons int) {
 		t.Helper()
@@ -126,12 +123,6 @@ func backfillWrites(t *testing.T, pool *store.Pool, artifactID string) func() (i
 	}
 }
 
-// requireRefusal fails unless err is the refusal of a run with index alone unusable: it names that
-// index and no other of BackfillIndexes, and its message ends, one statement a line, in the
-// search_path of the schema the store's tables are in, a drop of the index where invalid says one
-// of its name stands, and a create ... if not exists of the index, the statement of the index's own
-// migration (runByHand and requireDefinition hold it to building what the migration built). It
-// answers those statements.
 func requireRefusal(t *testing.T, pool *store.Pool, err error, index BackfillIndex, invalid bool) []string {
 	t.Helper()
 	if err == nil {
@@ -186,8 +177,6 @@ func runByHand(t *testing.T, pool *store.Pool, statements []string) {
 	}
 }
 
-// requireDefinition fails unless the index name stands valid with definition, the one its
-// migration built.
 func requireDefinition(t *testing.T, pool *store.Pool, name, definition string) {
 	t.Helper()
 	var got string

@@ -23,9 +23,6 @@ const (
 	kubeconfig    = "apiVersion: v1\nkind: Config\n"
 )
 
-// clusteredArgs are a clustered hub serving exampleArgs' users and session user, with a tailnet
-// entry whose listener takes the machine id envoy-hub by default, as the VM hub's listener named
-// envoy-hub does, on placeholders.
 func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	return &gcp.ClusteredNatsHubArgs{
 		Kubeconfig:       pulumi.String(kubeconfig),
@@ -51,15 +48,11 @@ func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 	}
 }
 
-// withoutTailnet is args with no tailnet entry, and so no tailnetAuthKey.
 func withoutTailnet(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
 	args.Tailnet, args.TailnetAuthKey = nil, nil
 	return args
 }
 
-// runClustered constructs a clustered hub named name from args under the mocks, and returns what
-// they saw and the run's error. check, when not nil, runs on the constructed hub inside the
-// program.
 func runClustered(t *testing.T, name string, args *gcp.ClusteredNatsHubArgs, check func(*gcp.ClusteredNatsHub)) (*pulumitest.Mocks, error) {
 	t.Helper()
 	m := newMocks()
@@ -76,7 +69,6 @@ func runClustered(t *testing.T, name string, args *gcp.ClusteredNatsHubArgs, che
 	return m, err
 }
 
-// awaitAny returns the value o resolves to, nil for an output resolved to nothing.
 func awaitAny(t *testing.T, o pulumi.Output) any {
 	t.Helper()
 	out, err := internals.UnsafeAwaitOutput(t.Context(), o)
@@ -204,8 +196,6 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	}
 }
 
-// Without streamMaxBytes, each pod's volume is 10 GiB and JetStream's file store 9 GiB, ⌊0.9 ×
-// 10⌋, and nats-server runs at 1 CPU and 2Gi; the store follows an explicit volume, at least 1.
 func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
@@ -283,8 +273,6 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	}
 }
 
-// The other defaults: the GMP collectors' namespaces admitted to the exporter, two tailnet hosts,
-// and the listener at 500m and 1Gi.
 func TestClusteredNatsHubDefaults(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
@@ -309,13 +297,6 @@ func TestClusteredNatsHubDefaults(t *testing.T) {
 	require.Equal(t, "512Mi", s.Listener.Memory)
 }
 
-// The listener runs as its machine id on every address of its own pod at the listener's port,
-// serves the Service's tailnet name before the operator's further hosts, and reaches NATS through
-// the in-cluster Service, which Env marks remote. ENVOY_NATS_REPLICAS and ENVOY_STREAM_MAX_BYTES
-// are rendered exactly when natsReplicas and streamMaxBytes are given. This is
-// core.ListenerConfig.Env's whole output: NATS_NKEY_SEED_FILE and
-// ENVOY_API_ALLOW_UNAUTHENTICATED are the container's, added by clusteredHubListenerEnv
-// (TestClusteredNatsHubListenerEnvironment, the pod's).
 func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	base := []string{
 		"ENVOY_MACHINE_ID=envoy-hub",
@@ -353,8 +334,6 @@ func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	}
 }
 
-// streamMaxBytes, unlike natsReplicas, is not the tailnet listener's alone: the hub takes it
-// without tailnet.
 func TestClusteredNatsHubTakesStreamMaxBytesWithoutTailnet(t *testing.T) {
 	args := withoutTailnet(clusteredArgs())
 	args.StreamMaxBytes = pulumi.IntRef(1 << 30)
@@ -394,8 +373,6 @@ func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
 	require.Len(t, args.Name+"-listener", 52)
 }
 
-// A refused input stops the constructor, named as the component and its name, before it
-// registers anything.
 func TestClusteredNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	args := clusteredArgs()
 	args.NatsReplicas = pulumi.IntRef(4)

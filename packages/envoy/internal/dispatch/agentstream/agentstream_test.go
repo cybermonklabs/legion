@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// replayHub starts a NATS server with Dispatch's user, which may do anything, and one session user
-// per id in sessions holding that session's own grant (natsgrant.Session): publish its replies
-// (bus.SessionReplies) and its frames, subscribe its relay and control subjects. It returns the
-// server's URL, a connection as Dispatch's user, and each session's seed by id.
 func replayHub(t *testing.T, sessions ...string) (string, *natsgo.Conn, map[string]string) {
 	t.Helper()
 	quote := func(subjects []string) string {
@@ -112,11 +108,6 @@ func (r *controlResponder) refusals() []string {
 	return slices.Clone(r.refused)
 }
 
-// A session holding only its own grant answers Dispatch's replay request, which asks on a reply
-// subject naming that session (bus.SessionReplySubject), and Replay returns the history. The
-// control is the request Replay made before, on nats.go's own request inbox: the same session's
-// answer to it is refused by the server and the request waits out its deadline, so the grant the
-// session holds is one that would keep its history from the viewer had Replay not moved.
 func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	const sessionID = "ses_replay"
 	history := []byte(`{"v":1,"type":"replay","frames":[]}`)
@@ -159,10 +150,6 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	}
 }
 
-// Replay's two answers that are not a history, on its own reply subject: nobody on the control
-// subject is ErrNoResponder, the server's no-responders status, and not the deadline's empty
-// answer, and a session that keeps silent is no history and no error once the deadline passes,
-// as before.
 func TestAReplayNobodyAnswersIsNoResponderOrNothing(t *testing.T) {
 	uri, dispatch, seeds := replayHub(t, "ses_silent")
 	silent, err := testnats.ConnectSeed(t, uri, seeds["ses_silent"])

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// brokerOrigin is the server URL the trusted proxy tests build the router and the broker token
-// check with.
 const brokerOrigin = "http://dispatch.test"
 
 // TestTheTrustedProxyRangesSettingRefusals: DISPATCH_TRUSTED_PROXY_RANGES refuses startup on an
@@ -74,7 +72,6 @@ func TestTheTrustedProxyRangesSettingRefusals(t *testing.T) {
 func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	rig := trustedProxyRouter(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.1/32"})
 	through, broker := rig.through, rig.broker
-	// requestLines are the dispatch: request lines the log holds past before lines.
 	requestLines := func(t *testing.T, before int) []map[string]any {
 		t.Helper()
 		var lines []map[string]any
@@ -147,18 +144,12 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 	}
 }
 
-// trustedProxyRig is the server trustedProxyRouter builds, the log it writes and the stub broker
-// its broker token check asks.
 type trustedProxyRig struct {
 	logged  *cmdtest.LockedBuffer
 	broker  *ciphertokentest.StubBroker
 	handler http.Handler
 }
 
-// trustedProxyRouter is the server main builds from the settings env names, beside which the
-// trusted proxy tests give it a database of its own and a broker token check that asks a stub
-// broker, at brokerOrigin. The server's request goroutines write the log as JSON while the test
-// reads it.
 func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	t.Helper()
 	rig := &trustedProxyRig{logged: &cmdtest.LockedBuffer{}, broker: ciphertokentest.NewStubBroker(t)}
@@ -175,8 +166,6 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	return rig
 }
 
-// through is GET /api/v1/whoami from the trusted proxy (trustedProxyPeer), presenting
-// authorization and carrying the X-Forwarded-For lines forwarded.
 func (rig *trustedProxyRig) through(authorization string, forwarded ...string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, brokerOrigin+"/api/v1/whoami", nil)
 	request.RemoteAddr = trustedProxyPeer

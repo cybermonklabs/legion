@@ -1,9 +1,5 @@
 package specgraph
 
-// The base of TestCheckState and the helpers that build and change it (checkCase), which the tests
-// of the package that derive a state from a checkCase share: the nodes, times and tie of the base,
-// the case and its changes, and the results that the rows add.
-
 import (
 	"maps"
 	"slices"
@@ -12,7 +8,6 @@ import (
 	"time"
 )
 
-// The times of TestCheckState's base: the approval of each node, and the run of its check at c1.
 var (
 	checkStateApproved = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 	checkStateRun      = time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
@@ -128,12 +123,6 @@ func newCheckCase(t *testing.T) *checkCase {
 	return s
 }
 
-// input is the Input of the case: the files parsed, each result with no digest given the digest of
-// its check's current approved text and each result with no leg the leg "" of no matrix, each
-// result's Seq its place in Results, Now, unless the row set it, one hour after the newest result,
-// or after checkStateRun when there is none, and an empty JobRuns and Uncited, unless the row set
-// them, for a case at whose commit no job ran and CI refused no check. A row that reads a result
-// with no leg sets it to nil in the Input that input gives.
 func (s *checkCase) input() Input {
 	s.t.Helper()
 	in := s.Input
@@ -177,7 +166,6 @@ func (s *checkCase) parse() Tree {
 	return tree
 }
 
-// specFiles is the text of each spec file of the case, by name: its nodes as Print writes them.
 func (s *checkCase) specFiles() map[string][]byte {
 	s.t.Helper()
 	files := map[string][]byte{}
@@ -214,8 +202,6 @@ func (s *checkCase) approve(at time.Time, nodes ...Node) {
 	}
 }
 
-// approveEarlier puts an earlier text of a node before each version that the approved spec holds
-// of it, approved at at.
 func (s *checkCase) approveEarlier(at time.Time, earlier Node) {
 	s.t.Helper()
 	id := earlier.NodeID()
@@ -230,15 +216,12 @@ func (s *checkCase) approveEarlier(at time.Time, earlier Node) {
 	s.Approved.Nodes[id] = node
 }
 
-// reapprove approves a new text of a node at at, and the files hold it in the place of the old one.
 func (s *checkCase) reapprove(at time.Time, n Node) {
 	s.t.Helper()
 	s.approve(at, n)
 	s.swap(n)
 }
 
-// replace makes n the only approved text of its node, approved when its node was, and the files
-// hold it in the place of the old one.
 func (s *checkCase) replace(n Node) {
 	s.t.Helper()
 	id := n.NodeID()
@@ -269,7 +252,6 @@ func (s *checkCase) refuse(change func(c *Check)) {
 	}
 }
 
-// swap puts n in the files in the place of the node with its id.
 func (s *checkCase) swap(n Node) {
 	for name, nodes := range s.files {
 		for i, old := range nodes {
@@ -281,16 +263,12 @@ func (s *checkCase) swap(n Node) {
 	}
 }
 
-// add approves a check with the base's nodes and writes it at the end of spec.yaml.
 func (s *checkCase) add(c Check) {
 	s.t.Helper()
 	s.approve(checkStateApproved, c)
 	s.files["spec.yaml"] = append(slices.Clone(s.files["spec.yaml"]), c)
 }
 
-// commit adds commit id to the history, with the tree of commit from and each path of changed given
-// a label that no other commit gives it, and gives id the ties of from. It returns the tree, which a
-// row can change further.
 func (s *checkCase) commit(id, from string, changed ...string) map[string]string {
 	s.t.Helper()
 	i := slices.IndexFunc(s.history.Commits, func(c FixtureCommit) bool { return c.ID == from })
@@ -310,8 +288,6 @@ func (s *checkCase) commit(id, from string, changed ...string) map[string]string
 	return files
 }
 
-// tieLikeC gives the check id the tie of C at each commit of the case, and commit gives it to each
-// commit after that as it gives C's.
 func (s *checkCase) tieLikeC(id string) {
 	for _, ties := range s.Ties {
 		ties[id] = ties[s.check]
@@ -370,7 +346,6 @@ func (s *checkCase) faultAgainAt(commit string) {
 	}
 }
 
-// withTimeLimit is c with a time limit.
 func withTimeLimit(c Check, limit time.Duration) Check {
 	c.TimeLimit = limit
 	return c
@@ -381,21 +356,15 @@ func checkRun(commit string, outcome Outcome, at time.Time) Result {
 	return legRun(commit, "", 1, outcome, at)
 }
 
-// legRun is a run of C's job at commit in one leg and attempt, recorded at at.
 func legRun(commit, leg string, attempt int, outcome Outcome, at time.Time) Result {
 	return Result{Check: checkStateCheck.ID, Kind: ResultRun, Outcome: outcome, Commit: commit, Job: "go-checks", Leg: leg, Attempt: attempt, At: at}
 }
 
-// caughtFault is a failing example of C on which its test failed, with the fault that the step
-// planted on commit (plantedOn): author-b, who did not write the test, planted the fault.
 func caughtFault(commit string, at time.Time) Result {
 	return plantedOn(Result{Check: checkStateCheck.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, Job: "go-checks", Attempt: 1,
 		At: at, FaultAuthor: "author-b", TestAuthors: []string{"author-a"}}, commit)
 }
 
-// laterMissed is a failing example of C after the base's caught one, ten minutes after the base's
-// run, planted on c1 by the step in a fault of its own, on which the test missed its fault, with
-// change made to it.
 func laterMissed(change func(r *Result)) Result {
 	r := caughtFault("c1", checkStateRun.Add(10*time.Minute))
 	r.Commit, r.Outcome = "f2-c1", OutcomePass

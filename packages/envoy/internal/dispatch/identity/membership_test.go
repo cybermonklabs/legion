@@ -38,18 +38,13 @@ type membershipRig struct {
 	now        time.Time
 }
 
-// newMembershipRig signs memberEmail in through a fake pool at rig.now, the people store's clock,
-// as the sign-in callback does, and returns the membership that renews it.
 func newMembershipRig(t *testing.T) *membershipRig {
 	t.Helper()
 	return newMembershipRigFor(t, GroupRule{Group: memberGroup}, "", memberClaims(memberGroup), "")
 }
 
-// memberDomain is the Workspace domain of memberEmail, the domain rule's.
 const memberDomain = "d.example"
 
-// googleMemberClaims is a Google ID token's claims for memberEmail, a verified account of
-// memberDomain.
 func googleMemberClaims() map[string]any {
 	return map[string]any{
 		"sub":            "google-subject",
@@ -59,9 +54,6 @@ func googleMemberClaims() map[string]any {
 	}
 }
 
-// newDomainMembershipRig signs memberEmail in with Google for memberDomain at rig.now, the people
-// store's clock, as the sign-in callback does, recording the account's subject, and returns the
-// membership that renews it.
 func newDomainMembershipRig(t *testing.T) *membershipRig {
 	t.Helper()
 	return newMembershipRigFor(t, DomainRule{Domain: memberDomain}, memberDomain, googleMemberClaims(), "google-subject")
@@ -104,8 +96,6 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 	return rig
 }
 
-// Under the domain rule the hourly confirmation refreshes with Google and keeps the sessions of a
-// verified account of the domain under the subject that signed in.
 func TestDomainMembershipKeepsAMemberOfTheDomain(t *testing.T) {
 	rig := newDomainMembershipRig(t)
 	rig.now = rig.now.Add(time.Hour)
@@ -123,9 +113,6 @@ func TestDomainMembershipKeepsAMemberOfTheDomain(t *testing.T) {
 	}
 }
 
-// The domain rule runs again on the refreshed token, and the refreshed account must be the one
-// that signed in: an account that left the domain, lost its verified email, changed its email or
-// is another account (another subject), or a refresh Google refuses, ends every session.
 func TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies(t *testing.T) {
 	for name, change := range map[string]func(claims map[string]any){
 		"another domain":         func(claims map[string]any) { claims["hd"] = "other.example" },
@@ -222,8 +209,6 @@ func TestMembershipConfirmedWithinTheHourAsksTheIssuerNothing(t *testing.T) {
 	}
 }
 
-// Membership is renewed at least hourly: once the last confirmation is an hour old, the next
-// request refreshes with the stored refresh token and records the new confirmation.
 func TestMembershipRefreshesOnceTheConfirmationIsAnHourOld(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.now = rig.now.Add(time.Hour)
@@ -326,7 +311,6 @@ func TestMembershipEndsTheSessionWhenThePersonLeavesTheGroup(t *testing.T) {
 	assertSessionEnded(t, rig)
 }
 
-// A refreshed ID token naming another person is not this person's membership, whatever its groups.
 func TestMembershipEndsTheSessionWhenTheRefreshNamesSomeoneElse(t *testing.T) {
 	rig := newMembershipRig(t)
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:username"] = "ExampleIdP_other@d.example" })
@@ -337,8 +321,6 @@ func TestMembershipEndsTheSessionWhenTheRefreshNamesSomeoneElse(t *testing.T) {
 	assertSessionEnded(t, rig)
 }
 
-// A person Dispatch knows but holds no refresh token for (recorded by the people migration, or
-// whose session already ended) has no membership to confirm.
 func TestMembershipWithoutARefreshTokenIsNoIdentity(t *testing.T) {
 	rig := newMembershipRig(t)
 	if err := rig.people.Record(context.Background(), "migrated@d.example"); err != nil {
@@ -409,7 +391,6 @@ func assertSessionEnded(t *testing.T, rig *membershipRig) {
 	}
 }
 
-// refresherFunc is a Refresher a test writes inline.
 type refresherFunc func(ctx context.Context, refreshToken string) (oidc.Session, error)
 
 func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {

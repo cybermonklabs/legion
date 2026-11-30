@@ -66,7 +66,6 @@ func TestTheRereadAnOpenOutcomeNamesReachesTheBroker(t *testing.T) {
 				home := t.TempDir()
 				env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
 				if c.noVar {
-					// The CLI read the address from the config file, so the shell holds none.
 					dir := filepath.Join(home, ".config", "agent-secrets")
 					if err := os.MkdirAll(dir, 0o700); err != nil {
 						t.Fatal(err)

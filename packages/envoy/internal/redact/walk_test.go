@@ -35,7 +35,6 @@ const (
 	walkTyped  = "typed-" + "walk" + "-id-8f2"
 )
 
-// walkRow is one error this package makes, with what every line made from it prints.
 type walkRow struct {
 	name string
 	err  error

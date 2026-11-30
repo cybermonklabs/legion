@@ -44,8 +44,6 @@ func azureAnswer(indices ...int) []byte {
 	return body
 }
 
-// testAzureClient builds an AzureClient against server's "/models" base with the key form of
-// credential unless cfg sets the token form.
 func testAzureClient(t *testing.T, server *httptest.Server, cfg AzureConfig) *AzureClient {
 	t.Helper()
 	cfg.Endpoint = server.URL + "/models"
@@ -73,9 +71,6 @@ type staticTokens struct {
 
 func (s staticTokens) Token(context.Context) (string, error) { return s.token, s.err }
 
-// TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes checks the request field by field: the
-// route and api-version, the deployment as model, Azure's names for the two input types, 1536
-// dimensions, float encoding, and nothing else in the body.
 func TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes(t *testing.T) {
 	for _, tc := range []struct {
 		inputType InputType
@@ -186,8 +181,6 @@ func TestAzureEmbedSendsABearerTokenInTheKeylessForm(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedFailsWithoutACallWhenSignInFails proves a token source's failure is a plain,
-// non-throttled error, and no unauthenticated request goes out in its place.
 func TestAzureEmbedFailsWithoutACallWhenSignInFails(t *testing.T) {
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
@@ -301,8 +294,6 @@ func TestAzureEmbedClassifiesStatuses(t *testing.T) {
 	}
 }
 
-// An error body that names no code, such as a gateway's page, still names the status, and a 502
-// is an outage, not a throttle.
 func TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -315,9 +306,6 @@ func TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedRefusesAMalformedAnswer: an answer that does not hold exactly one 1536-wide
-// vector for each text, each at its own index, is an error rather than vectors stored at the
-// wrong row or the wrong width.
 func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
@@ -346,9 +334,6 @@ func TestAzureEmbedRefusesAMalformedAnswer(t *testing.T) {
 	}
 }
 
-// TestAzureEmbedRefusesAnAnswerOverTheBodyCap: a 200 whose body runs past azureResponseBodyLimit
-// is an error naming the cap, not a decode of as much as the cap allows, and not a throttle; the
-// error carries none of the body.
 func TestAzureEmbedRefusesAnAnswerOverTheBodyCap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -372,8 +357,6 @@ func vectorJSON(width int) string {
 	return string(body)
 }
 
-// TestAzureEmbedSendsAMaxInputCharsTextWhole proves a body at Dispatch's own limit reaches Azure
-// whole: the server counts the runes it got.
 func TestAzureEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 	full := longText()
 	var got string
@@ -579,8 +562,6 @@ func (timedOutError) Error() string   { return "simulated: i/o timeout" }
 func (timedOutError) Timeout() bool   { return true }
 func (timedOutError) Temporary() bool { return true }
 
-// timedOut reads a deadline or a network timeout, wrapped or not, as a call that ran out of time,
-// and nothing else; and nothing at all once the caller's own context has ended.
 func TestTimedOutIsADeadlineOrATimeoutWhileTheCallerWaits(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()

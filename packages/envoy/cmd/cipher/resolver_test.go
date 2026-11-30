@@ -19,17 +19,10 @@ import (
 	"testing"
 )
 
-// noSuchHost is the answer of the test's resolver for a name that has no address: the dial fails
-// as the dialer fails when its lookup finds no such host, and nothing asks the network.
 const noSuchHost = ""
 
-// connectionRefused is the answer of the test's resolver for an address ip:port where nothing
-// listens: the dial fails as a connect to a closed port fails (syscall.ECONNREFUSED), and nothing
-// asks the network.
 const connectionRefused = "connection refused"
 
-// resolvedHostsVar holds, as JSON, the hosts that a child process of runResolved looks up its
-// names in (TestAgentSecretsResolvedHelper).
 const resolvedHostsVar = "AGENT_SECRETS_TEST_RESOLVED_HOSTS"
 
 // useResolver makes hosts the resolver of every request that this process sends through

@@ -24,7 +24,6 @@ var (
 	grantLogAfter  = grantLogUntil.Add(time.Hour)
 )
 
-// grantLogSeed is what seedGrantLog wrote, so each assertion names the row it is about.
 type grantLogSeed struct {
 	enrollment, otherEnrollment string
 	request, grant, credential  string
@@ -93,8 +92,6 @@ func seedGrantLog(t *testing.T, st *store.Store) grantLogSeed {
 // leave it out.
 const grantLogPage = 100
 
-// readGrantLog is ReadGrantLog over the seeded period under grantLogPage, failing t on an error.
-// A query of its own period or its own limit keeps them.
 func readGrantLog(t *testing.T, st *store.Store, q store.GrantLogQuery) []store.GrantLogEvent {
 	t.Helper()
 	if q.Since.IsZero() {
@@ -124,11 +121,6 @@ func sameJSON(t *testing.T, got json.RawMessage, want string) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// TestGrantLogReadsEveryRowOfThePeriodWithItsOwnIdentity pins what the access review reads: every
-// audit row of the period in id order, each naming the session it was written under, that
-// session's person, the service the broker verified for the request, the secrets and their
-// decisions, and the decision itself. A row that names no enrollment leaves the identity fields
-// empty and still carries its own detail, and a grant.moved row names a grant and no request.
 func TestGrantLogReadsEveryRowOfThePeriodWithItsOwnIdentity(t *testing.T) {
 	st := storetest.Open(t)
 	seed := seedGrantLog(t, st)
@@ -209,9 +201,6 @@ func TestGrantLogReadsEveryRowOfThePeriodWithItsOwnIdentity(t *testing.T) {
 	}
 }
 
-// TestGrantLogPagingAnswersEveryRowOnceAndNoneTwice pins the cursor the route pages a closed
-// period with: each page resumes after the last row's id, every row of the period comes back
-// exactly once, and a short page is the end.
 func TestGrantLogPagingAnswersEveryRowOnceAndNoneTwice(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)
@@ -247,8 +236,6 @@ func TestGrantLogPagingAnswersEveryRowOnceAndNoneTwice(t *testing.T) {
 	}
 }
 
-// TestGrantLogReadsNothingOutsideItsPeriod pins the half-open period itself: a row written at
-// Until belongs to the next period, and one written before Since to the last.
 func TestGrantLogReadsNothingOutsideItsPeriod(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)
@@ -276,8 +263,6 @@ func TestGrantLogReadsNothingOutsideItsPeriod(t *testing.T) {
 	}
 }
 
-// TestGrantLogRefusesAPageOfNoSize pins that the page's size is the caller's to state: a limit of
-// zero or less is refused, and the read answers no rows at all rather than a whole period's.
 func TestGrantLogRefusesAPageOfNoSize(t *testing.T) {
 	st := storetest.Open(t)
 	seedGrantLog(t, st)

@@ -131,7 +131,6 @@ func requireBackfilledRole(t *testing.T, database *store.Store, role string, cau
 	}
 }
 
-// storeSize counts every node and every tuple the store holds.
 func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

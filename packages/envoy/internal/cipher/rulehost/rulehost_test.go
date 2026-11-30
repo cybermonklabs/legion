@@ -43,8 +43,6 @@ func TestTheGrammarAgreesWithHostShapeOKOnTheAirlocksOwnHosts(t *testing.T) {
 	}
 }
 
-// refusalRow is one host spelling the grammar refuses: what the refusal must say, and the text of
-// the host as written it must not repeat ("" where there is no such text to look for).
 type refusalRow struct {
 	name   string
 	host   string
@@ -65,10 +63,6 @@ func (c refusalRow) absents() []string {
 	return absent
 }
 
-// refusalRows is every host spelling outside the one grammar a rules host is written in, one row
-// per way out of it. A row names the form to write where the host has one, and no form otherwise.
-// cmd/cipherd drives a few of these spellings through `profiles check` and the boot, the ones a
-// reader of the profiles file could change before Refusal reads them.
 var refusalRows = func() []refusalRow {
 	// An IP address is refused in every spelling, each with what it would do served: the
 	// canonical spelling and upper-case IPv6 bind and are decrypted, a trailing dot makes a name
@@ -115,8 +109,6 @@ var refusalRows = func() []refusalRow {
 		{"an IPv6 address with a trailing dot", "2001:db8:7::1.", ip(dotted, "2001:db8:7::1"), "::1."},
 		{"an IPv4 address with a port", "93.184.216.34:443", ip(tunnelled, "93.184.216.34"), ":443"},
 		{"an IPv6 address in brackets with a port", "[2001:db8:7::1]:443", ip(tunnelled, "2001:db8:7::1"), "]:443"},
-		// A host name written another way than the grammar's: the refusal names the grammar's
-		// spelling of the same host, in lower case.
 		{"a host name with a trailing dot", "api.github.com.", formed("sni mismatch", "api.github.com"), "github.com."},
 		// In mixed case and with a trailing dot the host binds, since proxyrules.HostBound folds
 		// case, and so it is decrypted and refused as the same name in lower case is.
@@ -129,7 +121,6 @@ var refusalRows = func() []refusalRow {
 		{"a host name ending in an ideographic full stop", "api.github.com\u3002", formed("is not ASCII", "api.github.com"), "\u3002"},
 		{"a host name ending in a full-width full stop", "api.github.com\uff0e", formed("is not ASCII", "api.github.com"), "\uff0e"},
 		{"a trailing dot and a zero-width space", "api.github.com.\u200b", formed("is not ASCII", "api.github.com"), "\u200b"},
-		// Text that is no host name in any spelling: the refusal names no form.
 		{"an empty host", "", noForm("is empty", "binds nothing"), ""},
 		{"a wildcard alone", "*", noForm("has a * other than one leading", "binds nothing"), ""},
 		{"a wildcard over a wildcard", "*.*", noForm("has a * other than one leading", "binds nothing"), ""},
@@ -143,8 +134,6 @@ var refusalRows = func() []refusalRow {
 		{"a trailing space", "api.github.com ", noForm("white space", "binds nothing"), "github"},
 		{"a trailing dot and a space", "api.github.com. ", noForm("white space", "binds nothing"), "github"},
 		{"a trailing dot and a newline", "api.github.com.\n", noForm("white space", "binds nothing"), "github"},
-		// A port is digits after a colon; a colon before anything else is no DNS name's, and its
-		// refusal says nothing of a port.
 		{"a host name with a port", "api.github.com:443", noForm("holds a port", "without its port", "binds nothing"), ":443"},
 		{"a scheme with one slash", "https:/slack.com", noForm(notDNS), "https:"},
 		{"a user and a password", "user:pw@slack.com", noForm(notDNS), "pw@"},
@@ -200,7 +189,6 @@ var refusalRows = func() []refusalRow {
 		{"an IPv4 address written in hex", "0x5db8d822", noForm("ends in a number", "hex part", numbered), "0x5db8"},
 		{"a name whose last label is a number", "foo.123", noForm("ends in a number", numbered), "foo.123"},
 		{"a name whose last label is 0x alone", "foo.0x", noForm("ends in a number", numbered), "foo.0x"},
-		// In upper case the hex is read as its lower case, as the proxy and HostBound read it.
 		{"a last label of hex digits in upper case", "foo.0X1F", noForm("ends in a number", numbered), "0X1F"},
 		{"one label before 0x alone", "a.0x", noForm("ends in a number", numbered), "a.0x"},
 		{"a number before 0x alone", "10.0x", noForm("ends in a number", numbered), "10.0x"},
@@ -233,11 +221,6 @@ var (
 var canonicalHosts = []string{"api.github.com", "*.googleapis.com", "s3.us-east-1.amazonaws.com", "xn--bcher-kva.example", "localhost",
 	"API.GitHub.com", "*.GoogleAPIs.com", "XN--BCHER-KVA.example", longestHost, longestLabel, "123.foo"}
 
-// TestRefusalRefusesEveryHostTheProxyNeverCompares: a rules host is served only in the one grammar
-// a rules host is written in, the one spelling the proxy compares a request's host in, and
-// Refusal refuses every other spelling saying why, naming the form to write where one exists, and
-// giving one advice, with nothing else of the host as written. The control is a host of each
-// shape a deployment names, in the grammar's spelling: Refusal serves each.
 func TestRefusalRefusesEveryHostTheProxyNeverCompares(t *testing.T) {
 	for _, c := range refusalRows {
 		t.Run(c.name, func(t *testing.T) {
@@ -291,10 +274,6 @@ func FuzzRefusalIsNoLooserThanHostShapeOK(f *testing.F) {
 	})
 }
 
-// TestARulesHostOfManyDotsIsReadInLinearTime: the grammar takes every trailing dot off at once and
-// reads the rest once, so a host of 100,000 dots, or a name followed by them, is refused as no
-// host name in well under a second, and its reason says it binds nothing. Reading one dot at a
-// time, as the grammar once did, took 2.76 s for such a host.
 func TestARulesHostOfManyDotsIsReadInLinearTime(t *testing.T) {
 	for _, host := range []string{strings.Repeat(".", 100000), "api.github.com" + strings.Repeat(".", 100000)} {
 		start := time.Now()

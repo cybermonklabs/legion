@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/project_fact_age_test.go
-// The High of round 6 on cybermonklabs/legion#4135 (TNDeep4135 and ReviewPR4135): no decision rests
-// on an answer of Dispatch's older than projectaccess.CacheTTL at the moment it is made
-// (atDecision), however long the reads after that answer took.
 package requests
 
 import (
@@ -51,7 +47,6 @@ func (f *slowFront) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// first reports whether key's question is the first one, and counts it asked.
 func (f *slowFront) first(key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -133,10 +128,6 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 	}
 }
 
-// agedFront is a projectaccess.Access whose first answer about TEAM, for each person and for the
-// state, is the one Dispatch gave while TEAM was public, asked a second longer ago than
-// projectaccess.CacheTTL: what a reader holds of TEAM when its later reads took longer than the
-// bound. Every later question, and every question of any other project, goes to inner.
 type agedFront struct {
 	inner projectaccess.Access
 	mu    sync.Mutex
@@ -144,7 +135,6 @@ type agedFront struct {
 	aged  atomic.Int32
 }
 
-// agedAnswer is TEAM's public answer for person, aged past the bound, the first time it is asked.
 func (f *agedFront) agedAnswer(person string) (projectaccess.Answer, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -187,21 +177,9 @@ func (f *agedFront) States(ctx context.Context, projects []string) (map[string]p
 	return states, nil
 }
 
-// TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne is the class of that High: each reader
-// whose decision rests on more than one answer of Dispatch's (the release, the approval page, the
-// approver's list, a person's decision, the judge's project check, the airlock's channel limit)
-// holds the oldest of them to the bound at the moment it decides. TEAM was public and is
-// private now, its list naming the fixture's operator alone; each reader is handed TEAM's public
-// answer aged past the bound, asks Dispatch afresh, and decides on what Dispatch holds now.
-// The last row is a TEAM still public: its aged answer is asked again and stands, so the bound
-// refuses nothing Dispatch still allows.
 func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 	t.Parallel()
 	const reason = "TEAM-7: rotate the shared key"
-	// pendingShared is a request for SHARED_KEY, which anyone may decide, whose reason names
-	// TEAM-7, made while TEAM was public by a pod that names no person, so every signed-in
-	// person's list reads it (everyonesPod); TEAM is then private, and the reader is handed the
-	// aged public answer.
 	pendingShared := func(t *testing.T, team projectaccesstest.Row) (*Machine, string, string, *agedFront) {
 		t.Helper()
 		m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

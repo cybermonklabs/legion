@@ -162,9 +162,6 @@ func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Sto
 	return database
 }
 
-// explainRead explains the report's statement for identity as Coverage runs it - in a read-only
-// transaction, under its statement_timeout and the settings planCoverage sets - with ANALYZE and
-// BUFFERS when analyze, and answers its plan.
 func explainRead(t *testing.T, database *store.Store, statement string, args []any, analyze bool) []byte {
 	t.Helper()
 	ctx := context.Background()
@@ -212,8 +209,6 @@ func rowsRead(t *testing.T, plan []byte) (read, deltas float64, scans []string) 
 	return read, deltas, scans
 }
 
-// requireAnswers fails the test unless Coverage answers want for identity: no error when want is
-// nil, and otherwise an error that is want.
 func requireAnswers(t *testing.T, database *store.Store, identity string, want error, stage string) {
 	t.Helper()
 	_, err := Coverage(context.Background(), database, identity)
@@ -222,14 +217,6 @@ func requireAnswers(t *testing.T, database *store.Store, identity string, want e
 	}
 }
 
-// TestCoverageReadsTheSameRowsAtTwiceTheCorpus holds R7a: the route reads a number of rows that
-// does not grow with the corpus, in every state it reads in (coverageRouteStates). In each, at N
-// and at 2N items of every kind (seedRowsCorpus), the report's one statement is explained with
-// ANALYZE for the configured identity and for none, and the rows every scan node read - the rows
-// it answered, its Filter removed and its index recheck removed, times the times it ran (rowsRead)
-// - add up to the same at both sizes; no state reads more than coverageDeltaBound + 1 delta rows,
-// and each reads every delta row it holds up to that. Each state runs on databases of its own,
-// beside the others.
 func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 	t.Parallel()
 	const n = 20
@@ -311,11 +298,6 @@ func unkeyedScansOfGrowingTables(t *testing.T, plan []byte, tables map[string]st
 	return growing
 }
 
-// TestTheCoverageReadScansNoTableWithoutAnIndexCondition holds R7b's plan: in every state the
-// route reads in, the report's statement reads every table but the base rows, the delta rows and
-// the two tables of one row through an index condition (explaintest.ScansWithoutIndexCond), for
-// the configured identity and for none. Each state runs on a database of its own, whose statistics
-// alone its plans are made from, beside the others.
 func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {
@@ -334,7 +316,6 @@ func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 	}
 }
 
-// sentStatement is one statement a traced pool sent, with its arguments.
 type sentStatement struct {
 	sql  string
 	args []any
@@ -356,7 +337,6 @@ func (r *sentRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (r *sentRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers the statements recorded since the last take, and forgets them.
 func (r *sentRecorder) take() []sentStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -365,14 +345,6 @@ func (r *sentRecorder) take() []sentStatement {
 	return sent
 }
 
-// TestTheCoverageRouteSendsNoStatementOfMains holds R7b's statements: a tracer records every
-// statement Coverage sends in every state the route reads in, for the configured identity and for
-// none. None is main's coverage statement, neither the one main's route ran
-// (mainRouteCoverageStatement) nor the one before it (mainCoverageQuery); every statement but the
-// transaction's own (its begin, its bound, planCoverage's settings, its rollback) reads, and each
-// such read, explained with the arguments it was sent with, reads no table that grows with the
-// corpus by a scan with no index condition. Coverage answers each state's answer. Each state runs
-// on a database of its own, beside the others.
 func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {
@@ -410,10 +382,6 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 	}
 }
 
-// TestCoverageReadsAtMostTheDeltaBound holds R7j's read: with coverageDeltaBound delta rows
-// unfolded Coverage answers the counts, and its read (coverageRead) answers what main's two
-// statements answer, row for row in one snapshot (requireMainsAnswer); with one more it answers
-// ErrCoverageFoldBehind, the bound the route names being 100,000.
 func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

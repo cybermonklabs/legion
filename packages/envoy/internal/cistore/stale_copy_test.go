@@ -30,14 +30,12 @@ type staleOnceKV struct {
 	served int
 }
 
-// arm makes the next Get of kv.key answer stale.
 func (kv *staleOnceKV) arm(stale natsgo.KeyValueEntry) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	kv.stale, kv.armed = stale, true
 }
 
-// staleReads is how many reads the stale copy answered.
 func (kv *staleOnceKV) staleReads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -124,12 +122,6 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	}
 }
 
-// A mark that does not apply is logged. When the claim a settlement was published under is gone
-// from the stream leader too - another listener reclaimed it between this listener's check
-// (ClaimStillHeld) and its mark - MarkSettled declines on the leader's read, and the pass logs
-// `checks settlement not marked` at WARN, naming the head and the generation it published: another
-// pass may publish that head again. Control: with the claim standing when the mark reads it, the
-// mark applies and logs no such line.
 func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 	const notMarked = "checks settlement not marked"
 	for _, tc := range []struct {

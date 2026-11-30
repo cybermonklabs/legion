@@ -39,7 +39,6 @@ func exampleFlow(issuer string) *DeviceFlow {
 	return &DeviceFlow{Issuer: issuer, ClientID: client, ClientSecret: client + "-value"}
 }
 
-// holdsNoSecret fails t when text holds printedSecret, or the user name the URL probes carry.
 func holdsNoSecret(t *testing.T, what, text string) {
 	t.Helper()
 	if strings.Contains(text, printedSecret) || strings.Contains(text, "tokuser9f3") {
@@ -47,7 +46,6 @@ func holdsNoSecret(t *testing.T, what, text string) {
 	}
 }
 
-// namesAll fails t unless text names each of named.
 func namesAll(t *testing.T, what, text string, named ...string) {
 	t.Helper()
 	for _, name := range named {
@@ -130,7 +128,6 @@ func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 	}
 	holdsNoSecret(t, "SignInFlow's error", err.Error())
 	namesAll(t, "SignInFlow's error", err.Error(), SignInClientSecretFileVar, "no such file or directory")
-	// Control: a file that is there is read.
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	if err := os.WriteFile(secretFile, []byte("example-secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -142,9 +139,6 @@ func TestASecretFileThatCannotBeReadIsNamedBySetting(t *testing.T) {
 	}
 }
 
-// TestASignInIssuerHoldingACredentialIsRefusedBySetting: AGENT_SECRETS_SIGNIN_ISSUER with
-// printedSecret written as its user name and password is refused naming the setting alone
-// (oidc.IssuerRefusal), before any request names it; a plain issuer is read.
 func TestASignInIssuerHoldingACredentialIsRefusedBySetting(t *testing.T) {
 	secretFile := filepath.Join(t.TempDir(), "client-secret")
 	if err := os.WriteFile(secretFile, []byte("example-secret\n"), 0o600); err != nil {
@@ -401,7 +395,6 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 // looked for as the error prints one ("HTTP 302"), never as its digits alone, which the issuer's
 // own address in the same error can hold (port 33025 did).
 func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
-	// A port held refused for the whole test (testport.Refused), not one a closed listener freed.
 	closed := testport.Refused(t)
 	redirected := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://"+closed+"/.well-known/openid-configuration", http.StatusFound)
@@ -509,8 +502,6 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 	// could take a port a closed listener freed.
 	closed := testport.Refused(t)
 	endpoint := "http://tokuser9f3:" + printedSecret + "@" + closed
-	// The document names as its issuer the one the request asked for, user name and password
-	// included, as an issuer that echoes its caller would.
 	issuer := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		asked := "http://" + r.Host
 		if user, pass, ok := r.BasicAuth(); ok {
@@ -554,7 +545,6 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 	}
 }
 
-// roundTripFunc is a transport that answers every request with f.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -578,7 +568,6 @@ func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 			}
 		}
 	}
-	// Control: a token that parses names the person its email claim does, in lower case.
 	good := segment(`{"alg":"RS256"}`) + "." + segment(`{"email":"Ada@Example.com"}`) + ".c2ln"
 	if person, err := PersonOf(good); err != nil || person != "ada@example.com" {
 		t.Errorf("PersonOf(a token that parses) = %q, %v; want ada@example.com", person, err)
@@ -623,7 +612,6 @@ func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 		{`{"person":"ada@example.com","refresh_token":"` + printedSecret + `","box_key":"k","signed_in_at":"` + printedSecret + `"}`, false},
 		{`{"person":"ada@example.com","refresh_token":` + printedSecret + `}`, false},
 		{`{"person":"ada@example.com"}`, false},
-		// Control: the record `agent-secrets login` keeps is read.
 		{string(good), true},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "record.json"), []byte(row.content), 0o600); err != nil {
@@ -644,11 +632,6 @@ func TestTheSignInStorePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
 	}
 }
 
-// TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting: Write makes the store's
-// directory, holds it to this user, and puts the record in place, and a failure of either of the
-// last two - a directory whose mode nobody may change, a directory standing where the record's
-// file goes - names AGENT_SECRETS_SIGNIN_DIR and the system's reason, never the directory's path.
-// With the way clear the same store keeps the record and List reads it: the control.
 func TestASignInStoreWriteThatFailsPastItsDirectoryNamesItsSetting(t *testing.T) {
 	ada := signedIn(t, "ada@example.com")
 	t.Run("a directory whose mode cannot change", func(t *testing.T) {

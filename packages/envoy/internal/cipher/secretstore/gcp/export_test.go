@@ -14,14 +14,11 @@ import (
 // package that time it.
 const HeldForForTest = gcpHeldFor
 
-// MetadataAttemptsForTest is gcpMetadataAttempts, how many times a metadata call is made before an
-// UNAVAILABLE answer is returned, for the tests outside the package that count them.
 const MetadataAttemptsForTest = gcpMetadataAttempts
 
 // SetClockForTest has s's held verdicts (Read's metadata cache) read the time from now.
 func SetClockForTest(s Store, now func() time.Time) { s.held.now = now }
 
-// The writer's internals its external tests call directly.
 var (
 	CredentialsFilePrincipal = credentialsFilePrincipal
 	CredentialsFileRefusal   = credentialsFileRefusal
@@ -30,7 +27,6 @@ var (
 	Permissions              = gcpPermissions
 )
 
-// CheckSettingsForTest is checkSettingsKMSKeyName over the settings s.
 func CheckSettingsForTest(s secretstore.Settings) error {
 	return checkSettingsKMSKeyName(settingsOf(s))
 }

@@ -128,16 +128,11 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	return outcome
 }
 
-// stallOutcome is what a 15 s stall left a client: whether its connection is still the one it
-// opened (a round trip on it completes, and the server lists it), and the reason the server gave
-// for closing it, "" when it did not.
 type stallOutcome struct {
 	kept   bool
 	closed string
 }
 
-// stallAClient runs the hub's image on config and connects rig's static user through a
-// testnats.Proxy, which it freezes for clientStall and then restores.
 func stallAClient(t *testing.T, rig *calloutRig, config string) stallOutcome {
 	t.Helper()
 	uri, monitor := startHubOn(t, config)
@@ -195,9 +190,6 @@ func renderedWithPing(t *testing.T, rig *calloutRig) string {
 	return config
 }
 
-// TestAHungReplicaLeavesTheCalloutsQueueGroup (t-c-22): on the rendered block, which sets
-// ping_interval 20 s and ping_max 2 beside the callout, the server closes the hung replica within
-// 81 s, and every client that connects afterwards is admitted, by the replica left.
 func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 	t.Parallel()
 	rig := newCalloutRig(t, false)
@@ -236,10 +228,6 @@ func TestAClientThatStallsFifteenSecondsStaysConnected(t *testing.T) {
 	require.True(t, outcome.kept, "a client that stalled %s lost its connection (closed by the server as %q)", clientStall, outcome.closed)
 }
 
-// TestWithThreeSecondPingsAStalledClientIsClosed is the control, which shows the test above can
-// fail: the same block with ping_interval 3 s, the value this change first proposed. The server
-// closes the stalled client 6 to 9 s into the stall, and closes it as stale, by its ping timer, not
-// for any other reason.
 func TestWithThreeSecondPingsAStalledClientIsClosed(t *testing.T) {
 	t.Parallel()
 	rig := newCalloutRig(t, false)

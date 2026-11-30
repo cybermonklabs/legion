@@ -153,8 +153,6 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 	return served
 }
 
-// relabelRule is one entry of a PodMonitoring endpoint's metricRelabeling: a drop (drop true) or
-// a keep of the series whose sourceLabels match regex.
 type relabelRule struct {
 	drop         bool
 	sourceLabels []string
@@ -170,18 +168,11 @@ func TestMetricNameSourceLabels(t *testing.T) {
 	require.False(t, metricNameSourceLabels([]any{"__name__", "job"}))
 }
 
-// metricNameSourceLabels is whether sourceLabels is the one exporter label the model applies.
 func metricNameSourceLabels(sourceLabels any) bool {
 	labels, ok := sourceLabels.([]any)
 	return ok && len(labels) == 1 && labels[0] == "__name__"
 }
 
-// hubMetricRelabeling is the namespace and name of the PodMonitoring the hub registers under m, as
-// <namespace>/<name>, and the metricRelabeling of its one endpoint, none when it has none. It
-// accepts only drop and keep rules whose fields are action, sourceLabels and regex, and whose
-// sourceLabels are exactly [__name__]: the model sees exporter labels, not target labels Managed
-// Prometheus adds after scraping. It also refuses a rule that leaves action, sourceLabels or regex
-// unset or its regex empty.
 func hubMetricRelabeling(t *testing.T, m *pulumitest.Mocks) (string, []relabelRule) {
 	t.Helper()
 	podMonitoring := m.One(t, podMonitoringType).Inputs.Mappable()
@@ -231,8 +222,6 @@ func applyRelabeling(rules []relabelRule, served []promSeries) []promSeries {
 	})
 }
 
-// drops reports whether rule removes s: a drop rule whose regex matches the values of its source
-// labels, or a keep rule whose regex does not.
 func (rule relabelRule) drops(s promSeries) bool {
 	values := make([]string, len(rule.sourceLabels))
 	for i, label := range rule.sourceLabels {
@@ -245,7 +234,6 @@ func (rule relabelRule) drops(s promSeries) bool {
 	return rule.regex.MatchString(strings.Join(values, ";")) == rule.drop
 }
 
-// seriesWhere is each series of series for which keep is true, in series' order.
 func seriesWhere(series []promSeries, keep func(promSeries) bool) []promSeries {
 	var out []promSeries
 	for _, s := range series {
@@ -256,7 +244,6 @@ func seriesWhere(series []promSeries, keep func(promSeries) bool) []promSeries {
 	return out
 }
 
-// inTestStream reports whether s is a series of exporterTestStream.
 func inTestStream(s promSeries) bool { return s.labels["stream_name"] == exporterTestStream }
 
 // namesConsumer reports whether any label value contains the test consumer's name or description,
@@ -270,7 +257,6 @@ func namesConsumer(s promSeries) bool {
 	return false
 }
 
-// seriesText is s in the exposition format's form, its labels sorted: name{label="value",...}.
 func seriesText(s promSeries) string {
 	labels := make([]string, 0, len(s.labels))
 	for label, value := range s.labels {

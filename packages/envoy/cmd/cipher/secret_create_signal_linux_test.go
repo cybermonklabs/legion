@@ -1,11 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// packages/envoy/cmd/cipher/secret_create_signal_linux_test.go
-//
-// A signal between the store making a secret and that secret holding its value, in a real process:
-// TestCreateSignalHelper runs `secret create NEW_TEST` against its own fake store and fake broker,
-// printing each store call and each reread as it is made, and the tests signal it while it reads a
-// value piped in, or while a store call is in flight, once or twice.
 package main
 
 import (
@@ -197,9 +191,6 @@ func (a announcedCreate) CreateSecret(ctx context.Context, in *secretsmanager.Cr
 	return a.Local.CreateSecret(ctx, in, o...)
 }
 
-// createProcess is a TestCreateSignalHelper process: its standard input, a pipe held open until
-// the test writes or closes it, everything it printed, and a channel closed once it has been waited
-// for, with what the wait answered.
 type createProcess struct {
 	t       *testing.T
 	cmd     *exec.Cmd
@@ -384,8 +375,6 @@ func TestCreateSignalWhileReadingDeletesTheEmptySecret(t *testing.T) {
 	}
 }
 
-// createStoreEnv is the helper's environment for a create on store, gcp or memory, and for memory
-// the empty secrets file it writes.
 func createStoreEnv(t *testing.T, store string) (env []string, file string) {
 	t.Helper()
 	if store != "memory" {
@@ -568,10 +557,6 @@ func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
 	}
 }
 
-// TestCreateSignalInheritedIgnoredStaysIgnored: a hang-up or an interrupt the process inherited as
-// ignored, as under nohup or a shell trap that ignores it, stays ignored while the create reads a
-// value piped in: the read goes on, nothing is deleted, and the whole value is stored once the
-// pipe closes, on GCP and on the memory store.
 func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 	t.Parallel()
 	requireSignalDispositions(t)

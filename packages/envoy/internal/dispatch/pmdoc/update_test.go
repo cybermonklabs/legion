@@ -60,8 +60,6 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	}
 }
 
-// asTheLiveDocumentHoldsIt is doc with each table cell's null alignment written "none", and each
-// code block's null language and image's null title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	out := *doc
 	set := func(name string, value any) {
@@ -455,8 +453,6 @@ func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 	}
 }
 
-// A run carrying two comments is written as two Y attribute keys, read back as both, decoded by
-// y-prosemirror as both, and rewritten as nothing.
 func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
 	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}

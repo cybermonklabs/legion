@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// expectsReplyHolder is a reader of the field as a message carries it: the tag the generated
-// envelope gives expects_reply, over the new type.
 type expectsReplyHolder struct {
 	ExpectsReply ExpectsReply `json:"expects_reply,omitempty"`
 }

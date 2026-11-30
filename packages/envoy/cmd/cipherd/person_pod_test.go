@@ -1,9 +1,3 @@
-// person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
-// through the compiled broker and the compiled agent-secrets. Such a pod asks for secrets as its
-// person asks from the person's dev box, so the person's own agent-tier secret is granted to it
-// with no approval. A pod of an account the setting does not map gets that secret only when the
-// person approves it. It also pins that the login service of a mapped account is no service at
-// the policy: a secret that names that service as its owner is refused at load.
 package main
 
 import (
@@ -48,9 +42,6 @@ const (
 	personPodSecretValue = "ada-agent-token-value"
 )
 
-// personPodMapping is the deployment that both tests of this file read. Ada's account and robot's
-// account each log in under a login service of its own, and BROKER_POD_OPERATORS maps ada's
-// account, and only ada's, to ada.
 var personPodMapping = []string{
 	"BROKER_SERVICE_LOGINS=" + personPodAdaService + "=" + personPodAdaAccount + " " + personPodRobotService + "=" + personPodRobotAccount,
 	"BROKER_POD_OPERATORS=" + personPodPerson + "=" + personPodAdaAccount,
@@ -119,8 +110,6 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		}
 		return session
 	}
-	// operatorOf is the operator that `agent-secrets self` reads for the pod's enrolment
-	// (GET /v1/enrollments/self), "" for none.
 	operatorOf := func(session requesterSession) string {
 		t.Helper()
 		code, stdout, stderr := session.run(t, cli, base, "self")
@@ -213,8 +202,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 	store.write(t)
 	cli := buildAgentSecrets(t)
 
-	// brokerAsking starts a broker whose project-access client asks a Dispatch stand-in that
-	// calls ada a full member, and answers the broker's base URL and the stand-in.
 	brokerAsking := func() (string, *projectaccesstest.Server) {
 		t.Helper()
 		dispatch := projectaccesstest.NewServer(t, rows, map[string]string{personPodPerson: projectaccess.MemberFull})
@@ -241,10 +228,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 	}
 	base, dispatch := brokerAsking()
 
-	// enrol runs the real client as ada's pod podUID against the broker at base: `enroll --pod`
-	// with the pod's projected token mounted as a file, into a key directory of its own, with env
-	// added to the pod's environment. It answers the pod's session and the run's exit code and
-	// stderr.
 	enrol := func(base, podUID string, env []string) (requesterSession, int, string) {
 		t.Helper()
 		tokenPath := filepath.Join(t.TempDir(), podUID+"-token")
@@ -288,14 +271,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 	}
 }
 
-// TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad pins that the login service of an
-// account BROKER_POD_OPERATORS maps is no owner at the policy. The test loads this file's
-// deployment with config.Load, and loads the policy with the services that cmd/cipherd gives the
-// loader (serviceNames). A secret whose owner tag is person-ada, ada's account's login service, is
-// not served and is refused owner-tag-malformed, because that tag names no person, no service and
-// not shared. A secret owned by the one service that BROKER_SERVICES registers is served beside
-// it, which shows that the loader reads the configured services: the refusal is the login
-// service's, not an empty service list. It needs no database.
 func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) {
 	t.Parallel()
 	const (

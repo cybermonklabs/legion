@@ -254,9 +254,6 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 			controls = append(controls, bashControl{wrap(first), word == "compare"})
 		}
 	}
-	// bashEarlierScripts writes the three-part scripts of compare and then of tree, each word's in
-	// runs of one first part, then the forms and the two-part scripts of each word, and then those
-	// again inside each of bashWrappings.
 	threePart := len(bashEarlierWords) * len(bashEarlierParts) * len(bashEarlierParts) * len(bashEarlierParts)
 	partsOf := func(w, shells int) int {
 		if bashEarlierWords[w] != "tree" {
@@ -414,9 +411,6 @@ const maxBatches = 16
 // scripts, which every part's call uses with no more batches.
 func everyBatch(int) int { return min(runtime.NumCPU(), maxBatches) }
 
-// batchesOf is the number of batches of a part's call of firstArguments with scripts scripts: one
-// for each scriptsPerBatch scripts, and one more for the scripts left over, but no more than
-// everyBatch.
 func batchesOf(scripts int) int {
 	return min(everyBatch(scripts), (scripts+scriptsPerBatch-1)/scriptsPerBatch)
 }

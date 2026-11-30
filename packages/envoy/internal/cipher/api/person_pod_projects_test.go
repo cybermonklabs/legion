@@ -1,9 +1,3 @@
-// person_pod_projects_test.go drives POST /v1/enrollments for a person's pod that names
-// projects, on the real handlers api_test.go mounts. BROKER_POD_OPERATORS maps the pod's account
-// to bob, a full member. The pod logs in with its own token and names its projects as bob's own
-// session does, and the broker takes them. A restricted member's pod enrolls nothing at all
-// (enroll/restricted_member_test.go); the refusals of a pod's list are
-// enroll.Service.Create's, which enroll/person_pod_test.go drives for a person's pod.
 package api_test
 
 import (
@@ -26,9 +20,6 @@ const (
 	projectsPodPerson  = "bob@example.com"
 )
 
-// newPersonPodProjectsServer is newTestServer with bob's account mapped to bob and a client of a
-// Dispatch stand-in in which bob is a full member, and PRIV is private and its access list names
-// bob.
 func newPersonPodProjectsServer(t *testing.T) *testServer {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -49,8 +40,6 @@ type bobsPod struct {
 	loginKey, key *ecdsa.PrivateKey
 }
 
-// logInBobsPod logs pod uid of bob's account in over POST /v1/launcher-credentials/token, with a
-// token bound to that pod, and fails t unless the broker answers 200.
 func logInBobsPod(t *testing.T, ts *testServer, uid string) bobsPod {
 	t.Helper()
 	loginKey := newSigningKey(t)
@@ -62,8 +51,6 @@ func logInBobsPod(t *testing.T, ts *testServer, uid string) bobsPod {
 	return bobsPod{uid: uid, login: decode[wireTokenLogin](t, body).CredentialID, loginKey: loginKey, key: newSigningKey(t)}
 }
 
-// enrol asks POST /v1/enrollments to enrol the pod under its own login, naming projects (no
-// projects field at all for nil).
 func (p bobsPod) enrol(t *testing.T, ts *testServer, projects []string) (int, []byte) {
 	t.Helper()
 	body := map[string]any{
@@ -76,11 +63,6 @@ func (p bobsPod) enrol(t *testing.T, ts *testServer, projects []string) (int, []
 	return ts.launcher(t, p.loginKey, p.login, http.MethodPost, "/v1/enrollments", body)
 }
 
-// TestAPersonsPodEnrollsNamingItsProjects: bob, a full member, has a pod naming PRIV, whose access
-// list names him, and it is enrolled: 201, and the same call again answers 200 with the same
-// enrollment, as the route answers a key already enrolled. GET /v1/enrollments/self answers bob as
-// its operator and PRIV as its projects. So the route takes a pod's projects and gives them to the
-// rule that checks a person's pod against its person.
 func TestAPersonsPodEnrollsNamingItsProjects(t *testing.T) {
 	t.Parallel()
 	ts := newPersonPodProjectsServer(t)

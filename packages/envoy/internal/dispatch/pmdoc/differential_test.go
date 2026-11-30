@@ -19,7 +19,6 @@ import (
 	"testing"
 )
 
-// diffDump is one revision's record of one document.
 type diffDump struct {
 	ID string `json:"id"`
 	// Tree is what Parse reads the document as, block ids dropped; Parse is its refusal.
@@ -65,7 +64,6 @@ type diffReading struct {
 	Err string          `json:"err"`
 }
 
-// diffLines reads a JSONL file one object at a time, in order.
 type diffLines struct {
 	name    string
 	scanner *bufio.Scanner
@@ -102,7 +100,6 @@ func (lines *diffLines) next(t *testing.T, into any) bool {
 	return false
 }
 
-// diffStep runs one step, recording a panic, recovered into ErrPanic or not, under name.
 func diffStep(dump *diffDump, name string, step func() error) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -135,7 +132,6 @@ func diffRead(reading *diffReading) (*Node, bool) {
 	return doc, false
 }
 
-// diffTree is the tree diffRead reads, for a caller that treats either refusal the same way.
 func diffTree(reading *diffReading) *Node {
 	doc, _ := diffRead(reading)
 	return doc
@@ -234,7 +230,6 @@ func TestDifferentialDump(t *testing.T) {
 	}
 }
 
-// diffRender renders tree and reports whether Parse reads the rendering back as tree.
 func diffRender(dump *diffDump, name string, tree *Node) (*string, string, bool) {
 	var markdown string
 	if err := diffStep(dump, name, func() (err error) { markdown, err = Render(tree); return err }); err != nil {

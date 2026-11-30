@@ -141,7 +141,6 @@ func (e *sweepEvents) add(name string) {
 	e.events = append(e.events, name)
 }
 
-// Write takes the sweep's log and records its summary line.
 func (e *sweepEvents) Write(p []byte) (int, error) {
 	if bytes.Contains(p, []byte(`msg="webhook redelivery sweep"`)) {
 		e.add("end")
@@ -155,7 +154,6 @@ func (e *sweepEvents) list() []string {
 	return slices.Clone(e.events)
 }
 
-// count answers how many times the running sweep did name.
 func (e *sweepEvents) count(name string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -168,7 +166,6 @@ func (e *sweepEvents) count(name string) int {
 	return n
 }
 
-// recordingGitHub is a GitHub with no failed delivery that records each listing.
 type recordingGitHub struct{ events *sweepEvents }
 
 func (g recordingGitHub) Deliveries(context.Context, time.Time, func() error) ([]githubapp.Delivery, error) {
@@ -194,9 +191,6 @@ var errNoStateInABubble = errors.New("the schedule's test opens no state")
 // than waiting after each sweep would show it missing from the gap.
 const sweepTime = 10 * time.Second
 
-// sweepLease is a lease of this test's own in duty.Exclusive's shape (duty.ExclusiveFunc): it
-// records the fake clock when each sweep took the lease and when it gave it back, with the name,
-// due time and period the loop handed it, and runs the sweep in between.
 type sweepLease struct {
 	mu      sync.Mutex
 	took    []time.Time
@@ -221,7 +215,6 @@ func (l *sweepLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	return true
 }
 
-// times answers when each sweep took the lease and when it gave it back.
 func (l *sweepLease) times() (took, gave []time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -246,7 +239,6 @@ func (s *drawSequence) draw(n time.Duration) time.Duration {
 	return drawn
 }
 
-// calls answers the tenth of the interval each draw was made from, in the order they were made.
 func (s *drawSequence) calls() []time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()

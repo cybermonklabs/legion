@@ -164,7 +164,6 @@ func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
 	}
 }
 
-// copyKeyDir copies a key dir fixture's key.pem and enrollment into dst.
 func copyKeyDir(t *testing.T, src, dst string) {
 	t.Helper()
 	if err := os.MkdirAll(dst, 0o700); err != nil {
@@ -230,15 +229,11 @@ func fakeHelper(t *testing.T, canned helper.Response) (string, <-chan helper.Req
 	return sock, fakeHelperAt(t, sock, canned)
 }
 
-// fakeHelperAt is fakeHelper listening at a path the caller chooses (a default socket path, say).
 func fakeHelperAt(t *testing.T, sock string, canned helper.Response) <-chan helper.Request {
 	t.Helper()
 	return fakeHelperAnswering(t, sock, func(int) helper.Response { return canned })
 }
 
-// fakeHelperAnswering is fakeHelperAt answering each request by answer, given how many requests
-// came before it: a helper whose answer changes between calls, such as one that says the caller is
-// in its session and then refuses to sign.
 func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper.Response) <-chan helper.Request {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -268,8 +263,6 @@ func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper
 	return reqs
 }
 
-// TestHelperSignerAsksTheHelper covers both a granted proof and the helper's error code
-// reaching the caller unwrapped.
 func TestHelperSignerAsksTheHelper(t *testing.T) {
 	t.Parallel()
 	sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
@@ -479,8 +472,6 @@ func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
 	}
 }
 
-// TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity proves sign's default path signs a real,
-// verifiable proof for the box's own enrollment id, without making a broker call.
 func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:487).
 	keyDir := newKeyDir(t)
@@ -827,9 +818,6 @@ func installHelperUnit(t *testing.T, home string) {
 	}
 }
 
-// TestRegisterExecLooksTheCommandUpBeforeItRegisters: `register --exec` with a command that is not
-// on PATH exits 127 naming it and asks the helper nothing, so a mistyped command makes no
-// enrolment.
 func TestRegisterExecLooksTheCommandUpBeforeItRegisters(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

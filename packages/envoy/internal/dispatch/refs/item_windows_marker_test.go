@@ -77,13 +77,9 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 				t.Fatalf("insert the %s: %v", item.kind, err)
 			}
 
-			// The write of the item's text owes the window arm, as it owes the block arm.
 			requireWindowsOwed(t, database, item.kind, id, true, "the insert of the "+string(item.kind))
-			// It holds no block yet, so the block arm owns it and this arm lists nothing.
 			requireListed(t, database, item.kind, id, false, "the "+string(item.kind)+" before its blocks are indexed")
 
-			// The index writes the blocks and no window, and leaves the marker: the item is
-			// now this arm's, and listed for it.
 			indexOwedItem(t, database, item.kind, id, "the insert")
 			requireWindowsOwed(t, database, item.kind, id, true, "the index of the "+string(item.kind)+"'s blocks")
 			requireListed(t, database, item.kind, id, true, "the indexed "+string(item.kind))
@@ -98,7 +94,6 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 				t.Fatalf("the windowed %s holds no window", item.kind)
 			}
 
-			// A write of a column the blocks are not read from owes neither arm.
 			if _, err := database.Pool.Exec(ctx, item.writeElse, id); err != nil {
 				t.Fatalf("write another column of the %s: %v", item.kind, err)
 			}
@@ -236,7 +231,6 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 	const insertComment = `insert into comments (issue_key, author, body)
 	                       values ('CORE-1', '{"kind":"user","id":"alice"}', $1) returning id::text`
 
-	// A comment with no text of its own, which holds no block from its first indexing.
 	var empty string
 	if err := database.Pool.QueryRow(ctx, insertComment, "").Scan(&empty); err != nil {
 		t.Fatalf("insert the comment whose body is empty: %v", err)
@@ -255,8 +249,6 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 		t.Fatalf("the empty comment holds the windows %v, want none", windows)
 	}
 
-	// A comment an edit empties holds windows of text it no longer has, and the arm's write
-	// over it is what deletes them (writeWindows' `dropped`).
 	var emptied string
 	if err := database.Pool.QueryRow(ctx, insertComment, "The paragraph the edit removes.").Scan(&emptied); err != nil {
 		t.Fatalf("insert the comment the edit empties: %v", err)
@@ -284,7 +276,6 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 	}
 }
 
-// requireWindowsOwed reads the item's state row and fails unless its marker stands as owed says.
 func requireWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id string, owed bool, after string) {
 	t.Helper()
 	tables, err := kind.tables()
@@ -302,7 +293,6 @@ func requireWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id s
 	}
 }
 
-// requireListed fails unless ItemsOwedWindows lists the item exactly when listed says.
 func requireListed(t *testing.T, database *store.Store, kind ItemKind, id string, listed bool, after string) {
 	t.Helper()
 	owed, err := ItemsOwedWindows(context.Background(), database.Pool, kind, "", 100)
@@ -359,7 +349,6 @@ func windowItem(t *testing.T, database *store.Store, kind ItemKind, id, what str
 	}
 }
 
-// windowIDsOf is the ids of the window rows the item holds.
 func windowIDsOf(t *testing.T, database *store.Store, kind ItemKind, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/schedule_test.go
 //go:build linux
 
 package helper
@@ -81,14 +80,6 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 	}
 }
 
-// TestARetryAfterIsReadByTheOneBound: retryAfter reads the wait a 429 names by the one rule every
-// reader of a server's wait in this module keeps (internal/serverwait), and the schedule clamps
-// what it reads. A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of math.MaxInt64
-// with no requests left are past what a Duration holds and read as one hour, so the schedule
-// waits its cap, a minute: converted as it came, the count read as a negative wait, which the
-// schedule's floor turned into the shortest wait it has, the fixed 15 s retry. A negative
-// Retry-After reads as no wait, which waits that retry, and an ordinary value of each header reads
-// as itself. The test counts the rows it drove and fails under the number the table must hold.
 func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 	t.Parallel()
 	const rowsToDrive = 5

@@ -34,8 +34,6 @@ type detailAnswer struct {
 	Detail    json.RawMessage `json:"detail"`
 }
 
-// detailText reads an answer's detail field: "" for null, and the string it carries otherwise. A
-// missing field, which the contract does not allow, fails the test rather than reading as null.
 func detailText(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	if len(raw) == 0 {
@@ -51,11 +49,6 @@ func detailText(t *testing.T, raw json.RawMessage) string {
 	return *text
 }
 
-// TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes: a session the requesters tag does not
-// name is denied with no approval request, and both the answer to the request and a later read of
-// it carry the broker's reason, naming the secret and requester-not-listed. A request the policy
-// granted at once and one it left for a person to approve carry null: neither was refused, so
-// there is nothing to explain.
 func TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

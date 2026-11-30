@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// personServer answers Dispatch's person route with what answer gives for the person asked about
-// and the number of the call for that person, and counts every call.
 func personServer(t *testing.T, answer func(person string, call int) (int, string)) (*httptest.Server, func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -39,10 +37,6 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 	return server, func() int { mu.Lock(); defer mu.Unlock(); return total }
 }
 
-// TestPersonAnswersHeldAndAsOf: Person reads the person route's held and as_of beside its member
-// kind, asks about the canonical login, and stamps the answer with the moment it asked. A member
-// kind the broker does not know is still an answer here, since its held decodes. The stand-in
-// answers held as its test sets it, and an as_of that only moves forward.
 func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	answers := map[string]string{
 		"ada@example.com": `{"person":"ada@example.com","member_kind":"full","held":true,"as_of":"2026-11-16T00:00:05.25Z"}`,
@@ -172,15 +166,6 @@ func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	ask(2, "thirty seconds later")
 }
 
-// TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked: a read of the person route that failed is
-// the answer to the person's next reads for two seconds, whichever of MemberKind and Person made
-// it and whichever reads next: a Person read's failure fails the MemberKind read after it with no
-// call of its own, and a MemberKind read's failure fails the Person read after it the same way.
-// Once two seconds have passed, the next read asks Dispatch again.
-//
-// The fault: a Person read keeping no failure and taking none, as it did beside the hold gate's
-// own memory; the MemberKind read after its failure asks Dispatch, and the test fails naming that
-// read.
 func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {
 	server, calls := personServer(t, func(string, int) (int, string) {
 		return http.StatusServiceUnavailable, `{"error":"down"}`
@@ -241,8 +226,6 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 	kind(2, "thirty seconds later")
 }
 
-// TestConcurrentAsksForOnePersonShareOneCall: Person and MemberKind asked at once about one person
-// make one call to Dispatch, and every caller gets its answer.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	entered, release := make(chan struct{}, 16), make(chan struct{})
 	var releaseOnce sync.Once
@@ -293,9 +276,6 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	}
 }
 
-// TestACallerThatStopsWaitingLeavesTheSharedAskRunning: the call a person's askers share is not
-// the first caller's: that caller stops waiting when its own context ends, and a caller that
-// joined the same ask still gets Dispatch's answer from that one call.
 func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
 	entered, release := make(chan struct{}, 16), make(chan struct{})
 	var releaseOnce sync.Once

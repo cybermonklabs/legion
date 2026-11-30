@@ -121,10 +121,6 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 	}
 }
 
-// A rig problem does not hide a violation: a report whose one window broke D6 while another was
-// UNKNOWN names both, and does not call the run free of a finding about the code. Before this row,
-// Err answered the problem alone, "not a finding about the code", and the violation was not named.
-// A report whose problem stands beside windows that keep D6 still says the run is no finding.
 func TestARigProblemHidesNoViolation(t *testing.T) {
 	RequireXidGapJudgment(t)
 	begin := time.Now()

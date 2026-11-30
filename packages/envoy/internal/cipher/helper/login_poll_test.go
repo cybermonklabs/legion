@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/login_poll_test.go
 //go:build linux
 
 package helper
@@ -80,8 +79,6 @@ func TestALoginPollTheBrokerCouldNotAnswerSettlesNothing(t *testing.T) {
 			if _, err := b.Login(context.Background(), "host-a"); err != nil {
 				t.Fatal(err)
 			}
-			// The first poll is answered at c.status; once it is, every later one is answered at
-			// the fake's own status, under the lock the fake answers under.
 			if !testwait.Holds(30*time.Second, 5*time.Millisecond, func() bool {
 				f.mu.Lock()
 				defer f.mu.Unlock()
@@ -97,7 +94,6 @@ func TestALoginPollTheBrokerCouldNotAnswerSettlesNothing(t *testing.T) {
 			if !testwait.Holds(30*time.Second, 5*time.Millisecond, func() bool { return b.LoginStatus().State == c.outcome }) {
 				t.Fatalf("login-status %+v, want %s", b.LoginStatus(), c.outcome)
 			}
-			// A login settles at most once, and polls no more once it has.
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if f.devicePolls < 2 {
@@ -107,10 +103,8 @@ func TestALoginPollTheBrokerCouldNotAnswerSettlesNothing(t *testing.T) {
 	}
 }
 
-// pollAnswer answers one device code poll of the fake broker (fakeBroker.devicePollAnswer).
 type pollAnswer func(w http.ResponseWriter)
 
-// answering is an OAuth error answer of status naming code ("" names none), with header's pairs.
 func answering(status int, code string, header ...string) pollAnswer {
 	return func(w http.ResponseWriter) {
 		for i := 0; i+1 < len(header); i += 2 {
@@ -120,14 +114,12 @@ func answering(status int, code string, header ...string) pollAnswer {
 	}
 }
 
-// hangingUp answers a poll with no answer at all: the connection closes once the request is read.
 func hangingUp(w http.ResponseWriter) {
 	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 		conn.Close()
 	}
 }
 
-// answeringBody answers a poll with status and body, typed contentType.
 func answeringBody(status int, contentType, body string) pollAnswer {
 	return func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", contentType)
@@ -136,8 +128,6 @@ func answeringBody(status int, contentType, body string) pollAnswer {
 	}
 }
 
-// cutOff answers a poll 200 with a JSON body cut off while it is read: the connection closes
-// partway through the body its Content-Length names.
 func cutOff(w http.ResponseWriter) {
 	conn, sent, err := w.(http.Hijacker).Hijack()
 	if err != nil {
@@ -167,8 +157,6 @@ func newPollRig(t *testing.T, lapseAt int, answers ...pollAnswer) *pollRig {
 	return newPollRigNaming(t, nil, lapseAt, answers...)
 }
 
-// newPollRigNaming is newPollRig whose device authorization answers fields in place of the fake's
-// own pairs (fakeBroker.deviceAuthFields).
 func newPollRigNaming(t *testing.T, fields map[string]any, lapseAt int, answers ...pollAnswer) *pollRig {
 	t.Helper()
 	r := &pollRig{f: newFakeBroker(t)}
@@ -235,7 +223,6 @@ func TestALoginPollGrowsItsIntervalAsRFC8628Has(t *testing.T) {
 		{"a 200 with no token, then the approval", []pollAnswer{answeringBody(http.StatusOK, "application/json", `{"token_type":"DPoP"}`)}, []time.Duration{s, 6 * s}},
 		{"a 200 page, then the approval", []pollAnswer{answeringBody(http.StatusOK, "text/html", "<html>a portal's sign-in page</html>")}, []time.Duration{s, 6 * s}},
 		{"a 200 naming slow_down, then the approval", []pollAnswer{answering(http.StatusOK, "slow_down")}, []time.Duration{s, 6 * s}},
-		// Controls: authorization_pending, and a refusal naming no deciding error, keep the interval.
 		{"a 503, a 401 invalid_client, then the approval", []pollAnswer{answering(http.StatusServiceUnavailable, ""), answering(http.StatusUnauthorized, "invalid_client")}, []time.Duration{s, 6 * s, 6 * s}},
 		{"authorization_pending twice, then the approval", []pollAnswer{answering(http.StatusBadRequest, "authorization_pending"), answering(http.StatusBadRequest, "authorization_pending")}, []time.Duration{s, s, s}},
 		// A 2xx naming an error is the broker's answer, as x/oauth2 reads it (devicePoll).
@@ -278,17 +265,12 @@ func TestALoginPollWaitsOutAnOutagesRetryAfter(t *testing.T) {
 		r := newPollRig(t, 0, answering(http.StatusTooManyRequests, "", "Retry-After", "86400"))
 		waitFor(t, func() bool { return r.b.LoginStatus().State == "issued" })
 		got, until := r.seen()
-		// The fake's code lives 900 s; the wait is what was left of it, read before it was handed over.
 		if len(got) != 2 || got[1] > 900*time.Second || got[1] < until[1] {
 			t.Fatalf("the polls waited %v with %v of the code left, want 1 s and then the code's lifetime", got, until)
 		}
 	})
 }
 
-// TestALoginThatLapsesAfterUnansweredPollsNamesThem: a code whose lifetime passes after polls the
-// broker did not answer, or answered with an outage, records "expired" with a Reason naming how
-// many came in a row just before; the lapse itself is no poll. An answered poll since the last
-// outage, and the lapse names none.
 func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -296,13 +278,10 @@ func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 		reason  string
 	}{
 		{"a 503, then no answer", []pollAnswer{answering(http.StatusServiceUnavailable, ""), hangingUp}, "the broker was unreachable or busy for the last 2 polls"},
-		// Each poll counts, and authorization_pending is an answer that ends the run.
 		{"a 503, then authorization_pending", []pollAnswer{answering(http.StatusServiceUnavailable, ""), answering(http.StatusBadRequest, "authorization_pending")}, ""},
 		{"a 503, authorization_pending, a 503", []pollAnswer{answering(http.StatusServiceUnavailable, ""), answering(http.StatusBadRequest, "authorization_pending"), answering(http.StatusServiceUnavailable, "")}, "the broker was unreachable or busy for the last poll"},
 		{"a refusal, then a 429", []pollAnswer{answering(http.StatusUnauthorized, "invalid_client"), answering(http.StatusTooManyRequests, "")}, "the broker was unreachable or busy for the last poll"},
-		// A 2xx that holds no token is no token endpoint's answer.
 		{"a 200 with no token, then a 200 whose body does not parse", []pollAnswer{answeringBody(http.StatusOK, "application/json", "{}"), answeringBody(http.StatusOK, "application/json", "{")}, "the broker was unreachable or busy for the last 2 polls"},
-		// Control: the outage was followed by an answer.
 		{"a 503, then a refusal", []pollAnswer{answering(http.StatusServiceUnavailable, ""), answering(http.StatusUnauthorized, "invalid_client")}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -318,9 +297,6 @@ func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 	}
 }
 
-// TestALoginPollsWaitEndsAtTheCodesLifetime: no wait passes the code's lifetime. With 2 s of it
-// left, a 503 that grows the interval to 6 s waits what is left, and a code that lapses in that
-// wait is polled no more and records the outage before it.
 func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
 	r := newPollRig(t, -2, answering(http.StatusServiceUnavailable, ""))
 	waitFor(t, func() bool { return r.b.LoginStatus().State == "expired" })
@@ -415,13 +391,8 @@ func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
 		{"no interval and a code of 1 s", map[string]any{"interval": nil, "expires_in": 1}, 0, `a device code that lives 1 s, with no poll interval or one of 0 s, so one of 5 s` + lapses + `its codes live longer than 5 s, or than both 1 s and a poll interval it names` + outlive},
 		// x/oauth2 reads an interval of 0 as none.
 		{"an interval of 0 and a code of 3 s", map[string]any{"interval": 0, "expires_in": 3}, 0, `a device code that lives 3 s, with no poll interval or one of 0 s, so one of 5 s` + lapses + `it names a poll interval shorter than its codes' lifetime, or its codes live longer than 5 s` + outlive},
-		// The broker's interval is already shorter than its code: only a longer lifetime helps.
 		{"a negative interval and a code of 1 s", map[string]any{"interval": -3, "expires_in": 1}, 0, `a device code that lives 1 s, with a poll interval of -3 s, so one of 1 s` + lapses + `its codes live longer than 1 s, the least poll interval this machine keeps` + outlive},
-		// An interval of 1 s named is the least too: no shorter one the broker names is polled.
 		{"an interval of 1 s and a code of 1 s", map[string]any{"interval": 1, "expires_in": 1}, 0, `a device code that lives 1 s, with a poll interval of 1 s` + lapses + `its codes live longer than 1 s, the least poll interval this machine keeps` + outlive},
-		// The answer outlasted the code: it had lapsed, not "would lapse", and a login works only
-		// once the codes outlive the interval by more than the answers take; codes that outlive only
-		// the answers are refused too, as 6 s codes answered in 1.5 s against 5 s are.
 		{"a round trip longer than the code", map[string]any{"interval": nil, "expires_in": 1}, 1500 * time.Millisecond, `a device code that lives 1 s, with no poll interval or one of 0 s, so one of 5 s, but its answer took \d+\.\d{3} s to arrive, so the code had lapsed; no machine login works at that broker until its codes live longer than 5 s, or than both 1 s and a poll interval it names` + outlive},
 		{"codes that outlive only their answers", map[string]any{"interval": nil, "expires_in": 6}, 1500 * time.Millisecond, `a device code that lives 6 s, with no poll interval or one of 0 s, so one of 5 s, but its answer took \d+\.\d{3} s to arrive, which left \d\.\d{3} s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 1 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
 		{"a code of two hours and an interval past the hour", map[string]any{"interval": 5000, "expires_in": 7200}, 0, `a poll interval of 5000 s, so one of 3600 s` + hour},
@@ -442,11 +413,7 @@ func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
 		// its round trip is handed to Login, not waited for.
 		// An interval of the hour or more cannot be polled whatever the lifetime: the hour must go.
 		{"a code that had already lapsed and an interval past the hour", map[string]any{"interval": 5000, "expires_in": -5}, 0, lapsed + `a poll interval of 5000 s, so one of 3600 s; no machine login works at that broker until its poll interval is shorter than an hour and its codes live longer than it` + unwrapped},
-		// A slow answer leaves less than the hour of a code that lives past it, but no faster answer
-		// cures an interval of the hour: the hour ends the code.
 		{"a round trip under a code past the hour and an interval past it", map[string]any{"interval": 7200, "expires_in": 3601}, 1500 * time.Millisecond, `a poll interval of 7200 s, so one of 3600 s` + hour},
-		// The broker's numbers leave the code a second past its first poll, which a slow answer
-		// takes: a faster one cures it.
 		{"a round trip that takes the code's margin", map[string]any{"interval": 1, "expires_in": 2}, 1500 * time.Millisecond, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took \d+\.\d{3} s to arrive, which left (0\.\d{3} s of it: the code would lapse before its first poll|none of it, so the code had lapsed); a machine login works at that broker where its answer arrives in less than 1 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -578,9 +545,6 @@ func TestTheRefusalReadsTheBrokersWholeSecondsThoughAClockReadingIsLate(t *testi
 		// against a 5 s interval names what the code leaves, not the whole second: a row on the real
 		// clock would meet this on a loaded runner, so it is handed the readings here.
 		{"a pause between x/oauth2's readings, a 6 s code and a 1.5 s round trip", 6*s - 2*time.Millisecond, 6*s - 2*time.Millisecond - 1500*time.Millisecond, 5, `a device code that lives 6 s, with a poll interval of 5 s, but its answer took 1.500 s to arrive, which left 4.498 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.998 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// A shortfall of half a millisecond keeps the whole second; one of a millisecond and a half
-		// names what the code leaves. The tolerance is one millisecond: these rows fail if it is 0,
-		// or 50 ms.
 		{"a pause of half a millisecond between x/oauth2's readings", 2*s - 500*time.Microsecond, 400 * time.Millisecond, 1, fmt.Sprintf(`a device code that lives 2 s, with a poll interval of 1 s, but its answer took %.3f s to arrive, which left 0.400 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 1 s, or once its codes outlive its poll interval by more than its answers take to arrive`, (2*s - 500*time.Microsecond - 400*time.Millisecond).Seconds())},
 		{"a pause of a millisecond and a half between x/oauth2's readings", 2*s - 1500*time.Microsecond, 400 * time.Millisecond, 1, fmt.Sprintf(`a device code that lives 2 s, with a poll interval of 1 s, but its answer took %.3f s to arrive, which left 0.400 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.998 s, or once its codes outlive its poll interval by more than its answers take to arrive`, (2*s - 1500*time.Microsecond - 400*time.Millisecond).Seconds())},
 	} {
@@ -614,8 +578,6 @@ func TestTheRefusalNamesNoCureAForwardWrappedLifetimeAlreadyMeets(t *testing.T) 
 		// 36893488149 s wraps to 1.580896768 s; the answer took 0.7 s, in less than the 1 s the whole
 		// seconds name, and left 0.881 s: it needs under 0.580 s.
 		{"a wrap to 1.58 s, answered in 0.7 s", 1580896768, 880896768, 1, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took 0.700 s to arrive, which left 0.881 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.580 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
-		// The same code answered in 1.2 s, over the whole second the 0.7 s answer met, still names
-		// the time lived leaves, not the second.
 		{"a wrap to 1.58 s, answered in 1.2 s", 1580896768, 380896768, 1, `a device code that lives 2 s, with a poll interval of 1 s, but its answer took 1.200 s to arrive, which left 0.381 s of it: the code would lapse before its first poll; a machine login works at that broker where its answer arrives in less than 0.580 s, or once its codes outlive its poll interval by more than its answers take to arrive`},
 		// A code whose end holds the whole seconds (2.1 s, a pause before x/oauth2's start) keeps
 		// them: lived over the interval is 1.1 s, more than the 1 s.
@@ -645,8 +607,6 @@ func TestADevicePollReadsItsAnswerAsXOAuth2Does(t *testing.T) {
 		approval = "access_token=a&token_type=DPoP&refresh_token=r&credential_id=lcred-1"
 		approved = `{"access_token":"a","token_type":"DPoP","refresh_token":"r","credential_id":"lcred-1"`
 	)
-	// read is what a poll came to: the access token of an approval, the status and the error of
-	// the broker's answer, or, for a plain error, whether it is an answer cut off while it was read.
 	type read struct {
 		token  string
 		status int
@@ -667,14 +627,12 @@ func TestADevicePollReadsItsAnswerAsXOAuth2Does(t *testing.T) {
 		{"a 401 text access_denied", answeringBody(http.StatusUnauthorized, text, "error=access_denied"), read{status: http.StatusUnauthorized, code: "access_denied"}},
 		{"a 200 naming slow_down", answering(http.StatusOK, "slow_down"), read{status: http.StatusOK, code: "slow_down"}},
 		{"a 200 form naming access_denied beside a token", answeringBody(http.StatusOK, form, "error=access_denied&"+approval), read{status: http.StatusOK, code: "access_denied"}},
-		// The redirect is refused (redirects.Refused), so the 302 is the answer read.
 		{"a 302", func(w http.ResponseWriter) {
 			w.Header().Set("Location", "/elsewhere")
 			answeringBody(http.StatusFound, "text/html", "<html>moved</html>")(w)
 		}, read{status: http.StatusFound}},
 		{"a 503 page", answeringBody(http.StatusServiceUnavailable, "text/html", "<html>down</html>"), read{status: http.StatusServiceUnavailable}},
 		{"a 400 whose JSON does not parse", answeringBody(http.StatusBadRequest, "application/json", "{"), read{status: http.StatusBadRequest}},
-		// A 2xx that holds no token and names no error is no token endpoint's answer.
 		{"a 200 with no access_token", answeringBody(http.StatusOK, "application/json", `{"token_type":"DPoP","refresh_token":"r"}`), read{}},
 		{"a 200 page", answeringBody(http.StatusOK, "text/html", "<html>a portal's sign-in page</html>"), read{}},
 		{"a 200 whose JSON does not parse", answeringBody(http.StatusOK, "application/json", "{"), read{}},

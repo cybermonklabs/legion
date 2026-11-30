@@ -15,7 +15,6 @@ func beforeTheDeadline(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 24*time.Hour, time.Second)
 }
 
-// receiveBeforeTheDeadline is the next value of ch, or of its close, within beforeTheDeadline.
 func receiveBeforeTheDeadline[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
 	var got T

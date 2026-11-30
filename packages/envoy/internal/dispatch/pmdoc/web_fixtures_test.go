@@ -72,8 +72,6 @@ type webFixtureCase struct {
 	Snippet json.RawMessage `json:"snippet,omitempty"`
 }
 
-// webFixtureText is one of the fixture's texts: the name a web test looks the tree up by, which
-// is as much part of the fixture as the markdown under it, and that markdown.
 type webFixtureText struct{ name, markdown string }
 
 // webFixtureTexts is the corpus the web app's view tests draw. It is built when the test runs
@@ -280,7 +278,6 @@ func TestTheWebFixtureFindsItsFilesFromAnyDirectory(t *testing.T) {
 	}
 }
 
-// webDisplayJSON is the display tree of markdown as a response carries it.
 func webDisplayJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(ReadForDisplay(markdown, mode).toDisplayJSON())

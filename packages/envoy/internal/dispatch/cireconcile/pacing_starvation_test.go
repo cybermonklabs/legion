@@ -32,8 +32,6 @@ func TestThePassAfterOneThatReadNoHeadWholeReadsAtTheFloor(t *testing.T) {
 	starveFirstPass(t, h)
 	h.requireWaits(clock, 100*time.Millisecond)
 
-	// Set by the arithmetic, the gap would be nine tenths of the five-second bound over the one
-	// identity read the starved pass left: 4.5 seconds, which the ceiling clamps to 500ms.
 	h.pass()
 	h.requireWaits(clock, 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond)
 
@@ -48,9 +46,6 @@ func TestThePassAfterOneThatReadNoHeadWholeReadsAtTheFloor(t *testing.T) {
 	h.pass()
 	h.requireWaits(clock, 500*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond)
 
-	// Two heads over REST are two listings each, and the repository's identity: five requests,
-	// and nine tenths of five seconds over five is 900ms, which the ceiling clamps to 500ms. The
-	// floor was the starved pass's successor's alone.
 	line = h.passLine()
 	if got, want := text(t, line, "pace"), RequestPace.String(); got != want {
 		t.Errorf("the pass after one that read every head paced itself at %s, want %s from the work it learned: %v", got, want, line)
@@ -97,8 +92,6 @@ func TestARateLimitAfterAPassThatReachedNoHeadLeavesTheFloorInPlace(t *testing.T
 	starveFirstPass(t, h)
 	h.requireWaits(clock, 100*time.Millisecond)
 
-	// GitHub answers the first head's check runs as an exhausted limit, which ends the second
-	// pass before it reaches a head.
 	h.github.rateLimitNext(runsOf(head(7)))
 	h.pass()
 	h.requireWaits(clock, 100*time.Millisecond)
@@ -116,7 +109,6 @@ func TestARateLimitAfterAPassThatReachedNoHeadLeavesTheFloorInPlace(t *testing.T
 			line["rate_limited"], line["heads"], line)
 	}
 
-	// GitHub's reset passes, which takes the limit out of the ledger.
 	scope := githubapp.InstallationScope(h.github.installationID())
 	limit, found, err := h.reconciler.Limits.Get(h.ctx, scope)
 	if err != nil || !found {
@@ -282,7 +274,6 @@ func TestALimitGitHubAnswersAsTheBoundFallsLeavesThePaceAsItWas(t *testing.T) {
 			line["rate_limited"], line["heads"], line)
 	}
 
-	// The limit's record failed, so the ledger holds no limit and this pass reads GitHub.
 	h.pass()
 	h.requireWaits(clock, 500*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond)
 

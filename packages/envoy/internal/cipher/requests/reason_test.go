@@ -29,9 +29,6 @@ func recordRows(t *testing.T, m *Machine) int {
 	return count
 }
 
-// deniedForWantOfAReason is the whole verdict on a request denied because it named no reason:
-// denied with no grant and no record, a detail naming secret as the name that refused it, no
-// credential-request record for anyone's page, and a request.created audit row that says denied.
 func deniedForWantOfAReason(t *testing.T, m *Machine, req Request, secret string) {
 	t.Helper()
 	want := secret + ": " + policy.ReasonNoReason

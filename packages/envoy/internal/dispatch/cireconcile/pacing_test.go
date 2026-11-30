@@ -24,8 +24,6 @@ func head(number int64) fakePull {
 	return fakePull{number: number, sha: fmt.Sprintf("%040x", number)}
 }
 
-// heads is the open pull requests 1..count, which a test gives a repository to fill more than
-// one page of a query with: a query reads twenty heads, so 45 heads are three pages.
 func heads(count int64) []fakePull {
 	made := make([]fakePull, 0, count)
 	for number := int64(1); number <= count; number++ {
@@ -34,8 +32,6 @@ func heads(count int64) []fakePull {
 	return made
 }
 
-// headNumber is the pull request number head gave this commit, and false for a commit no head
-// of these tests named, which is every other test's own head.
 func headNumber(sha string) (int64, bool) {
 	number, err := strconv.ParseInt(strings.TrimLeft(sha, "0"), 16, 64)
 	if err != nil {
@@ -160,8 +156,6 @@ func TestAPassEndsOnItsBoundAndTheNextTakesTheCursorUpThere(t *testing.T) {
 		t.Fatalf("the second pass asked for pages %v, want the two the first pass did not finish", asked)
 	}
 
-	// A pass that reached the end of the order does not read the first page again: the pass
-	// after it does, at the start of the next cycle.
 	askedBefore = len(h.github.queriesAsked())
 
 	h.pass()
@@ -621,7 +615,6 @@ func TestALimitAnsweredAsTheBoundFallsIsALimit(t *testing.T) {
 // answered the read before it with, and GitHub answers each of them 304.
 func TestAHeadCutShortKeepsItsETags(t *testing.T) {
 	t.Parallel()
-	// kept is what the Reconciler holds of pull request 8's head, and whether it holds any.
 	kept := func(h *harness) (headState, bool) {
 		state, held := h.reconciler.heads[gitHubRepository+"#8@"+head(8).sha]
 		return state, held
@@ -682,8 +675,6 @@ func TestAHeadCutShortKeepsItsETags(t *testing.T) {
 				t.Fatalf("the head the %s cut short kept %+v, want the %+v it had", cut.name, after, before)
 			}
 
-			// The pass after the cut is the proof of it: every head, that one included, is read
-			// conditionally and GitHub answers 304.
 			cut.undo(h)
 			sentBefore := h.github.count()
 

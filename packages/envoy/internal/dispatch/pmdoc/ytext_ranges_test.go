@@ -87,10 +87,6 @@ func TestWalkMatchesTheReferenceWalkOnHandBuiltShapes(t *testing.T) {
 	}
 }
 
-// yFragmentShapeChildren is the shape of frag's children, which stand depth levels below the
-// document, and appends each Yjs text among them to texts with the textblock holding it. It
-// refuses a node past MaxTreeDepth as Read does: an element, or a text holding anything, which Read
-// makes a text node of.
 func frozenYFragmentShapeChildren(frag *crdt.YXmlFragment, textblock string, depth int, texts *[]yTextNode) ([]*Node, error) {
 	var children []*Node
 	for _, child := range frag.Children() {
@@ -134,8 +130,6 @@ func frozenYFragmentShapeChildren(frag *crdt.YXmlFragment, textblock string, dep
 	return children, nil
 }
 
-// firstDifferentYTextRange is the index of the first entry got and want disagree on - its Yjs
-// text, its textblock or its range - or -1 when they agree on every entry and on their count.
 func firstDifferentYTextRange(got, want []yTextRange) int {
 	for index := range min(len(got), len(want)) {
 		if got[index].text != want[index].text || got[index].textblock != want[index].textblock || got[index].Range != want[index].Range {
@@ -170,8 +164,6 @@ func assertYTextRangesMatchFrozen(t testing.TB, name string, frag *crdt.YXmlFrag
 	return got, gotErr
 }
 
-// writeTree writes tree into a new Y document's prosemirror fragment with Update, in one
-// transaction.
 func writeTree(t testing.TB, tree *Node, options ...crdt.DocOption) (*crdt.Doc, *crdt.YXmlFragment) {
 	t.Helper()
 	doc := crdt.New(options...)
@@ -259,8 +251,6 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 		child := text(txn, parent, "ab")
 		child.InsertEmbed(txn, 1, map[string]any{"src": "x.png"}, nil)
 	}
-	// chain appends elements nested levels deep under parent, which stands at level depth, and
-	// returns the innermost, at level depth+levels.
 	chain := func(txn *crdt.Transaction, parent *crdt.YXmlFragment, levels int) *crdt.YXmlFragment {
 		for range levels {
 			parent = &element(txn, parent, "blockquote").YXmlFragment

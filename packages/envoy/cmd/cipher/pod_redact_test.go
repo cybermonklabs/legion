@@ -103,11 +103,6 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath: a key.pem that enroll --pod cannot
-// read, or whose content is no session key, is refused naming key.pem in the directory --out
-// names, with the system's reason or fixed text and never the parser's words, and neither the
-// directory's path nor the key's bytes are printed or recorded in enrollment.error. A key.pem
-// that holds a key is still the key the enrolment keeps.
 func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:153).
 	const secret = "hunter2pw-outdir-3a9e42"
@@ -189,9 +184,6 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestPodTokenClaimsThatCannotBeReadSayFixedText: a token whose claims are not base64url, or not
-// JSON, is refused in fixed text naming --pod-token-file, never in the decoder's words about the
-// token, and the token is not printed. A token whose claims name a pod still enrols.
 func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:208).
 	enc := base64.RawURLEncoding
@@ -252,7 +244,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 						answer = map[string]any{"enrollment_id": "enrollment-of-the-pod"}
 					}
 					if r.URL.Path == route {
-						// A number where the answer's id is a string: a body this client cannot read.
 						answer = map[string]any{"credential_id": 7, "enrollment_id": 7}
 					}
 					_ = json.NewEncoder(w).Encode(answer)
@@ -299,11 +290,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 	}
 }
 
-// TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag: beside an earlier run's key.pem,
-// enroll --pod records each refusal in enrollment.error too, and when that record cannot be
-// written the line saying so names the directory by --out and the system's reason, never the
-// directory's path. A directory that takes the record holds the refusal, with no such line: the
-// control.
 func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:327).
 	const secret = "hunter2pw-recorddir-5c2a71"
@@ -346,11 +332,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 	}
 }
 
-// TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag: once enroll --pod has
-// written the enrollment id it removes an earlier run's enrollment.error, and when that removal
-// fails the line saying so names the directory by --out and the system's reason, never the
-// directory's path. An earlier refusal that can be removed is removed, with no such line: the
-// control.
 func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:380).
 	const secret = "hunter2pw-removedir-8e6b14"

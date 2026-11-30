@@ -16,8 +16,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// allKinds is the five nodes of testdata/nodes/all-kinds.yaml, in the order of the file, as Go
-// values with no position: a statement, a check, a component, an interface and a term.
 func allKinds() []Node {
 	return []Node{
 		Statement{
@@ -96,7 +94,6 @@ func TestPrintWritesTheFileForm(t *testing.T) {
 	sameText(t, "hard-texts.yaml", document, fileText(t, "testdata/nodes/hard-texts.yaml"))
 }
 
-// sameText fails the test at the first line where got and want differ.
 func sameText(t *testing.T, name, got, want string) {
 	t.Helper()
 	if got == want {
@@ -117,7 +114,6 @@ func sameText(t *testing.T, name, got, want string) {
 	}
 }
 
-// fileText is the content of path.
 func fileText(t *testing.T, path string) string {
 	t.Helper()
 	content, err := os.ReadFile(path)
@@ -255,9 +251,6 @@ func TestNonStringPlainMatchesEachImplicitType(t *testing.T) {
 	}
 }
 
-// FuzzPrintThenRead holds the printer to yaml.v3's quoting: a term whose definition is one line of
-// any text that a line may hold (UTF-8, not empty, no NUL, CR or LF) prints, and reads back as the
-// same term with no problem.
 func FuzzPrintThenRead(f *testing.F) {
 	for _, text := range hardTexts {
 		for line := range strings.SplitSeq(text, "\n") {
@@ -283,8 +276,6 @@ func FuzzPrintThenRead(f *testing.F) {
 	})
 }
 
-// Print refuses a node that no document can hold as the same node, naming the node and the field,
-// rather than write a document that Parse reads as another node or as no node of the files' form.
 func TestPrintRefusesUnprintable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -316,9 +307,6 @@ func TestPrintRefusesUnprintable(t *testing.T) {
 	}
 }
 
-// A digest holds no file and no position: the same documents, each in a file of its own and in
-// the reverse order, keep every digest, and one more word in one statement changes that
-// statement's digest alone.
 func TestDigestIgnoresTheFileAndTheOrder(t *testing.T) {
 	t.Parallel()
 	all := fileText(t, "testdata/nodes/all-kinds.yaml")
@@ -354,7 +342,6 @@ func TestDigestIgnoresTheFileAndTheOrder(t *testing.T) {
 	}
 }
 
-// onlyTreeNode is the one node tree holds, with no position.
 func onlyTreeNode(t *testing.T, tree Tree) Node {
 	t.Helper()
 	nodes := Nodes(tree)

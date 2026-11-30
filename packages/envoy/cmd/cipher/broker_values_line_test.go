@@ -35,8 +35,6 @@ const forged = "v-1\nagent-secrets: FORGED\x1b[2K"
 // quotedForged is forged as each line must print it.
 var quotedForged = strconv.Quote(forged)
 
-// everyLineIsOne fails for a line of out that holds a control character inside it, and for out
-// that does not name the forged value Go-quoted at least want times.
 func everyLineIsOne(t *testing.T, what, out string, want int) {
 	t.Helper()
 	for _, line := range strings.SplitAfter(out, "\n") {
@@ -108,10 +106,6 @@ func reachedAs(t *testing.T, srv *httptest.Server, host string) string {
 	return at.Scheme + "://" + named
 }
 
-// TestTheRequestFormsPrintTheBrokersValuesOnOneLine: request, status, self and the exec form print
-// a request's id and state, its grant id, who decided it, the broker's sentence about it and the
-// approver it waits on, a session's enrollment, kind and operator and its grants' ids, Go-quoted
-// where the broker's answer holds a control character.
 func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.forgedBroker, t.Setenv at broker_values_line_test.go:69); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	t.Run("request, pending", func(t *testing.T) {
@@ -122,7 +116,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"request", "--reason", "need it", "SOME_SECRET"}, &stdout, &stderr); code != exitPending {
 			t.Fatalf("request = %d (stderr %q), want %d", code, stderr.String(), exitPending)
 		}
-		// request_id, detail and the approver.
 		everyLineIsOne(t, "request's stdout", stdout.String(), 3)
 	})
 	t.Run("request, a state the broker made up", func(t *testing.T) {
@@ -139,7 +132,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"request", "--reason", "need it", "--ttl", "60s", "SOME_SECRET"}, &stdout, &stderr); code != 1 {
 			t.Fatalf("request --ttl = %d (stderr %q), want 1", code, stderr.String())
 		}
-		// The request id and the grant id the refusal names.
 		everyLineIsOne(t, "request --ttl's stderr", stderr.String(), 2)
 	})
 	t.Run("status", func(t *testing.T) {
@@ -150,7 +142,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"status", "req-1"}, &stdout, &stderr); code != 0 {
 			t.Fatalf("status = %d (stderr %q), want 0", code, stderr.String())
 		}
-		// grant_id, decided_by and detail.
 		everyLineIsOne(t, "status's stdout", stdout.String(), 3)
 	})
 	t.Run("status, pending", func(t *testing.T) {
@@ -171,7 +162,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"self"}, &stdout, &stderr); code != 0 {
 			t.Fatalf("self = %d (stderr %q), want 0", code, stderr.String())
 		}
-		// The enrollment, its kind and operator, and each grant's two ids.
 		everyLineIsOne(t, "self's stdout", stdout.String(), 7)
 	})
 	t.Run("the exec form, denied", func(t *testing.T) {
@@ -180,7 +170,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"--reason", "need it", "SOME_SECRET", "--", "true"}, &stdout, &stderr); code != exitDenied {
 			t.Fatalf("the exec form = %d (stderr %q), want %d", code, stderr.String(), exitDenied)
 		}
-		// The request id and the broker's sentence on the denied line.
 		everyLineIsOne(t, "the exec form's stderr", stderr.String(), 2)
 	})
 	t.Run("the exec form, still pending", func(t *testing.T) {
@@ -191,8 +180,6 @@ func TestTheRequestFormsPrintTheBrokersValuesOnOneLine(t *testing.T) {
 		if code := run([]string{"--wait", "0s", "--reason", "need it", "SOME_SECRET", "--", "true"}, &stdout, &stderr); code != exitPending {
 			t.Fatalf("the exec form = %d (stderr %q), want %d", code, stderr.String(), exitPending)
 		}
-		// The request id on the waiting line, the approver, and the id twice on the line that
-		// says nothing was run.
 		everyLineIsOne(t, "the exec form's stderr", stderr.String(), 4)
 	})
 }
@@ -441,7 +428,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 	const other = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 	request := []string{"request", "--reason", "need it", "SOME_SECRET"}
 	exec := []string{"--reason", "need it", "--wait", "0s", "SOME_SECRET", "--", "true"}
-	// credentialed is the stand-in's address with password as its user info's password.
 	credentialed := func(password string) func(string) string {
 		return func(address string) string {
 			parsed, err := url.Parse(address)
@@ -460,7 +446,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 		return strings.Replace(address, "http://", "http://tokuser:%"+fmt.Sprintf("%X", escPassword[0])+escPassword[1:]+"@", 1) + "/?x=%zz"
 	}
 	clean := func(address string) string { return address }
-	// pathed is the stand-in's address with path after it, and no credential in it.
 	pathed := func(path string) func(string) string {
 		return func(address string) string { return address + path }
 	}
@@ -523,8 +508,6 @@ func TestAUUIDTheAddressHoldsIsNotPrinted(t *testing.T) {
 			if row.echo != nil && !echoed.Load() {
 				t.Fatal("control: the answerer did not receive the address's password (or none, for an address with none), so the row is blind")
 			}
-			// Every value the answerer echoed is hidden, but none: an address with no password, and
-			// a control's id, which the row says prints.
 			var hidden []string
 			if row.echo != nil {
 				for _, value := range []string{row.password, row.echo(row.password)} {

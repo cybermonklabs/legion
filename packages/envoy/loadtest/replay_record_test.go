@@ -14,11 +14,9 @@ import (
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestReplayCoresArithmetic(t *testing.T) {
-	// 468 CPU-s over a 2,340 s window at F=0.1: 0.2 cores here, 2 at the full rate.
 	if got := replayCoresFullRate(468, 2340, 0.1); !near(got, 2) {
 		t.Fatalf("cores at full rate %v, want 2", got)
 	}
-	// Idle 0.05 cores takes 117 CPU-s off first: (468-117)/2340/0.1 = 1.5.
 	if got := replayIdleCorrected(468, 0.05, 2340, 0.1); !near(got, 1.5) {
 		t.Fatalf("idle-corrected %v, want 1.5", got)
 	}
@@ -57,7 +55,6 @@ func TestReplayRecordFromReads(t *testing.T) {
 		t.Fatalf("writes %v skipped %v saturated %v", rec.Writes, rec.SkippedMissingDep, rec.Saturated)
 	}
 
-	// No pid: no CPU fields, the configured window.
 	rr.cpu = replayCPU{}
 	rec = rr.record(nil, 99)
 	if rec.CPUSource != "none" || rec.DispatchCPUS != nil || rec.CoresFullRate != nil || rec.WindowS != 99 {
@@ -105,8 +102,6 @@ func TestReplaySaturationRules(t *testing.T) {
 			t.Fatalf("%s: saturated %v %v, want %v", c.name, sat, reasons, c.want)
 		}
 	}
-	// The threshold's base is the least of GOMAXPROCS, nproc and the cgroup quota in cores,
-	// whichever hierarchy the quota was read from.
 	v2 := func(cpuMax string) *replayCgroupQuota {
 		q, ok := parseCgroupCPUMax(cpuMax)
 		if !ok {
@@ -141,8 +136,6 @@ func TestReplaySaturationRules(t *testing.T) {
 			t.Fatalf("%s: %v cores from %s, want %v from %s", c.name, cores, from, c.wantCores, c.wantFrom)
 		}
 	}
-	// GOMAXPROCS 3 with nproc 2: a window at 1.9 cores in 10% of the samples is saturated, which
-	// 0.9 x 3 = 2.7 cores never is on a 2-core box.
 	satCores, _ := saturationCores(3, 2, v2("max 100000"))
 	at19 := func(high, low int) []float64 {
 		var out []float64
@@ -163,7 +156,6 @@ func TestReplaySaturationRules(t *testing.T) {
 	if sat, _ := replaySaturation(at19(10, 90), 3, 0, 0); sat {
 		t.Fatalf("1.9 cores against GOMAXPROCS 3: saturated")
 	}
-	// The 5 s samples: Dispatch's cores between consecutive in-window samples.
 	t0 := time.Now()
 	ss := []sample{
 		{At: t0, CPUTicks: map[string]float64{"dispatch": 0}},
@@ -231,7 +223,6 @@ func TestReadCgroupCPUQuota(t *testing.T) {
 			t.Fatalf("%s: %v cores (quota %v), want %v", c.name, cores, haveQuota, c.wantCores)
 		}
 	}
-	// A cpu.max that is not "<quota> <period>" is no quota.
 	if _, ok := parseCgroupCPUMax("nonsense"); ok {
 		t.Fatal("a malformed cpu.max was read as a quota")
 	}

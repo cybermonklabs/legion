@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The steps the rows below record, written as an operator reads them in a failure message.
 const (
 	theFirstLoad               = "the first policy load"
 	theCatchUpReturned         = "the catch-up policy load returned"
@@ -63,21 +62,18 @@ type steps struct {
 	seen []string
 }
 
-// record notes that step has just run.
 func (s *steps) record(step string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seen = append(s.seen, step)
 }
 
-// order answers what has run so far, in the order it ran.
 func (s *steps) order() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.seen)
 }
 
-// is reports whether the steps recorded are exactly want.
 func (s *steps) is(want ...string) bool { return slices.Equal(s.order(), want) }
 
 // has reports whether step has run, which a fake reads to fail the moment a step it depends on
@@ -85,7 +81,6 @@ func (s *steps) is(want ...string) bool { return slices.Equal(s.order(), want) }
 // that ran that step on a goroutine of its own could still record the expected order.
 func (s *steps) has(step string) bool { return slices.Contains(s.order(), step) }
 
-// String renders the order for a failure message.
 func (s *steps) String() string { return strings.Join(s.order(), " -> ") }
 
 // orderingLog is the logger these rows give boot and stop. Both sequences log what they do; what
@@ -156,7 +151,6 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	listenerStopped := make(chan struct{}) // its Run has returned
 	closeListening := sync.OnceFunc(func() { close(listening) })
 
-	// What the boot answers, carried back off its own goroutine.
 	type finished struct {
 		started booted
 		err     error

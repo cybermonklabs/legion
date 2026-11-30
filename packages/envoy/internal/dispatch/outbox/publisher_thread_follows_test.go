@@ -24,9 +24,6 @@ func chooseThread(t *testing.T, database *store.Store, root, session string, fol
 	}
 }
 
-// TestASessionThatLeftAThreadIsLeftOutOfItsReplies appends comment events as the API writes them,
-// runs one batch of the outbox over them, and reads which sessions' own topics each event reached,
-// for a thread a session left. Each case's control is a session beside it that did not leave.
 func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -40,7 +37,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
 	}{
 		{
-			// The reported case.
 			name: "a person's reply, its edit and its delete reach the session that stayed and not the one that left",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
@@ -135,9 +131,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// On an issue nobody routes or claims, a person's comment reaches every session that
-			// wrote the issue's spec, whatever thread it is in; a spec writer that left this
-			// thread is left out of its replies there too. The control is the spec's other writer.
 			name: "a writer of the issue's spec that left the thread is left out of its replies on an unclaimed, unrouted issue",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer})
@@ -157,8 +150,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// An edit or a delete of the comment that heads a thread is that thread's: a writer of
-			// the document it is anchored on that left the thread hears neither.
 			name: "an edit and a delete of a thread's first comment skip a credit of its document that left the thread",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, stayer})
@@ -174,8 +165,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// A leave and the session's newest comment in the thread at one instant: the leave
-			// stands, as the API and the read of the thread root's author take it.
 			name: "a leave made at the very instant of the session's newest comment in the thread stands",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)

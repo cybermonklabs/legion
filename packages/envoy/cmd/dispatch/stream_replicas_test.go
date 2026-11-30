@@ -31,11 +31,8 @@ import (
 // (serverClient, connectDispatchStream), on an in-process three-server cluster
 // (testnats.StartCluster), one per test or subtest, unless a test says single server.
 
-// replicasTestClientID is the GitHub App the tests' webhook sweeper signs as.
 const replicasTestClientID = "Iv1.replicas"
 
-// dispatchStart is one Dispatch publisher start under test: the settings it resolved, the
-// client, the buffer that holds the client's log lines, and the overrides a failure names.
 type dispatchStart struct {
 	boot      bootConfig
 	client    *bus.Client
@@ -159,9 +156,6 @@ const (
 	uncoveredHookFailure = "envoy nats reconnect hooks have not succeeded"
 )
 
-// hookFailure is one failed run of the Dispatch publisher's reconnect hooks, as the bus logged it:
-// the message the bus chose for it, and the error of the run. The zero value says that the
-// publisher logged no such run (Message == "").
 type hookFailure struct {
 	Message string
 	Error   string
@@ -308,7 +302,6 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	}
 	key, pemText := githubapptest.Key(t)
 	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
 	database := storetest.Open(t)
 	// The command raises the bucket to three copies, which the member leading the JetStream meta
 	// group when the raise lands places only on members whose JetStream statistics it holds. When
@@ -336,8 +329,6 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	}
 }
 
-// On a single server with the default settings, the Dispatch server's start creates the stream and
-// the webhook redelivery bucket at one copy, and its next start creates and updates nothing.
 func TestADefaultDispatchStartOnASingleServerCreatesEverythingAtOneCopyAndTheNextWritesNothing(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

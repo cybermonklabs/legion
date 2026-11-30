@@ -40,13 +40,10 @@ func withSessionTTL(d time.Duration) testEnvOption {
 	return func(o *testEnvOpts) { o.sessionTTL = d }
 }
 
-// withSessionClock gives the session registry the clock a test moves (session.WithSessionClock).
 func withSessionClock(now func() time.Time) testEnvOption {
 	return func(o *testEnvOpts) { o.sessionClock = now }
 }
 
-// sessionClock is the session registry's clock in a test that crosses a TTL by moving it rather
-// than waiting the TTL out: the wall clock, plus every advance the test has made.
 type sessionClock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -100,13 +97,10 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	}
 }
 
-// registeredSubjects is what a registration stores as the session's topics: its own agent subject
-// and each topic it follows.
 func registeredSubjects(sessionID string, topics []string) []string {
 	return append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)
 }
 
-// registerInterest subscribes interest in the KV store (envoy_interests bucket).
 func (env *testEnv) registerInterest(sessionID string, topics []string) {
 	env.t.Helper()
 	if _, err := env.registry.Upsert(store.Interest{
@@ -118,7 +112,6 @@ func (env *testEnv) registerInterest(sessionID string, topics []string) {
 	}
 }
 
-// registerKVSession writes a session-liveness entry to the envoy_sessions KV bucket.
 func (env *testEnv) registerKVSession(sessionID string) {
 	env.t.Helper()
 	if err := env.sessions.Put(sessionID, session.SessionEntry{
@@ -129,8 +122,6 @@ func (env *testEnv) registerKVSession(sessionID string) {
 		env.t.Fatal(err)
 	}
 }
-
-// --- TESTS ---
 
 func containsTopic(topics []string, want string) bool {
 	for _, topic := range topics {

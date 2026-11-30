@@ -1,8 +1,3 @@
-// profilescheck_load_test.go holds `profiles check --secrets-json` to the policy load itself: for
-// each refusal the load makes of a name behind Cipher's proxy, a store and a profiles file where
-// the load makes it, run once through the load and once through the check with the store's tags
-// as gcloud lists them, and the check must refuse with the load's reason and detail. So the check
-// cannot pass a file the load refuses for a fault of its kinds, its profiles or its proxy tags.
 package main
 
 import (
@@ -32,18 +27,14 @@ const faultKinds = `[
   {"name": "narrow", "hosts": ["narrow.example.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/v1/"}]}
 ]`
 
-// faultOwner owns every stored secret of the fault rows.
 const faultOwner = "ada@example.com"
 
-// stored is the agent-tier stored secret name, holding a value of no type, with tags beside its
-// owner and tier.
 func stored(name string, tags map[string]string) memory.Secret {
 	s := policytest.Secret(name, faultOwner, policy.TierAgent, "value")
 	maps.Copy(s.Tags, tags)
 	return s
 }
 
-// app is the github-app secret name, which a profile's github block cuts to the account acme.
 func app(name string, tags map[string]string) memory.Secret {
 	s := policytest.TypeSecret(name, faultOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	maps.Copy(s.Tags, tags)

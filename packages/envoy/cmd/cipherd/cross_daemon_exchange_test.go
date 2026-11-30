@@ -1,8 +1,3 @@
-// cross_daemon_exchange_test.go drives the REAL compiled broker over HTTP, on a real Postgres,
-// against a local OpenID issuer standing in for the cluster's, with two deployments' daemons
-// listed for one pod account: the session name the first daemon's pods trade under is not the
-// second daemon's to register, and a pod whose registration under it the second daemon is refused
-// trades nothing under it.
 package main
 
 import (
@@ -16,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// secondRegistrarAccount is the second daemon's login account. The broker this file starts lists
-// it in BROKER_SERVICE_LOGINS, logging in as legion-daemon-b, and in BROKER_POD_REGISTRARS as a
-// registrar of podAccount's pods, beside registrarAccount, the first daemon's.
 const secondRegistrarAccount = "system:serviceaccount:example-ns:example-daemon-b"
 
 // TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds is the live proof that a
@@ -51,17 +43,12 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	daemonA := accountToken(t, cluster, clusterKey, registrarAccount)
 	daemonB := accountToken(t, cluster, clusterKey, secondRegistrarAccount)
-	// Each pod's two tokens: the enrolment-audience one its registration names it by, and the
-	// exchange-audience one it trades itself, both bound to the one pod uid.
 	enrolment := func(uid string) string {
 		return mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid)
 	}
 	subject := func(uid string) string {
 		return mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid)
 	}
-	// trades answers "" when the pod uid's trade under the session is answered 200 with a token
-	// the API account reads back live under the session, and otherwise what was answered instead,
-	// with no token in it.
 	trades := func(uid string) string {
 		status, body := live.exchange(t, exchangeForm(subject(uid), session))
 		token, _ := body["access_token"].(string)

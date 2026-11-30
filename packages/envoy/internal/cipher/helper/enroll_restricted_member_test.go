@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/enroll_restricted_member_test.go
 //go:build linux
 
 package helper
@@ -113,8 +112,6 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 		t.Fatalf("a register given an hour's wait was not answered in %s: it waits for an enrollment that cannot come, not for the refusal", stalled)
 	}
 
-	// The credential the refusal came under goes (the broker refuses it, say). The session stays
-	// refused, so both answers still name the refusal rather than the login it lacks.
 	if !srv.Broker.drop(srv.Broker.cred.Load(), dropRefused, "code", "LAUNCHER_INVALID") {
 		t.Fatal("drop the helper's launcher credential")
 	}

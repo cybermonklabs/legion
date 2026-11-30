@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 )
 
-// TestLoadConfigLogsThroughTheBrokersLogger: the AWS configuration the broker loads writes the
-// SDK's lines through Log, as slog lines of the default logger, a warning at WARN and a debug line
-// at DEBUG, each with the SDK's text in its text field.
 func TestLoadConfigLogsThroughTheBrokersLogger(t *testing.T) {
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "AWS_") {

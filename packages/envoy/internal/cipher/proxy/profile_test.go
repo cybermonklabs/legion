@@ -68,7 +68,6 @@ var profileInstallations = map[string]int64{"acme": 41, "ada": 42}
 // profile's allow alone bounds where the token may go.
 const profileKind = "github"
 
-// profileKindsJSON is the kinds part of every profiles file of these rows.
 const profileKindsJSON = `[{"name": "` + profileKind + `", "hosts": ["` + boundHost + `"], "ways": ["swap", "mint"]}]`
 
 // readProfile is the profiles file of the one profile under profileKindsJSON: permissions
@@ -82,8 +81,6 @@ func readProfile(value, permissions, allow string) string {
 	return policytest.KindsFileOf(profileKindsJSON, `{"name": "`+profileName+`", "source": "`+profileSource+`", "github": {`+github+`}, "allow": `+allow+`}`)
 }
 
-// profiledSource is the github-app secret stored as source holds it: of profileOperator at agent
-// tier, holding value, behind profileKind by its proxy tag and narrowed by its one profile.
 func profiledSource(source, secretType, value string) memory.Secret {
 	return policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(source, profileOperator, policy.TierAgent, secretType, value), profileKind))
 }
@@ -123,9 +120,6 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
 
-// profileRig is the rig with a broker behind its proxy: the store, the stored App key, the GitHub
-// stand-in and the plain service its minter reaches it at, the grant source the proxy reads, and
-// one live session of profileOperator, which asks for the profile.
 type profileRig struct {
 	*rig
 	st           *store.Store
@@ -137,8 +131,6 @@ type profileRig struct {
 	key          *ecdsa.PrivateKey
 }
 
-// newProfileRig builds one serving file, with o as newRig takes it but for its grant source, which
-// is the broker that serves file and whose rules the proxy reads.
 func newProfileRig(t *testing.T, file string, o Options) *profileRig {
 	t.Helper()
 	pr := &profileRig{
@@ -162,9 +154,6 @@ func newProfileRig(t *testing.T, file string, o Options) *profileRig {
 	return pr
 }
 
-// machine is a broker serving file over the rig's store and stored App key, as cmd/cipherd wires
-// one: the live policy's rules as its airlock's, and a github-app minter, the production one,
-// aimed at the plain stand-in.
 func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	t.Helper()
 	m := &requests.Machine{
@@ -180,16 +169,11 @@ func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	return m
 }
 
-// roll has the proxy read a broker serving file in place of the one it reads, as the broker a
-// profiles change rolls in does.
 func (pr *profileRig) roll(t *testing.T, file string) {
 	t.Helper()
 	pr.grants.machine.Store(pr.machine(t, file))
 }
 
-// grant asks for the profile narrowed to profileTarget, as `cipher run GITHUB_READ --target
-// ada/proofs` does, and releases the grant it gets at once as the session does: it answers the
-// grant's id and what the release names behind the proxy for the profile.
 func (pr *profileRig) grant(t *testing.T) (grantID string, released *requests.AirlockRelease) {
 	t.Helper()
 	m := pr.grants.machine.Load()
@@ -216,8 +200,6 @@ func (pr *profileRig) grant(t *testing.T) (grantID string, released *requests.Ai
 	return *request.GrantID, release.Airlock
 }
 
-// placeholderOf is the one placeholder the release names for the profile, failing t unless it
-// names exactly one slot, slot.
 func placeholderOf(t *testing.T, released *requests.AirlockRelease, slot string) string {
 	t.Helper()
 	slots := released.Names[profileName].Slots
@@ -227,15 +209,12 @@ func placeholderOf(t *testing.T, released *requests.AirlockRelease, slot string)
 	return slots[slot]
 }
 
-// mintAsked is one access_tokens request the minter sent the stand-in: the installation it asked
-// of and the body it sent, the fields secrets' githubAccessTokensBody writes.
 type mintAsked struct {
 	path         string
 	Repositories []string          `json:"repositories"`
 	Permissions  map[string]string `json:"permissions"`
 }
 
-// mintsAsked is every access_tokens request the minter has sent, in order.
 func (pr *profileRig) mintsAsked(t *testing.T) []mintAsked {
 	t.Helper()
 	var asked []mintAsked
@@ -270,8 +249,6 @@ func (pr *profileRig) reaches(t *testing.T, token, path string) int {
 	return answer.StatusCode
 }
 
-// upstream is every request the service behind the bound host has been sent past the first
-// from, as the stand-in recorded them.
 func (pr *profileRig) upstream(from int) []seenRequest { return pr.requests()[from:] }
 
 // TestTheProxyMintsTheProfilesScopeForTheTargetSlot: a GitHub profile behind the proxy is minted
@@ -370,8 +347,6 @@ func TestTheProxySwapsAProfileTokenOnlyIntoAllowedRequests(t *testing.T) {
 		}
 	}
 
-	// The placeholder in a header the block does not name: refused, nothing reaches the service,
-	// and the line names the grant the broker minted the placeholder for.
 	sent := len(pr.requests())
 	refusals := len(pr.logs.refusals())
 	if answer, body := pr.get(client, "https://"+boundHost+profileRepository, "X-Api-Token", placeholder); answer.StatusCode != http.StatusForbidden {
@@ -440,8 +415,6 @@ func TestAGitBasicAuthPlaceholderIsSwappedForAProfileToken(t *testing.T) {
 	client := pr.client(released.ProxyPassword)
 
 	credential := gitBasic(held)
-	// The stand-in serves no git route, and answers it 404: what this row reads is what the
-	// service was sent, which the proxy carried.
 	if answer, body := pr.get(client, "https://"+boundHost+"/ada/proofs.git/info/refs?service=git-upload-pack", "Authorization", credential); answer.StatusCode != http.StatusNotFound {
 		t.Fatalf("git's GET = %d %s; want the stand-in's 404 for a route it does not serve, carried by the proxy", answer.StatusCode, body)
 	}

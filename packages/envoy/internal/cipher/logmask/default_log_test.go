@@ -37,9 +37,6 @@ func keepTheDefaults(t *testing.T) {
 	})
 }
 
-// TestSlogsOwnHandlerWritesThroughTheLogPackage: slogsOwnHandler is slog's own handler, the one
-// that writes each record through the log package, which is what SetDefault must leave the log
-// package alone for.
 func TestSlogsOwnHandlerWritesThroughTheLogPackage(t *testing.T) {
 	keepTheDefaults(t)
 	var out logtest.Buffer

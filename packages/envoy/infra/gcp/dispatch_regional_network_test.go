@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchResourceName is one registration of the component's, by its type and name.
 type dispatchResourceName struct{ typ, name string }
 
 // dispatchNetworkKept are the resources of the network half outside clusterOnly that register
@@ -32,17 +31,12 @@ var (
 	}
 )
 
-// existingClusterRegionalNetworkArgs is existingClusterArgs with regionalNetwork set to value.
 func existingClusterRegionalNetworkArgs(value bool) *gcp.DispatchArgs {
 	args := existingClusterArgs()
 	args.RegionalNetwork = pulumi.BoolRef(value)
 	return args
 }
 
-// With existingCluster and regionalNetwork false the component registers exactly what the default
-// inputs register, less its own Cluster and the regional part of its network: no Subnetwork,
-// Router or RouterNat registers. The comparison is of the whole registration set, so any of the
-// three, or any resource the default does not register, is a line it does not hold.
 func TestDispatchRegionalNetworkFalseRegistersNoRegionalNetwork(t *testing.T) {
 	m, err := runDispatch(t, existingClusterRegionalNetworkArgs(false), true)
 	require.NoError(t, err)
@@ -67,11 +61,6 @@ func TestDispatchRegionalNetworkTrueRegistersWhatUnsetDoes(t *testing.T) {
 	requireDispatchPlan(t, dispatchPlanBetween(t, unset, m), same)
 }
 
-// regionalNetwork false without existingCluster would leave the component's own cluster no
-// subnetwork to run on, so the resolver refuses it, as a core.InputError naming regionalNetwork,
-// rather than dropping it; NewDispatch then fails naming the component and regionalNetwork before
-// anything registers, so nothing beyond the program's three providers exists. regionalNetwork true
-// without existingCluster is the default path, and registers exactly the default golden.
 func TestDispatchRefusesRegionalNetworkFalseWithoutAnExistingCluster(t *testing.T) {
 	const refusal = "regionalNetwork false leaves the component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork"
 	args := dispatchArgs()

@@ -104,8 +104,6 @@ type windowState struct {
 	comment    string
 }
 
-// blockRow is which block row the fixture writes for an item: a current one, one a revision
-// removed (position null), or none at all.
 type blockRow int
 
 const (
@@ -122,9 +120,6 @@ const (
 	otherSum   = "a1a1a1a1"
 )
 
-// windowStates is every state the window arm has to tell apart, each one written by the fixture
-// for every kind ItemsOwedWindows serves: the states the marker itself can be in, then the
-// states the readings before it told apart, which the marker must answer for the same way.
 var windowStates = []windowState{{
 	name:    "windowed, and the marker cleared",
 	block:   currentBlock,
@@ -246,9 +241,6 @@ var windowStates = []windowState{{
 	comment: "an item the block index has not reached is owed an index, not windows",
 }}
 
-// windowStatesTheShapesBeforeAnswer is every state of windowStates the two shapes before the
-// marker (itemsOwedWindowsTwoNotExists, itemsOwedWindowsAntiJoins) answer as the marker read
-// does.
 func windowStatesTheShapesBeforeAnswer() []windowState {
 	var states []windowState
 	for _, state := range windowStates {
@@ -403,11 +395,6 @@ func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	return owed
 }
 
-// Every item whose windows do not stand for its blocks is listed, and every item whose windows
-// do stand for them is not: the stamp missing, the stamp standing at another state, the window
-// row gone, the only block removed and the item indexed to no block at all are each owed, and
-// one the block index has not reached and one whose null sum the stamp reads as the empty
-// string are each not.
 func TestItemsOwedWindowsListsTheItemsWhoseWindowsDoNotStandForTheirBlocks(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
@@ -423,8 +410,6 @@ func TestItemsOwedWindowsListsTheItemsWhoseWindowsDoNotStandForTheirBlocks(t *te
 	}
 }
 
-// describe names each item of kind the fixture wrote, the state its windows are in and whether
-// the read listed it, so a failure says which state the answer got wrong.
 func (f owedWindowFixture) describe(kind ItemKind, listed []string) string {
 	var lines strings.Builder
 	for _, item := range f.items[kind] {
@@ -434,9 +419,6 @@ func (f owedWindowFixture) describe(kind ItemKind, listed []string) string {
 	return lines.String()
 }
 
-// The answer is paged by id past after, limit ids at a time, and walking it a page at a time
-// reaches every owed item once and in id order, which is the walk the window arm makes
-// (docs.windowDrift).
 func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
@@ -617,7 +599,6 @@ func requireOwedWindowsReadsThePartialIndex(
 		}
 	}
 
-	// The control: the shape before the marker, over the same rows.
 	control := analyzedPlan(t, connection, read.control, uuidAfter(""), blockIndexWindowBatch)
 	controlScans := explaintest.Scans(t, control)
 	if searchesIndex(t, control, read.owedIndex) {
@@ -632,7 +613,6 @@ func requireOwedWindowsReadsThePartialIndex(
 	}
 }
 
-// searchesIndex reports whether plan reads through the index named index anywhere.
 func searchesIndex(t *testing.T, plan json.RawMessage, index string) bool {
 	t.Helper()
 	return slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {

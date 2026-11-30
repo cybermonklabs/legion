@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// writeUnder writes body to path under root, at 0o644, making the directories it needs: the one
-// way the guard's tests write a fixture's files.
 func writeUnder(t *testing.T, root, path, body string) {
 	t.Helper()
 	path = filepath.Join(root, path)
@@ -44,30 +42,6 @@ func TestAnExecutableWrittenWhileTheProcessForksRuns(t *testing.T) {
 	})
 }
 
-// Unguarded names a write of a file with an execute bit by os.WriteFile or os.OpenFile in any file
-// that is no test file, in a test file of a package whose tests call Parallel, and in any file of a
-// test-support package, by whatever name the file imports os and however the mode is spelled, and
-// a mode it cannot read as holding no execute bit, a mask that leaves one included. It names an
-// open by os.WriteFile, os.OpenFile, os.Create or os.CreateTemp whose file the same function gives
-// an execute bit by os.Chmod of its path or of its file's Name(), or by the file's Chmod method, in
-// a closure too. It follows the file through calls that wrap the open, one or two deep, a Chmod or
-// a Name() called on such a call, a variable or a field the file is assigned to, by itself or
-// beside other values, a copy of one, assigned or declared, a field a keyed composite literal or
-// its address sets, in a nested literal too, a field written or read through (*h).f, and an
-// os.Rename, which moves to its new path the opens made before it. It names a use of one of those
-// functions as a value, and a dot import of os. It leaves out a mode with no execute bit, a mode
-// masked so it cannot hold one (mode&^0o111, mode&0o644), a Chmod with none or of a path no open
-// of the function names, a Chmod of a copy made before the open or of a variable that never held
-// one, a Chmod on a call that opens no file for writing, the old path of an os.Rename that moved
-// another file onto the open's path, a test file of a package whose tests do not run beside each
-// other, a write by testexec.WriteFile, another module below root, and programfile.Write itself,
-// the Write function of github.com/sjawhar/envoy/programfile in a file that is no test file:
-// another function of that package is named, and so are a Write in a test file of that package
-// and a Write of a package of that name elsewhere. The code a deployment runs is
-// planted in daemonish: the shapes the daemon's own program files had before programfile.Write,
-// the git helper's os.WriteFile at 0o700 and workerbin's os.CreateTemp with a Chmod of the file to
-// 0o700, and a copy that keeps a file's mode. Its test file is left out: daemonish's tests run one
-// at a time, so the guard reads that package's code and not its tests.
 func TestUnguardedNamesEveryExecutableWriteThatMayRunBesideAFork(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -435,9 +409,6 @@ func TestUnguardedRefusesARootUnderWhichItReadsNoTestFile(t *testing.T) {
 	}
 }
 
-// Unguarded reads the module path a go.mod declares as Go does: past a comment after it, and out
-// of quotes. Under either spelling of its module's path programfile.Write is left out, and the
-// package's other write is named.
 func TestUnguardedReadsTheModulePathAsGoDoes(t *testing.T) {
 	t.Parallel()
 	for _, line := range []string{
@@ -456,9 +427,6 @@ func TestUnguardedReadsTheModulePathAsGoDoes(t *testing.T) {
 	}
 }
 
-// RunsBeside runs its test only where a run of a busy program was refused with ETXTBSY, and fails
-// it on any other answer, a run included: each row is an answer such a run can give, and the
-// verdict busyRunVerdict's doc gives it. No answer skips the test.
 func TestRunsBesideRunsOnlyWhereABusyRunIsRefused(t *testing.T) {
 	t.Parallel()
 	refused := &os.PathError{Op: "fork/exec", Path: "/tmp/held-open", Err: syscall.ETXTBSY}
@@ -481,9 +449,6 @@ func TestRunsBesideRunsOnlyWhereABusyRunIsRefused(t *testing.T) {
 	}
 }
 
-// recorder is a testing.TB that keeps what a helper of this package reports rather than failing
-// the test that runs it. Its Fatalf ends the goroutine it is called on, as testing.T's does. It
-// sets no other method of testing.TB, so a helper that calls one panics.
 type recorder struct {
 	testing.TB
 	errors, fatals []string
@@ -500,8 +465,6 @@ func (r *recorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// record runs report with a recorder on a goroutine of its own, which the recorder's Fatalf ends,
-// and answers the recorder once report has returned or ended.
 func record(report func(testing.TB)) *recorder {
 	r := &recorder{}
 	done := make(chan struct{})
@@ -513,10 +476,6 @@ func record(report func(testing.TB)) *recorder {
 	return r
 }
 
-// RunsBeside's trials go on past each run refused as busy (an error that is ETXTBSY, wrapped or
-// not), and fail the test at the end, naming how many runs were refused of how many and the first
-// refusal's error. Any other error fails the test at once, naming the run and the error, and no
-// run follows it. Trials of which none was refused pass.
 func TestRunsBesideCountsTheRunsRefusedAsBusy(t *testing.T) {
 	t.Parallel()
 	busy := func(i int) error {
@@ -566,9 +525,6 @@ func TestRunsBesideCountsTheRunsRefusedAsBusy(t *testing.T) {
 	}
 }
 
-// RequireGuarded fails the test once where Unguarded names a write, saying how many it named, each
-// as file:line, and the writer to write each with; where Unguarded refuses the root, saying what it
-// could not read under which root; and passes a module root where Unguarded names nothing.
 func TestRequireGuardedFailsNamingEachWrite(t *testing.T) {
 	t.Parallel()
 	const test = "package beside\n\nimport \"testing\"\n\nfunc TestParallel(t *testing.T) { t.Parallel() }\n"

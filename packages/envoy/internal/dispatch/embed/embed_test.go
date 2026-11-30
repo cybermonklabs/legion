@@ -28,8 +28,6 @@ func TestLiteralRendersAPgvectorTextForm(t *testing.T) {
 	}
 }
 
-// markedError carries the throttle marker with a chosen answer, so IsThrottled is tested on the
-// marker alone.
 type markedError struct{ throttled bool }
 
 func (e markedError) Error() string   { return "simulated marked error" }
@@ -84,8 +82,6 @@ func TestEstimateTokensTruncatesAndDividesByFourCharsPerToken(t *testing.T) {
 	}
 }
 
-// BoundedBytes counts the bytes a text is sent as: every byte up to MaxInputRunes runes, the cut
-// boundBatch makes, never more and never a rune split.
 func TestBoundedBytesCountsTheBytesOfTheTruncatedText(t *testing.T) {
 	for _, tc := range []struct {
 		name string

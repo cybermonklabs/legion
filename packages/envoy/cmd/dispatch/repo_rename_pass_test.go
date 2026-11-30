@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// renamePassSummary is the summary line the boot's rename pass logs at every boot.
 const renamePassSummary = `msg="dispatch: rewrote renamed repositories' old names"`
 
-// seedRenamedIssue writes an issue whose own repository is sjawhar/legion, and the mapping row
-// that renames sjawhar/legion to cybermonklabs/legion.
 func seedRenamedIssue(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `
@@ -31,7 +28,6 @@ func seedRenamedIssue(t *testing.T, ctx context.Context, database *store.Store) 
 	}
 }
 
-// issueRepo reads the own repository of INFRA-1.
 func issueRepo(t *testing.T, ctx context.Context, database *store.Store) string {
 	t.Helper()
 	var repo string
@@ -41,8 +37,6 @@ func issueRepo(t *testing.T, ctx context.Context, database *store.Store) string 
 	return repo
 }
 
-// The boot reads the pairs and runs the pass over them: the pass writes the new name and logs
-// its summary at INFO, with the pair and the row it wrote.
 func TestTheBootRenamePassWritesTheNewNameAndLogsItsSummary(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := store.WithTransactionTracking(context.Background())
@@ -108,8 +102,6 @@ func TestTheBootRenamePassLogsLeftUnknownWhenItsCountFails(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-4411 drops repo_projects. The boot then reads no pairs and no error, and the
-// pass writes nothing and logs its summary at INFO with pairs=0.
 func TestTheBootRenamePassLogsNoPairsOnceRepoProjectsIsDropped(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := store.WithTransactionTracking(context.Background())

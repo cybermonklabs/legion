@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// racingTagWrites is a awstest.Local whose first tag write lets another writer's write (race) land
-// first, as a second retag of the same secret between this one's read and its write does.
 type racingTagWrites struct {
 	*awstest.Local
 	race  func()

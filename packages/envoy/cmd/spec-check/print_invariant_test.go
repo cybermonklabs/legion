@@ -82,8 +82,6 @@ func TestPrintKeepsTheInvariant(t *testing.T) {
 // which the last of its answers first occurs (92), and at least 100.
 const defaultPrintSeeds = 460
 
-// printSeeds is the count of seeds of TestPrintKeepsTheInvariant: SPEC_CHECK_PRINT_SEEDS when it is
-// set, a whole number of at least defaultPrintSeeds, else defaultPrintSeeds.
 func printSeeds(t *testing.T) uint64 {
 	t.Helper()
 	value, set := os.LookupEnv("SPEC_CHECK_PRINT_SEEDS")
@@ -215,8 +213,6 @@ func plantFault(r *rand.Rand, content []byte) ([]byte, bool) {
 	return append(slices.Clone(content), "---\ntype: [\n"...), true
 }
 
-// placeAnswer places node into l and names its answer: "<kind> new|replaced W|M|T", or S or P;
-// ok is false for a refusal, after which print places no more nodes.
 func placeAnswer(l *specgraph.Layout, node specgraph.Node, limit int64) (string, bool) {
 	id := node.NodeID()
 	home, replaced := "", false
@@ -282,8 +278,6 @@ func placeAnswer(l *specgraph.Layout, node specgraph.Node, limit int64) (string,
 	}
 }
 
-// holdsTheInvariant fails the test when the files of dir break the invariant of print after a run
-// that wrote the nodes of run into the files before.
 func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, before map[string][]byte, run []specgraph.Node) {
 	t.Helper()
 	files := readDir(t, dir)
@@ -300,8 +294,6 @@ func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, befor
 	if problems = append(problems, specgraph.Validate(tree, specgraph.Options{})...); len(problems) > 0 {
 		t.Fatalf("seed %d: tree refuses the files that print wrote: %+v", seed, problems)
 	}
-	// The nodes as yaml.v3 reads them: each node of the files before the run, with each node of
-	// the run in place of its id's.
 	want := yamlNodes(t, before)
 	for id, data := range yamlNodes(t, map[string][]byte{"run.yaml": printed(t, run...)}) {
 		want[id] = data
@@ -317,7 +309,6 @@ func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, befor
 			t.Fatalf("seed %d: node %s: the files hold %q, and want %q", seed, id, got[id], want[id])
 		}
 	}
-	// The nodes of each file in their order, from the line of each.
 	type held struct {
 		line int
 		node specgraph.Node
@@ -356,8 +347,6 @@ func holdsTheInvariant(t *testing.T, seed uint64, dir string, limit int64, befor
 	}
 }
 
-// printSet is a random approved set: a forest of statements, the checks of each, components with
-// parents, an interface, terms, and the versions of each node.
 type printSet struct {
 	ids      []string
 	versions map[string][]specgraph.Node
@@ -440,7 +429,6 @@ func newPrintSet(r *rand.Rand) *printSet {
 	return g
 }
 
-// change gives each node a new version with probability 15 in 100: a new text.
 func (g *printSet) change(r *rand.Rand) {
 	for _, id := range g.ids {
 		if r.IntN(100) >= 15 {
@@ -468,8 +456,6 @@ func (g *printSet) change(r *rand.Rand) {
 	}
 }
 
-// approve adds node, the next version of id, to the approved spec of g, its document as Print
-// writes it.
 func (g *printSet) approve(id string, node specgraph.Node) {
 	document, err := node.Print()
 	if err != nil {
@@ -486,7 +472,6 @@ func (g *printSet) approve(id string, node specgraph.Node) {
 	g.spec = specgraph.Approved{Nodes: nodes}
 }
 
-// approved is the approved spec of g: each version of each node.
 func (g *printSet) approved() specgraph.Approved {
 	return g.spec
 }

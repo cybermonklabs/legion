@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 )
 
-// testBedrockClient builds a BedrockClient against server from a test's fake AWS configuration
-// (embedtest.BedrockConfig), so a test server only needs to receive a well-formed InvokeModel call
-// and answer Bedrock's documented response shape.
 func testBedrockClient(server *httptest.Server, opts ...BedrockOption) *BedrockClient {
 	return NewBedrockWithConfig(embedtest.BedrockConfig(), append([]BedrockOption{WithBaseEndpoint(server.URL)}, opts...)...)
 }
@@ -105,10 +102,6 @@ func TestBedrockEmbedReturnsBedrockErrorBody(t *testing.T) {
 	}
 }
 
-// TestBedrockEmbedMarksItsOwnThrottles drives a coded Bedrock error through the real SDK path:
-// Embed classifies it with Bedrock's code sets and marks a throttle for IsThrottled and an outage
-// (ModelTimeoutException, InternalServerException) for IsOutage, while a bad request comes back
-// unmarked.
 func TestBedrockEmbedMarksItsOwnThrottles(t *testing.T) {
 	for _, tc := range []struct {
 		code      string
@@ -195,8 +188,6 @@ func TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes(t *testing.T) {
 	}
 }
 
-// TestBedrockEmbedSendsAMaxInputCharsTextWhole proves a body at Dispatch's own limit (32,000
-// runes, multi-byte ones included) reaches Bedrock whole: the server counts the runes it got.
 func TestBedrockEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
 	full := longText()
 	var gotText string
@@ -230,8 +221,6 @@ func TestNewBedrockRefusesAnEmptyRegion(t *testing.T) {
 	}
 }
 
-// TestBedrockIdentityFollowsWithModel proves a vector records the model that actually embedded
-// it: BedrockModel by default, and WithModel's override when one is set.
 func TestBedrockIdentityFollowsWithModel(t *testing.T) {
 	cfg := embedtest.BedrockConfig()
 	if got := NewBedrockWithConfig(cfg).Identity(); got != BedrockModel {

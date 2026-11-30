@@ -106,7 +106,6 @@ func mainDepthOneQuery(t testing.TB) string {
 	return strings.Replace(mainClosureQuery, bound, cut, 1)
 }
 
-// closureRow is one row of the closure statement, before Closure reduces it to a Member.
 type closureRow struct {
 	refKey  string
 	depth   int
@@ -114,9 +113,6 @@ type closureRow struct {
 	viaID   string
 }
 
-// closureFixture is the data both tests below read: an issue whose comment cites a document and
-// two document blocks, one of which no current version holds, and a chain of documents ten deep,
-// which main's walk follows to its ninth hop and the one-hop read to its first document alone.
 type closureFixture struct {
 	database *store.Store
 	// heldBlockDocument is the ref_key of the document whose block a current version holds,
@@ -155,9 +151,6 @@ func newClosureFixture(t *testing.T) closureFixture {
 		insertReference(t, tx, "artifact", ids["d"+strconv.Itoa(index)], "artifact", refs["d"+strconv.Itoa(index+1)])
 	}
 
-	// Two block targets of the same shape, one held by a current version of its document and
-	// one not: the held one reaches its document and the dropped one reaches nothing, which is
-	// the answer the document_blocks probe decides.
 	held, heldRef := createReferenceArtifact(t, tx, "", "CORE", "held-md")
 	_, droppedRef := createReferenceArtifact(t, tx, "", "CORE", "dropped-md")
 	insertDocumentBlock(t, tx, held, "b1", heldRef+"#b1")
@@ -165,8 +158,6 @@ func newClosureFixture(t *testing.T) closureFixture {
 	insertReference(t, tx, "comment", comment, "artifact", refs["d1"])
 	insertReference(t, tx, "comment", comment, "block", heldRef+"#b1")
 	insertReference(t, tx, "comment", comment, "block", droppedRef+"#b1")
-	// The recursive term meets a block target too: the first document cites a block of the
-	// held document, and a block of the dropped one.
 	insertReference(t, tx, "artifact", ids["d1"], "block", heldRef+"#b1")
 	insertReference(t, tx, "artifact", ids["d1"], "block", droppedRef+"#b1")
 	if err := tx.Commit(ctx); err != nil {
@@ -185,7 +176,6 @@ func insertDocumentBlock(t *testing.T, tx pgx.Tx, artifactID, blockID, nodeID st
 	}
 }
 
-// closureStatementRows runs statement with args and answers its rows in the order it gave them.
 func closureStatementRows(t *testing.T, database *store.Store, statement string, args ...any) []closureRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, args...)
@@ -275,7 +265,6 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 	}
 }
 
-// head is the statement's first line of SQL after any leading comment, which names it in a log.
 func (s recordedStatement) head() string {
 	for line := range strings.Lines(s.sql) {
 		line = strings.TrimSpace(line)
@@ -303,8 +292,6 @@ func queryCanceled(err error) bool {
 	return errors.As(err, &pgError) && pgError.Code == "57014"
 }
 
-// lineDiff says, of two sorted lists, how many lines each holds that the other does not, and the
-// first few of each.
 func lineDiff(got, want []string) string {
 	var missing, unexpected []string
 	for _, line := range want {
@@ -565,8 +552,6 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	}
 }
 
-// mainsDepthOneMembers is main's rows of depth 1 for issueKey, as the members they make, by
-// ref_key, read through mainDepthOneQuery, which answers no row of another depth.
 func mainsDepthOneMembers(t *testing.T, database *store.Store, issueKey string) []Member {
 	t.Helper()
 	rows := closureStatementRows(t, database, mainDepthOneQuery(t), issueKey)
@@ -590,10 +575,6 @@ func depthOneMembers(rows []closureRow) []Member {
 	return members
 }
 
-// requireTheCutAgrees holds mainDepthOneQuery to the rows of depth 1 of main's whole walk
-// (mainClosureQuery) for issueKey, on data where that walk answers a row of depth 1 and a row past
-// it, so the cut has rows to keep and rows to leave out, and answers main's rows of depth 1 as the
-// members they make, by ref_key.
 func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) []Member {
 	t.Helper()
 	walk := closureStatementRows(t, database, mainClosureQuery, issueKey)
@@ -610,10 +591,6 @@ func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) [
 	return want
 }
 
-// depthOneDiff compares Closure's members of issueKey with main's rows of depth 1 over the same
-// data, and says how they differ, "" when they do not, with Closure's members by ref_key. It first
-// holds main to answering each document of reached at depth 1: a fixture that reaches nothing
-// decides nothing, and fails the test.
 func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached ...string) (string, []Member) {
 	t.Helper()
 	want := mainsDepthOneMembers(t, database, issueKey)
@@ -629,7 +606,6 @@ func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached 
 	return membersDiff(references.Members, want, "rows of depth 1 of main's statement")
 }
 
-// memberOf is the member of members whose ref_key is refKey, if any.
 func memberOf(members []Member, refKey string) (Member, bool) {
 	index := slices.IndexFunc(members, func(member Member) bool { return member.RefKey == refKey })
 	if index < 0 {
@@ -734,8 +710,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// A comment cites a block its document's current version holds and a block no current version
-	// holds: the first document is a member, the second is not.
 	t.Run("a link to a block no current version holds", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -767,7 +741,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// One link from each kind of the issue's own content, each to a document of its own.
 	t.Run("one link from each kind of own content", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -816,8 +789,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// An ask and a comment that the issue's document owns, whose issue_key is null, each link to a
-	// document the read does not reach, as main's statement does not.
 	t.Run("items a document of the issue owns", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()
@@ -861,7 +832,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		}
 	})
 
-	// The issue's comment links to the issue's own document, which is no member.
 	t.Run("a document of the issue its content links to", func(t *testing.T) {
 		database := storetest.Open(t)
 		ctx := context.Background()

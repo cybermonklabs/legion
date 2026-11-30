@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// storedNow is the clock the github-installations minter reads in these tests.
 var storedNow = time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 
 // storedEntry is one installation as a minter outside the broker writes it into a
@@ -40,14 +39,10 @@ type storedEntry struct {
 	RepositoryScope          string            `json:"repository_scope,omitempty"`
 }
 
-// stored is the entry of installation id whose token is token, which lapses life after storedNow
-// and holds permissions, for every repository of its installation.
 func stored(id int64, token string, life time.Duration, permissions map[string]string) storedEntry {
 	return storedEntry{InstallationID: id, Token: token, ExpiresAt: storedNow.Add(life).Format(time.RFC3339), Permissions: permissions, RepositorySelection: "all"}
 }
 
-// storedValue is the secret's value holding entries, by the account login as GitHub writes it, at
-// shapeVersion 1.
 func storedValue(t *testing.T, entries map[string]storedEntry) string {
 	t.Helper()
 	value, err := json.Marshal(map[string]any{"shapeVersion": 1, "installations": entries})
@@ -102,13 +97,10 @@ func TestAStoredValueOfAShapeVersionOtherThanOneIsRefusedNamingIt(t *testing.T) 
 	}
 }
 
-// scopeOf is a profile's scope as requests' gitHubScope builds it: accounts (lowercase logins),
-// permissions, the value form, and no repositories.
 func scopeOf(value string, permissions map[string]string, accounts ...string) *secrets.GitHubScope {
 	return &secrets.GitHubScope{Accounts: accounts, Permissions: permissions, Value: value}
 }
 
-// mintStored is the release of value under scope, at storedNow.
 func mintStored(value string, scope *secrets.GitHubScope) (secrets.Minted, error) {
 	return secrets.GitHubInstallations{Now: func() time.Time { return storedNow }}.Mint(context.Background(),
 		secrets.MintRequest{Name: "GITHUB_READ", Source: "APP_TOKENS", Type: "github-installations", Value: value, GitHub: scope})
@@ -271,9 +263,6 @@ func TestAnInstallationsProfileIsServedItsAccountsStoredTokensInTheGitHubAppRele
 	}
 }
 
-// TestAValueTokenProfileOfOneAccountIsServedThatAccountsStoredToken: a profile of value token
-// releases its one account's stored token, bare, as the github-app mint releases its one
-// installation's.
 func TestAValueTokenProfileOfOneAccountIsServedThatAccountsStoredToken(t *testing.T) {
 	profile := map[string]string{"contents": "read", "metadata": "read"}
 	value := storedValue(t, map[string]storedEntry{
@@ -429,18 +418,8 @@ func TestAnAllExceptProtectedTokenServesAProfileOfNoRepositoriesAndNoOtherScopeI
 	}
 }
 
-// TestAMalformedStoredValueIsRefusedNamingNoPartOfIt: the stored value is read strictly, by the
-// one decoder the policy's load and the minter share (ParseValue): a JSON object of shapeVersion
-// and installations and nothing else, each a GitHub login of an entry of exactly installation_id,
-// token, expires_at, permissions, repository_selection and, beside "selected" alone, repositories
-// (the account's own full names, each once) with or without installation_repositories (the same
-// form), or repository_scope; no key twice in any object, and no field name in another case. Each
-// malformed value is refused ErrMintStoredValue, by ParseValue and by the minter alike, and no
-// refusal holds the token it carries.
 func TestAMalformedStoredValueIsRefusedNamingNoPartOfIt(t *testing.T) {
 	const canary = "ghs_canary_never_quoted"
-	// entries is the value holding one well-formed entry under each of keys, each as edit leaves
-	// it.
 	entries := func(edit func(map[string]any), keys ...string) string {
 		installations := map[string]any{}
 		for _, key := range keys {
@@ -458,7 +437,6 @@ func TestAMalformedStoredValueIsRefusedNamingNoPartOfIt(t *testing.T) {
 	entry := func(edit func(map[string]any)) string { return entries(edit, "ada") }
 	unedited := func(map[string]any) {}
 	good := entry(unedited)
-	// entryJSON is good's one entry as it was written, which the rows below write twice.
 	entryJSON := strings.TrimSuffix(strings.TrimPrefix(good, `{"installations":{"ada":`), `},"shapeVersion":1}`)
 	selectedList := func(repositories ...string) func(map[string]any) {
 		return func(e map[string]any) {
@@ -568,7 +546,6 @@ var mintedShapes = map[string]struct {
 	"all-except-protected.json": {"640b033e22a6d0fa42fb49e0cea0611629392b894b147670f32fa28e7cde3fb0", true, false},
 }
 
-// readMintedShape is testdata/minted-shapes/name, held to its pin (mintedShapes).
 func readMintedShape(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "minted-shapes", name))
@@ -590,7 +567,6 @@ func mintFixture(value, account string, permissions map[string]string, repositor
 		secrets.MintRequest{Name: "GITHUB_READ", Source: "APP_TOKENS", Type: "github-installations", Value: value, GitHub: scope})
 }
 
-// fixtureEntry is the one entry of a fixture: its account and its fields as the tests read them.
 type fixtureEntry struct {
 	account      string
 	Token        string            `json:"token"`
@@ -598,7 +574,6 @@ type fixtureEntry struct {
 	Repositories []string          `json:"repositories"`
 }
 
-// oneEntry is value's one installation.
 func oneEntry(t *testing.T, value string) fixtureEntry {
 	t.Helper()
 	var stored struct {
@@ -614,14 +589,6 @@ func oneEntry(t *testing.T, value string) fixtureEntry {
 	panic("unreachable")
 }
 
-// TestTheFixturesOfTheMintersShapesAreReadAndServedAsEachShapeSays reads each file of
-// testdata/minted-shapes/, held to its sha256 pin, and serves it as its shape says: a token of
-// every repository to a profile naming no repositories, and not to one naming some; the
-// installation's own list to a profile naming no repositories and to one naming that list; a
-// profile's own list to a profile naming it, and not to one naming none; the all-except-protected
-// token to a profile naming no repositories, and not to one naming some. The directory must hold
-// exactly the files this test names, so a shape added to it fails here until the test says how it
-// is served. Each profile asks for the entry's own permissions, so permissions decide nothing here.
 func TestTheFixturesOfTheMintersShapesAreReadAndServedAsEachShapeSays(t *testing.T) {
 	files, err := os.ReadDir(filepath.Join("testdata", "minted-shapes"))
 	if err != nil {
@@ -658,13 +625,6 @@ func TestTheFixturesOfTheMintersShapesAreReadAndServedAsEachShapeSays(t *testing
 	}
 }
 
-// TestTheInstallationListFixtureIsServedToAProfileOfNoRepositoriesOnlyWhileItsTwoListsAreEqual:
-// testdata/minted-shapes/installation-list.json is served to a profile naming no repositories,
-// since the token's list and the installation's are equal; the same value with one repository
-// added to installation_repositories, the two lists then differing by one, is refused
-// ErrMintStoredRepositories naming both lists.
-//
-// The named revert: drop the comparison of the two lists, and the second row is served.
 func TestTheInstallationListFixtureIsServedToAProfileOfNoRepositoriesOnlyWhileItsTwoListsAreEqual(t *testing.T) {
 	value := readMintedShape(t, "installation-list.json")
 	entry := oneEntry(t, value)
@@ -687,12 +647,6 @@ func TestTheInstallationListFixtureIsServedToAProfileOfNoRepositoriesOnlyWhileIt
 	}
 }
 
-// TestAFixtureOfAnUnknownShapeVersionIsRefusedNamingTheSecretTheVersionAndTheOnesKnown: each
-// fixture with its shapeVersion set to 2 is refused ErrMintStoredValue, and nothing of it served;
-// the refusal names the secret (the profile and its source), the version read and the versions
-// known, [1].
-//
-// The named revert: read the value without its version, and each is served.
 func TestAFixtureOfAnUnknownShapeVersionIsRefusedNamingTheSecretTheVersionAndTheOnesKnown(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(mintedShapes)) {
 		t.Run(name, func(t *testing.T) {

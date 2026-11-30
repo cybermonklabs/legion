@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// sequentialBlockIDs makes Parse stamp b1, b2, … in document order so tests can name
-// untyped blocks.
 func sequentialBlockIDs(t *testing.T) {
 	t.Helper()
 	next := 0
@@ -106,8 +104,6 @@ func TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted(t *testing.T) {
 	}
 }
 
-// Deleting a parent bullet's text hoists its nested list's items into its place, the way an
-// outliner does; the hoisted items keep their ids.
 func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T) {
 	for _, test := range []struct {
 		name, markdown, want string
@@ -271,7 +267,6 @@ func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 	assertRenderedMarkdown(t, out, "- a\n  - b\n  - x\n  - y\n")
 }
 
-// A move onto a list's own block takes the item as that list's last or first item.
 func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 	sequentialBlockIDs(t)
 	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
@@ -314,7 +309,6 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	}
 }
 
-// A move that empties the very list it anchored on has nowhere to put the item, and says so.
 func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 	sequentialBlockIDs(t)
 	// b1 list, b2 item, b3 its paragraph, b4 paragraph.
@@ -398,9 +392,6 @@ func emptyTableCellForPadding(kind string) *Node {
 	return &Node{Type: kind, Children: []*Node{{Type: "paragraph"}}}
 }
 
-// Each table with a block id lists every block id below it once, in document order: not its own,
-// not an inline node's, and not twice for an id two of its blocks carry. A table without an id has
-// no entry.
 func TestTableDescendantIDsListsEachTablesBlockIDsOnce(t *testing.T) {
 	t.Parallel()
 	block := func(typ, id string, children ...*Node) *Node {

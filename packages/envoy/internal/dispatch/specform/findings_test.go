@@ -41,7 +41,6 @@ func TestEachHardFindingOfSteLintIsAFindingOfTheForm(t *testing.T) {
 	}
 }
 
-// Each of the seven hard rules of ste-lint is a rule of the form: none is left out.
 func TestEachHardRuleOfSteLintIsARuleOfTheForm(t *testing.T) {
 	for _, test := range []struct{ body, rule string }{
 		{"Dispatch keeps it; it waits.", "ste100-semicolon"},
@@ -165,10 +164,6 @@ func TestAPersonsNameIsTheNameOfOnePerson(t *testing.T) {
 	}
 }
 
-// R49: "No text of The Spec holds a link to a record of Dispatch". A term's name is a text of The
-// Spec, so the reference rules judge it, as a text of Kind term. A name that holds a character
-// other than the letters a to z, the digits, spaces and hyphens also breaks term-name (R50), on the
-// definition. The control: a term named by a noun gives no finding of its name.
 func TestTheReferenceRulesJudgeTheNameOfATerm(t *testing.T) {
 	for _, test := range []struct {
 		term       Term

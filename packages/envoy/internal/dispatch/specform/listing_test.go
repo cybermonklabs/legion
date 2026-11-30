@@ -15,7 +15,6 @@ func TestListingWritesTheLinesOfTheRefusal(t *testing.T) {
 	two := breaking(2)
 	faults := []Finding{two[0], two[0]}
 	faults[1].Detail = "a sentence has 26 words, and a sentence has at most 25"
-	// lines is the finding lines of the refusal of findings: its lines but the head.
 	lines := func(findings []Finding) []string {
 		return strings.Split(Message(ActRequest, findings, len(findings), "").Refusal, "\n")[1:]
 	}

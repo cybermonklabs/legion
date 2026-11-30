@@ -36,7 +36,6 @@ const (
 	outsider    = "mallory@example.com"
 )
 
-// taggedSecret is a namespace secret tagged with project.
 func taggedSecret(name, owner, tier, project, value string) memory.Secret {
 	s := policytest.Secret(name, owner, tier, value)
 	s.Tags[policy.TagProject] = project
@@ -62,8 +61,6 @@ func projectSecrets() []memory.Secret {
 	}
 }
 
-// dispatchRows is what the stand-in Dispatch holds: PRIV private with its list, and TEAM as the
-// test sets it.
 func dispatchRows(team projectaccesstest.Row) map[string]projectaccesstest.Row {
 	return map[string]projectaccesstest.Row{
 		privProject: {Visibility: "private", Owner: otherPerson, Listed: []string{fixtureOperator, insider}},
@@ -71,7 +68,6 @@ func dispatchRows(team projectaccesstest.Row) map[string]projectaccesstest.Row {
 	}
 }
 
-// publicTeam is TEAM while it is public; privateTeam is TEAM private, its list naming listed.
 var publicTeam = projectaccesstest.Row{Visibility: "public", Owner: otherPerson}
 
 func privateTeam(listed ...string) projectaccesstest.Row {
@@ -100,9 +96,6 @@ func everyonesPod(t *testing.T, m *Machine, name, project string) (string, *ecds
 	return insertEnrollment(t, m.Store, "pod", name, nil, nil, &subject)
 }
 
-// jobPod is a pod of a service account an operator's job entry lists
-// (BROKER_EXCHANGE_JOB_ACCOUNTS): its credential names the entry's list and no person
-// (Exchange.MappedProjects). list is the entry's projects as the setting spells them.
 type jobPod struct {
 	list         string
 	enrollmentID string
@@ -184,7 +177,6 @@ func answerFrom(t *testing.T, m *Machine, rows map[string]projectaccesstest.Row)
 	return dispatch
 }
 
-// nameProjects sets the projects enrollmentID's session names, as its enrollment recorded them.
 func nameProjects(t *testing.T, m *Machine, enrollmentID string, projects ...string) {
 	t.Helper()
 	if projects == nil {
@@ -195,7 +187,6 @@ func nameProjects(t *testing.T, m *Machine, enrollmentID string, projects ...str
 	}
 }
 
-// deniedFor fails t unless request was denied with a detail naming reason for name.
 func deniedFor(t *testing.T, what string, request Request, err error, name, reason string) {
 	t.Helper()
 	if err != nil || request.State != "denied" || request.Detail == nil || !strings.Contains(*request.Detail, name+": "+reason) {
@@ -207,10 +198,6 @@ func deniedFor(t *testing.T, what string, request Request, err error, name, reas
 	}
 }
 
-// TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied: a session whose person is on
-// PRIV's list but whose enrollment names no project is denied PRIV's secret project-not-named,
-// though owner and tier would give it at once; a secret tagged with a project Dispatch does not
-// hold is denied with the same words, so the session cannot tell the two apart.
 func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -223,8 +210,6 @@ func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing
 	}
 }
 
-// TestASessionNamingThePrivateProjectGetsItsSecret: the same session, its enrollment naming PRIV,
-// gets PRIV_KEY at once and its value on release.
 func TestASessionNamingThePrivateProjectGetsItsSecret(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -298,10 +283,6 @@ func TestAJobPodGetsNoSecretOfAPrivateProjectItsListNames(t *testing.T) {
 	}
 }
 
-// TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt: a grant of TEAM's secret, made
-// while TEAM was public, ends for good at its next release once TEAM turns private and the
-// session does not name it, and TEAM turning public again does not revive it; a grant made while
-// the session named private TEAM ends once its person leaves TEAM's list.
 func TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -333,9 +314,6 @@ func TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt(t *testing.T) {
 	}
 }
 
-// TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed: a session asking again for a secret
-// whose live grant TEAM's turning private ended is told project-not-named, not that its grant
-// is gone, and the grant it held is ended (reuseLiveGrant).
 func TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -405,11 +383,6 @@ func TestOnlyAPersonWhoSeesTheProjectDecidesItsRequest(t *testing.T) {
 	}
 }
 
-// TestOnlyAPersonWhoSeesTheProjectDismissesItsExpiredRequest: PRIV_HUMAN's request is expired,
-// and its approver is anyone. A person outside PRIV who names its record is answered
-// pgx.ErrNoRows, the answer an id no record has, and nothing is dismissed: the request stays on
-// the expired list of the fixture's operator, the person responsible for it, who is on PRIV's
-// list. A person on PRIV's list then dismisses it. An id no record has answers the same (control).
 func TestOnlyAPersonWhoSeesTheProjectDismissesItsExpiredRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -618,8 +591,6 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 			if err != nil || pending.RecordID == nil {
 				t.Fatalf("Create(SHARED_KEY) = %+v, %v", pending, err)
 			}
-			// A shared secret's request of the operator's session is listed for the operator,
-			// the person responsible for the agent (responsiblePerson).
 			if listed, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{}); err != nil || len(listed) != 1 {
 				t.Fatalf("PendingForApprover(%s) = %+v, %v; want the one request", fixtureOperator, listed, err)
 			}
@@ -650,9 +621,6 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 	}
 }
 
-// askLog is a projectaccess.Access that writes down each question it passes on, so a test can
-// say which questions the broker asked Dispatch and not only how many, and whom each access
-// question asked about.
 type askLog struct {
 	inner   projectaccess.Access
 	mu      sync.Mutex
@@ -666,14 +634,12 @@ func (a *askLog) note(question string) {
 	a.asked = append(a.asked, question)
 }
 
-// questions is every question asked so far, in order.
 func (a *askLog) questions() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.asked)
 }
 
-// askedAbout is the person of every access question asked so far, canonical, in order.
 func (a *askLog) askedAbout() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -739,9 +705,6 @@ func (p *lockProbe) States(ctx context.Context, projects []string) (map[string]p
 	return p.inner.States(ctx, projects)
 }
 
-// TestNoK3CallRunsInsideATransaction: every question a request, an approval, a release, an
-// airlock connection and an approver's list ask Dispatch is asked while no transaction holds the
-// requesting enrollment's row (lockProbe). The probe must have run, or the test proves nothing.
 func TestNoK3CallRunsInsideATransaction(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("PRIV_KEY", "example")), publicTeam)

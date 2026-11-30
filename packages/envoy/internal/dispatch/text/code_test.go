@@ -20,8 +20,6 @@ func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 	}
 }
 
-// A bare key and a `#id` carry the mark as an address does, the one reading of the body's code
-// contexts serving every reader of it.
 func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
 	resolver := mapResolver{
 		issues:    map[string]bool{"CORE-1": true},
@@ -57,7 +55,6 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 			t.Errorf("range %d starts inside range %d: %#v", index, index-1, ranges)
 		}
 	}
-	// The fenced block's own backticks open no span: the block took them.
 	if got := body[ranges[2].start:ranges[2].end]; got != "```\nfenced `x`\n```\n" {
 		t.Errorf("the fenced range is %q", got)
 	}
@@ -66,8 +63,6 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 	}
 }
 
-// CodeRanges answers the ranges codeRanges reads, each a block exactly where codeBlocks read one:
-// the fenced and the indented block, and none of the three spans around them.
 func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
 	blocks, _ := codeBlocks(body)

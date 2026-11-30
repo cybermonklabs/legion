@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/nocredential_test.go
 //go:build linux
 
 package helper
@@ -53,7 +52,6 @@ func TestNoCredentialReasonNamesWhyTheHelperHoldsNone(t *testing.T) {
 	}
 }
 
-// waitForRecord waits for a JSON log record in out whose msg is msg, and returns it.
 func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
 	t.Helper()
 	return testwait.Until(t, "the log line "+msg, func() (map[string]any, bool) {
@@ -90,9 +88,6 @@ func TestARestartWithNoLoginSaysWhyTheSessionCannotEnroll(t *testing.T) {
 	}
 }
 
-// TestASessionKeyTheHelperCannotEnrollIsAnError: an enroll-session-key the helper cannot attempt
-// for want of a launcher credential fails, as before, and logs the same ERROR and reason as the
-// helper's own session's enrollment does.
 func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -111,7 +106,6 @@ func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
 	}
 }
 
-// noErrors fails t if out holds a record at ERROR other than the drop line itself.
 func noErrors(t *testing.T, out *syncBuffer, dropMsg string) {
 	t.Helper()
 	for _, rec := range logRecords(t, out) {
@@ -121,11 +115,6 @@ func noErrors(t *testing.T, out *syncBuffer, dropMsg string) {
 	}
 }
 
-// TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry: a session's enroll is in flight, signed with
-// the credential the helper holds, when a newer login installs another; the broker then refuses
-// the old one. The helper drops nothing, since it no longer holds the refused credential, and no
-// session is short of one: the failure is the ordinary retry WARN naming the broker's refusal, and
-// the retry the login woke enrolls the session with the new credential at once.
 func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -164,8 +153,6 @@ func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	noErrors(t, &out, "")
 }
 
-// onDrop is a slog handler that runs do, once, as the helper logs that it dropped its launcher
-// credential, before the drop's caller goes on.
 type onDrop struct {
 	slog.Handler
 	do atomic.Pointer[func()]
@@ -180,10 +167,6 @@ func (h *onDrop) Handle(ctx context.Context, rec slog.Record) error {
 	return h.Handler.Handle(ctx, rec)
 }
 
-// TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry: the broker refuses the credential a
-// session's enroll was signed with, and a login installs a new one before the enroll loop logs
-// the failure. The helper holds a credential by then, so the line is the ordinary retry WARN, not
-// an ERROR that the session cannot enroll, and the retry the login woke enrolls it at once.
 func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -283,9 +266,6 @@ func TestSignAnswersNoCredentialWhileTheHelperHoldsNone(t *testing.T) {
 	r.login(t)
 	expect("logged in, still enrolling", CodeNotEnrolled)
 
-	// The broker refuses the credential (401 LAUNCHER_INVALID) on the next enroll, the session
-	// key's or the session's own loop's, whichever comes first; either way the helper holds none
-	// afterwards.
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
@@ -310,8 +290,6 @@ func TestARegisterWaitWaitsForAConfirmationThatNeedsNoCredential(t *testing.T) {
 	t.Parallel()
 	r, _, _, release := reclaimedIdentityRig(t)
 
-	// The register that admits the session and starts its enroll loop, whose renew is then held
-	// at the gate. With no wait asked for it answers at once, on the identity as it stands.
 	id := testSessionID
 	first := r.call(t, Request{Op: "register", SessionID: &id})
 	if first.Code != CodeNoCredential || first.State == "enrolled" {
@@ -340,8 +318,6 @@ func TestARegisterWaitAnswersAtOnceOnceTheBrokerRefusesTheInheritedEnrollment(t 
 	t.Parallel()
 	r := reclaimedIdentityRigRefusingRenew(t)
 
-	// The register that admits the session and starts its enroll loop, whose confirming renew the
-	// fake refuses. With no wait asked for it answers at once, on the identity as it stands.
 	id := testSessionID
 	if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
@@ -375,8 +351,6 @@ func TestARegisterWaitAnswersAtOnceWhenNoConfirmationIsInFlight(t *testing.T) {
 	t.Run("the broker cannot answer the confirming renew", func(t *testing.T) {
 		r := reclaimedIdentityRigFailingRenew(t)
 
-		// The register that admits the session and starts its enroll loop, whose confirming
-		// renew the fake answers 503. With no wait asked for it answers at once.
 		id := testSessionID
 		if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 			t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
@@ -430,9 +404,6 @@ func TestARegisterWaitAnswersAtOnceWhenALapsedIDBlocksTheConfirmation(t *testing
 	t.Parallel()
 	r := reclaimedIdentityRigWithLapsedID(t)
 
-	// The register that admits the session and starts its enroll loop, which is stuck on the
-	// revoke of enr-lapsed. With no wait asked for it answers at once, on the identity as it
-	// stands: the reclaimed id is inherited, so the session is not enrolled.
 	id := testSessionID
 	if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
@@ -534,9 +505,6 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRene
 		return r.fake.renewAttempts >= 1
 	})
 
-	// The broker refuses the credential (401 LAUNCHER_INVALID) on the next enroll, as
-	// TestSignAnswersNoCredentialWhileTheHelperHoldsNone does: afterwards the helper holds
-	// none, and the renew already at the gate was started by a helper that did.
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()

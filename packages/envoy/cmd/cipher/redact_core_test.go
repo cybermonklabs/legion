@@ -34,9 +34,6 @@ func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secret
 	}
 }
 
-// TestMachineLoginPrintsTheApproveURLOnlyAsRedactPrintsIt: an AGENT_SECRETS_APPROVE_URL that
-// carries a credential, or that is no plain http(s) URL, is not printed, and the line names the
-// setting in its place; a plain one still prints as the page under it, and names the setting too.
 func TestMachineLoginPrintsTheApproveURLOnlyAsRedactPrintsIt(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -64,10 +61,6 @@ func TestMachineLoginPrintsTheApproveURLOnlyAsRedactPrintsIt(t *testing.T) {
 	}
 }
 
-// TestMachineLoginPrintsTheBrokersPageOnlyAsRedactPrintsIt: with AGENT_SECRETS_APPROVE_URL unset,
-// machine login prints the verification_uri the broker answered, which the helper relays, as it
-// prints the approve URL: a page that carries a user and a password, or a token in its query, is
-// not printed. Control: a plain https page still prints whole.
 func TestMachineLoginPrintsTheBrokersPageOnlyAsRedactPrintsIt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at redact_core_test.go:73).
 	t.Setenv("AGENT_SECRETS_APPROVE_URL", "")

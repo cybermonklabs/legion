@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// writeFile writes content to a memory secrets file of t's own and answers its path.
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -19,7 +18,6 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// versions is every listed secret's Version under prefix, by ID.
 func versions(t *testing.T, store *memory.Store) map[string]string {
 	t.Helper()
 	listings, err := store.List(context.Background(), prefix, secretstore.ReadOptions{})
@@ -33,8 +31,6 @@ func versions(t *testing.T, store *memory.Store) map[string]string {
 	return byID
 }
 
-// TestOpenFollowsTheFile: an Open store is its file. A rewrite shows in the next List; a rewrite
-// that leaves a value's bytes as they were keeps its Version, and one that changes them moves it.
 func TestOpenFollowsTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	const one = `{"secrets": [{"name": "example/agent-secrets/deel-api-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "first"}]}`

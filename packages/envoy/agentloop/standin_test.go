@@ -64,7 +64,6 @@ var noMoreReplies = reply{
 	body:   []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"the stand-in has no more replies"}}`),
 }
 
-// recorded is a request a stand-in got.
 type recorded struct {
 	path string
 	// query is the request URL's raw query string, exactly as it arrived, so a test can tell
@@ -82,7 +81,6 @@ func newStandIn(t *testing.T, replies ...reply) *standIn {
 	return serveStandIn(t, &standIn{replies: replies})
 }
 
-// newStandInAnsweringEvery is a stand-in that answers every request with r.
 func newStandInAnsweringEvery(t *testing.T, r reply) *standIn {
 	t.Helper()
 	return serveStandIn(t, &standIn{every: &r})
@@ -95,7 +93,6 @@ func serveStandIn(t *testing.T, s *standIn) *standIn {
 	return s
 }
 
-// dropping makes the stand-in close the connection of its first n requests with no answer.
 func (s *standIn) dropping(n int) *standIn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,8 +100,6 @@ func (s *standIn) dropping(n int) *standIn {
 	return s
 }
 
-// holding makes the handler of each dropped request wait for held to close after it has closed
-// the connection (standIn.held).
 func (s *standIn) holding(held chan struct{}) *standIn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -150,9 +145,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	turn := make(chan struct{})
 	s.unsettled = turn
 	s.mu.Unlock()
-	// settle ends this request's turn, once: an answer written whole keeps any reply it took, and
-	// a lost one marks the request lost and puts that reply back at the head of the script. Every
-	// way out of the handler but an answer written whole is a loss.
 	settled := false
 	settle := func(answered bool) {
 		if settled {
@@ -231,7 +223,6 @@ func (s *standIn) attempts() []recorded {
 	return append([]recorded(nil), s.got...)
 }
 
-// decoded is a recorded request's JSON body.
 func (r recorded) decoded(t *testing.T) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -251,7 +242,6 @@ func (w *sseWriter) event(name string, v any) {
 	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 }
 
-// anthropicUsage is a Messages API usage object.
 type anthropicUsage struct {
 	Input, Output, CacheWrite, CacheRead int
 }
@@ -306,8 +296,6 @@ func anthropicTexts(deltas ...string) map[string]any {
 	return map[string]any{"type": "text", "text": strings.Join(deltas, ""), "deltas": deltas}
 }
 
-// textDeltas are the deltas one text block's text arrives in: the deltas anthropicTexts set, or
-// the whole of the text as one.
 func textDeltas(b map[string]any) []string {
 	if deltas, ok := b["deltas"].([]string); ok {
 		return deltas
@@ -319,12 +307,10 @@ func anthropicThinking(thinking, signature string) map[string]any {
 	return map[string]any{"type": "thinking", "thinking": thinking, "signature": signature}
 }
 
-// anthropicToolUse is a Messages API tool_use block calling name with input as its arguments.
 func anthropicToolUse(id, name string, input any) map[string]any {
 	return map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}
 }
 
-// openaiUsage is a Responses API usage object.
 type openaiUsage struct {
 	Input, Cached, CacheWrite, Output, Reasoning int
 }
@@ -339,9 +325,6 @@ func (u openaiUsage) object() map[string]any {
 	}
 }
 
-// openaiStream is the event stream the Responses API sends for a response of output items, each
-// raw JSON as the response.output_item.done event carries it; incomplete, when set, is the reason
-// the response did not complete.
 func openaiStream(usage openaiUsage, incomplete string, items ...string) reply {
 	seq := 0
 	var w sseWriter
@@ -418,7 +401,6 @@ func openaiReasoning(id, encrypted, summary string) string {
 	return `{"id":"` + id + `","type":"reasoning","encrypted_content":` + quote(encrypted) + `,"summary":[{"type":"summary_text","text":` + quote(summary) + `}]}`
 }
 
-// openaiToolCall is a Responses API function_call item calling name with input as its arguments.
 func openaiToolCall(id, callID, name string, input any) string {
 	arguments, err := json.Marshal(input)
 	if err != nil {
@@ -431,8 +413,6 @@ func openaiMessage(id, text string) string {
 	return `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`
 }
 
-// openaiPhasedMessage is a Responses API message item the model produced in a phase, which the
-// API names on the item itself.
 func openaiPhasedMessage(id, phase, text string) string {
 	return `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","phase":` + quote(phase) +
 		`,"content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`
@@ -443,8 +423,6 @@ func quote(s string) string {
 	return string(b)
 }
 
-// chatUsage is a Chat Completions usage object: the prompt and completion counts, the prompt
-// tokens the provider served from its cache, and the reasoning tokens.
 type chatUsage struct {
 	Prompt, Cached, Completion, Reasoning int
 }
@@ -458,8 +436,6 @@ func (u chatUsage) object() map[string]any {
 	}
 }
 
-// chatChunk is one chat.completion.chunk of a Chat Completions stream: its choices and, on the
-// chunk the usage rides in, the usage.
 func chatChunk(choices []any, usage any) map[string]any {
 	c := map[string]any{
 		"id": "chatcmpl-standin", "object": "chat.completion.chunk", "created": 1,
@@ -471,8 +447,6 @@ func chatChunk(choices []any, usage any) map[string]any {
 	return c
 }
 
-// chatDelta is one chunk's single choice: what the reply added, and the finish reason where the
-// reply ended there.
 func chatDelta(delta map[string]any, finish any) []any {
 	return []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}
 }

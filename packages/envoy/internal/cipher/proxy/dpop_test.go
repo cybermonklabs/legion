@@ -40,8 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The one minted grant the dpop rows are served by: its grant id and session, the token the
-// broker minted for it, and a path its block allows.
 const (
 	mintedName    = "TEST_MINTED_TOKEN"
 	mintedGrantID = "testkind:00000000-0000-4000-8000-000000000001"
@@ -53,7 +51,6 @@ const (
 	mintedPath       = "/api/v1/projects/ACME/results"
 )
 
-// mintedPlaceholder is a minted grant's placeholder in the shape the broker mints them.
 var mintedPlaceholder = placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789ab"
 
 // dpopRules is the airlock's rules of a broker whose profiles file holds a dpop block for
@@ -63,8 +60,6 @@ func dpopRules() proxyrules.Rules {
 	return proxyrules.Rules{Names: []proxyrules.Binding{dpopBinding(mintedName, boundHost)}}
 }
 
-// dpopBinding is the inline binding a dpop block for name on host is read as (policy's
-// ProxyBlock.binding): its rule is the block's own, never a kind of the file's.
 func dpopBinding(name, host string) proxyrules.Binding {
 	return proxyrules.Binding{Name: name, Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{
 		Hosts: []string{host}, Headers: []string{"Authorization"},
@@ -82,8 +77,6 @@ type dpopGrants struct {
 
 func (g *dpopGrants) AirlockRules() proxyrules.Rules { return g.rules }
 
-// mintedConnection is what the broker answers for a minted grant's placeholder: the grant, its
-// session, the minted mark, no enrollment, and the one name whose one slot is the placeholder.
 func mintedConnection() requests.AirlockConnection {
 	return requests.AirlockConnection{
 		GrantID: mintedGrantID, SessionID: mintedSession, CheckRunID: mintedCheckRunID, Minted: true,
@@ -91,8 +84,6 @@ func mintedConnection() requests.AirlockConnection {
 	}
 }
 
-// newDPoPRig is the rig behind the dpop rules, with the pod's own key, and the fake grant source
-// holding the one minted grant and the token minted for it.
 func newDPoPRig(t *testing.T) (*rig, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -105,14 +96,11 @@ func newDPoPRig(t *testing.T) (*rig, *ecdsa.PrivateKey) {
 	return r, key
 }
 
-// postMinted is one request of the minted grant through the proxy, with the headers given as
-// name/value pairs.
 func (r *rig) postMinted(headers ...string) (*http.Response, string) {
 	r.t.Helper()
 	return r.do(r.client(mintedPlaceholder), http.MethodPost, "https://"+boundHost+mintedPath, `{"verdict":"pass"}`, headers...)
 }
 
-// refusedAs fails t unless the answer is the proxy's own 403 with code, saying nothing was sent.
 func refusedAs(t *testing.T, what string, answer *http.Response, body, code string) {
 	t.Helper()
 	if answer.StatusCode != http.StatusForbidden || answer.Header.Get("Cipher-Proxy-Code") != code || answer.Header.Get("Cipher-Proxy-Forwarded") != "false" {
@@ -120,9 +108,6 @@ func refusedAs(t *testing.T, what string, answer *http.Response, body, code stri
 	}
 }
 
-// checkProof fails t unless the request the stand-in received carries one DPoP header: a proof
-// signed by key, naming the method POST, the bound host's origin and the allowed path, and the
-// hash of the grant's token.
 func checkProof(t *testing.T, seen seenRequest, key *ecdsa.PrivateKey) {
 	t.Helper()
 	proofs := seen.Header.Values("DPoP")
@@ -158,10 +143,6 @@ func checkProof(t *testing.T, seen seenRequest, key *ecdsa.PrivateKey) {
 	}
 }
 
-// TestARequestWithoutThePlaceholderIsRefused: on a dpop host, a request with no Authorization,
-// with DPoP and a string that is not the placeholder, with the placeholder as a Bearer token, and
-// with two Authorization headers, the placeholder and another, is each refused 403 NO_PLACEHOLDER,
-// and the service receives none of them; DPoP <placeholder> reaches it.
 func TestARequestWithoutThePlaceholderIsRefused(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	for _, c := range []struct {
@@ -251,9 +232,6 @@ func TestAnUpgradeToADPoPHostIsRefused(t *testing.T) {
 	}
 }
 
-// TestACommandsOwnDPoPProofNeverReachesDispatch: a write carrying a DPoP header of the command's
-// own reaches the service with one DPoP header, the proof of the pod's key, and the grant's token in
-// Authorization in place of the placeholder.
 func TestACommandsOwnDPoPProofNeverReachesDispatch(t *testing.T) {
 	r, key := newDPoPRig(t)
 	answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder, "DPoP", "the.commands.own-proof")
@@ -294,9 +272,6 @@ func TestNoKindLeavesADPoPHostItsKind(t *testing.T) {
 	}
 }
 
-// TestAProxyWithNoDPoPKeySendsNothingToADPoPHost: a proxy given no DPoP key can make no proof, so a
-// write to a dpop host is refused 403 NO_VALUE_RELEASED, saying nothing was sent, and the service
-// receives nothing.
 func TestAProxyWithNoDPoPKeySendsNothingToADPoPHost(t *testing.T) {
 	r := newRuledRig(t, dpopRules(), Options{})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
@@ -362,8 +337,6 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	}
 	fake := fakeClock()
 	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
-	// Three grants of the one minted name, each with a placeholder and an end of its own: the
-	// first ends a quarter of an hour in, the other two an hour after it.
 	type mintedGrant struct {
 		id, placeholder string
 		ends            time.Time
@@ -399,14 +372,11 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) {
 		t.Fatalf("the pod holds no values of grant %s after its write; the row cannot see a drop", first.id)
 	}
-	// Before the first grant's end, a new grant's read leaves the first grant's values held.
 	fake.Set(first.ends.Add(-time.Minute))
 	write(second)
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the broker answers the first grant's placeholder as no live grant, and the next
-	// new grant's read drops the first grant's values and keeps the live ones.
 	fake.Set(first.ends)
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	write(third)
@@ -421,9 +391,6 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	}
 }
 
-// TestAProxyLineNamesTheGrant: the line of a minted grant's request names the grant, the check
-// run of the CI job it was made for and no enrollment, and a refusal's line names the grant alone
-// as its caller, with that check run.
 func TestAProxyLineNamesTheGrant(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	if answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder); answer.StatusCode != http.StatusOK {
@@ -441,9 +408,6 @@ func TestAProxyLineNamesTheGrant(t *testing.T) {
 	}
 }
 
-// TestAProxysOwnAnswerSaysWhetherItForwarded: the proxy's own refusal says Cipher-Proxy-Forwarded:
-// false and its code, and a forwarded answer says Cipher-Proxy-Forwarded: true and carries no
-// Cipher-Proxy-Code, even when the service sent both headers to pass for the proxy.
 func TestAProxysOwnAnswerSaysWhetherItForwarded(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	answer, body := r.postMinted()
@@ -537,12 +501,6 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 	})
 }
 
-// TestAMintedGrantReachesNoHostItsGrantDoesNotBind: a minted capability's grant carries its
-// requests to the one host its grant binds, so its placeholder as the proxy password opens no
-// tunnel and no plain-HTTP forward anywhere else: a CONNECT to a host no binding binds, a CONNECT to
-// the bound host on another port, and a plain-HTTP request to an unbound host are each refused 403
-// MINTED_GRANT_HOST_ONLY, naming the rule, before any dial. A secret grant's CONNECT to the same
-// unbound host still opens its tunnel, the airlock's rule for every other grant.
 func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -581,7 +539,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	}
 }
 
-// recordingRoundTripper counts what it was handed, keeps the last, and sends nothing.
 type recordingRoundTripper struct {
 	sent int
 	last *http.Request
@@ -623,8 +580,6 @@ func TestTheMintedTransportSendsNoPlaceholder(t *testing.T) {
 	}
 }
 
-// memoryMinted is a requests.MintedGrants holding its grants in memory, keyed by the
-// placeholder's hash, as a kind's table holds them.
 type memoryMinted map[string]oauthstore.MintedGrant
 
 func (g memoryMinted) MintedByPlaceholder(_ context.Context, sha256Hex string) (oauthstore.MintedGrant, error) {
@@ -643,7 +598,6 @@ func (g memoryMinted) MintedByID(_ context.Context, id string) (oauthstore.Minte
 	return oauthstore.MintedGrant{}, oauthstore.ErrMintedGrantNotLive
 }
 
-// mint writes one live grant of the test kind under digest and answers its placeholder.
 func (g memoryMinted) mint(t *testing.T, digest string) string {
 	t.Helper()
 	held, err := placeholder.Mint(placeholder.MintedPrefix("testkind"))

@@ -45,8 +45,6 @@ func TestParseExternalRepoReadsARepositoryAsDispatchStoresIt(t *testing.T) {
 	}
 }
 
-// An issue reference is a repository ParseExternalRepo reads and a number after its last `#`,
-// with the space around the whole reference trimmed and none inside it.
 func TestParseExternalRefReadsItsRepositoryAsParseExternalRepoDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

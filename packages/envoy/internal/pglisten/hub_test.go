@@ -28,8 +28,6 @@ func newHubProbe() *hubProbe {
 	return &hubProbe{connected: make(chan struct{}, 16), disconnected: make(chan struct{}, 16)}
 }
 
-// hub is a Hub on dial whose OnConnected and OnDisconnected report to the probe, and which records
-// every connection dial returned.
 func (p *hubProbe) hub(dial func(context.Context) (*pgx.Conn, error)) *Hub {
 	hub := &Hub{Owner: "pglisten hub test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		conn, err := dial(ctx)
@@ -83,7 +81,6 @@ func (d *hubDialer) lastPID(t *testing.T) uint32 {
 	return d.conns[len(d.conns)-1].PgConn().PID()
 }
 
-// runHub runs hub until the returned stop is called or the test ends; stop returns once Run has.
 func runHub(t *testing.T, hub *Hub) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

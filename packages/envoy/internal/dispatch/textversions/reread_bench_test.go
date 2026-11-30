@@ -29,7 +29,6 @@ const (
 	rereadPostsEnv  = "KEYWORD_REREAD_POSTS"
 )
 
-// rereadBenchIssues is how many issues the log's events are spread over.
 const rereadBenchIssues = 1000
 
 // BenchmarkTheRulesReRead measures one re-read pass of this build over a log a fill of rules
@@ -128,7 +127,6 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 	b.ReportMetric(float64(redone)/n, "redone/op")
 }
 
-// benchSize reads the size the environment variable name sets, else fallback.
 func benchSize(b *testing.B, name string, fallback int) int {
 	b.Helper()
 	raw := os.Getenv(name)
@@ -146,8 +144,6 @@ func benchSize(b *testing.B, name string, fallback int) int {
 // the rounds the benchmark runs.
 var rereadPlanLogged sync.Once
 
-// logRereadPlan logs the plan of the re-read's first read of the log on the seeded fixture
-// (rereadEventsQuery, with the arguments a re-read batch gives it), with ANALYZE and BUFFERS.
 func logRereadPlan(b *testing.B, database *store.Store) {
 	b.Helper()
 	changes := currentRules.changeTypes(rereadTypes(1, RulesVersion))
@@ -176,7 +172,6 @@ type statementTimer struct {
 // returned.
 type statementStartKey struct{}
 
-// statementStart is a statement in flight: when it was sent, and whether it is a read of the log.
 type statementStart struct {
 	at      time.Time
 	readLog bool
@@ -201,16 +196,12 @@ func (s *statementTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	}
 }
 
-// totals is the time of every statement traced and of the reads of the log among them.
 func (s *statementTimer) totals() (time.Duration, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.all, s.readLogs
 }
 
-// seedRereadLog writes BenchmarkTheRulesReRead's log and the rows a fill of rules version 1 wrote
-// of it, with the cursor row at its newest event and rules 1, and answers the newest event and
-// how many rows a re-read writes of the types version 2 added.
 func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount int) (int64, int) {
 	b.Helper()
 	ctx := context.Background()
@@ -233,7 +224,6 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 		  from generate_series(1, $2::integer) g`, textversionstest.Project, eventCount, rereadBenchIssues); err != nil {
 		b.Fatalf("seed the events: %v", err)
 	}
-	// next is the seq the next event of issue takes, after the seeded ones and those appended since.
 	seq := map[string]int32{}
 	next := func(issue string) int32 {
 		if _, seen := seq[issue]; !seen {
@@ -319,8 +309,6 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 	return newest, again
 }
 
-// writeSeedRow writes the keyword row of a post's event as a fill writes it: its vector made from
-// body as the fill's insert makes a post's.
 func writeSeedRow(b *testing.B, tx pgx.Tx, kind, id string, event int64, body, from string) {
 	b.Helper()
 	if _, err := tx.Exec(context.Background(), `

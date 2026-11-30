@@ -43,15 +43,11 @@ esac
 // the loop has ended, so every call of a run, the one answered Running included, reads this.
 const joinedUntouched = "absent key=" + authKey
 
-// joinedRun is one run of the script: the docker calls, what the data disk held at each of them,
-// the sleeps, and the marker and key file.
 type joinedRun struct {
 	docker, effects, sleeps []string
 	marker, key             string
 }
 
-// joinedHarness is the golden's joined script with docker and sleep stubbed, a data disk directory
-// for the marker and a key file, which persist across the runs of one test, as across boots.
 type joinedHarness struct {
 	script, bin, logs string
 	marker, key       string
@@ -226,9 +222,6 @@ func TestTailnetJoinedWritesNoMarkerWhenTheKeyCannotBeDropped(t *testing.T) {
 	require.Empty(t, key, "and has dropped the key first")
 }
 
-// The fetch is skipped at every boot after the marker is written, and runs only on a mounted data
-// disk, where the marker is; tailnet-joined starts after tailscaled and watches for the marker's
-// absence too.
 func TestCloudConfigFetchesTheKeyOnlyUntilTheHubHasJoined(t *testing.T) {
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
 	require.NoError(t, err)

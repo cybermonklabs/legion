@@ -103,7 +103,6 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
 	for _, tc := range []struct {
 		name string
-		// lose takes the publisher hold from the pass while its copy is on the wire.
 		lose func(t *testing.T, database *store.Store)
 	}{
 		{

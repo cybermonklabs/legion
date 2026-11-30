@@ -26,7 +26,6 @@ import (
 func visibleMarkdown(text string) string {
 	lines := strings.Split(text, "\n")
 	fenced, commented, html := false, false, false
-	// i is moved past the lines of a comment inside a paragraph as well as by the loop.
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if !commented && !html && strings.HasPrefix(line, "```") {
@@ -61,7 +60,6 @@ func visibleMarkdown(text string) string {
 				line = after
 				continue
 			}
-			// The comment's own lines show nothing; its last shows what follows its "-->".
 			for ; i < end; i++ {
 				lines[i] = shown.String()
 				shown.Reset()
@@ -91,8 +89,6 @@ var (
 	paragraphCommentOpening = regexp.MustCompile(`^ {0,3}(?:(?:[-*+]|1[.)])[ \t]+|>[ \t]?)*<!--`)
 )
 
-// rawHTMLBlock is whether line is read as a line of an HTML block of another kind than a comment's:
-// one that a tag opens, or one after it before a blank line. html is whether the line before it was.
 func rawHTMLBlock(line string, html bool) bool {
 	if strings.TrimSpace(line) == "" {
 		return false

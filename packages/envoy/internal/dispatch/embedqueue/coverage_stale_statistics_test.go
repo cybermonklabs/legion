@@ -66,7 +66,6 @@ func TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap(t 
 		t.Fatalf("the statistics record %.3f of embeddings as all-visible after its vacuum; the test needs every page", vacuumed)
 	}
 
-	// Half the pages written, and an ANALYZE that records it.
 	mustExec(t, database.Pool, updateOneRowOfPages("where ((ctid::text::point)[0])::int % 2 = 0"))
 	mustExec(t, database.Pool, `analyze embeddings`)
 	var recorded float64

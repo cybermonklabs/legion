@@ -91,10 +91,6 @@ func TestParseRefusesMarkdownNestedPastTheBound(t *testing.T) {
 	}
 }
 
-// The bound counts the blocks a new block would open inside, and only blocks a parser opens: the
-// next block after 100 nested quotes stands at the document's level, and text in the deepest quote
-// that a container's parser is offered but does not open - `-x`, `1x`, a link, an emoji shortcode
-// - reads as a paragraph there.
 func TestParseReadsWhatOpensNoBlockPastTheBound(t *testing.T) {
 	t.Parallel()
 	deepest := strings.Repeat("> ", expectedMaxNesting)
@@ -156,8 +152,6 @@ func TestParseRefusesAListWithNoRoomForItsItem(t *testing.T) {
 	}
 }
 
-// An unsupported directive opens a leaf, which the block bound does not count: in the deepest quote
-// the bound allows it is refused for what it is, as it is anywhere else.
 func TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs(t *testing.T) {
 	t.Parallel()
 	deepest := strings.Repeat("> ", expectedMaxNesting)
@@ -175,9 +169,6 @@ func TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs(t *testi
 	}
 }
 
-// The renderer reads a run back with footnote definitions after it (parseInlineWithDefinitions),
-// through a parser whose definition parser holds the block bound. Definitions nested past it are
-// refused there, as every other reader refuses them, rather than read as the paragraph's text.
 func TestInlineReadBackRefusesDefinitionsNestedPastTheBound(t *testing.T) {
 	t.Parallel()
 	definitions := func(depth int) string { return "a\n\n" + strings.Repeat("[^a]: ", depth) + "x" }
@@ -191,14 +182,11 @@ func TestInlineReadBackRefusesDefinitionsNestedPastTheBound(t *testing.T) {
 	}
 }
 
-// callerReader is one reader of caller markdown, by name.
 type callerReader struct {
 	name  string
 	parse func(string) (*Node, error)
 }
 
-// blockMarkdownReaders is every reader of caller markdown that opens blocks: a whole upload, and
-// the fragments written by edits and accepted suggestions.
 func blockMarkdownReaders() []callerReader {
 	return []callerReader{
 		{name: "document", parse: Parse},
@@ -276,8 +264,6 @@ func TestInlineMarksNestNoDeeperThanTheBoundUnderASmallStack(t *testing.T) {
 	})
 }
 
-// The nesting an ordinary document reaches - emphasis, strikethrough and a code span inside
-// strong, and marks inside a link - is far below the bound, and reads and writes back unchanged.
 func TestOrdinaryNestedInlineMarksReadAndRenderUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -323,8 +309,6 @@ func TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText(t *testing.T) {
 	}
 }
 
-// inlineMarkReaders is every reader of caller markdown that reaches the inline parser: the block
-// readers, and a replacement's inline markdown through ParseInline, which reads no document.
 func inlineMarkReaders() []callerReader {
 	return append(blockMarkdownReaders(), callerReader{name: "inline", parse: func(markdown string) (*Node, error) {
 		_, err := ParseInline(markdown, NewWriteBudget())
@@ -332,7 +316,6 @@ func inlineMarkReaders() []callerReader {
 	}})
 }
 
-// nestedCallouts is depth callouts inside one another, with the outermost fenced with the most colons.
 func nestedCallouts(depth int) string {
 	var markdown strings.Builder
 	for level := depth; level >= 1; level-- {
@@ -380,18 +363,12 @@ func TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt(t *testing.
 	}
 }
 
-// nestedEmphasis is emphasis nested depth deep, written with marker (`*` for emphasis, `**` for
-// strong): depth openers `<marker>a `, then `b`, then depth closers ` c<marker>`, each opener and
-// each closer a run of its own.
 func nestedEmphasis(marker string, depth int) string {
 	return strings.Repeat(marker+"a ", depth) + "b" + strings.Repeat(" c"+marker, depth)
 }
 
-// inlineNestingRefusal is what the refusal of a one-line body nested past the inline bound says.
 var inlineNestingRefusal = fmt.Sprintf("line 1 starts text nested inside more than %d inline marks", expectedMaxInlineNesting)
 
-// refusedForInlineNesting reports whether err refuses a one-line body for its inline marks nested
-// past the bound.
 func refusedForInlineNesting(err error) bool {
 	return errors.Is(err, ErrSchema) && strings.Contains(err.Error(), inlineNestingRefusal)
 }
@@ -405,9 +382,6 @@ func refusedForInlineNesting(err error) bool {
 // 10,000 nested arrays and objects.
 func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	t.Parallel()
-	// Both halves count a tree's depth as its text's level, the unit MaxTreeDepth bounds and
-	// docstest.WriteDeepChain writes: the document is level 0, the blockquotes levels 1 through
-	// textLevel-2, and the paragraph level textLevel-1.
 	chain := func(textLevel int) *Node {
 		text := &Node{Type: "text", Text: "a", Marks: []Mark{{
 			Type: "proofComment", Attrs: Attrs{"id": "c1", "nested": crafted.NestedValue(expectedMaxMarkAttrNesting)},
@@ -476,11 +450,6 @@ func TestReadRefusesAMillionLevelCRDTTreeWithoutOverflow(t *testing.T) {
 	}
 }
 
-// The walks over a live tree that do not read it through Read first - the text a mark covers
-// (MarkRange, Unmark), the text a client wrote (AuthoredTextRuns) and the fold's read of a
-// document it holds alone (ReadUnshared) - meet the depth bound where Read does: a tree at the
-// bound is walked, one whose text alone stands one level past it is refused, and under a stack far
-// below the default, a tree a peer wrote far past it is refused rather than recursed through.
 func TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack(t *testing.T) {
 	t.Parallel()
 	stacktest.Under(t, 16<<20, func(t *testing.T) {
@@ -559,8 +528,6 @@ func TestAttributesNestedPastTheBoundAreOutsideTheSchema(t *testing.T) {
 	}
 }
 
-// linkedText is a document of one paragraph whose text carries a link holding nested as an
-// attribute.
 func linkedText(nested any) *Node {
 	return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
 		Type: "text", Text: "a", Marks: []Mark{{Type: "link", Attrs: linkAttrs(nested)}},
@@ -613,7 +580,6 @@ func TestEveryWriterKeepsAttributeValuesWithinYgosDepth(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		bound int
-		// write writes a value nesting nesting deep into a fresh document, in one transaction.
 		write func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error
 	}{
 		{"Update inserting marked text", expectedMaxMarkAttrNesting, func(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFragment, nesting int) error {
@@ -656,7 +622,6 @@ func TestEveryWriterKeepsAttributeValuesWithinYgosDepth(t *testing.T) {
 				if err != nil {
 					t.Fatalf("write nesting %d: %v, want it written", nesting, err)
 				}
-				// What ygo wrote is what a peer reads back and what the document holds.
 				received := crdt.New()
 				if err := crdt.ApplyUpdateV1(received, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 					t.Fatalf("a peer applies the write: %v", err)

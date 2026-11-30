@@ -63,8 +63,6 @@ func TestParseForWriteRefusesA33rdNestedTypedBlock(t *testing.T) {
 	}
 }
 
-// The corpus's 33 nested typed blocks are refused by every reader of caller markdown at the 33rd
-// opener's line.
 func TestCorpusOf33NestedTypedBlocksIsRefused(t *testing.T) {
 	t.Parallel()
 	markdown, err := os.ReadFile("testdata/corpus-errors/typed-blocks-nested-33-deep.md")
@@ -100,7 +98,6 @@ func TestReadBackRefusalNamesTheTypedBlockNesting(t *testing.T) {
 	}
 }
 
-// typedDepth is how many callouts stand inside one another on node's deepest path.
 func typedDepth(node *Node) int {
 	deepest := 0
 	for _, child := range node.Children {

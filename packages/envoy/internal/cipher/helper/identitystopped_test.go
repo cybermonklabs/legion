@@ -38,16 +38,12 @@ type stoppedLoopRig struct {
 	refusal atomic.Pointer[stopAnswer]
 }
 
-// stopAnswer is what the token endpoint answers while it is set: an OAuth refusal, or, for
-// noCredential, a 200 that serves a token and no launcher credential.
 type stopAnswer struct {
 	status       int
 	body         map[string]string
 	noCredential bool
 }
 
-// newStoppedLoopRig starts the helper, with a credential already traded unless the test set a
-// refusal first, and serves it on a socket of its own.
 func newStoppedLoopRig(t *testing.T, first *stopAnswer) *stoppedLoopRig {
 	t.Helper()
 	r := &stoppedLoopRig{broker: newEnrolBroker(t)}
@@ -116,13 +112,11 @@ func (r *stoppedLoopRig) loginStatus(t *testing.T) Response {
 	return r.served.call(t, Request{Op: "login-status"})
 }
 
-// signLauncher is what a machine command's sign-launcher reads over the socket.
 func (r *stoppedLoopRig) signLauncher(t *testing.T) Response {
 	t.Helper()
 	return r.served.call(t, Request{Op: "sign-launcher", Method: http.MethodGet, URL: r.broker.srv.URL + "/v1/operator/machines"})
 }
 
-// stoppedLine is the log line the trade loop writes when it stops.
 const stoppedLine = "the helper stopped trading this machine's identity: nothing renews its launcher credential, and no session enrols under this machine's credential once that lapses, until the helper restarts"
 
 // TestAStoppedTradeLoopSaysNothingTradesAgain: a helper in identity mode whose trade the broker
@@ -162,14 +156,6 @@ func TestAStoppedTradeLoopSaysNothingTradesAgain(t *testing.T) {
 	}
 }
 
-// TestAStoppedTradeLoopHoldingACredentialPromisesNoRenewal: the loop stops while the credential
-// it last traded for is still live, which is what a stop looks like for the hour it lasts. The
-// helper keeps serving sessions with that credential, and says so: sign-launcher signs, with
-// machine_identity and identity_stopped both set, and login-status is `issued` and exits 0, while
-// its line says nothing renews the credential and that no session enrols under this machine's
-// credential once it lapses. At its expiry the drop line, the enrolment's error and login-status
-// are the stopped state. The stopping trade is the one token request made from the moment the
-// test triggers it, at the stop and through the expiry.
 func TestAStoppedTradeLoopHoldingACredentialPromisesNoRenewal(t *testing.T) {
 	t.Parallel()
 	r := newStoppedLoopRig(t, nil)

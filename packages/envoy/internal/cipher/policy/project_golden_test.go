@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestAPrivateProjectSecretTagOfAPublicProjectAnswersAsTheMergeBase is the head half of
-// c-private-secrets' R9 check: basegrid_test.go's grid with every secret tagged PUB, a public
-// project, loaded by a broker that checks projects, and every requester given PUB's state. Each
-// cell must answer exactly as the merge base answered the untagged grid
-// (testdata/evaluate-merge-base.json): a public project's tag changes no answer.
 func TestAPrivateProjectSecretTagOfAPublicProjectAnswersAsTheMergeBase(t *testing.T) {
 	store, names := gridSecrets(func(s *memory.Secret) { s.Tags[policy.TagProject] = pubProject })
 	loader := policytest.Loader(arnSourced{store}, gridService)

@@ -10,17 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// rereadIndexMigration is the migration that builds events_post_text_changes, the index the
-// re-read's read of the log goes through.
 const rereadIndexMigration = "../store/migrations/20261121160853_events_post_text_changes.up.sql"
 
-// TestTheReReadsLogReadUsesItsIndex holds the re-read's read of the log (rereadEventsQuery) to
-// the partial index built for it, events_post_text_changes. Its type list (rereadLogTypes) is the
-// types a re-read reads for every rules version below this build's (changeTypes), and the index's
-// predicate in its migration is that list, word for word. On a log of four events of each of
-// eight types, four of them the re-read's, with the statistics of a log of 30,000 events of the
-// other four types and 200 of the re-read's stated (rereadLogStatistics), the generic plan a
-// cached statement settles on, sequential scans left on, reads events through that index alone.
 func TestTheReReadsLogReadUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	for stored := range RulesVersion {

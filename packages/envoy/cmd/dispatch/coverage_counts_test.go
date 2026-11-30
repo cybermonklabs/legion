@@ -32,17 +32,8 @@ const (
 	coverageFillFailedLine = `level=ERROR msg="dispatch embedqueue: coverage counts fill failed; it runs again later"`
 )
 
-// embedqueueTestdata is the directory of embedqueue's tests that holds its frozen coverage texts,
-// each a file those tests embed: the statement before the kept counts (main_coverage_query.sql,
-// mainCoverageQuery there), main's route statement (main_route_coverage_statement.sql,
-// mainRouteCoverageStatement) and the settings main ran it under
-// (main_route_coverage_settings.sql, mainRouteCoverageSettings).
 const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
-// coverageOracles are embedqueue's two frozen coverage statements, which every answer of the
-// route is compared with: before, the statement before the kept counts (mainCoverageQuery); route,
-// main's route statement (mainRouteCoverageStatement); and routeSettings, the settings main ran it
-// under (mainRouteCoverageSettings).
 type coverageOracles struct {
 	before, route, routeSettings string
 }
@@ -66,8 +57,6 @@ func readCoverageOracles(t *testing.T) coverageOracles {
 	}
 }
 
-// coverageDatabase is a database of the test's own holding an item of the issue and window kinds
-// and a component, written with their triggers, and no fill of the coverage counts: done_at unset.
 func coverageDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -109,7 +98,6 @@ func coverageHold(t *testing.T, database *store.Store, table string) pgx.Tx {
 	return hold
 }
 
-// endHold commits hold.
 func endHold(t *testing.T, hold pgx.Tx) {
 	t.Helper()
 	if err := hold.Commit(context.Background()); err != nil {
@@ -117,8 +105,6 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-// requireHeld waits until a session of the server waits on hold: the fill or the recount it holds
-// (what names it). Its one bound is the test binary's deadline (storetest.WaitForLockWaiters).
 func requireHeld(t *testing.T, hold pgx.Tx, what string) {
 	t.Helper()
 	t.Logf("waiting for the server's %s to wait on the hold", what)
@@ -180,7 +166,6 @@ func requireCoverageRefused(t *testing.T, server coverageServer, code, mention s
 	}
 }
 
-// requireHealthy fails the test unless /healthz answers 200 at once: the server serves.
 func requireHealthy(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	if answer := p.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
@@ -188,11 +173,6 @@ func requireHealthy(t *testing.T, p *dispatchProcess) {
 	}
 }
 
-// coverageDifference compares report, the route's answer, with embedqueue's two frozen statements
-// (coverageOracles) read now for the report's identity, both at one snapshot: a REPEATABLE READ
-// transaction reads the statement before the kept counts, then sets main's route settings and
-// reads main's route statement. It answers how report differs from each, one line per kind, ""
-// when it differs from neither (statementDifference).
 func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report model.SearchCoverage) string {
 	t.Helper()
 	identity := ""

@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// TestADecisionWhoseCommitGotNoAnswerSaysSo is the tester's minor on cybermonklabs/legion#4135 at
-// 032301a2c4: a decision whose COMMIT failed, its connection lost mid-commit, answers
-// ErrCommitUncertain, so the judge logs it as that and not as a refusal. Here the
-// connection goes the way a failover takes it: with every row of the decision written and before
-// its COMMIT (testHoldCommit), the backend that holds the transaction is ended, and the COMMIT then
-// meets a closed connection. Nothing applied, so the request is still pending, and LogJudged's
-// row for the verdict says applied false: the approval's own row is not there.
 func TestADecisionWhoseCommitGotNoAnswerSaysSo(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)

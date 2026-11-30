@@ -130,8 +130,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			require.True(t, strings.HasSuffix(strings.SplitN(out, "\n", 2)[0], "[INF] Starting nats-server"),
 				"%s's log begins with the start line", s.name)
 		}
-		// A client another test left dialing 127.0.0.1 does not reach a server's client port,
-		// which listens at an address of the test's own (requireNoStrayReaches).
 		for _, s := range h.servers {
 			requireNoStrayReaches(t, s.name, s.host, s.client)
 		}
@@ -307,7 +305,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		}
 	})
 
-	// staged is a hub through env, recorded there, then reloaded onto routes and authorization.
 	staged := func(t *testing.T, password string) (*stagedHub, routes.Record) {
 		t.Helper()
 		h := newStagedHub(t, renders, natsServer, password)
@@ -359,9 +356,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.PasswordRead, report.Verdict(), "findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.PasswordRead, "", "ip 127.0.0.1", `remote_id "`+impostor+`"`), "findings: %v", report.Findings)
-		// A closing route of envoy-nats-1's to the impostor is judged by its remote_id, as every
-		// other route of the impostor's is: never as a route from an address outside the hub, and
-		// never left unjudged for want of an address.
 		for _, f := range report.Findings {
 			require.NotContains(t, f.Detail, "no pod of the hub", "only remote_id tells the impostor apart: %v", f)
 			require.NotContains(t, f.Detail, "a route with no address", "the check judges a closing route by its remote_id: %v", f)

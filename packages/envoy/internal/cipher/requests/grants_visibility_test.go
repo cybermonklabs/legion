@@ -79,8 +79,6 @@ func TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList(t *testing.T) {
 	withSharedToken(t, m)
 	ctx := context.Background()
 
-	// A pod no service's launcher enrolled: no operator on the enrollment, no service on the
-	// credential, and the policy gives it the shared agent-tier secret without asking.
 	plain, plainKey := insertEnrollment(t, m.Store, "pod", "plain-pod-"+t.Name(), nil, nil, new(handLaunchedAccount))
 	orphan, err := m.Create(ctx, plain, signRequest(t, m, plainKey, "need it", sharedToken), "")
 	if err != nil || orphan.GrantID == nil {

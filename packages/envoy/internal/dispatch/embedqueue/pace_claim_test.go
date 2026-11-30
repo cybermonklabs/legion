@@ -39,9 +39,6 @@ func TestAClaimIsRenewedThroughThePacesWaitAtItsSlowest(t *testing.T) {
 	}
 }
 
-// latestWait is the latest a wait can start after the claim's last renewal: a claim
-// claimWindow-callBound-callSlack (45 s) old or older is renewed as the call is made. It is
-// computed from those constants, so it follows callBound's value rather than repeating it.
 const latestWait = claimWindow - callBound - callSlack - 100*time.Millisecond
 
 // A call the pace holds, from a claim old enough that the wait ends just before the wait's own
@@ -67,9 +64,6 @@ func TestACallThePaceHeldRenewsItsClaimAsItGoesOut(t *testing.T) {
 	})
 }
 
-// A wrapper of the embedder (metrics, tracing) given to Paced sits inside the pace and sees every
-// call, and the pace stays in force: the wait renews the claim, and a canary that meets an outage
-// backs the pace off.
 func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	t.Parallel()
 	paced := func(deps Deps, inner embed.Embedder) (Deps, *passThrough) {
@@ -89,8 +83,6 @@ func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	t.Run("a canary that meets an outage backs the pace off", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedIssue(t, database, "WRAP", "WRAP-1", "Title of WRAP-1")
-		// The pace's wait before the canary runs on the queue's clock (Deps.Clock), which the row
-		// moves through it (runOnQueueClock).
 		queueClock := newQueueClock(t, database)
 		deps, wrapper := paced(Deps{Store: database, Clock: queueClock}, &fakeEmbedder{err: simulatedOutage{}})
 		pace := deps.pace.Interval()
@@ -197,8 +189,6 @@ func TestAWaitWhoseRenewalsAreSlowStillEnds(t *testing.T) {
 	}
 }
 
-// passThrough wraps an embedder as a metrics or tracing wrapper would, counting the calls that
-// reach it.
 type passThrough struct {
 	embed.Embedder
 	calls int
@@ -215,7 +205,6 @@ type simulatedOutage struct{}
 func (simulatedOutage) Error() string { return "simulated: the model service failed" }
 func (simulatedOutage) Outage() bool  { return true }
 
-// offsets is each of times as its distance from start.
 func offsets(times []time.Time, start time.Time) []time.Duration {
 	distances := make([]time.Duration, len(times))
 	for i, at := range times {

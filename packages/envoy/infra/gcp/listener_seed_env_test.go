@@ -22,7 +22,6 @@ import (
 // byte, with the golden's fetch-secret beside it, as the VM holds both, run by /bin/sh against the
 // same fakes of the metadata server and Secret Manager the fetcher's own tests use.
 
-// seedEnvRun is one run of the script: its output, its exit code, and the env file's directory.
 type seedEnvRun struct {
 	stdout, stderr string
 	exitCode       int

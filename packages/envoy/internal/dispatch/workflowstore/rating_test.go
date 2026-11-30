@@ -14,8 +14,6 @@ import (
 // The rating of a retro: the agent that does the retro rates the plan the issue ran, 1 to 5 with
 // its reason, and the daemon writes both onto the retro's record.
 
-// retroOf is the identity every write of the retro of LEG-1's first run carries: task default,
-// step 0, kind retro, the role that did it and generation 1.
 func retroOf(id string) StepWrite {
 	return StepWrite{
 		ID:         id,
@@ -28,14 +26,11 @@ func retroOf(id string) StepWrite {
 	}
 }
 
-// rated is write with a rating and its reason.
 func rated(write StepWrite, rating int, reason string) StepWrite {
 	write.Rating = &StepRating{Rating: rating, Reason: reason}
 	return write
 }
 
-// A retro's record takes its rating and the reason, each once: a later write of another rating
-// leaves the first, appends nothing, and the record the read lists carries the first.
 func TestARatingIsWrittenOnceOnTheRetrosRecord(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -107,8 +102,6 @@ func TestARatingWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	}
 }
 
-// A rating is judged against the kind the record holds as well as the kind the write names: a
-// record made as a step refuses a write that calls it a retro and rates it, and keeps no rating.
 func TestARatingOnARecordHeldAsAStepIsRefused(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()

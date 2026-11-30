@@ -181,11 +181,6 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 	}
 }
 
-// TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne: a served address is its host at its own
-// port, the scheme's default here, however that port is written. At another port of its host the
-// server answers as the canonical address, as at any Host it names no origin at: a sign-in started
-// there comes back to the canonical callback, and a cookie write there passes with the canonical
-// Origin and is refused with the served address's, at either port.
 func TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -265,12 +260,6 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	}
 }
 
-// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter (R10, D14): BuildAppContext hands the router's
-// one origin table's list (hostOrigins.origins) to api.DepsInput.WhoamiOrigins, so GET
-// /api/v1/whoami names the exact origins GET /auth/whoami names at every Host on both its user and
-// its agent forms:
-//   - with both lists set, canonical, served, former at the canonical, a served and a former Host;
-//   - with neither list, no "origins" key on either form.
 func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 	t.Parallel()
 	const agentKey = "dispatch-router-whoami-origins-fixture"

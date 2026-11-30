@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// set reads migration files named as a store's are, each file's version its leading digits, into
-// the map a loader hands Check.
 func set(t *testing.T, names ...string) map[int]string {
 	t.Helper()
 	versions := make(map[int]string, len(names))
@@ -53,8 +51,6 @@ func TestCheckRefusesAnIdentifierThatBreaksTheRule(t *testing.T) {
 			want:     "migration 0003_next.up.sql takes version 3: the numbered migrations ended at 2",
 		},
 		{
-			// 13 digits is a number, not a timestamp, so it is read as one of the sequence, and
-			// in a set whose numbers closed at 2 it is a number taken past the series.
 			name:     "a timestamp of thirteen digits",
 			versions: set(t, "0001_a.up.sql", "0002_b.up.sql", "2026103012000_short.up.sql"),
 			closedAt: 2,
@@ -91,8 +87,6 @@ func TestCheckRefusesAnIdentifierThatBreaksTheRule(t *testing.T) {
 	}
 }
 
-// The set a store really has: its numbered migrations, 1 to the number its series closed at and
-// each taken once, and timestamped ones past them, including an instant a leap day makes real.
 func TestCheckTakesNumbersThenTimestamps(t *testing.T) {
 	versions := set(t,
 		"0002_b.up.sql",
@@ -199,8 +193,6 @@ func TestEachSeriesClosesOnce(t *testing.T) {
 	}
 }
 
-// Check finds a runner's set by the closing file it holds, refuses the next number in it, and
-// refuses a set that holds no closing file or the closing files of two series, rather than guess.
 func TestCheckFindsTheSeriesByItsClosingFile(t *testing.T) {
 	for _, closing := range closings {
 		versions := map[int]string{}
@@ -232,9 +224,6 @@ func TestCheckFindsTheSeriesByItsClosingFile(t *testing.T) {
 	}
 }
 
-// ClosedAt answers where one set's numbers end, found the way Check finds it: a set holding a
-// series' closing file and a timestamp past it reads as that series, and a set holding no closing
-// file or the closing files of two is refused rather than given a number.
 func TestClosedAtIsTheClosingNumberOfTheSeriesTheSetHolds(t *testing.T) {
 	for _, closing := range closings {
 		versions := set(t, closing.file, "20261030120000_later.up.sql")

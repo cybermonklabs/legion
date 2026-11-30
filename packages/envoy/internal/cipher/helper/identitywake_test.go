@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/identitywake_test.go
 //go:build linux
 
 // What a 401 LAUNCHER_INVALID leaves a helper that proves an identity of its own.
@@ -76,7 +75,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	trades := serveTokenExchange(t, f, mux, thumbprint, time.Now)
-	// The enrolment routes stay f's own; this mux only adds the token endpoint in front of them.
 	mux.Handle("/", f.srv.Config.Handler)
 	f.srv.Config.Handler = mux
 
@@ -125,7 +123,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	}
 }
 
-// sessionThumbprint is the thumbprint of a key a session would hold, which an enrolment names.
 func sessionThumbprint(t *testing.T) string {
 	t.Helper()
 	key, err := proof.NewKey()

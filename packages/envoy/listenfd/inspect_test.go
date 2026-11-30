@@ -35,7 +35,6 @@ func rawFD(t *testing.T, filer interface{ File() (*os.File, error) }) int {
 	return fd
 }
 
-// owned closes fd when the test ends.
 func owned(t *testing.T, fd int) string {
 	t.Cleanup(func() { _ = unix.Close(fd) })
 	return strconv.Itoa(fd)
@@ -171,7 +170,6 @@ func TestInspectAcceptsAListeningTCPSocket(t *testing.T) {
 			); err != nil {
 				t.Fatalf("CheckAgainst its own address: %v", err)
 			}
-			// Inspect takes no ownership: the descriptor is still open.
 			if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 				t.Fatalf("descriptor %d after Inspect: %v; want still open", fd, err)
 			}
@@ -233,7 +231,6 @@ func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 	_ = accepted.Close()
 }
 
-// A descriptor Adopt cannot serve on is closed all the same.
 func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {

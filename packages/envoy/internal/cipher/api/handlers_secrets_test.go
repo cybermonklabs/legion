@@ -39,7 +39,6 @@ type wireSettings struct {
 	ApproverFields bool   `json:"approver_fields"`
 }
 
-// wireReread is POST /v1/secrets/{name}/reread's answer.
 type wireReread struct {
 	Name   string `json:"name"`
 	Served bool   `json:"served"`
@@ -71,9 +70,6 @@ func TestSettingsAnswersTheNamespaceAndKey(t *testing.T) {
 	}
 }
 
-// TestSettingsAnswersTheGCPStore pins GET /v1/settings for a broker on Google Secret Manager: the
-// store's name, the prefix, the Cloud KMS key's name and the project number cut from the prefix,
-// with none of the AWS fields, and secret_type_tag and approver_fields, as on AWS.
 func TestSettingsAnswersTheGCPStore(t *testing.T) {
 	t.Parallel()
 	const prefix = "projects/000000000000/secrets/agent-secrets-"
@@ -213,8 +209,6 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 		t.Fatalf("reread of a stored secret = %s, want served with no type", body)
 	}
 	for _, secretType := range policy.Types {
-		// An anthropic-federation secret is served at human tier alone (policy.ReasonTypeHumanTier);
-		// every other type at agent tier, as before.
 		tier := policy.TierAgent
 		if secretType == policy.TypeAnthropicFederation {
 			tier = policy.TierHuman
@@ -245,7 +239,6 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	verifier, sign := oneSession(t)
-	// route is the reread route over a policy of store, telling the other pods through notifier.
 	route := func(store secretstore.Store, notifier *recordingNotifier) *http.ServeMux {
 		loader := policytest.Loader(store)
 		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -256,7 +249,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: notifier.notify})
 		return mux
 	}
-	// signed is a session's reread of name, on ctx.
 	signed := func(ctx context.Context, name string) *http.Request {
 		path := "/v1/secrets/" + name + "/reread"
 		request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
@@ -280,7 +272,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		ctx      context.Context
 		name     string
 		notifier *recordingNotifier
-		// notified is what the other pods were told: nothing for a reread that merged nothing.
 		notified []string
 	}{
 		{"its metadata read", mux, ctx, "NEW_KEY", notifier, nil},

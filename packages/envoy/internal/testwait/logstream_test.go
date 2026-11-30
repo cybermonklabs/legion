@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A captured log is a Stream's chief producer: the buffer adds each line a write completes, from
-// the buffer's first write on, so a line that came before the test asked for the stream is still
-// on it, a partial line waits for its newline, and one write that holds two lines gives two.
 func TestTheLogBufferStreamsEachCompleteLine(t *testing.T) {
 	var log logtest.Buffer
 	write(t, &log, "written before the stream was asked for\n")
@@ -34,14 +31,11 @@ func TestTheLogBufferStreamsEachCompleteLine(t *testing.T) {
 			t.Fatalf("the stream's next line is %q, want %q", got, want)
 		}
 	}
-	// The stream is beside the buffer's other readers, which still read every line.
 	if got, want := log.Lines("line of"), "the second line of one write\nthe third line of it\n"; got != want {
 		t.Fatalf("Lines(%q) is %q, want %q", "line of", got, want)
 	}
 }
 
-// Writers on goroutines of their own each write whole lines while the test reads: every line
-// arrives whole, once.
 func TestTheLogBufferStreamsTheLinesOfConcurrentWriters(t *testing.T) {
 	const writers, each = 4, 50
 	var log logtest.Buffer

@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// TestATypeSecretIsNeverReleasedToAnotherOperator: an agent-tier type secret its owner's sessions
-// get at once is, for another operator's session, a request its owner must approve, which that
-// operator cannot approve; and that session cannot read the owner's live grant. The check mint the
-// pending request gets before its owner is asked (profile_check.go) releases nothing, so it is no
-// release this counts.
 func TestATypeSecretIsNeverReleasedToAnotherOperator(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "OWNERS_APP_KEY")
@@ -53,9 +48,6 @@ func TestATypeSecretIsNeverReleasedToAnotherOperator(t *testing.T) {
 	}
 }
 
-// TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints: a human-tier github-app secret's
-// request waits on its owner, releases nothing meanwhile, and once approved mints for the
-// accounts of the profile it is served as.
 func TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, approver := newAppFixture(t, "HUMAN_APP_KEY")
@@ -86,8 +78,6 @@ func TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints(t *testing.T) {
 	}
 }
 
-// TestConcurrentReleasesOfOneTypeSecretAllMint: many releases of one grant at once each mint and
-// each succeeds, and none sees another's token.
 func TestConcurrentReleasesOfOneTypeSecretAllMint(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "BUSY_APP_KEY")

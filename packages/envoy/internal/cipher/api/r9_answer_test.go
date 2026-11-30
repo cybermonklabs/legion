@@ -10,10 +10,6 @@ import (
 	"time"
 )
 
-// TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore (R9): a registrar that sends what
-// every registrar sent before the binding existed — a pod token and a session, no thumbprint and
-// no generation, as the session watch and dev-broker.sh write it — is answered the fields the merge
-// base answered, and no others: pod_uid, session and expires_at.
 func TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
@@ -35,9 +31,6 @@ func TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore(t *testing.T)
 	}
 }
 
-// TestARegistrationNamingNoKeyAndNoGenerationLogsAsBefore (R9): the same write, of a row that names
-// no key and no generation either, logs the line the merge base logged, with the attributes it
-// had and no others: no thumbprint or generation sent or stored, and none replaced.
 func TestARegistrationNamingNoKeyAndNoGenerationLogsAsBefore(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	rig := newRegistrationRig(t, "pod-uid-watched")

@@ -25,31 +25,26 @@ const (
 	clusteredTailnetGoogleAccount = "example-hub@example-project.iam.gserviceaccount.com"
 )
 
-// clusteredTailnetIdentity is the identity used in place of the key for the same hub.
 func clusteredTailnetIdentity() *gcp.TailnetIdentityArgs {
 	return &gcp.TailnetIdentityArgs{
 		ClientID: clusteredTailnetClientID, Audience: clusteredTailnetAudience, GoogleServiceAccount: clusteredTailnetGoogleAccount,
 	}
 }
 
-// useClusteredTailnetIdentity switches the hub to identity mode and returns the identity for editing.
 func useClusteredTailnetIdentity(args *gcp.ClusteredNatsHubArgs) *gcp.TailnetIdentityArgs {
 	args.TailnetAuthKey, args.TailnetIdentity = nil, clusteredTailnetIdentity()
 	return args.TailnetIdentity
 }
 
-// clusteredChildURN is the URN of the hub's child of type typ named name.
 func clusteredChildURN(typ, name string) string {
 	return "urn:pulumi:s::p::" + clusteredHubType + "$" + typ + "::" + name
 }
 
-// clusteredTailnetSpec is the tailnet hosts' Deployment spec, as the mocks recorded it.
 func clusteredTailnetSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return m.Named(t, deploymentType, clusteredTailnetName).Inputs.Mappable()["spec"].(map[string]any)
 }
 
-// clusteredTailnetPodSpec is the tailnet hosts' pod spec.
 func clusteredTailnetPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return deploymentPodTemplate(t, m, clusteredTailnetName)["spec"].(map[string]any)
@@ -71,17 +66,12 @@ func TestClusteredNatsHubTailnetPodMatchesGolden(t *testing.T) {
 		len(m.Registrations()), len(pod["containers"].([]any)), len(pod["initContainers"].([]any)))
 }
 
-// The identity changes only the login environment. The rest of the pod template stays as it
-// was with the auth key, including the probes, advertiser, state volume and logout hook.
 func TestClusteredNatsHubTailnetIdentityPodMatchesGolden(t *testing.T) {
 	args := clusteredArgs()
 	useClusteredTailnetIdentity(args)
 	requirePodGolden(t, runClusteredHub(t, args), clusteredTailnetName, "clustered-hub-tailnet-identity-pod.golden")
 }
 
-// The serve config forwards the Service's NATS port to the hub's client Service and its listener
-// port to the session listener's own cluster Service, as plain TCP, from ConfigMap <name>-tailnet
-// in the hub's namespace.
 func TestClusteredNatsHubTailnetServeConfigMatchesGolden(t *testing.T) {
 	r := runClusteredHub(t, clusteredArgs()).Named(t, configMapType, clusteredTailnetName)
 	requireClusteredKubernetesChild(t, r)
@@ -90,10 +80,6 @@ func TestClusteredNatsHubTailnetServeConfigMatchesGolden(t *testing.T) {
 	require.Equal(t, map[string]any{"serve.json": readGolden(t, "clustered-hub-serve.golden")}, inputs["data"])
 }
 
-// The Deployment runs tailnet.replicas hosts, two by default, wearing the tailnet hosts' selector
-// labels; it surges a new host before it stops an old one; each pod has 60 s to stop; and hosts
-// spread hard over zones, with minDomains the smaller of the replica count and three, and over
-// nodes.
 func TestClusteredNatsHubTailnetDeployment(t *testing.T) {
 	for _, row := range []struct {
 		replicas            *int
@@ -137,7 +123,6 @@ func TestClusteredNatsHubTailnetDeployment(t *testing.T) {
 	}
 }
 
-// preStopSeconds is a container's preStop hook's sleep: the hook must be `sleep <seconds>`.
 func preStopSeconds(t *testing.T, container map[string]any) float64 {
 	t.Helper()
 	command := container["lifecycle"].(map[string]any)["preStop"].(map[string]any)["exec"].(map[string]any)["command"].([]any)
@@ -185,7 +170,6 @@ func TestClusteredNatsHubTailnetHostJoinsWithTheTagsAndAdvertisesWithNoHealthGat
 		len(template["spec"].(map[string]any)["containers"].([]any)))
 }
 
-// The budget lets one tailnet host go at a time, and selects exactly the Deployment's pods.
 func TestClusteredNatsHubTailnetBudget(t *testing.T) {
 	r := runClusteredHub(t, clusteredArgs()).Named(t, podDisruptionBudgetType, clusteredTailnetName)
 	requireClusteredKubernetesChild(t, r)
@@ -250,8 +234,6 @@ func TestClusteredNatsHubTailnetIdentityServiceAccountAndNoSecret(t *testing.T) 
 	})
 }
 
-// priorityClassName reaches the tailnet hosts' pods too, and their Deployment waits on the class's
-// read, as the chart does.
 func TestClusteredNatsHubTailnetTakesThePriorityClass(t *testing.T) {
 	args := clusteredArgs()
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
@@ -261,7 +243,6 @@ func TestClusteredNatsHubTailnetTakesThePriorityClass(t *testing.T) {
 		clusteredChildURN(priorityClassType, "envoy-nats-priority-class"))
 }
 
-// Without tailnet the hub registers none of the tailnet hosts' children.
 func TestClusteredNatsHubWithoutTailnetRegistersNoTailnetHost(t *testing.T) {
 	m := runClusteredHub(t, withoutTailnet(clusteredArgs()))
 	for _, typ := range clusteredHubTailnetTypes {

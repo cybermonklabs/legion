@@ -53,8 +53,6 @@ func TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone(t *testing
 			},
 		},
 		{
-			// The case the marking can get wrong: the same session is a member of the thread and
-			// a credit of its document, and the member wins.
 			name: "a person's reply reaches the session that wrote in the thread, its document's credit notwithstanding",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				plan := seedDocument(t, database, new("T-1"), "plan", second, []model.Actor{second})

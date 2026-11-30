@@ -89,17 +89,13 @@ func TestADeliveredRoleIsLeftOutPastTheAddressBound(t *testing.T) {
 		t.Errorf("the store holds %d tuple(s) with an end past the %d-byte bound, want none", longTuples, graphstore.MaxAddressBytes)
 	}
 
-	// The role of exactly the bound is a node; its page is five bytes longer and left out.
 	requireLiveNode(t, database, graphstore.KindRole, atBound)
 	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(atBound))
-	// The role a byte over the bound is no node, and no page either.
 	requireNoNode(t, database, graphstore.KindRole, pastBound)
 	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(pastBound))
-	// The role the bug met is left out whole, and the batch recorded all the same.
 	requireNoNode(t, database, graphstore.KindRole, blowsBound)
 	requireNoNode(t, database, graphstore.KindPage, graphstore.RolePageID(blowsBound))
 
-	// A record after the over-bound one drains too: the stream is not stuck on it.
 	nextMsg := appendEvent(t, database, broker, model.Event{
 		IssueKey: &issueKey, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{

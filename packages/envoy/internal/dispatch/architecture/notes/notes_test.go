@@ -79,8 +79,6 @@ func TestKindString(t *testing.T) {
 	}
 }
 
-// A note of exactly MaxFileSize bytes passes; one byte more is
-// ErrFileTooLarge naming the path, the size and the limit.
 func TestCheckSize(t *testing.T) {
 	t.Parallel()
 	const path = ".dispatch/architecture/big.md"

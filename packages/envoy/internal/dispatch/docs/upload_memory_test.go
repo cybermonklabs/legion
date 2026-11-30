@@ -133,9 +133,6 @@ func TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound(t *testing.T) {
 	requireWithinRoomBound(t, base, measureRoom(t, agent), writes, time.Since(start), elapsed)
 }
 
-// loadAgent writes into one document as the load harness's agent session does through the API.
-// Its document is the harness's 25 KB spec, its room is kept in use (no idle eviction) with no
-// browser connected, and its choices come from a fixed seed.
 type loadAgent struct {
 	t          *testing.T
 	service    *Service
@@ -242,8 +239,6 @@ func (a *loadAgent) anchoredComment(quote, body string) *loadThread {
 	return thread
 }
 
-// reply answers root as the API does on an anchored thread: it writes the root's record again,
-// replies included.
 func (a *loadAgent) reply(root *loadThread) {
 	a.t.Helper()
 	root.replies = append(root.replies, MarkReply{By: ActorRef(a.actor), Text: "lt reply: " + docstest.SpecSentence(a.r, 20), At: time.Now().UTC().Format(time.RFC3339Nano)})
@@ -254,7 +249,6 @@ func (a *loadAgent) reply(root *loadThread) {
 	}
 }
 
-// editToken replaces the revision token with an edit operation.
 func (a *loadAgent) editToken() {
 	a.t.Helper()
 	if _, err := joinedApplyOps(a.service, a.artifactID, []model.EditOp{{
@@ -265,7 +259,6 @@ func (a *loadAgent) editToken() {
 	a.revision++
 }
 
-// uploadToken reads the document's text, changes its revision token and uploads the whole text.
 func (a *loadAgent) uploadToken() {
 	a.t.Helper()
 	text, err := a.service.Text(context.Background(), a.artifactID)
@@ -323,8 +316,6 @@ func measureRoom(t *testing.T, agent *loadAgent) roomMemory {
 	return memory
 }
 
-// storedDocumentBytes is every byte Postgres holds for the document's Yjs state: its update log,
-// its checkpoint and its named snapshots.
 func storedDocumentBytes(t *testing.T, service *Service, artifactID string) int64 {
 	t.Helper()
 	var stored int64
@@ -338,8 +329,6 @@ func storedDocumentBytes(t *testing.T, service *Service, artifactID string) int6
 	return stored
 }
 
-// requireWithinRoomBound requires what the room retained between base and end to be at most what
-// the store gained plus roomAllowance, and logs both with the bound and the bytes per write.
 func requireWithinRoomBound(t *testing.T, base, end roomMemory, writes int, total, elapsed time.Duration) {
 	t.Helper()
 	retained, stored := end.heap-base.heap, end.stored-base.stored

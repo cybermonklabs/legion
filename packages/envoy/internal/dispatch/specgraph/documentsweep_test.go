@@ -102,8 +102,6 @@ func TestNoNameOfNothingInsideADocumentMovesAStateTowardTrue(t *testing.T) {
 // that moves one there, so the statement above it loses it, which can leave that one met.
 const parentLeftOut = "a statement or a component whose approved document leaves out its parent is at the top of the tree (R1, R15)"
 
-// documentText is one text of a list of YAML documents: the document, its place in the document
-// (yamlPlace), and the text there.
 type documentText struct {
 	doc     int
 	pointer string
@@ -130,7 +128,6 @@ func documentTexts(t *testing.T, data []byte) []documentText {
 	return texts
 }
 
-// textAt is the YAML documents of data in the printer's form, with the text at at written as form.
 func textAt(t *testing.T, data []byte, at documentText, form string) []byte {
 	t.Helper()
 	docs := specDocuments(t, data)
@@ -138,8 +135,6 @@ func textAt(t *testing.T, data []byte, at documentText, form string) []byte {
 	return writeDocuments(t, docs)
 }
 
-// fileAs is the writer of the document sweep that writes data as the spec file file of the files
-// that it is handed (filesWritten).
 func fileAs(file string, data []byte) fileWriter {
 	return func(fsys fstest.MapFS) { fsys[file] = &fstest.MapFile{Data: slices.Clone(data)} }
 }
@@ -201,8 +196,6 @@ func memberLeftOut(base fstest.MapFS, document, without string) map[string][]byt
 	return specFiles
 }
 
-// documentOutOfFiles is the writer of the document sweep that writes without in place of each
-// document document of each spec file of the files that it is handed that holds one (filesWritten).
 func documentOutOfFiles(document, without string) fileWriter {
 	return func(fsys fstest.MapFS) {
 		for _, file := range slices.Sorted(maps.Keys(fsys)) {

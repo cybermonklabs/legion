@@ -83,12 +83,6 @@ const (
 	censusSession = "019a1c0b-3333-7000-8000-000000000001"
 )
 
-// inventoryRow is one row of the inventory this run keeps: what the older build wrote, as that
-// build's own schema holds it. Identity is the row's key, Address the node the store must hold
-// for it, Author who wrote it, Digest the digest of its text and Parent what holds it. Actor is
-// the actor the row records whole, as the row's own JSON, and is empty for a row that records
-// none: Author is what the store's made_by is compared with, and Actor is what decides whether
-// the row names an author the store holds a node for (graphstore.AuthorOf).
 type inventoryRow struct {
 	Kind     string `json:"kind"`
 	Identity string `json:"identity"`
@@ -146,7 +140,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	databaseURL := storetest.Empty(t)
 	older := baseBuild(t)
 
-	// ───── before the migration: the older build writes the rows ─────
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary: older, SigningKey: censusSigningKey,
 		Env: map[string]string{"ENVOY_URL": censusListener(t)},
@@ -174,7 +167,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
 
-	// ───── the two comparisons, apart ─────
 	store := storeAgainstInventory(t, ctx, databaseURL, inventory)
 	projection := projectionsAgainstInventory(t, ctx, databaseURL, inventory)
 	t.Logf("comparison 1, the store against the inventory: %d row(s) the inventory holds and the store lacks, of %d row(s) compared, "+
@@ -199,14 +191,11 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 		t.Errorf("comparison 2: the projection lacks %s %s (%s)", missing.Kind, missing.Identity, missing.Address)
 	}
 
-	// ───── every row naming its node, asserted before any row is compared with a tuple ─────
 	requireEveryRowNamesItsNode(t, ctx, databaseURL, censusProjectedKinds)
 	requireEverySessionOfTheInventoryHoldsItsNode(t, ctx, databaseURL, sessions)
 
-	// ───── every projection row against the tuple that answers it ─────
 	projectionRowsAgainstTheirTuples(t, ctx, databaseURL)
 
-	// ───── only then the store against its projections ─────
 	requireTheCensusWritesNothing(t, ctx, databaseURL, func(readOnly string) {
 		report := runStoreCensus(t, readOnly)
 		requireEveryKindCarriesAPopulation(t, report)
@@ -290,9 +279,6 @@ func gitOutput(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// ───── what the older build writes ────────────────────────────────────────
-
-// seededRows is what the older build wrote, as this run addresses it afterwards.
 type seededRows struct {
 	project, issue, artifact string
 	// mentioned is the issue the seeded document's blocks cite, which gives the block
@@ -349,8 +335,6 @@ func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) seededRows 
 	return seeded
 }
 
-// censusProjectDocument uploads markdown as the document name of project, a document no issue
-// holds, and answers its id.
 func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name, markdown string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"name": name, "content": markdown})
@@ -372,8 +356,6 @@ func censusProjectDocument(t *testing.T, server *dispatchProcess, project, name,
 	return uploaded.Artifact.ID
 }
 
-// censusDocumentComment writes body as a comment on the document no issue holds, as the test's
-// person, and answers its id.
 func censusDocumentComment(t *testing.T, server *dispatchProcess, document, body string) string {
 	t.Helper()
 	input, err := json.Marshal(map[string]string{"body": body})
@@ -444,8 +426,6 @@ const (
 	censusReached  = "019a1c0b-3333-7000-8000-000000000004"
 )
 
-// censusAgentCall sends body to the older build on the shared agent bearer, which names the
-// session it writes as in the body, and fails unless it answers status.
 func censusAgentCall(t *testing.T, server *dispatchProcess, method, path string, body any, status int) []byte {
 	t.Helper()
 	input, err := json.Marshal(body)
@@ -459,8 +439,6 @@ func censusAgentCall(t *testing.T, server *dispatchProcess, method, path string,
 	return answer.body
 }
 
-// seedCensusFollowers opens an ask as censusAsker, which follows it, and follows it as
-// censusFollower through the follower route, as each session's own act.
 func seedCensusFollowers(t *testing.T, server *dispatchProcess, issue string) {
 	t.Helper()
 	asked := censusAgentCall(t, server, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -478,16 +456,11 @@ func seedCensusFollowers(t *testing.T, server *dispatchProcess, issue string) {
 	}, http.StatusNoContent)
 }
 
-// seedCensusDelivery writes a comment on issue mentioning censusReached, which the older build
-// delivers through censusListener once the comment has committed (waitForTheCensusDelivery).
 func seedCensusDelivery(t *testing.T, server *dispatchProcess, issue string) {
 	t.Helper()
 	server.mention(t, issue, "A comment delivered to a session before the store existed.", "session:"+censusReached)
 }
 
-// waitForTheCensusDelivery waits until the older build has settled the attempt that delivered a
-// comment to censusReached sent. The wait is the shared wait: an attempt that never settles sent
-// fails the test naming the session, with the older build's output after it.
 func waitForTheCensusDelivery(t *testing.T, server *dispatchProcess, databaseURL string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -503,8 +476,6 @@ func waitForTheCensusDelivery(t *testing.T, server *dispatchProcess, databaseURL
 	})
 }
 
-// censusListener is a stand-in Envoy listener for the older build: every session it is asked
-// about is live and takes a steer, and every send is handed over at once.
 func censusListener(t *testing.T) string {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -571,8 +542,6 @@ func requireEverySessionOfTheInventoryHoldsItsNode(t *testing.T, ctx context.Con
 		}
 	}
 }
-
-// ───── the inventory ──────────────────────────────────────────────────────
 
 // readInventory reads what the older build wrote out of the database, with this test's own SQL
 // over that build's own columns: no code of this branch produces it, so a row the migration or
@@ -665,8 +634,6 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 	}
 }
 
-// ───── this build's migration and backfill ────────────────────────────────
-
 // runBackfill runs `envoy-dispatch backfill-graph-store` on this build, which is the command a
 // deployment runs once the new binary serves.
 func runBackfill(t *testing.T, databaseURL string) {
@@ -720,11 +687,6 @@ func addressTheRole(t *testing.T, server *dispatchProcess, issue string) {
 // for good.
 var censusLongRole = strings.Repeat("r", 1400)
 
-// addressALongRole routes a fresh issue to a role whose name is past the store's address bound and
-// comments on it, through this build. The publisher meets the role as a destination and leaves its
-// node, its page and the tuples out (outbox.deliveredGraph), so the record commits and the stream
-// drains. The census then names the role in issues.route and the issue's events (addressedRoles),
-// counts it as an address past the bound, and reads no difference for it.
 func addressALongRole(t *testing.T, server *dispatchProcess) {
 	t.Helper()
 	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role past the bound",
@@ -778,8 +740,6 @@ func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dis
 		before-after, artifact, gone)
 }
 
-// ───── the two comparisons ────────────────────────────────────────────────
-
 // censusComparison is what one comparison of this run read: how many rows it held against the
 // other side, how many of those carried an author and a document to hold as well, and the rows
 // the inventory holds and that side lacks. The counts are the denominators the run prints beside
@@ -809,24 +769,10 @@ func requireADenominator(t *testing.T, clause string, denominator int) {
 	}
 }
 
-// storedNode is what the store says of one node, as this comparison reads it: who made it, who
-// its current authored_by tuples name, and the document it is in, each read out of the store
-// alone.
 type storedNode struct {
 	state, author, authoredBy, parent string
 }
 
-// storeAgainstInventory holds the store to the inventory, row by row: every comment and every
-// block of the inventory has a node of its own kind, the comment's node names the author the
-// row recorded, its authored_by tuple names that author exactly where the row records one, and
-// the node's own tuple reaches the document the row belongs to. It answers what it compared and
-// the rows the inventory holds and the store lacks, and reports a node that holds a different
-// author or a different document as a difference of its own.
-//
-// The parent is read the way a current read reads it: the newest in_document tuple of a block
-// and the newest owned_by of a comment, each kept while it asserts, resolved to the artifact the
-// address names. The authored_by tuples are read the same way: the newest tuple at each far end,
-// kept while it asserts.
 func storeAgainstInventory(t *testing.T, ctx context.Context, databaseURL string, inventory []inventoryRow) censusComparison {
 	t.Helper()
 	conn := censusConnect(t, ctx, databaseURL)
@@ -970,17 +916,11 @@ func projectionsAgainstInventory(t *testing.T, ctx context.Context, databaseURL 
 	return read
 }
 
-// ───── every row naming its node, and each row against the tuple that answers it ─────────
-
 // censusProjectedKinds are the kinds a table projects: the kinds whose rows this run holds to
 // the tuples that answer them. The list is the test's own, as censusKinds is, so a kind the
 // schema stops naming is read by a person before this test agrees with it.
 var censusProjectedKinds = []string{"block", "block_ref", "comment"}
 
-// The two tuple kinds a comment states about the documents it hangs under, as the writer spells
-// them (api/comment_create.go, and graphcensus's backfill for a comment the older build wrote).
-// A block's are refs.TupleInDocument and graphstore.TuplePartOf, a block reference's is the
-// row's own kind, and the author of any of them is graphstore.TupleAuthoredBy.
 const (
 	censusTupleAnchoredTo = "anchored_to"
 	censusTupleOwnedBy    = "owned_by"
@@ -1028,9 +968,6 @@ func requireEveryRowNamesItsNode(t *testing.T, ctx context.Context, databaseURL 
 		strings.Join(kinds, ", "))
 }
 
-// projectedTuple is one fact a projection row states, as the store must hold it: the kind of row
-// it came from, the row as a failure names it, the node that row names, and the tuple that
-// answers the row.
 type projectedTuple struct {
 	kind             string
 	row              string
@@ -1093,9 +1030,6 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 	}
 }
 
-// censusCommentTuples is what every comment row states: the document that owns it, the document
-// it anchors to where it has one, and its author where the row's actor names one, read through
-// graphstore.AuthorOf, which is the one rule the writers and the readers of this store share.
 func censusCommentTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []projectedTuple {
 	t.Helper()
 	rows, err := conn.Query(ctx, `
@@ -1230,8 +1164,6 @@ type kindCensus struct {
 	addressesPastBound int64
 }
 
-// runStoreCensus runs `envoy-dispatch census --store` on this build and answers what it printed,
-// one entry per kind. A census that refuses fails the run, with its whole report.
 func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	t.Helper()
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "census", "--store")
@@ -1260,8 +1192,6 @@ func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	return read
 }
 
-// censusFields reads one `census: store ` line as the name=value fields it is, and answers nil
-// for a line that is not one.
 func censusFields(line string) map[string]string {
 	const prefix = "census: store "
 	if !strings.HasPrefix(line, prefix) {
@@ -1278,7 +1208,6 @@ func censusFields(line string) map[string]string {
 	return fields
 }
 
-// censusCount reads a count the report printed with thousands separators.
 func censusCount(t *testing.T, text string) int64 {
 	t.Helper()
 	count, err := strconv.ParseInt(strings.ReplaceAll(text, ",", ""), 10, 64)
@@ -1428,8 +1357,6 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 	t.Logf("the census runs on a session whose every transaction is read-only: an update there is refused (%s)", postgres.Message)
 	return readOnly
 }
-
-// ───── the old read beside the new read ───────────────────────────────────
 
 // compareTheOldReadWithTheNew runs the older build's answer beside this build's, over the same
 // database, for each read this child touched, and compares the two field for field. Store-to-

@@ -25,8 +25,6 @@ var (
 	ruleText  = []string{"owed_keys &&", "owed.owed_key"}
 )
 
-// ruleFile and holderFile are the two files that may name the rule: model.go only in the
-// definitions of the rule's statements, and copyrule.go only in Holder's body (ownSpans).
 const (
 	ruleFile   = "internal/dispatch/model/model.go"
 	holderFile = "internal/dispatch/outbox/copyrule/copyrule.go"
@@ -197,9 +195,6 @@ func copyRuleProblems(t *testing.T, sources map[string][]byte) []string {
 	return problems
 }
 
-// ownSpans are the nodes of file, at path, that may name the rule: in model.go each const spec that
-// defines one of the rule's statements, its name and its value, and in copyrule.go the body of
-// Holder, the rule's one reader. Every other node of those two files is read as any file's is.
 func ownSpans(path string, file *ast.File) []ast.Node {
 	var own []ast.Node
 	for _, decl := range file.Decls {

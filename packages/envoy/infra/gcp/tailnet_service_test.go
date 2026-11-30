@@ -91,7 +91,6 @@ shift
 exec "$@"
 `
 
-// tailnetRigStart is the clock every rig starts at.
 const tailnetRigStart = 1000
 
 const (
@@ -101,15 +100,11 @@ const (
 	tailnetRigNode        = "nAAAACNTRL"
 )
 
-// tailnetRig is one pod's state volume, rooted in a test directory, with the stand-ins first on
-// PATH and the host the scripts are rendered from.
 type tailnetRig struct {
 	fake string
 	host tailnetServiceHost
 }
 
-// newTailnetRig is a rig for a host each configure shapes (tailnetWithCertificate), whose
-// tailscaled runs as node selfID ("" for none).
 func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServiceHost)) *tailnetRig {
 	t.Helper()
 	shell := strings.Fields(os.Getenv("ENVOY_TEST_SHELL"))
@@ -161,7 +156,6 @@ func newTailnetRig(t *testing.T, selfID string, configure ...func(*tailnetServic
 
 func tailnetWithCertificate(h *tailnetServiceHost) { h.certificate = tailnetRigCertificate }
 
-// set writes one of the stand-ins' files.
 func (r *tailnetRig) set(t *testing.T, name, content string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(r.fake, name), []byte(content+"\n"), 0o644))
@@ -226,7 +220,6 @@ func (r *tailnetRig) run(t *testing.T, seconds int) ([]tailnetEvent, string) {
 	return r.events(t), string(out)
 }
 
-// tailnetIndexOf is the first event at or after from that contains substr, or -1.
 func tailnetIndexOf(ev []tailnetEvent, from int, substr string) int {
 	for i := max(from, 0); i < len(ev); i++ {
 		if strings.Contains(ev[i].what, substr) {
@@ -236,7 +229,6 @@ func tailnetIndexOf(ev []tailnetEvent, from int, substr string) int {
 	return -1
 }
 
-// tailnetCount is the number of events in ev[from:to] that contain substr.
 func tailnetCount(ev []tailnetEvent, from, to int, substr string) int {
 	n := 0
 	for i := max(from, 0); i < min(to, len(ev)); i++ {
@@ -247,7 +239,6 @@ func tailnetCount(ev []tailnetEvent, from, to int, substr string) int {
 	return n
 }
 
-// tailnetReadyWhile is the first sleep in ev[from:to] that saw the ready file, or -1.
 func tailnetReadyWhile(ev []tailnetEvent, from, to int) int {
 	for i := max(from, 0); i < min(to, len(ev)); i++ {
 		if strings.HasPrefix(ev[i].what, "sleep ") && strings.HasSuffix(ev[i].what, "ready=yes") {
@@ -348,10 +339,6 @@ func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
 	}
 }
 
-// While the node stays unapproved the advertiser leaves the advertisement alone up to
-// tailnetAdvertiseStuckSeconds after it advertised (the negative control), then drains, pauses
-// tailnetDrainPauseSeconds and advertises again, logging the attempt, and waits twice as long
-// before the next. It never writes the ready file.
 func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	r := newTailnetRig(t, tailnetRigNode)
 	ev, out := r.run(t, tailnetAdvertiseStuckSeconds)
@@ -383,9 +370,6 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	}
 }
 
-// While the preStop hook's draining file names the node and is younger than the grace period,
-// the advertiser does nothing: no advertisement and no drain. Once the file is older, it is
-// removed and the node is advertised again, with no one deleting the pod.
 func TestTailnetServiceStaysQuietWhileDraining(t *testing.T) {
 	r := newTailnetRig(t, tailnetRigNode)
 	r.set(t, "approved", "")
@@ -439,11 +423,6 @@ fi`, r.host.paths.ready()))
 	}
 }
 
-// With a certificate the advertiser advertises only once the advertise flag names this pod's
-// current node and no preStop hook drains it, orders a certificate only after it has advertised,
-// never for any name but the Service's, and writes the ready file once tailscaled holds it. The
-// three refusals are the negative controls; the drained one runs only as long as its draining file
-// holds.
 func TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode(t *testing.T) {
 	for name, c := range map[string]struct{ flag, draining string }{
 		"no flag":                 {},
@@ -527,8 +506,6 @@ func TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt(t *testin
 	}
 }
 
-// Orders that fail for a reason other than `invalid domain` are bounded: tailnetCertOrderAttempts
-// of them, then the pod drains the Service, orders no more and never becomes ready.
 func TestTailnetServiceWithACertificateBoundsItsOrders(t *testing.T) {
 	r := newTailnetRig(t, tailnetRigNode, tailnetWithCertificate)
 	r.set(t, "cert-mode", "fail")
@@ -547,9 +524,6 @@ func TestTailnetServiceWithACertificateBoundsItsOrders(t *testing.T) {
 	}
 }
 
-// The preStop hook marks the node as draining and takes the ready file away first, then drains
-// the Service, waits tailnetPreStopWaitSeconds and logs the node out, each bounded and each
-// through the pod's own socket.
 func TestTailnetServicePreStopDrainsThenLogsOut(t *testing.T) {
 	r := newTailnetRig(t, tailnetRigNode)
 	r.set(t, "advertised", "")
@@ -619,10 +593,6 @@ func tailnetEnvOf(t *testing.T, h tailnetServiceHost) map[string]corev1.EnvVarAr
 	return env
 }
 
-// The tailscale container's environment: state on a subdirectory of the state volume, never its
-// mount point (tailnetServicePaths.stateDir says why), no Kubernetes Secret for state, no
-// automatic advertisement, a pod-named node, the socket on the state volume, and a SOCKS5 server
-// only when one is asked for.
 func TestTailnetServiceEnv(t *testing.T) {
 	h := tailnetServiceHost{
 		paths: tailnetServicePaths{mount: "/var/lib/example"}, name: tailnetRigService,
@@ -674,8 +644,6 @@ func TestTailnetServiceEnv(t *testing.T) {
 	})
 }
 
-// The serve configs, byte for byte: an HTTPS Service terminating TLS on 443 and proxying to an
-// in-cluster URL, and a TCP Service forwarding two ports.
 func TestTailnetServeConfigs(t *testing.T) {
 	require.Equal(t,
 		`{"Services":{"svc:example-web":{"TCP":{"443":{"HTTPS":true}},"Web":{"example-web.example-tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":"http://example-web.example.svc.cluster.local:8080"}}}}}}}`,
@@ -698,9 +666,6 @@ func tailnetProbeCommand(t *testing.T, p *corev1.ProbeArgs) []string {
 	return out
 }
 
-// The tailscale container's probes: liveness asks tailscaled's LocalAPI through the pod's socket
-// and nothing more; readiness passes only with the ready file, run here under the shell; startup
-// reads containerboot's /healthz.
 func TestTailnetServiceProbes(t *testing.T) {
 	h := tailnetServiceHost{paths: tailnetServicePaths{mount: t.TempDir()}, name: tailnetRigService}
 
@@ -725,7 +690,6 @@ func TestTailnetServiceProbes(t *testing.T) {
 	require.Equal(t, pulumi.StringArray{pulumi.String("/bin/sh"), pulumi.String("-c"), pulumi.String(tailnetPreStopScript(h))}, stop)
 }
 
-// Every container runs unprivileged as the pod's one uid.
 func TestTailnetServiceSecurityContexts(t *testing.T) {
 	pod := tailnetPodSecurity(999)
 	require.Equal(t, pulumi.Int(999), pod.RunAsUser)

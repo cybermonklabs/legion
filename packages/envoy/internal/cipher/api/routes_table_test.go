@@ -36,7 +36,6 @@ func TestEveryAccountRouteDeclaresItsPower(t *testing.T) {
 	}
 }
 
-// callerHolding is the name of some caller that holds p, or "" when no caller name does.
 func callerHolding(p power) string {
 	for name, powers := range accountPowers {
 		if (Account{Name: name, powers: powers}).may(p) {

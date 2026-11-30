@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/enrolauthority_test.go
 //go:build linux
 
 // Which credential an enrolment is signed with, and which operator it states.
@@ -108,8 +107,6 @@ func newEnrolBroker(t *testing.T) *enrolBroker {
 	return b
 }
 
-// verify reads the launcher credential a call's proof was signed with, holding it to the key
-// that credential was minted for.
 func (b *enrolBroker) verify(r *http.Request, method, url string) string {
 	b.t.Helper()
 	v := &proof.Verifier{
@@ -180,8 +177,6 @@ func machineIdentityBroker(t *testing.T, f *enrolBroker) (*Broker, *ecdsa.Privat
 	return b, key, credential
 }
 
-// stubSignIns is a person signed in on the box, as the Broker asks about them: it answers the
-// authority the test gives it, and records every Refused.
 type stubSignIns struct {
 	mu        sync.Mutex
 	authority *cipherclient.Authority
@@ -215,9 +210,6 @@ func (s *stubSignIns) Refused(_ context.Context, credentialID string) error {
 	return nil
 }
 
-// SignedIn names the person and the box key's thumbprint of the sign-in on the box, onBox or else
-// the authority the stub answers, as the record on the box would, and nobody where there is none.
-// It neither counts as an ask nor fails with err: it reads the box, not the broker.
 func (s *stubSignIns) SignedIn() (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,8 +227,6 @@ func (s *stubSignIns) SignedIn() (string, string, error) {
 	return record.Operator, thumbprint, err
 }
 
-// signedIn is the authority of a person signed in on this box: a box key of their own and the
-// credential their trade minted, which carries them as its operator.
 func signedIn(t *testing.T, f *enrolBroker, person, credentialID string) *cipherclient.Authority {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -275,8 +265,6 @@ func TestAMachinesSessionEnrolsWithNoOperatorAtAll(t *testing.T) {
 	}
 }
 
-// TestAMachineLoginsSessionStillStatesItsApprover: where a person approved this machine's login,
-// the credential carries that person, so the enrolment states them exactly as it always has.
 func TestAMachineLoginsSessionStillStatesItsApprover(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -299,9 +287,6 @@ func TestAMachineLoginsSessionStillStatesItsApprover(t *testing.T) {
 	}
 }
 
-// TestASignedInPersonsSessionEnrolsAsThem: with a sign-in on the box, the session is that
-// person's — signed with their box key under their own credential, stating them — and this
-// machine's credential signs nothing.
 func TestASignedInPersonsSessionEnrolsAsThem(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -426,8 +411,6 @@ func TestRevokeFallsBackToTheMachinesOwnCredential(t *testing.T) {
 	}
 }
 
-// TestRevokeUnderOneCredentialIsOneCall: nothing retries a revoke the broker accepted, or one
-// it refused for any reason but "not this credential's".
 func TestRevokeUnderOneCredentialIsOneCall(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -454,7 +437,6 @@ func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
 	signIns := &stubSignIns{}
 	b.SignIns = signIns
 
-	// Before the sign-in: the box offers no authority, so both enrol as this machine.
 	hostSession := func(t *testing.T, pid int) {
 		t.Helper()
 		sess, err := newSession(pid, 77, "example-host:"+strconv.Itoa(pid)+":77", "", nil, nil)

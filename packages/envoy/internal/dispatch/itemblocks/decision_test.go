@@ -165,8 +165,6 @@ func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
 	}
 }
 
-// benchmarkBody is a body of the shape a writer sends: lead text, a quote, a list and a callout,
-// the callout holding what inner holds.
 func benchmarkBody(inner string) string {
 	return "Lead text for the body.\n\n" +
 		"> A quote of what was said before.\n\n" +

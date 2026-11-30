@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/lapse_test.go
 //go:build linux
 
 package helper
@@ -115,7 +114,6 @@ func testGate(t *testing.T) (chan struct{}, func()) {
 	return gate, open
 }
 
-// lapseReason is the last error a lapse records for the fake's terminal renew refusal.
 const lapseReason = "the broker refused this session's renew (ENROLLMENT_NOT_LIVE); enrolling again"
 
 // TestAProofInvalidRenewKeepsTheEnrollment: only ENROLLMENT_NOT_LIVE (or an older broker's
@@ -361,9 +359,6 @@ func TestARenewThatFailsTransientlyKeepsTheLease(t *testing.T) {
 	}
 }
 
-// registerEnrolled registers the session of the process the rig presents as its caller (callerPID;
-// this test process when unset) through startRegister, and returns the helper's answer once that
-// session has enrolled, failing t on any other answer.
 func registerEnrolled(t *testing.T, r *rig) Response {
 	t.Helper()
 	got := testwait.Receive(t, "the session's register to answer once the session enrolled", startRegister(t, r, nil))
@@ -440,8 +435,6 @@ func registerWaiting(t *testing.T, srv *Server) <-chan struct{} {
 	return waiting
 }
 
-// freshEnrollment waits for the answer registerWaitBlocked's call gives once the session enrolls
-// again, requires it to name an enrollment none of stale holds, and returns that enrollment id.
 func freshEnrollment(t *testing.T, replies <-chan callAnswer, stale ...string) string {
 	t.Helper()
 	got := testwait.Receive(t, "register --wait to answer once the re-enrollment was released", replies)
@@ -496,9 +489,6 @@ func TestARegisterWaitIsReadOnTheRigsOwnServer(t *testing.T) {
 	freshEnrollment(t, replies, lapsed)
 }
 
-// TestNotEnrolledNamesTheLastAttemptOnlyWhenThereIsOne: a session enrolling with no failure yet
-// (before its first attempt returns) is told only that it is not enrolled; one whose last attempt
-// failed is told why.
 func TestNotEnrolledNamesTheLastAttemptOnlyWhenThereIsOne(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -568,8 +558,6 @@ func TestAPriorEnrollmentOfAReplacedCredentialDoesNotStrandTheSession(t *testing
 	}
 }
 
-// recordPrior saves a session record at state for a live child process, as a helper that
-// enrolled it under id would have left it, and returns the child's pid.
 func recordPrior(t *testing.T, state, id string) int {
 	t.Helper()
 	child := sleeper(t)
@@ -623,9 +611,6 @@ func TestARestartWithNoLoginKeepsThePriorEnrollmentOnDisk(t *testing.T) {
 	}
 }
 
-// TestASecondRestartBeforeTheLoginStillRevokesThePriorEnrollment: the helper restarts, and
-// restarts again before anyone logs in. The second start must still find the prior enrollment
-// on disk and, once logged in, revoke it before enrolling the session afresh.
 func TestASecondRestartBeforeTheLoginStillRevokesThePriorEnrollment(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -645,7 +630,6 @@ func TestASecondRestartBeforeTheLoginStillRevokesThePriorEnrollment(t *testing.T
 		}
 	}
 
-	// The second restart, then the login.
 	r := newRig(t, state)
 	r.login(t)
 	waitFor(t, func() bool {

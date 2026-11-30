@@ -32,18 +32,12 @@ func TestTablesMarkAStepWhoseStackProcessExited(t *testing.T) {
 	if !strings.Contains(md, "| box busy | box busy before / gate |") || !strings.Contains(md, "| 0% | 42% / - |") {
 		t.Fatalf("the Resources table lacks box busy before 42%% beside no gate reading:\n%s", md)
 	}
-	// The killed step has no resources: its row keeps the box busy before column, empty here, and
-	// its throttling column reads - for a cpu.stat not read.
 	if !strings.Contains(section(md, "Resources"), "| killed (dispatch exited) | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |\n") {
 		t.Fatalf("the killed step's Resources row is not all -:\n%s", md)
 	}
 	checkRowWidths(t, md)
 }
 
-// TestTablesNameTheQuietGatesReadingBesideBoxBusyBefore: the Resources table's box busy before /
-// gate cell gives meta.json's box_busy_before, then the reading of run-step.sh's quiet-box gate the
-// step started on (box_busy_gate), "-" for a reading not taken, and "-" alone for a step with
-// neither; summary.json carries the two readings side by side.
 func TestTablesNameTheQuietGatesReadingBesideBoxBusyBefore(t *testing.T) {
 	before, gate := 0.01, 0.04
 	step := func(name string, meta *metaFile) stepData {
@@ -114,7 +108,6 @@ func section(md, title string) string {
 	return text
 }
 
-// checkRowWidths fails when a table row has more or fewer cells than its table's header.
 func checkRowWidths(t *testing.T, md string) {
 	t.Helper()
 	width := 0
@@ -153,8 +146,6 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 			IdleInXactWithXIDMs: stat{N: 640, P50: 120, P99: 1500, Max: 2000}, IdleInXactNoXIDMs: stat{N: 640, P50: 0, P99: 300, Max: 450},
 			LongestXIDHolders: []xidHolder{{HoldMs: 2400, XactMs: 3100, Query: "update a | b"}, {HoldMs: 2100, XactMs: 2500, Query: ""}}},
 	}
-	// Samplers that failed: the lock probe and the transaction-id hold sampler never connected, the
-	// ungranted-lock sampler's reads all failed, the transaction-id probe has no rate.
 	failed := summary{
 		Config:          summaryConfig{Step: "failed"},
 		Resources:       &resourcesSummary{},
@@ -195,7 +186,6 @@ func TestTablesRenderTheSamplersAndTheirFailedReads(t *testing.T) {
 	checkRowWidths(t, md)
 }
 
-// noteLine is the line of text that defines mark, "" when none does.
 func noteLine(text, mark string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if strings.HasPrefix(line, mark) {
@@ -205,8 +195,6 @@ func noteLine(text, mark string) string {
 	return ""
 }
 
-// rowCells is the cells of the table row in text whose step cell starts with step, nil when no row
-// does.
 func rowCells(text, step string) []string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if strings.HasPrefix(line, "| "+step) {
@@ -216,9 +204,6 @@ func rowCells(text, step string) []string {
 	return nil
 }
 
-// columnCell is the cell of the table row in text whose step cell starts with step (rowCells), in
-// the column headed column; false where text has no such row or its table no such column. The
-// header is text's first table line, which is the row rowCells finds for an empty step.
 func columnCell(text, step, column string) (string, bool) {
 	row := rowCells(text, step)
 	if index := slices.Index(rowCells(text, ""), column); index >= 0 && index < len(row) {
@@ -227,7 +212,6 @@ func columnCell(text, step, column string) (string, bool) {
 	return "", false
 }
 
-// cellOf is columnCell for a cell the test needs: it fails t where text has no such row or column.
 func cellOf(t *testing.T, text, step, column string) string {
 	t.Helper()
 	cell, ok := columnCell(text, step, column)
@@ -248,8 +232,6 @@ func TestTablesResourcesShowFailedSamplerReadsAsMissing(t *testing.T) {
 		step("clean", fakeSample(0, 8, 90, 20), fakeSample(5, 9, 95, 0), fakeSample(10, 9, 95, 0)),
 	})
 	text := section(md, "Resources")
-	// The columns: heap in use, goroutines, pool waiters, Postgres connections max, connections
-	// waiting on a lock.
 	const heap, goroutines, pool, pgMax, lockWait = 10, 11, 12, 13, 14
 
 	unread := rowCells(text, "unread")
@@ -376,9 +358,6 @@ func TestTablesDoNotShowUnreadCommitsAsZero(t *testing.T) {
 	checkRowWidths(t, md)
 }
 
-// TestTablesMarkAFailedTransactionIDRead: a step whose transaction-id probe failed shows "-" with
-// the mark "(1 failed read)", and the note names resources.xid_read_error; a step with no
-// resources shows "-" unmarked, as every cell of its Resources row.
 func TestTablesMarkAFailedTransactionIDRead(t *testing.T) {
 	md := renderTables([]stepData{
 		{name: "xid-failed", sum: summary{Config: summaryConfig{Step: "xid-failed"}, Resources: &resourcesSummary{XIDReadError: "xid probe: failed to connect"}}},
@@ -623,8 +602,6 @@ func TestTablesRenderEditorsAndRoomsPerStep(t *testing.T) {
 		Config: summaryConfig{Step: "rest-only"},
 		Rooms:  &roomsSummary{RoundTripsNote: "stack.json names no proxy_stats port", ConnectionsNote: "the room sampler runs only in a step with editors", BatchesNote: notServed},
 	}
-	// A build whose /debug/vars answered 404: the note carries the response body, newline and "|"
-	// included; the room sampler's one read failed.
 	notFound := summary{
 		Config: summaryConfig{Step: "rooms-404"},
 		Rooms: &roomsSummary{RoundTripsNote: "stack.json names no proxy_stats port", Connections: &roomConnections{Errors: 1},
@@ -658,10 +635,6 @@ func TestTablesRenderEditorsAndRoomsPerStep(t *testing.T) {
 	checkRowWidths(t, md)
 }
 
-// TestTablesNameTheDashboardTransport: the live table names the transport per step as soon as one
-// step followed the event feed on something other than the dashboard live socket, and a step of a
-// run from before the dashboard probe, whose summary.json has no config.dashboard, reads live
-// there.
 func TestTablesNameTheDashboardTransport(t *testing.T) {
 	step := func(name, dashboard string) stepData {
 		return stepData{name: name, sum: summary{Config: summaryConfig{Step: name, Dashboard: dashboard}}}
@@ -687,9 +660,6 @@ func TestTablesNameTheDashboardTransport(t *testing.T) {
 	checkRowWidths(t, ws)
 }
 
-// TestTablesReadTheOlderLiveTransport: a step directory of a run whose loadgen named the dashboard
-// transport in live.transport (ws, sse or none) and wrote no config.dashboard is read from that
-// field: sse renders as sse, with the transport column and its note, and ws as the live socket.
 func TestTablesReadTheOlderLiveTransport(t *testing.T) {
 	read := func(name, transport string) stepData {
 		t.Helper()

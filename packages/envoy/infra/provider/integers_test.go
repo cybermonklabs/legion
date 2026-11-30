@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// exampleSchema puts an integer everywhere the walk reaches one: a component's own input, a
-// property of an object type it refers to, an element of an array and a value of a map.
 const exampleSchema = `{
 	"resources": {"example:index:Component": {"inputProperties": {
 		"count": {"type": "integer"},
@@ -23,7 +21,6 @@ const exampleSchema = `{
 	"types": {"example:index:Item": {"properties": {"size": {"type": "integer"}, "name": {"type": "string"}}}}
 }`
 
-// fakeProvider serves schema and records whether its own Construct ran.
 func fakeProvider(schema string, schemaErr error, constructed *bool) p.Provider {
 	return p.Provider{
 		GetSchema: func(context.Context, p.GetSchemaRequest) (p.GetSchemaResponse, error) {
@@ -38,10 +35,6 @@ func fakeProvider(schema string, schemaErr error, constructed *bool) p.Provider 
 
 const exampleURN = presource.URN("urn:pulumi:s::p::example:index:Component::example")
 
-// The wrapper refuses a number that is not a whole number within int64's range wherever the
-// schema types it integer, naming the component, its name and the input's path, and never runs
-// the component's own Construct then. A whole number, an unknown, a null and a key the schema does
-// not list reach it. A value inside a secret container is not quoted.
 func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
 	item := func(size float64) property.Value {
 		return property.New(property.NewMap(map[string]property.Value{"size": property.New(size), "name": property.New("example")}))
@@ -85,7 +78,6 @@ func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
 	}
 }
 
-// A schema the wrapper cannot read refuses every Construct rather than skipping the check.
 func TestRefuseFractionalIntegersRefusesWithoutASchema(t *testing.T) {
 	for name, prov := range map[string]func(*bool) p.Provider{
 		"GetSchema fails":   func(c *bool) p.Provider { return fakeProvider("", errors.New("example failure"), c) },

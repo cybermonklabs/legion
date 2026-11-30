@@ -102,7 +102,6 @@ func (s *slowEnrollments) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// freshThumbprint is the thumbprint of a new session key.
 func freshThumbprint(t *testing.T) string {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -123,7 +122,6 @@ type brokerEnrollment struct {
 	Live bool
 }
 
-// enrollmentsOf reads rig's enrollments of runtimeID, oldest first.
 func enrollmentsOf(t *testing.T, rig *ciphertest.Rig, runtimeID string) []brokerEnrollment {
 	t.Helper()
 	// Query's error comes back from the rows, and CollectRows returns it (pgx's Query doc allows this).
@@ -136,7 +134,6 @@ func enrollmentsOf(t *testing.T, rig *ciphertest.Rig, runtimeID string) []broker
 	return got
 }
 
-// liveIDs are the ids of the live rows among rows.
 func liveIDs(rows []brokerEnrollment) []string {
 	var ids []string
 	for _, e := range rows {

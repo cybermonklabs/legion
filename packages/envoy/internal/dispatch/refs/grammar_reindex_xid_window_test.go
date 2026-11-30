@@ -102,9 +102,6 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 		t.Fatalf("the re-index held its transaction id for %d statements, want 2 (its write batch and the COMMIT): it reads or plans with the transaction id held\n%s",
 			len(window.Statements), window.Detail())
 	}
-	// The one statement before the COMMIT is the whole write phase: the block index's first
-	// statement, the reconciliation of the comment's edges, and the owed row's delete, in one
-	// batch the server runs back to back.
 	for _, queued := range []string{
 		"insert into comment_block_state",
 		"delete from refs",
@@ -118,8 +115,6 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	t.Logf("%s\n%s", window.Summary(), window.Detail())
 
-	// What the pass wrote is what a re-index writes: the body's two blocks, the mention the first
-	// holds, the comment's own edge to it, and no owed row.
 	var revision int
 	var owedAt *time.Time
 	if err := database.Pool.QueryRow(ctx, `

@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestARecordsProfilesCarryTheirKindsScopeFromTheSetTheyWereReadIn: what the approval page prints
-// of each name behind a kind comes from the one set recordProfiles reads, with the kind's name and
-// the fingerprint: a stored secret behind a kind by its own tag carries the kind's hosts and its
-// allow rows; a profile whose own allow names a host in every row carries those hosts alone, and
-// one whose own allow holds no row carries no host; a profile behind a kind with no allow carries
-// that nil allow; and a name behind no kind is left out. Read from another set, in which the
-// tag-only secret's tag names another kind, each name carries that set's kind, so nothing of it is
-// read from a policy other than the one given.
 func TestARecordsProfilesCarryTheirKindsScopeFromTheSetTheyWereReadIn(t *testing.T) {
 	t.Parallel()
 	const kinds = `[` +

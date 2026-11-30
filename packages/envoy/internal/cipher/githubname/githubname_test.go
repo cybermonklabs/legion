@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
-// TestValidLoginHoldsWhatAGitHubLoginCanBe: up to 39 ASCII letters, digits, hyphens and
-// underscores, starting with a letter or digit, read as written, so a capital is a login's and a
-// rune that lowercases onto an ASCII letter is not.
 func TestValidLoginHoldsWhatAGitHubLoginCanBe(t *testing.T) {
 	for login, want := range map[string]bool{
 		"ada": true, "Ada": true, "x-": true, "mona-cat_octo": true, "7": true, strings.Repeat("a", 39): true,
@@ -36,8 +33,6 @@ func TestValidRepositoryNameHoldsWhatGitHubCanHold(t *testing.T) {
 	}
 }
 
-// TestLevelRankOrdersTheLevelsGitHubGives: read below write below admin, and every other word,
-// the empty one among them, at 0, below read.
 func TestLevelRankOrdersTheLevelsGitHubGives(t *testing.T) {
 	for level, want := range map[string]int{"read": 1, "write": 2, "admin": 3, "": 0, "Read": 0, "owner": 0} {
 		if got := githubname.LevelRank(level); got != want {
@@ -46,7 +41,6 @@ func TestLevelRankOrdersTheLevelsGitHubGives(t *testing.T) {
 	}
 }
 
-// TestValidPermissionNameHoldsWhatAPermissionIsNamed: lowercase letters and underscores.
 func TestValidPermissionNameHoldsWhatAPermissionIsNamed(t *testing.T) {
 	for name, want := range map[string]bool{
 		"contents": true, "pull_requests": true, "organization_administration": true,
@@ -58,7 +52,6 @@ func TestValidPermissionNameHoldsWhatAPermissionIsNamed(t *testing.T) {
 	}
 }
 
-// TestWriteOnlyPermissionNamesWhatGitHubGrantsAtWriteAlone: workflows and profile, and no other.
 func TestWriteOnlyPermissionNamesWhatGitHubGrantsAtWriteAlone(t *testing.T) {
 	for permission, want := range map[string]bool{
 		"workflows": true, "profile": true, "contents": false, githubname.MetadataPermission: false, "": false,

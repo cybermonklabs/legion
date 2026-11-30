@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// dispatchWorkspaceDomains is signInWorkspaceDomains as a consumer sets it: the other domains the
-// Workspace owns beside signInDomain (example.com in the default fixture).
 var dispatchWorkspaceDomains = []string{"example.net", "example.org"}
 
-// withWorkspaceDomains is base with signInWorkspaceDomains set to domains.
 func withWorkspaceDomains(base func() *gcp.DispatchArgs, domains ...string) func() *gcp.DispatchArgs {
 	return func() *gcp.DispatchArgs {
 		args := base()
@@ -56,14 +53,6 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	}
 }
 
-// signInWorkspaceDomains is refused before anything registers wherever Dispatch could not read it,
-// and an entry Dispatch would refuse at boot is refused here, each refusal a core.InputError naming
-// signInWorkspaceDomains as the schema does, an entry's refusal naming the entry by its index in
-// its message. Dispatch reads the list only with Google sign-in, so it is refused without the
-// sign-in inputs (the clause naming each one still unset), in the sandbox, and beside iapAudience,
-// which replaces Google sign-in. clusterOnly refuses it as it refuses every input that configures
-// Dispatch (TestDispatchClusterOnlyRefusesEveryDispatchInput), and a seed in an entry is refused
-// with every other plain input's (TestDispatchRefusesAnNKeySeedInAPlainInput).
 func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 	const (
 		needsSignIn = "signInWorkspaceDomains needs browser sign-in: it names the other domains of the Google Workspace that signInDomain names, " +
@@ -123,9 +112,6 @@ func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 	}
 }
 
-// signInWorkspaceDomains reaches the pod over the wire a consumer's SDK sends it on, through the
-// plugin's own Construct, in a preview: a plain list of strings, decoded and rendered as the
-// direct path renders it.
 func TestConstructRendersSignInWorkspaceDomainsInAPreview(t *testing.T) {
 	inputs := dispatchConstructBaseInputs()
 	inputs["signInWorkspaceDomains"] = property.New(property.NewArray([]property.Value{property.New("example.net"), property.New("example.org")}))

@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/machine_login_slow_broker_linux_test.go
 //go:build linux
 
 // The real `agent-secrets machine login` against a broker slow to answer the device

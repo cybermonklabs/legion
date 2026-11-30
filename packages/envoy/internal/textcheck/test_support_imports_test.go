@@ -54,8 +54,6 @@ func TestOnlyTestFilesImportTheDeliveryAndLegionSeeders(t *testing.T) {
 	}
 }
 
-// nonTestImporters is each Go file under root, a testdata folder's aside, that is no _test.go file
-// and imports the package path, by its path, and the count of such files that it read.
 func nonTestImporters(t *testing.T, root, path string) (importers []string, read int) {
 	t.Helper()
 	files := token.NewFileSet()

@@ -49,8 +49,6 @@ func TestRefreshKeepsWhatARecentRereadSettled(t *testing.T) {
 	}
 }
 
-// TestRecentNamesExpireAfterListLag pins that the window is bounded: a reread outlives a lagging
-// listing until listLag has passed since it, and after that the listing wins again.
 func TestRecentNamesExpireAfterListLag(t *testing.T) {
 	store := memory.New()
 	loader := policytest.Loader(stale(t, store)) // never lists NEW_KEY
@@ -111,9 +109,6 @@ func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 	}
 }
 
-// TestARefreshStraddlingListLagStillRereadsTheName pins that the window is measured from when the
-// listing was fetched: a reload whose lagging listing was read inside listLag of a reread, but
-// whose Load returns after it ran out, still rereads that name rather than trusting the listing.
 func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	lister := stale(t, store) // lists OLD_KEY and never NEW_KEY
@@ -134,7 +129,6 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 		t.Fatal("reread must drop OLD_KEY")
 	}
 
-	// The listing is fetched inside listLag of the rereads, and Load returns after it ran out.
 	now = reread.Add(listLag - time.Second)
 	lister.fetched = func() { now = reread.Add(listLag + time.Second) }
 	if err := cur.Refresh(context.Background()); err != nil {
@@ -149,11 +143,6 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 	}
 }
 
-// TestAReloadThatCatchesAChangeKeepsItForListLag pins that a reload which, rereading a recent
-// name, finds an answer the live policy did not hold re-anchors that name: a secret deleted after
-// a reread changed its answer, with no reread of its own, is dropped by the next reload's
-// re-describe, and a reload listLag after the reread, from a listing that still predates the
-// delete, keeps it out rather than serving it again.
 func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	lister := stale(t, store) // lists OLD_KEY, agent tier, throughout
@@ -170,8 +159,6 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 		t.Fatalf("reread = %+v; want OLD_KEY served at human tier", lk)
 	}
 
-	// Deleted (from the console, say) while the next reload lists: its listing still shows OLD_KEY,
-	// and its own re-describe finds it gone.
 	now = reread.Add(listLag / 2)
 	lister.fetched = func() { store.Delete(policytest.ID("OLD_KEY")) }
 	if err := cur.Refresh(context.Background()); err != nil {
@@ -241,9 +228,6 @@ func TestARereadThatConfirmsTheLiveAnswerCostsNoReload(t *testing.T) {
 	}
 }
 
-// TestARereadThatConfirmsAMaxGrantSecretCostsNoReload is the same for a secret with a max-grant
-// tag: a Secret compares equal to itself by value, so a reread that finds it unchanged anchors
-// nothing and the next reload describes nothing.
 func TestARereadThatConfirmsAMaxGrantSecretCostsNoReload(t *testing.T) {
 	limited := policytest.TypeSecret("LIMITED_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
 	limited.Tags[policy.TagMaxGrant] = "1h"
@@ -268,9 +252,6 @@ func TestARereadThatConfirmsAMaxGrantSecretCostsNoReload(t *testing.T) {
 	}
 }
 
-// heldCurrent loads an empty namespace's policy and starts a reload whose listing waits until the
-// test ends, returning once that reload holds the writer lock: a reload stuck on a slow Secrets
-// Manager.
 func heldCurrent(t *testing.T) *policy.Current {
 	t.Helper()
 	store := memory.New()
@@ -358,14 +339,12 @@ type abandonedRead struct {
 	pass    int
 }
 
-// hold arms it: the next pass reads answer, and each read after them waits for its context.
 func (s *abandonedRead) hold(pass int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.holding, s.pass = true, pass
 }
 
-// release disarms it: every read answers again.
 func (s *abandonedRead) release() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -526,8 +505,6 @@ func TestARereadWhoseContextEndsBeforeItRecordsItsValueReadAnswersThatError(t *t
 			}()
 			<-readEntered
 
-			// A reload whose listing hangs takes the writer lock while the reread's value read
-			// is out.
 			listEntered, listRelease := store.holdList()
 			reloadDone := make(chan struct{})
 			var reloadErr error
@@ -726,8 +703,6 @@ func valueRefusedLine(id, owner string, firstLoad bool, detail string) string {
 	return line + "\n"
 }
 
-// decodeWhy is policy.DecodeValue's refusal of value read as secretType, which a value refusal
-// carries as its detail. A value the decoder reads is a test bug.
 func decodeWhy(t *testing.T, secretType, value string) string {
 	t.Helper()
 	err := policy.DecodeValue(secretType, value)
@@ -760,8 +735,6 @@ func textValue(value string) string {
 	return value
 }
 
-// unservable is the broker_unservable_secrets sample of the secret whose whole name in the store
-// is id, refused for reason with owner, as the scrape writes it.
 func unservable(id, reason, owner string) string {
 	return `broker_unservable_secrets{secret="` + id + `",reason="` + reason + `",owner="` + owner + `"} 1` + "\n"
 }
@@ -931,14 +904,6 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 	})
 }
 
-// TestAFailingReloadLogsOnceUntilItLoadsAgain pins the reload NewCurrent runs to the same rule: a
-// run of reloads that fail writes LoadFailedMessage once, at its first failure, and the reload that
-// loads again writes LoadRecoveredMessage once, after which a reload of a store that answers writes
-// nothing. The store-read counter shows each reload was made. It runs on the synctest reload
-// shape of TestAReloadItsShutdownEndsLogsNothing, whose bubble moves the clock reload by reload.
-//
-// The named revert: drop the failing flag from the reload loop, logging every failed reload; the
-// second failure's line then fails this test.
 func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}

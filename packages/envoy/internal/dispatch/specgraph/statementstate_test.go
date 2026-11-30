@@ -48,7 +48,6 @@ var (
 		Claim:          "Each delivery of the last hour took less than one second.",
 		ProcedureText:  "The query reads the time of each delivery of the last hour.\nIt returns each delivery that took one second or more.",
 		FailingExample: "A copy of the delivery records with one delivery that took two seconds."}
-	// S supports L1, and S2 supports S: supporters under T, for R1.
 	statementLeafSupporter = Statement{ID: "the-log-keeps-each-stored-message", Kind: KindBehavior, Serves: []string{checkStateLeaf.ID},
 		Text: "The log keeps each stored message until the listener starts again."}
 	statementLeafSupporterCheck = Check{ID: "the-log-returns-each-stored-message", Serves: statementLeafSupporter.ID,
@@ -76,7 +75,6 @@ func TestStatementState(t *testing.T) {
 	t.Parallel()
 	T, L1, L2, P, Q := checkStateTop.ID, checkStateLeaf.ID, statementLeafTwo.ID, statementSupporter.ID, statementFast.ID
 	C1, C2, CP, CT := checkStateCheck.ID, statementLeafTwoCheck.ID, statementSupporterCheck.ID, statementTopCheck.ID
-	// held is the state of a statement whose files hold its approved version 1, which is current.
 	held := func(id, state, reason, detail, own string) StatementState {
 		return StatementState{ID: id, State: state, Reason: reason, Detail: detail, Own: own, HeldVersion: 1}
 	}
@@ -84,8 +82,6 @@ func TestStatementState(t *testing.T) {
 	missing := func(id string) StatementState {
 		return StatementState{ID: id, State: "not_built", Reason: "not_built", Detail: id, Own: "not_built"}
 	}
-	// mainWithL1False is row v-work 8's change: T's own check CT passes at c1, C1 fails, and the
-	// subject is the head c1 of main.
 	mainWithL1False := func(s *checkCase) {
 		s.runOutcome(C1, OutcomeFail)
 		s.Subject.Branch = "main"
@@ -524,7 +520,6 @@ func namedBy(files Tree, p Problem) []string {
 	return named
 }
 
-// withParents is ids and each statement of files above one of them.
 func withParents(files Tree, ids []string) []string {
 	named := slices.Clone(ids)
 	for i := 0; i < len(named); i++ {
@@ -535,9 +530,6 @@ func withParents(files Tree, ids []string) []string {
 	return named
 }
 
-// Derive gives the subject, the state of each check that deriveChecks judges, and the state of each
-// current approved statement in preorder: top statements by id, then the statements under each
-// one by id, depth first.
 func TestDeriveListsEachStatementInPreorder(t *testing.T) {
 	t.Parallel()
 	s := newStatementCase(t)
@@ -556,7 +548,6 @@ func TestDeriveListsEachStatementInPreorder(t *testing.T) {
 	}
 }
 
-// statementIDs is the id of each statement state, in order.
 func statementIDs(s State) []string {
 	var ids []string
 	for _, st := range s.Statements {
@@ -565,8 +556,6 @@ func statementIDs(s State) []string {
 	return ids
 }
 
-// newStatementCase is the base of TestStatementState: TestCheckState's base with CT, L2, P and
-// their checks, each with a pass at c1 and a caught failing example, and the tie of C.
 func newStatementCase(t *testing.T) *checkCase {
 	t.Helper()
 	s := newCheckCase(t)
@@ -579,7 +568,6 @@ func newStatementCase(t *testing.T) *checkCase {
 	return s
 }
 
-// addNodes approves each node with the base's nodes and writes it at the end of spec.yaml.
 func (s *checkCase) addNodes(nodes ...Node) {
 	s.t.Helper()
 	for _, n := range nodes {
@@ -588,8 +576,6 @@ func (s *checkCase) addNodes(nodes ...Node) {
 	}
 }
 
-// addCheck adds the program check c, after the nodes before it, with the tie of C, a pass of its
-// job at c1 and a failing example planted on c1 on which its test failed.
 func (s *checkCase) addCheck(c Check, before ...Node) {
 	s.t.Helper()
 	s.addNodes(append(before, c)...)
@@ -601,7 +587,6 @@ func (s *checkCase) addCheck(c Check, before ...Node) {
 	s.Results = append(s.Results, run, plantedOn(fault, "c1"))
 }
 
-// runOutcome sets the outcome of each run of the check id.
 func (s *checkCase) runOutcome(id string, outcome Outcome) {
 	for i := range s.Results {
 		if s.Results[i].Check == id && s.Results[i].Kind == ResultRun {
@@ -610,7 +595,6 @@ func (s *checkCase) runOutcome(id string, outcome Outcome) {
 	}
 }
 
-// drop takes the nodes with the ids out of the files; the approved spec keeps them.
 func (s *checkCase) drop(ids ...string) {
 	for name, nodes := range s.files {
 		s.files[name] = slices.DeleteFunc(slices.Clone(nodes), func(n Node) bool { return slices.Contains(ids, n.NodeID()) })
@@ -636,15 +620,12 @@ func (s *checkCase) remove(ids ...string) {
 	}
 }
 
-// partlyChecked marks the statement id as partly checked in the approved spec.
 func (s *checkCase) partlyChecked(id string) {
 	node := s.Approved.Nodes[id]
 	node.PartlyChecked = true
 	s.Approved.Nodes[id] = node
 }
 
-// productionPassed is a pass of the production check c under deploy and a failing example on
-// which it failed.
 func productionPassed(c Check, deploy string) []Result {
 	fault := Result{Check: c.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, At: checkStateRun.Add(5 * time.Minute)}
 	return []Result{productionRun(c, deploy, OutcomePass, checkStateRun), fault}

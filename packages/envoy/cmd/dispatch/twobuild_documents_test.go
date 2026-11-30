@@ -69,7 +69,6 @@ type documentSide struct {
 	page     pageParameters
 }
 
-// documentSides is the previous build's side and the current build's, each from its own tree.
 func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 	t.Helper()
 	tree := filepath.Join("..", "..", "internal", "dispatch")
@@ -103,7 +102,6 @@ type elementVersions struct {
 	CreatableSince *int `json:"creatable_since"`
 }
 
-// numbers is the element's since and creatable_since, each 1 where the manifest names none.
 func (e elementVersions) numbers() (since, creatableSince int) {
 	since, creatableSince = 1, 1
 	if e.Since != nil {
@@ -115,7 +113,6 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 	return since, creatableSince
 }
 
-// manifestElement is a node or a mark of the manifest: its name and its two numbers.
 type manifestElement struct {
 	elementVersions
 	Name string `json:"name"`
@@ -158,9 +155,6 @@ func readManifest(t *testing.T, path string) blockManifest {
 	return manifest
 }
 
-// declared is every element the manifest declares, by name: a node or a mark by its own name
-// after "node " or "mark ", a typed block by its name, an attribute as <block>.<attribute>, and an
-// enum choice as <block>.<attribute>=<choice>.
 func (m blockManifest) declared() map[string]elementVersions {
 	declared := map[string]elementVersions{}
 	for _, node := range m.Nodes {
@@ -181,9 +175,6 @@ func (m blockManifest) declared() map[string]elementVersions {
 	return declared
 }
 
-// creatable is R for the manifest: the highest since among the elements an editor of its version
-// may create, by the rule the page states (schemaCreatable in
-// packages/dispatch/web/src/features/doc/schema-creatable.ts) and pmdoc.SchemaCreatable computes.
 func (m blockManifest) creatable() int {
 	creatable := 0
 	for _, element := range m.declared() {
@@ -208,8 +199,6 @@ type pageParameters struct {
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
 
-// page is what a page built with this manifest presents: schema_version, and schema_creatable
-// when that build's page sends it.
 func (m blockManifest) page(sendsCreatable bool) pageParameters {
 	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
 	creatable := 1
@@ -266,7 +255,6 @@ func appendParagraph(t *testing.T, p *dispatchProcess, artifactID, paragraph str
 		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph + "\n"}}}), http.StatusOK)
 }
 
-// withParagraph is render with paragraph appended as the document's last block.
 func withParagraph(render, paragraph string) string {
 	switch {
 	case render == "":
@@ -365,8 +353,6 @@ type documentSocket struct {
 	endErr     error
 }
 
-// openDocumentSocket opens server's socket for the document with page's parameters, authenticates
-// as the page's provider does, and returns once the server has answered with the socket's scope.
 func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
@@ -395,8 +381,6 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		t.Fatalf("authenticate the document socket: %v", err)
 	}
 	scopes := make(chan string, 1)
-	// read counts the messages the socket has read, which the wait for the answer names when it
-	// gives up: none, or messages of other kinds than the answer.
 	var read atomic.Int64
 	go func() {
 		roomAnswered := false
@@ -496,7 +480,6 @@ func (s *documentSocket) closed() bool {
 	}
 }
 
-// corpusFiles is every markdown file of a corpus directory, by name.
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -1101,14 +1084,11 @@ func issueTwiceMarkdown(key string) string {
 	return "# The issue twice\n\nThe issue is " + key + ".\n\nIts plan: dispatch://" + key + "/plan.\n"
 }
 
-// documentEdgesWritten is a document's refs rows and its blocks' edges as the writer indexed them.
 type documentEdgesWritten struct {
 	id           string
 	refs, blocks []string
 }
 
-// writtenEdges reads document artifactID's edges as they stand, which the caller has just had the
-// writer index.
 func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEdgesWritten {
 	t.Helper()
 	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
@@ -1118,14 +1098,12 @@ func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEd
 	return written
 }
 
-// back reports whether the document's edges are the ones the writer wrote.
 func (written documentEdgesWritten) back(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	return slices.Equal(documentRefs(t, builds, written.id), written.refs) &&
 		slices.Equal(documentBlockEdges(t, builds, written.id), written.blocks)
 }
 
-// formsOwed reports whether refs_forms_owed holds document artifactID.
 func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	t.Helper()
 	var owed bool
@@ -1162,7 +1140,6 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
 	twice := writtenEdges(t, builds, issueTwice)
 
-	// A version alone: the reader creates the same text the writer indexed in twin.
 	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
 	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
 	// The waits on a build's block index here (this one, the wait for the writer's documents to owe
@@ -1225,8 +1202,6 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		})
 }
 
-// rebuildRefsOnPrevious runs the previous build's `envoy-dispatch rebuild-refs` against the pair's
-// database, as an operator runs it during a roll, and returns what it printed.
 func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -1243,8 +1218,6 @@ func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
 	return string(output)
 }
 
-// refRowsMoved is what got lacks of written, and what it holds of a kind written holds a row of
-// that written does not.
 func refRowsMoved(got, written []string) (lost, added []string) {
 	kinds := map[string]bool{}
 	for _, row := range written {

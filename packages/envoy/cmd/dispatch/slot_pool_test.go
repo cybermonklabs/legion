@@ -126,10 +126,6 @@ func TestASecondStartNeverWaitsForASlot(t *testing.T) {
 	})
 }
 
-// slotsWithATakeOfTwoQueued is a pool of four slots of its own in TestASecondStartNeverWaitsForASlot's
-// state. Two slots are held across a pause, t's first process holds a third (reserving two first
-// when reserve is set), and a take of two is queued. When t ends, its own slots go back through
-// its cleanups, and the queued take must then be served.
 func slotsWithATakeOfTwoQueued(t *testing.T, reserve bool) *processSlots {
 	t.Helper()
 	slots := newProcessSlots(4)
@@ -184,8 +180,6 @@ func startOnItsOwnGoroutine(t testing.TB, slots *processSlots, state string) (st
 	}
 }
 
-// namedTB is a test as processSlots sees it under another name: everything but Name is the
-// wrapped test's, its cleanups, its Setenv and its failures among them.
 type namedTB struct {
 	testing.TB
 	name string
@@ -193,13 +187,6 @@ type namedTB struct {
 
 func (n namedTB) Name() string { return n.name }
 
-// Sibling subtests are tests of their own (processSlots): parallel subtests each take their own
-// first slot. With one count for a whole root test, the second sibling's first start counted the
-// first sibling's process as its own and was refused (dispatch-memory job 138518824605, every row
-// of TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound). Rows run one after another
-// each take a slot for their own process once the row before has given its back. And a subtest
-// uses the slots its parent reserved, as TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound's
-// rows do.
 func TestASubtestHoldsTheSlotsOfTheTestsAboveIt(t *testing.T) {
 	t.Parallel()
 	// Sibling b starts while sibling a holds its slot, on every run. Two real parallel subtests
@@ -241,7 +228,6 @@ func TestASubtestHoldsTheSlotsOfTheTestsAboveIt(t *testing.T) {
 	})
 }
 
-// waitQueued waits a bounded time until pool has n takers queued.
 func waitQueued(t *testing.T, pool *slotPool, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
@@ -276,7 +262,6 @@ func (s *stoppingTB) Fatal(args ...any) { s.Fatalf("%s", fmt.Sprint(args...)) }
 
 func (s *stoppingTB) FailNow() { s.Fatalf("FailNow") }
 
-// stop is why the TB was stopped, empty when it was not.
 func (s *stoppingTB) stop() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

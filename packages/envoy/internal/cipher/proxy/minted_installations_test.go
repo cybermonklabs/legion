@@ -32,9 +32,6 @@ import (
 // its proxy tag and narrowed by the profile's own allow.
 const mintedSource = "PROFILE_TOKENS"
 
-// mintAhead mints, at the stand-in minting serves, a token of each of acme and ada at the
-// permissions of readOnly, as the deployment's minter mints at GitHub, and answers the
-// github-installations value that minter writes of them and the token it minted for ada.
 func mintAhead(t *testing.T, minting *proxyrulestest.Service) (value, adaToken string) {
 	t.Helper()
 	permissions := map[string]string{"contents": "read", "metadata": "read"}

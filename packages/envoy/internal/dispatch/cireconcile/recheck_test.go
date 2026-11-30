@@ -91,8 +91,6 @@ func TestALookupGitHubFailedToAnswerIsAskedAgainAtTheNextPass(t *testing.T) {
 
 	h.pass()
 
-	// The failure is skipped as every failure the pass cannot read as an answer is: named at
-	// WARN and counted in defaults_skipped, and never as a repository without the App.
 	line := h.passLine()
 	if got := number(t, line, "defaults_skipped"); got != 1 {
 		t.Errorf("the pass GitHub failed reports %d repositories skipped, want 1: %v", got, line)
@@ -143,7 +141,6 @@ func TestTheAnswerHeldAboutARepositoryTheOrderHasLeftIsForgotten(t *testing.T) {
 		t.Fatalf("the Reconciler holds no answer about %s after the pass that asked: %v", uninstalledRow, h.reconciler.absent)
 	}
 
-	// The issue names another repository, so nothing names this one any longer.
 	if _, err := h.pool.Exec(h.ctx, `update issues set repo = $2 where repo = $1`, uninstalledRow, rowRepository); err != nil {
 		t.Fatalf("move the issue off %s: %v", uninstalledRow, err)
 	}

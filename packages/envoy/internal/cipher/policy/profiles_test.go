@@ -28,14 +28,10 @@ func profilesFile(profiles ...string) string {
 	return `{"profiles": [` + strings.Join(profiles, ",\n") + `], "kinds": ` + policytest.Kinds + `}`
 }
 
-// githubWrite is the second profile of a malformed row: a GitHub profile whose github block is
-// the row's.
 func githubWrite(block string) string {
 	return `{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "github": ` + block + `}`
 }
 
-// adminPAT is the second profile of a malformed row about a proxy key: a stored value behind the
-// proxy, whose proxy key is the row's.
 func adminPAT(proxy string) string {
 	return `{"name": "GITHUB_ADMIN_PAT", "proxy": ` + proxy + `}`
 }
@@ -46,7 +42,6 @@ func minted(block string) string {
 	return `{"name": "TEST_MINTED_TOKEN", "proxy": ` + block + `}`
 }
 
-// repositories is n repositories of example-org, as github.repositories writes them.
 func repositories(n int) string {
 	names := make([]string, n)
 	for i := range names {
@@ -144,8 +139,6 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 	})
 }
 
-// resultsProxy is the proxy block of the results capability, oauthwire.AirlockResultsName: one
-// exact host, Authorization alone, the results routes and kind dpop.
 const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": ["Authorization"], "kind": "dpop",
   "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}, {"method": "POST", "pathPrefix": "/api/v1/issues/"}]}`
 
@@ -158,13 +151,9 @@ const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": [
 // proxy block of kind dpop. The control is the name and the dpop block alone, which parses into
 // the airlock's entry of kind dpop.
 func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) {
-	// results is a profile of the results capability's name: the fields given, then its proxy
-	// block.
 	results := func(fields string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + fields + resultsProxy + `}`
 	}
-	// resultsOfKind is the results capability's profile with resultsProxy's block, its kind member
-	// written as kind ("" for none).
 	resultsOfKind := func(kind string) string {
 		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + strings.Replace(resultsProxy, `"kind": "dpop",`, kind, 1) + `}`
 	}

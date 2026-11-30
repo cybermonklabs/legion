@@ -8,11 +8,8 @@ import (
 	"testing"
 )
 
-// checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// CheckRun reads one check run by its id and answers its id, its name and its commit, the three
-// facts a job's result is held to.
 func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress"}`, checkRunCommit)
@@ -62,7 +59,6 @@ func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	}
 }
 
-// A client with no App key answers ErrNoAppKey, as every read of this package does.
 func TestCheckRunWithNoAppKey(t *testing.T) {
 	var client *Client
 	if _, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrNoAppKey) {

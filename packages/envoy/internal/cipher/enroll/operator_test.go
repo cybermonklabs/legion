@@ -8,9 +8,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor: a person's session answers that person,
-// a service's pod, which acts for nobody, answers the empty string, and so does each once ended;
-// an id no row has is ErrNoEnrollment, never a person.
 func TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

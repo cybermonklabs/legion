@@ -1,9 +1,3 @@
-// approve_capability_test.go drives the REAL compiled broker's approve capability end to end: a
-// profiles file whose dpop block is named DISPATCH_APPROVE_TOKEN turns it on, a person's sign-in is
-// traded for its placeholder, and a request through the proxy port with that placeholder reaches
-// the private destination as a token the broker minted, bound to its pod's own key, acting for
-// the person and for nothing but approve. The helpers are main_test.go's, token_exchange_test.go's
-// and person_signin_test.go's.
 package main
 
 import (
@@ -29,22 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// The approve capability's host in these rows, the line the boot names it in, and the route a
-// review is sent to.
 const (
 	approveHost       = "dispatch.test"
 	approveLine       = "broker: the approve capability"
 	approveReviewPath = "/api/v1/artifacts/artifact-1/versions/1/reviews"
 )
 
-// approveProfiles is a profiles file of the one dpop block DISPATCH_APPROVE_TOKEN, binding
-// approveHost in Authorization alone and allowing a document's reviews.
 func approveProfiles() string {
 	return `{"profiles": [{"name": "DISPATCH_APPROVE_TOKEN", "proxy": {"hosts": ["` + approveHost + `"], "headers": ["Authorization"],
 	"allow": [{"method": "POST", "pathPrefix": "/api/v1/artifacts/"}], "kind": "dpop"}}]}`
 }
 
-// recordedRequest is what the stand-in destination keeps of one request it was sent.
 type recordedRequest struct {
 	method, path         string
 	authorization, proof []string
@@ -54,8 +43,6 @@ type recordedRequest struct {
 // (oauth.Provider.MintGrantToken).
 const mintLine = "broker: minted a grant's token"
 
-// postThroughProxy sends one POST to approveHost's path through the proxy port, with the grant's
-// placeholder as its one Authorization header, and answers the status, the body and the headers.
 func postThroughProxy(t *testing.T, client *http.Client, path, held string) (int, string, http.Header) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, "https://"+approveHost+path, strings.NewReader(`{"state": "approved"}`))
@@ -73,18 +60,6 @@ func postThroughProxy(t *testing.T, client *http.Client, path, held string) (int
 	return answer.StatusCode, string(body), answer.Header
 }
 
-// TestTheBootServesTheApproveCapabilityOfItsDPoPBlock: a broker whose profiles hold the dpop block
-// DISPATCH_APPROVE_TOKEN, on the host BROKER_PROXY_PRIVATE_UPSTREAM sends to a stand-in Dispatch on
-// loopback, logs the capability with the digest of that block and destination
-// (config.MintedEntryDigest). A person's sign-in that asks for the proxy placeholder is answered
-// it, with the proxy's URL and authority and the block's one host. A comment sent first through
-// the proxy port with that placeholder, to a route the block's allow list does not name, is
-// refused 403 REQUEST_NOT_ALLOWED with nothing minted: no access token is written, no mint line is
-// logged, and the stand-in receives nothing. The review sent after it reaches the stand-in
-// carrying a DPoP token other than the placeholder and a proof, the one token the broker minted;
-// introspection reads that token as the person's, of the scope approve alone, the project scope
-// person and the session, bound to the key the boot logged as the proxy's; and the broker logged
-// the token's SHA-256 and that key's thumbprint, never the token.
 func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -231,9 +206,6 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 	}
 }
 
-// TestABrokerWithoutTheApproveBlockRefusesThePlaceholder is the control of the test above: the
-// same broker with no profiles file logs the capability off and refuses the same trade
-// invalid_request, so the placeholder comes from the DISPATCH_APPROVE_TOKEN block.
 func TestABrokerWithoutTheApproveBlockRefusesThePlaceholder(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)

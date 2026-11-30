@@ -84,8 +84,6 @@ func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	}
 }
 
-// Under -allow-foreign, -metrics is the one endpoint that may stay empty: the run then scrapes no
-// metrics, and never the local stack's.
 func TestGuardAllowForeignTakesMetricsOnlyFromItsFlag(t *testing.T) {
 	flags := foreignFlags()
 	e, err := resolveEndpoints(flags, testStack())
@@ -98,7 +96,6 @@ func TestGuardAllowForeignTakesMetricsOnlyFromItsFlag(t *testing.T) {
 	}
 }
 
-// foreignFlags gives every required endpoint flag a foreign value; -metrics stays empty.
 func foreignFlags() endpointFlags {
 	return endpointFlags{
 		url: "http://dispatch.example:8080/", listener: "http://listener.example:9120", nats: "nats://nats.example:4222",
@@ -150,7 +147,6 @@ func TestGuardAllowForeignRefusesAMissingFlag(t *testing.T) {
 			}
 		}
 	}
-	// With -url and -token-file only, the refusal names the first flag left empty.
 	_, err := resolveEndpoints(endpointFlags{url: "http://127.0.0.1:18777", token: "x", allowForeign: true}, testStack())
 	var missing *missingForeignFlagError
 	if !errors.As(err, &missing) || missing.Flag != "-listener" {
@@ -184,9 +180,6 @@ func credentialFiles(t *testing.T) endpointFlags {
 	return f
 }
 
-// TestGuardReadsCredentialFiles: each credential that carries a secret is the content of the
-// file its -…-file flag names, trailing white space trimmed, and the file form alone satisfies
-// -allow-foreign, so a caller gives the three on no command line at all.
 func TestGuardReadsCredentialFiles(t *testing.T) {
 	isolatePG(t)
 	e, err := resolveEndpoints(credentialFiles(t), testStack())
@@ -246,8 +239,6 @@ func TestGuardRefusesAnUnusableCredentialFile(t *testing.T) {
 	}
 }
 
-// TestGuardPrintsNoURLPassword: a foreign URL that does not parse is refused naming its flag
-// alone, and a failed guard check names the endpoint without its userinfo, user or password.
 func TestGuardPrintsNoURLPassword(t *testing.T) {
 	isolatePG(t)
 	const password = "url-password-51d2"
@@ -421,10 +412,6 @@ func TestACommandLineSecretIsRefusedBeforeAnyOtherInput(t *testing.T) {
 	}
 }
 
-// TestAStrayArgumentIsRefused: the replay commands take no positional argument, and each refuses
-// one right after the parse, before it reads its bundle or connects, as every other command of
-// this package does. A credential flag after the stray argument is refused first, naming its file
-// form (TestACredentialOnTheCommandLineIsRefused).
 func TestAStrayArgumentIsRefused(t *testing.T) {
 	isolatePG(t)
 	for command, run := range map[string]func([]string) error{
@@ -438,8 +425,6 @@ func TestAStrayArgumentIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheTokenFilesAreRead: what a command reads in place of a token flag is the file its
-// -…-file form names, trailing white space trimmed, given on the command line as a caller gives it.
 func TestTheTokenFilesAreRead(t *testing.T) {
 	isolatePG(t)
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -506,9 +491,6 @@ func TestAPostgresPasswordOnTheCommandLineIsRefused(t *testing.T) {
 		"-token-file", credentialFileAt(t, "dispatch-token", "cluster-agent-token\n"),
 		"-listener-token-file", credentialFileAt(t, "listener-token", "cluster-listener-token\n"),
 	}
-	// Each command that takes -pg, through what it does before its first connection. A value
-	// with no password gets past the refusal looked for here, to the next check of the command
-	// or to no error at all.
 	commands := map[string]func(pg []string) error{
 		"run": func(pg []string) error {
 			fs := flag.NewFlagSet("run", flag.ContinueOnError)

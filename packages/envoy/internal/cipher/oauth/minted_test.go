@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// mintedGrant is a minted grant acting for person under the session ses_minted_test, holding
-// scope, that ends at expires.
 func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: person, Session: "ses_minted_test", Principal: person, Scopes: []string{scope},

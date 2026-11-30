@@ -23,13 +23,10 @@ func stallWarningHead(pendingFor time.Duration) string {
 	return stallWarningHeadOf(" pending_for=" + pendingFor.String())
 }
 
-// stallWarningHeadNoPendingFor is the head of a warning carrying no pending_for field at all.
 func stallWarningHeadNoPendingFor() string {
 	return stallWarningHeadOf("")
 }
 
-// stallWarningHeadOf writes the head with the pending_for field already rendered: either
-// " pending_for=<value>" or nothing at all.
 func stallWarningHeadOf(pendingFor string) string {
 	return `time=` + stallWarningAt.Format(time.RFC3339Nano) + ` level=WARN msg="` + events.StallWarning + `"` + pendingFor +
 		` observed_id=2 safe_horizon=0 observer_xid=4021`
@@ -65,20 +62,15 @@ func stallWarningHolderOf(application, database, query string) string {
 	return stallWarningHolderSince(application, database, query, stallWarningAt.Add(-2*OwnHoldBound))
 }
 
-// stallWarningHolderSince writes those fields for a holder whose transaction began at since.
 func stallWarningHolderSince(application, database, query string, since time.Time) string {
 	return ` holder=backend pid=1188 xact_start=` + since.Format(time.RFC3339Nano) + ` state=active` +
 		` application_name=` + application + ` database=` + database + ` query=` + query
 }
 
-// stallWarningLineHeldFor is stallWarningLine for a holder whose own transaction had stood held
-// when the warning named it, whatever pendingFor says of the oldest pending observation.
 func stallWarningLineHeldFor(database string, pendingFor, held time.Duration) string {
 	return stallWarningHead(pendingFor) + stallWarningHolderSince("psql", database, `"begin; select 1"`, stallWarningAt.Add(-held))
 }
 
-// heldRead is the holder a watch reads itself (readHolder) when the instance's oldest transaction
-// holding an id is one of database's that began since ago.
 func heldRead(t *testing.T, database string, since time.Duration) Warning {
 	t.Helper()
 	held, found, err := readHolder(heldBy{database: database, since: since})
@@ -245,16 +237,12 @@ func TestAWatchInTheTestsOwnProcessIsEndedBySilenceNowhere(t *testing.T) {
 	const ownDatabase = "dispatch_test_ab"
 	const what = "an event of events"
 	none := func() []Warning { return nil }
-	// pastBoth moves watch's clocks so that it began, and last counted a warning or a holder,
-	// twice the longer of Base and Extension ago, and gives it no drain.
 	pastBoth := func(watch *Watch) *Watch {
 		watch.began = time.Now().Add(-2 * max(Base, Extension))
 		watch.rose = watch.began
 		watch.drain = time.Time{}
 		return watch
 	}
-	// inProcess is a watch in the test's own process reading the holder through probe, begun twice
-	// the longer of Base and Extension ago when past is true, and given no drain.
 	inProcess := func(t *testing.T, probe Querier, past bool) *InProcessWatch {
 		watch := newInProcessWatch(t, ownDatabase, probe)
 		if past {
@@ -290,8 +278,6 @@ func TestAWatchInTheTestsOwnProcessIsEndedBySilenceNowhere(t *testing.T) {
 				t.Errorf("past Base, %s: Failure = %q, want the wait to go on", name, failure)
 			}
 		}
-		// A foreign holder read once, then past Extension since: the watch reads it again and
-		// goes on.
 		reads := 0
 		foreign := inProcess(t, readsCounted{next: heldBy{database: "other_service", since: time.Minute}, reads: &reads}, true)
 		for read := 1; read <= 2; read++ {
@@ -323,7 +309,6 @@ func TestAWatchInTheTestsOwnProcessIsEndedBySilenceNowhere(t *testing.T) {
 		if reads != 2 {
 			t.Errorf("a Failure a Poll after the last read made %d reads in all, want 2", reads)
 		}
-		// A read that found a holder puts the next read Extension away, though Poll has passed.
 		heldReads := 0
 		held := inProcess(t, readsCounted{next: heldBy{database: "other_service", since: time.Minute}, reads: &heldReads}, true)
 		held.Failure(what)
@@ -337,8 +322,6 @@ func TestAWatchInTheTestsOwnProcessIsEndedBySilenceNowhere(t *testing.T) {
 	t.Run("the drain", func(t *testing.T) {
 		held := inProcess(t, heldBy{database: "other_service", since: time.Minute}, true)
 		held.Failure(what)
-		// The read that found the holder was an hour before the drain: the failure says so, and
-		// gives the holder's own age at that read, not the hour.
 		held.heldAt = held.heldAt.Add(-time.Hour)
 		held.drain = time.Now().Add(-time.Millisecond)
 		failure := held.Failure(what)
@@ -357,8 +340,6 @@ func TestAWatchInTheTestsOwnProcessIsEndedBySilenceNowhere(t *testing.T) {
 	})
 
 	t.Run("an own hold", func(t *testing.T) {
-		// The wait's own read of the holder finds a transaction of the test's own database that
-		// has stood twice OwnHoldBound.
 		if failure := inProcess(t, heldBy{database: ownDatabase, since: 2 * OwnHoldBound}, true).Failure(what); !strings.Contains(failure, "a client of the test's own database") || !strings.Contains(failure, "pid 4242") {
 			t.Errorf("an own holder the read found past OwnHoldBound: Failure = %q, want the own-hold failure naming the client", failure)
 		}
@@ -368,8 +349,6 @@ func TestAWatchInTheTestsOwnProcessIsEndedBySilenceNowhere(t *testing.T) {
 	})
 }
 
-// heldBy is a Querier whose holder read (readHolder) finds a transaction of database that began
-// since ago, by the database's own clock.
 type heldBy struct {
 	database string
 	since    time.Duration
@@ -393,18 +372,14 @@ func (h heldBy) Scan(dest ...any) error {
 	return nil
 }
 
-// noHolder is a Querier whose holder read finds no event write of the database open.
 type noHolder struct{}
 
 func (noHolder) QueryRow(context.Context, string, ...any) pgx.Row { return failedRow{pgx.ErrNoRows} }
 
-// failing is a Querier whose holder read fails with err.
 type failing struct{ err error }
 
 func (f failing) QueryRow(context.Context, string, ...any) pgx.Row { return failedRow{f.err} }
 
-// readsCounted is a Querier that counts the holder reads made through it and answers each as next
-// does.
 type readsCounted struct {
 	next  Querier
 	reads *int
@@ -415,10 +390,6 @@ func (r readsCounted) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return r.next.QueryRow(ctx, sql, args...)
 }
 
-// TestReadHolderReadsWhatTheDiagnosisQueryAnswers reads the holder a watch finds itself as the
-// warning the wait judges: naming its database and its client by application_name and pid, and
-// holding for its own age on the database's clock. A read that answers no row is no holder, and
-// a read that fails is an error.
 func TestReadHolderReadsWhatTheDiagnosisQueryAnswers(t *testing.T) {
 	t.Parallel()
 	held, found, err := readHolder(heldBy{database: "dispatch_test_ab", since: 7 * time.Second})

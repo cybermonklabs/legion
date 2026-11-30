@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch project-owner <KEY> <email> gives a project to another full member at any time:
-// here its owner is still a full member, and the project moves all the same, in one transaction
-// that appends project.access_changed as the command. It exits 2, writing nothing, for a key no
-// project holds, for a restricted member, for a login no people row holds, and for wrong
-// arguments.
 func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated).
 	ctx := context.Background()

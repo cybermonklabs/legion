@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// workflows is every workflow of the hold's table, in the design's order.
 func workflows() []Workflow {
 	return []Workflow{WorkflowCutover, WorkflowRollback, WorkflowSelectionRecovery, WorkflowBucketsCreate, WorkflowBucketsRecreate,
 		WorkflowBucketsRestore, WorkflowStreamsUpdate, WorkflowHubRestore, WorkflowStreamsCensus}
@@ -28,9 +27,6 @@ func TestASecondProcessRunningTheSameCommandIsAdmitted(t *testing.T) {
 	}
 }
 
-// admittedOps is a record in which command c of w has every entry it needs before its admission:
-// hold set's intent and done, a done hold prove first for an epochal command, and each command it
-// requires done.
 func admittedOps(w Workflow, c string) []Operation {
 	ops := []Operation{{Command: CommandSet, State: StateIntent}, {Command: CommandSet, State: StateDone}}
 	if Epochal(w, c) {
@@ -45,11 +41,6 @@ func admittedOps(w Workflow, c string) []Operation {
 	return ops
 }
 
-// No command strands a hold. For every workflow and every command, once the command's intent is
-// written and the command can never succeed, its own stop is admitted (it is Stoppable), and after
-// that stop hold abort is admitted, in hub-restore after a done hold prove too; and while any other
-// command's intent is pending, abort is refused ErrBusy. Fails if a command a check can refuse after
-// its intent is not Stoppable: the count of stranded commands is not 0.
 func TestEveryCommandHasAWayOut(t *testing.T) {
 	stranded, checked := 0, 0
 	for _, w := range workflows() {
@@ -152,10 +143,6 @@ func TestACutRunCountsAsAChange(t *testing.T) {
 	}
 }
 
-// Decide refuses in the order its doc gives: each case below meets two refusals, or one that a
-// later check would answer otherwise, and the first in the doc's order must be the answer. Fails if
-// the code's order and the doc's part: with EndIsFinal's check after ErrBusy, the first case
-// answers ErrBusy.
 func TestDecideRefusesInItsDocumentedOrder(t *testing.T) {
 	op := func(c, s string) Operation { return Operation{Command: c, State: s} }
 	set := []Operation{op(CommandSet, StateIntent), op(CommandSet, StateDone)}

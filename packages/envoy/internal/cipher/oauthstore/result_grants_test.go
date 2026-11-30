@@ -16,7 +16,6 @@ import (
 // holds every digest.
 const entryDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// resultGrant is a grant of one run, made under entryDigest and ending at expires.
 func resultGrant(hash string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: hash, Subject: "workflow-results:o/r/.github/workflows/ci-results.yaml",
@@ -26,10 +25,6 @@ func resultGrant(hash string, expires time.Time) oauthstore.MintedGrant {
 	}
 }
 
-// TestAnExpiredResultGrantIsSwept: a live grant reads back from the results kind's table
-// (ResultGrants) by its placeholder's hash and by its id, whole; a grant whose end has passed reads
-// as not live by either while its row is still there, and so does an id no row has or one that is
-// no uuid; Sweep deletes the ended row and keeps the live one.
 func TestAnExpiredResultGrantIsSwept(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

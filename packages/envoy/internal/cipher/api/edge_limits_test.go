@@ -1,6 +1,3 @@
-// edge_limits_test.go holds the edge's own buckets to what a caller on the internet can spend:
-// a person's bucket per address, an IPv6 caller's /64, and the one bucket every caller of a device
-// authorization shares.
 package api_test
 
 import (
@@ -19,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// edgeLogin posts a device authorization naming person at rig's edge from client and answers the
-// status and the OAuth body; mismatched sends as dpop_jkt the thumbprint of another key than the
-// request object's, a request the broker refuses before it writes anything.
 func edgeLogin(t *testing.T, rig *ciphertest.Rig, client, person string, mismatched bool) (int, map[string]any) {
 	t.Helper()
 	form := edgeDeviceForm(t, rig.EdgeURL, person)
@@ -151,7 +145,6 @@ func TestTheEdgeSpendsItsSharedBucketOnlyOnALoginItCanOpen(t *testing.T) {
 	for i, row := range []struct {
 		name string
 		form func() url.Values
-		// code is the broker's code the refusal names; "" is any 4xx refusal that is no 429.
 		code string
 	}{
 		{"another client's id", func() url.Values {

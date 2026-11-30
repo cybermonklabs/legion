@@ -78,8 +78,6 @@ func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	return &dispatchPair{database: database, natsServer: server, nats: url, proxies: map[*dispatchProcess]*testnats.Proxy{}}
 }
 
-// databaseURL is the connection string a process is started with: the database storetest cloned
-// for this test (databaseURLOf).
 func (p *dispatchPair) databaseURL(t *testing.T) string {
 	t.Helper()
 	return databaseURLOf(t, p.database)
@@ -111,7 +109,6 @@ func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
 	return p.a
 }
 
-// name is what a failure calls a process of the pair.
 func (p *dispatchPair) name(one *dispatchProcess) string {
 	if one == p.a {
 		return "A"

@@ -39,10 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTwoPodsOfOneAccountEnrolThemselvesAtOnce: two pods running as one ServiceAccount, each with
-// its own pod UID, its own projected token and its own key directory, run `enroll --pod`
-// concurrently against one broker. Both must succeed and keep working: each ends up with a
-// launcher credential of its own, and the enrollment each made is live under its own key.
 func TestTwoPodsOfOneAccountEnrolThemselvesAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_concurrent_e2e_test.go:54).
 	rig := ciphertest.NewRig(t)
@@ -160,8 +156,6 @@ func TestAPodEnrolsItselfAgainstTheRealBroker(t *testing.T) {
 		t.Fatalf("the enrollment file = %q (%v), want the id it printed, %s", written, err, id)
 	}
 
-	// The broker's own row: the enrollment is this pod's, live, and under a launcher credential
-	// the account's own token login made.
 	var kind, runtimeID, subject string
 	if err := rig.Store.Pool.QueryRow(context.Background(),
 		`select e.kind, e.runtime_id, coalesce(c.subject,'') from enrollments e
@@ -174,7 +168,6 @@ func TestAPodEnrolsItselfAgainstTheRealBroker(t *testing.T) {
 		t.Fatalf("the enrollment = kind %s, runtime %s, under %s; want a pod enrollment of %s under %s", kind, runtimeID, subject, podUID, ciphertest.DaemonAccount)
 	}
 
-	// The re-run: same key, same enrollment, and a lease the renewal pushed out.
 	var before time.Time
 	if err := rig.Store.Pool.QueryRow(context.Background(), `select lease_expires_at from enrollments where id=$1`, id).Scan(&before); err != nil {
 		t.Fatal(err)

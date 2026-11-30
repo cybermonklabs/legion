@@ -53,8 +53,6 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 	if form == nil {
 		t.Fatal("the replaced account's page offers no decision before the revoke")
 	}
-	// held is an Approve from the old page whose route has read the session, live, and whose body
-	// the page has not read yet: the session the route hands the page is this one.
 	held := httptest.NewRequest(http.MethodPost, r.url+"/approve", strings.NewReader(decision(form, "approve").Encode()))
 	held.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	held.Header.Set("Origin", r.url)

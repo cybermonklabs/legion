@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// List returns the records the copy holds a row of, each as the bucket stored it at the revision
-// its row was made from (cachedState), sorted by key. A row whose revision a later write has
-// replaced is left out until the copy takes that write. Only tests list the cache: the summary
-// loop reads a row at a time, through the change feed (attachSummary).
 func (s *Store) List() []State {
 	s.mu.RLock()
 	keys := make([]string, 0, s.cache.Len())
@@ -98,8 +94,6 @@ func testSummarizer(store *Store, debounce time.Duration) *summarizer {
 	return z
 }
 
-// forgetTestSummarizer drops store's summarizer from testSummarizers and detaches it from store,
-// when testSummarizer attached one. openStore runs it when the test that opened store ends.
 func forgetTestSummarizer(store *Store) {
 	testSummarizers.Lock()
 	_, attached := testSummarizers.byStore[store]

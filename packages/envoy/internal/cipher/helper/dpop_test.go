@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/dpop_test.go
-
 package helper
 
 import (
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// dpopClaims is the payload of a DPoP proof the test server read.
 type dpopClaims struct {
 	JTI   string `json:"jti"`
 	HTM   string `json:"htm"`
@@ -28,10 +25,6 @@ type dpopClaims struct {
 	Nonce string `json:"nonce"`
 }
 
-// TestTheDPoPTransportSignsEachTokenRequest: every request the transport carries has an RFC 9449
-// proof that verifies against the machine key embedded in it, names the request's method and its
-// URL without the query, and has a jti of its own. A 400 use_dpop_nonce with a DPoP-Nonce header
-// is retried once, with the nonce, a fresh jti and the same body.
 func TestTheDPoPTransportSignsEachTokenRequest(t *testing.T) {
 	t.Parallel()
 	key, err := proof.NewKey()

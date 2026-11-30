@@ -15,7 +15,6 @@ import (
 // comment gives as context beside its bound.
 const timeApprovalsEnv = "ENVOY_TIME_APPROVALS"
 
-// timeApprovals is whether timeApprovalsEnv was set when the tests started.
 var timeApprovals = os.Getenv(timeApprovalsEnv) != ""
 
 // applyDecision is s.ApplyDecision, called with ctx and the rest as given and answering its results

@@ -14,7 +14,6 @@ import (
 // (policytest.FixtureGitHubOwners): installation tokens a minter outside the broker writes.
 const tokensSourceName = "APP_TOKENS"
 
-// tokensSource is tokensSourceName holding a value the decoder reads.
 func tokensSource() memory.Secret {
 	return policytest.TypeSecret(tokensSourceName, appOwner, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations))
 }
@@ -58,11 +57,6 @@ func TestAGitHubInstallationsSourceIsServedOnlyThroughProfilesOfItsAccounts(t *t
 	}
 }
 
-// TestAGitHubInstallationsSecretIsRefusedWithNoProfileNoOwnersOrAValueTheDecoderRefuses: a
-// github-installations secret no profile names is refused by its own id with a reason of its own
-// (ReasonGitHubInstallationsNoProfile), since every GitHub token the broker hands over is a
-// profile's; one with no github-owners tag is refused github-owners-missing; and one whose value is
-// no installation tokens the decoder reads is refused value-malformed, so no profile of it serves.
 func TestAGitHubInstallationsSecretIsRefusedWithNoProfileNoOwnersOrAValueTheDecoderRefuses(t *testing.T) {
 	id := policytest.ID(tokensSourceName)
 	t.Run("no profile", func(t *testing.T) {

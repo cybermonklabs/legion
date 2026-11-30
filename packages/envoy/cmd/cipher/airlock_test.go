@@ -30,7 +30,6 @@ const testAirlockPlaceholder = "agent-secrets-placeholder-aBcD1234aBcD1234aBcD12
 // that the command's bundle holds both this and the trust it came with.
 const testAirlockCertificate = "-----BEGIN CERTIFICATE-----\nMIIAIRLOCKPROXYCERTIFICATE\n-----END CERTIFICATE-----\n"
 
-// testRelease is a release of one airlock name bound to hosts, with the slots given.
 func testRelease(name string, hosts []string, slots map[string]string) *AirlockRelease {
 	return &AirlockRelease{
 		ProxyURL:      "http://airlock.broker.example:3128",
@@ -261,8 +260,6 @@ func TestAirlockNoProxyReachesTheClusterAPIServerDirectly(t *testing.T) {
 	release := testRelease("AIRLOCK_ME", []string{"api.example.com", "*.cdn.example.com"}, map[string]string{"value": testAirlockPlaceholder})
 	broker := "AGENT_SECRETS_URL=https://broker.internal.example"
 	inherited := "NO_PROXY=intranet.example.org"
-	// The list without the variable: the inherited entry, every fixed entry and the broker's host,
-	// in that order.
 	before := "intranet.example.org," + strings.Join(airlockFixedNoProxy, ",") + ",broker.internal.example"
 	for _, row := range []struct {
 		name    string
@@ -516,8 +513,6 @@ func TestPrepareAirlockWritesTheTrustBundleAndWgetrc(t *testing.T) {
 	}
 }
 
-// TestTrustBundleWithoutASystemOneIsTheProxyAlone: a machine with no trust file to name leaves
-// the command the proxy's certificate and nothing else, which is what it had.
 func TestTrustBundleWithoutASystemOneIsTheProxyAlone(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "not-there.pem")
@@ -744,8 +739,6 @@ func TestPrepareAirlockTwiceForOneGrantKeepsTheDirectoryThatIsThere(t *testing.T
 	if err != nil {
 		t.Fatalf("read the airlock root: %v", err)
 	}
-	// The root holds the key the directory names are keyed with (proxyTrustDirKey) and the one
-	// grant directory, nothing else.
 	names := make([]string, len(entries))
 	for i, entry := range entries {
 		names[i] = entry.Name()
@@ -755,8 +748,6 @@ func TestPrepareAirlockTwiceForOneGrantKeepsTheDirectoryThatIsThere(t *testing.T
 	}
 }
 
-// TestPrepareAirlockFallsBackToTheTemporaryDirectory: a session with no XDG_RUNTIME_DIR writes
-// under TMPDIR, and never into the working directory.
 func TestPrepareAirlockFallsBackToTheTemporaryDirectory(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -1005,7 +996,6 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 			t.Errorf("the command's %s is %q, want %q", key, env[key], want)
 		}
 	}
-	// The bound host is off the inherited list and the entry that names nothing bound is on it.
 	if strings.Contains(env["NO_PROXY"], "api.example.com") || !strings.Contains(env["NO_PROXY"], "intranet.example.org") {
 		t.Errorf("the command's NO_PROXY is %q, want the bound host gone and the other inherited entry kept", env["NO_PROXY"])
 	}

@@ -39,7 +39,6 @@ func expireProcess(t *testing.T, database *store.Store, id string) {
 		id, (processes.LiveWindow + 5*time.Second).Seconds())
 }
 
-// activeIdentityRow is the identity embedder_active records.
 func activeIdentityRow(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var identity string
@@ -49,7 +48,6 @@ func activeIdentityRow(t *testing.T, database *store.Store) string {
 	return identity
 }
 
-// vectorsByModel counts the rows that hold a vector, by the identity that made it.
 func vectorsByModel(t *testing.T, database *store.Store) map[string]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select model, count(*) from embeddings where embedding is not null group by model`)
@@ -72,11 +70,6 @@ func vectorsByModel(t *testing.T, database *store.Store) map[string]int {
 	return counts
 }
 
-// Two server processes whose embedders have different identities: the first to look records its
-// own as active, and the other drops no vector, embeds no row and sends no canary while the active
-// identity's process is live. Once that process's row lapses, the other's identity becomes active,
-// and its pass drops the first identity's vectors and its queue embeds them again. When the first
-// process is live again, its identity stays inactive: the active one is still carried.
 func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -92,7 +85,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	if got := vectorsByModel(t, database); got[configuredIdentity] != seeded || len(got) != 1 {
 		t.Fatalf("vectors after the first process drained = %v, want %d of %q", got, seeded, configuredIdentity)
 	}
-	// One more item, pending, which the inactive process must leave for the active one.
 	seedIssue(t, database, "ACTV", "ACTV-2", "Written while both serve")
 
 	secondEmbedder := newPlaceEmbedder(foreignIdentity)
@@ -117,7 +109,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 		t.Fatalf("active identity after the first process looked = %q, want its own %q", got, configuredIdentity)
 	}
 
-	// The other identity's process is still live (liveProcess stages its heartbeat ahead).
 	expireProcess(t, database, first)
 	cover(t, secondDeps)
 	drain(t, secondDeps)
@@ -128,8 +119,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 		t.Fatalf("vectors once the second identity is active = %v, want %d of %q", got, seeded+1, foreignIdentity)
 	}
 
-	// The first process serves again, its heartbeat staged ahead as liveProcess stages one: the
-	// second identity is still carried, so it stays active.
 	mustExec(t, database.Pool, `update server_processes set heartbeat_at = now() + make_interval(secs => $2) where instance = $1::uuid`,
 		first, stagedAhead.Seconds())
 	firstEmbedder.calls = nil
@@ -144,9 +133,6 @@ func TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds(t *testing.T) {
 	}
 }
 
-// A process of the active identity that restarts registers again with a later start than a live
-// process of another identity. The active identity is carried throughout, so it stays active: the
-// other process drops nothing, and the restarted process embeds.
 func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -156,9 +142,6 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 	liveProcess(t, database, foreignIdentity, time.Minute)
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 
-	// The restart: the new process's row is written before the old one's is deleted, in one
-	// transaction here, and it starts after the other identity's process. Its heartbeat is staged
-	// ahead as liveProcess stages one, and the other process's still is.
 	mustExec(t, database.Pool, `
 		with gone as (delete from server_processes where instance = $1::uuid)
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, heartbeat_at, owner_lock_protocol)
@@ -246,7 +229,6 @@ func TestTwoCeilingsTogetherNeverPassTheLargerOne(t *testing.T) {
 			next.Sub(fake.Now()).Seconds())
 		fake.Set(next)
 	}
-	// Past the window each process stops once its wait is out, counting nothing more.
 	testwait.Until(t, "both processes to stop once the window has passed", func() ([]time.Time, bool) {
 		select {
 		case <-stopped:

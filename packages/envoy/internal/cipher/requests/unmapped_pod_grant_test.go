@@ -72,9 +72,6 @@ func TestAnUnmappedPersonsPodNamesNoOperatorOnItsGrant(t *testing.T) {
 		t.Fatalf("grant %s revoked = %v, %v after dave's refused revoke; want it still live", grantID, revoked, err)
 	}
 
-	// The control: once BROKER_POD_OPERATORS maps the account to dave again, the pod acts for
-	// dave, so the grant names him as its operator and he keeps the exemption, though PRIV does
-	// not list him: he lists the grant and ends it.
 	m.PodOperators[dave.account] = dave.person
 	if !listed(dave.person) {
 		t.Errorf("dave, whose pod the setting maps to him again, does not list grant %s", grantID)
@@ -134,15 +131,6 @@ func TestAnUnmappedPersonsPodsFormerPersonEndsAGrantTheySeeOnlyAsAnyoneMay(t *te
 	requireRevokedBy(t, m, grantID, fixtureOperator)
 }
 
-// TestAPodsAutomaticGrantIsOnThePageOfWhoeverMaySeeIt: a grant a pod took without asking names
-// no approver, so it is on a person's Live grants because of whom the pod acts for. A pod that
-// acts for no person, a service's or a person's pod BROKER_POD_OPERATORS no longer maps, has its
-// grant listed to every signed-in person the person rule shows it to (GrantsForApprover's everyone
-// arm), so a private project's grant is on its people's pages and nobody else's, the unmapped pod's
-// former person among the others. A mapped person's pod acts for its person, so its grant is on
-// that person's page alone. Each pod names its project through its BROKER_EXCHANGE_ACCOUNTS entry.
-// The people asked are dave (the pod's person), sami and carol (PRIV's list), alice (PRIV's owner)
-// and mallory (on neither project).
 func TestAPodsAutomaticGrantIsOnThePageOfWhoeverMaySeeIt(t *testing.T) {
 	t.Parallel()
 	const dave = "dave@example.com"

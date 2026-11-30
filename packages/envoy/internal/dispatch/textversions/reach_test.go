@@ -29,12 +29,6 @@ import (
 // reach test before it runs.
 const reachMargin = 50 * time.Millisecond
 
-// TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent holds the reach before the start of a
-// transaction that wrote an event and is still open: transaction A writes an event and stays open
-// while B's later event commits. The horizon stands below A's event, so a pass of the fill writes
-// neither, and the reach it stores and the reach a read computes stay before A's start; once A
-// commits and before the fill writes its event they still do. Once the fill runs, the reach passes
-// both starts and both events have their rows.
 func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -63,13 +57,6 @@ func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	awaitReachPast(t, database, aStart, b.startedAt)
 }
 
-// TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing holds the reach before the start
-// of an open transaction that has written no event yet: transaction A begins and has written
-// nothing while B's event commits, and the fill writes B's event, which the horizon passes since
-// A holds no transaction id. The reach stays before A's start all the same, since A can still
-// write an event that carries it; once A writes one and commits, and before the fill writes it,
-// the reach still does. Once the fill runs, the reach passes both starts and both events have
-// their rows.
 func TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -96,13 +83,6 @@ func TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing(t *testing.T)
 	awaitReachPast(t, database, aStart, b.startedAt)
 }
 
-// TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten holds the reach before the start of a
-// committed event the fill has not written, though the cursor stands past a later one: A begins
-// first and B second, B's event commits, and then A's, which draws the later id and carries the
-// earlier start. A batch up to the horizon a pass read before A committed writes B's event and
-// not A's, so the cursor stands past an event whose start is later than A's; the reach it stores
-// and the reach a read computes stay before A's start, which no transaction holds open any more.
-// Once the fill runs, the reach passes both starts and both events have their rows.
 func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -141,11 +121,6 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	awaitReachPast(t, database, aStart, b.startedAt)
 }
 
-// TestTheReachStaysBeforeANoInheritMembersOpenTransaction: a login the test creates NOINHERIT,
-// a member of a role that may insert into events and holding no privilege of its own, can write
-// an event after a SET ROLE. While it holds a transaction open, later events commit and the fill
-// writes them, and the reach stays before that transaction's start; once it ends, the reach
-// passes it.
 func TestTheReachStaysBeforeANoInheritMembersOpenTransaction(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -299,15 +274,11 @@ func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 	return database, broker, fill
 }
 
-// openComment is the transaction of a comment.created that commitComment begins and commits at
-// once, begun by beginComment and committed later (commit), so a test can begin it before a wait.
 type openComment struct {
 	tx        pgx.Tx
 	startedAt time.Time
 }
 
-// beginComment begins an openComment on database, rolled back once the test ends where it has not
-// committed.
 func beginComment(t *testing.T, database *store.Store) openComment {
 	t.Helper()
 	tx, startedAt := textversionstest.BeginTransaction(t, database)
@@ -315,8 +286,6 @@ func beginComment(t *testing.T, database *store.Store) openComment {
 	return openComment{tx: tx, startedAt: startedAt}
 }
 
-// commit appends the comment.created of a new comment on issue in c's transaction, as
-// commitComment does, and commits it.
 func (c openComment) commit(t *testing.T, broker *events.Broker, issue string) committedEvent {
 	t.Helper()
 	id := appendComment(t, c.tx, broker, issue, c.startedAt)
@@ -346,8 +315,6 @@ func pastTheMargin(t *testing.T, database *store.Store, start time.Time) {
 	})
 }
 
-// requireReachBefore holds the reach the fill stored, and the reach a read computes now
-// (store.TextVersionsReach), before at.
 func requireReachBefore(t *testing.T, database *store.Store, at time.Time, when string) {
 	t.Helper()
 	stored := readCursorRow(t, database).reach
@@ -381,7 +348,6 @@ func awaitReachPast(t *testing.T, database *store.Store, times ...time.Time) {
 	})
 }
 
-// reachAs reads the reach as database's role, which must have reached a time.
 func reachAs(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	reach, reached, err := database.TextVersionsReach(t.Context())
@@ -391,9 +357,6 @@ func reachAs(t *testing.T, database *store.Store) time.Time {
 	return reach
 }
 
-// createRole creates a role named for kind with options, which CREATE ROLE takes, and drops it
-// once the test ends, its privileges on this database's tables revoked first. A database that
-// refuses to create it fails the test, naming what the test needs.
 func createRole(t *testing.T, database *store.Store, kind, options string) string {
 	t.Helper()
 	name := "keyword_fill_" + kind + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -414,8 +377,6 @@ func createRole(t *testing.T, database *store.Store, kind, options string) strin
 	return name
 }
 
-// createLoginRole creates a login role named for kind, with options and a password of its own
-// (createRole), and answers its name and password.
 func createLoginRole(t *testing.T, database *store.Store, kind, options string) (string, string) {
 	t.Helper()
 	password := strings.ReplaceAll(uuid.NewString(), "-", "")

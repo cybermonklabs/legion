@@ -61,9 +61,6 @@ func TestCheckPlanRatingTakesExactlyTheRatingsTheDaemonTakes(t *testing.T) {
 	}
 }
 
-// CheckPlanRating answers the first rule a rating breaks, in the order its callers' refusals name
-// them: the scale, then a blank reason, then a reason past PlanReasonMax code points, a character
-// outside the Basic Multilingual Plane counting once.
 func TestCheckPlanRatingAnswersTheFirstRuleARatingBreaks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

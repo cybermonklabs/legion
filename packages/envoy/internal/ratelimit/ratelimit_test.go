@@ -8,8 +8,6 @@ import (
 
 var t0 = time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 
-// TestKeyedAllowsABurstThenOnePerEveryForEachKey pins the bucket: Burst requests at once, then one
-// per Every, and one key's requests never spend another's.
 func TestKeyedAllowsABurstThenOnePerEveryForEachKey(t *testing.T) {
 	k := NewKeyed(Limit{Every: time.Minute, Burst: 2})
 	if !k.AllowAt("a", t0) || !k.AllowAt("a", t0) {
@@ -90,9 +88,6 @@ func TestASharedRefusalSpendsNothingOfTheKeys(t *testing.T) {
 	}
 }
 
-// TestAGivenBackRequestCanBeTakenAgain pins TakeAt's give-back: a request given back is in its
-// bucket again, even when the give-back comes after another caller's take, and the other caller's
-// request stays taken.
 func TestAGivenBackRequestCanBeTakenAgain(t *testing.T) {
 	k := NewKeyed(Limit{Every: time.Minute, Burst: 2})
 	giveBack, ok := k.TakeAt("a", t0)
@@ -132,7 +127,6 @@ func TestAGivenBackRequestComesBackAfterALaterTake(t *testing.T) {
 		givenBack time.Duration
 		want      int
 	}{
-		// The two takes leave 2 requests at the later one, and the give-back makes them 3.
 		{"an emptied bucket", limit.Burst - 1, later, 3},
 		// The two takes leave 59 at the later one, 59.5 half an Every on, and the give-back fills
 		// the bucket to its 60 and not to 60.5.
@@ -155,8 +149,6 @@ func TestAGivenBackRequestComesBackAfterALaterTake(t *testing.T) {
 			}
 			giveBack(t0.Add(row.givenBack))
 			giveBack(t0.Add(row.givenBack))
-			// The bucket is counted at its last event: the give-back, or the later take where the
-			// give-back is stamped before it.
 			at := t0.Add(max(row.givenBack, later))
 			taken := 0
 			for taken <= limit.Burst && k.AllowAt("a", at) {
@@ -174,8 +166,6 @@ func TestAGivenBackRequestComesBackAfterALaterTake(t *testing.T) {
 	}
 }
 
-// TestARefusedTakeSpendsNothing pins TakeAt's refusal: a take its bucket refuses answers no
-// give-back and spends nothing, so the bucket refills on its own schedule as AllowAt's does.
 func TestARefusedTakeSpendsNothing(t *testing.T) {
 	k := NewKeyed(Limit{Every: time.Minute, Burst: 1})
 	if _, ok := k.TakeAt("a", t0); !ok {

@@ -23,11 +23,6 @@ import (
 // The tests here hold the shadow statements' rules for undated writes. The HTTP regressions
 // check what each route names absent and gives at the cut.
 
-// The wording of an ask at a cut is unknown where the wording just after the cut, by the record,
-// is not the wording of the ask's newest state event at the cut: the previous wording of its
-// first edit after the cut, the own wording of any other first event after the cut, or the
-// present row's wording when no event is later. A payload's options carry part ids that the
-// row's and an edit's previous options do not; the comparison reads none of them.
 func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T09:00:00Z")
@@ -41,7 +36,6 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 	reworded := model.AskEditPrevious{Question: "Ship it today?", Options: []model.AskOption{{Label: "yes"}, {Label: "no"}, {Label: "later"}}, Multiple: true, Urgency: "high"}
 	rewordedAgain := model.AskEditPrevious{Question: "Ship it this week?", Options: decided.Options, Urgency: "low"}
 	asks := map[string]string{}
-	// ask writes an ask whose row holds row's wording, and answers its id.
 	ask := func(name string, row model.AskEditPrevious) string {
 		id := "00000000-0000-4000-8000-0000000000" + name
 		asks[id] = name
@@ -71,31 +65,24 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 			model.NewAskEditEventPayload(worded(id, state, wording), previous, alice, model.ReferenceChanges{}), when(t, at))
 	}
 
-	// A decided ask an earlier release reworded after its decision, then restored with no event.
 	restored := ask("a1", decided)
 	opened(restored, decided, "2026-11-10T09:00:00Z")
 	answered(restored, decided, "2026-11-10T09:10:00Z")
 	edit(restored, "answered", reworded, decided, "2026-11-10T09:20:00Z")
 
-	// An ask edited after the cut, whose edit recorded the wording at the cut as its previous.
 	editedLater := ask("a2", reworded)
 	opened(editedLater, decided, "2026-11-10T09:00:00Z")
 	edit(editedLater, "open", reworded, decided, "2026-11-10T09:40:00Z")
 
-	// An ask restored with no event and then edited again: the second edit's previous wording is
-	// the restored one, not the wording of the first edit.
 	editedAfterRestore := ask("a3", rewordedAgain)
 	opened(editedAfterRestore, decided, "2026-11-10T09:00:00Z")
 	edit(editedAfterRestore, "open", reworded, decided, "2026-11-10T09:20:00Z")
 	edit(editedAfterRestore, "open", rewordedAgain, decided, "2026-11-10T09:40:00Z")
 
-	// An ask answered after the cut, which does not change its wording.
 	answeredLater := ask("a4", decided)
 	opened(answeredLater, decided, "2026-11-10T09:00:00Z")
 	answered(answeredLater, decided, "2026-11-10T09:40:00Z")
 
-	// An ask edited after the cut by an edit whose previous wording records only the question:
-	// each part it does not record counts as the wording at the cut.
 	questionOnly := ask("a5", reworded)
 	opened(questionOnly, decided, "2026-11-10T09:00:00Z")
 	var payload map[string]any
@@ -105,11 +92,9 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 	payload["previous"] = map[string]any{"question": decided.Question}
 	w.event(issueOwned(key), "ask.edited", alice, payload, when(t, "2026-11-10T09:40:00Z"))
 
-	// An ask opened after the cut.
 	openedLater := ask("a6", decided)
 	opened(openedLater, decided, "2026-11-10T09:40:00Z")
 
-	// An ask no write changed since the cut.
 	unchanged := ask("a7", decided)
 	opened(unchanged, decided, "2026-11-10T09:00:00Z")
 
@@ -117,10 +102,7 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 		cut  string
 		want []string
 	}{
-		// a2's and a5's edits record the wording at the cut as their previous, a4's answer does
-		// not change it, and a6 is opened after the cut.
 		{"2026-11-10T09:30:00Z", []string{"a1", "a3"}},
-		// Before the rewording, the edit's previous wording is the wording at the cut.
 		{"2026-11-10T09:15:00Z", nil},
 		{"2026-11-10T09:50:00Z", []string{"a1"}},
 	} {
@@ -162,9 +144,6 @@ func TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut(t *testin
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The quick brown fox.', $2)`, spec, made)
 
 	comments := map[string]string{}
-	// comment writes a comment on quote "brown", created at made, whose row's anchor holds the
-	// flag orphaned and whose events are the kinds of later, each with its anchor, after the cut
-	// at 10:00 unless its time says otherwise.
 	type later struct {
 		kind, at, quote string
 		orphaned        bool
@@ -241,13 +220,10 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 	anchor := func(blockID *string) *model.Anchor {
 		return &model.Anchor{ArtifactID: spec, BlockID: blockID, MarkID: "m1", Quote: "brown"}
 	}
-	// later is a state event of the item at at, whose anchor's block id is blockID.
 	type later struct {
 		at      string
 		blockID *string
 	}
-	// Each item is written by its number: the anchor of its creating event at 09:00 names created,
-	// its row names row, and its later state events follow.
 	comments, asks := map[string]string{}, map[string]string{}
 	comment := func(number string, created, row *string, events ...later) {
 		id := "00000000-0000-4000-8000-0000000000c" + number
@@ -305,8 +281,6 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 			// 2: the event after the cut read the pin, which can be before the cut. 3: the event
 			// after the cut read no pin, so the anchor named no block at the cut.
 			{"2026-11-10T10:00:00Z", []string{"1", "2", "6"}},
-			// After the later events: 2's newest event names its block; 3's names none, and its
-			// row, with no later event, does.
 			{"2026-11-10T10:45:00Z", []string{"1", "3", "6"}},
 		} {
 			rows, err := w.database.Pool.Query(ctx, read.statement, slices.Sorted(maps.Keys(read.items)), mustCut(t, at.cut).Time())

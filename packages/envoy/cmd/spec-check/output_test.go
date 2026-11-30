@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// errFull is the error of a standard output that takes no text, as a full disk gives it.
 var errFull = errors.New("no space left on device")
 
-// fullWriter is a standard output that takes no text: each write fails with errFull.
 type fullWriter struct{}
 
 func (fullWriter) Write([]byte) (int, error) { return 0, errFull }
@@ -25,8 +23,6 @@ type shortWriter struct{}
 
 func (shortWriter) Write(p []byte) (int, error) { return min(len(p), 1), nil }
 
-// failsOnceWriter fails its first write with errFull, as a disk that is full for a moment does,
-// and takes each write after it into took.
 type failsOnceWriter struct {
 	failed bool
 	took   strings.Builder

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// The people the tests check.
 const (
 	ada   = "ada@example.com"
 	bob   = "bob@example.com"
@@ -36,7 +35,6 @@ const (
 // Dispatch cannot be asked.
 const servedWarning = "broker: Dispatch could not be asked whether a person is held; serving on its last answer"
 
-// fakeClock is a clock a test moves by hand: the gate's and its Dispatch client's.
 type fakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -49,18 +47,14 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// line is one line a gate logged: its level, its message and each attribute as text.
 type line struct {
 	level   slog.Level
 	message string
 	attrs   map[string]string
 }
 
-// logs keeps every line a gate logs.
 type logs struct{ logtest.Recorder }
 
-// at is every line logged at level whose message is message (any message for "") and whose
-// person attribute is person (any for "").
 func (l *logs) at(level slog.Level, message, person string) []line {
 	var found []line
 	for _, record := range l.Records() {
@@ -76,9 +70,6 @@ func (l *logs) at(level slog.Level, message, person string) []line {
 	return found
 }
 
-// rig is one broker process's gate over a store: its Dispatch client, which keeps its answers in
-// the store as cmd/cipherd's does, the clock both read, the lines both log and the registry both
-// count on.
 type rig struct {
 	gate     *hold.Gate
 	client   *projectaccess.Client
@@ -104,7 +95,6 @@ func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store
 	return &rig{gate: gate, client: client, clock: clock, logs: logged, registry: registry}
 }
 
-// unchecked is the broker_hold_unchecked_total sample labelled lastAnswer, 0 when there is none.
 func (r *rig) unchecked(t *testing.T, lastAnswer string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -122,8 +112,6 @@ func (r *rig) unchecked(t *testing.T, lastAnswer string) int {
 	return 0
 }
 
-// openStore opens a second pool on the schema databaseURL names, closed when t ends: a second
-// broker process's, or one a test closes.
 func openStore(t *testing.T, databaseURL string) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), databaseURL)
@@ -134,8 +122,6 @@ func openStore(t *testing.T, databaseURL string) *store.Store {
 	return st
 }
 
-// answering is a Dispatch whose person route answers every question status and body, until t
-// ends.
 func answering(t *testing.T, status int, body string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -147,8 +133,6 @@ func answering(t *testing.T, status int, body string) string {
 	return server.URL
 }
 
-// never is a Dispatch that answers nothing until the caller hangs up or t ends, and the number of
-// questions it was asked.
 func never(t *testing.T) (string, func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -228,14 +212,12 @@ func (r *rig) settle(t *testing.T, person string) {
 	}
 }
 
-// standing answers what the broker keeps for person, failing t when it cannot read it.
 func standing(t *testing.T, st *store.Store, person string) (held bool, answeredAt time.Time, found bool) {
 	t.Helper()
 	held, answeredAt, _, found = standingUntil(t, st, person)
 	return held, answeredAt, found
 }
 
-// standingUntil is standing with the deadline kept beside the answer, nil for none.
 func standingUntil(t *testing.T, st *store.Store, person string) (held bool, answeredAt time.Time, notHeldUntil *time.Time, found bool) {
 	t.Helper()
 	standing, found, err := st.PersonStanding(context.Background(), person)
@@ -245,8 +227,6 @@ func standingUntil(t *testing.T, st *store.Store, person string) (held bool, ans
 	return standing.Held, standing.AsOf, standing.NotHeldUntil, found
 }
 
-// keepHeld writes to person_standing that Dispatch held person as of asOf, as the client keeps a
-// held answer of a full member.
 func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	t.Helper()
 	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil); err != nil {
@@ -254,8 +234,6 @@ func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	}
 }
 
-// refuseWrites makes person_standing refuse every insert and update until allowWrites, as a
-// database that takes reads and no writes.
 func refuseWrites(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -277,18 +255,10 @@ func allowWrites(t *testing.T, st *store.Store) {
 	}
 }
 
-// isHeld reports whether err refuses a held person and decides, matching hold.ErrHeld and not
-// hold.ErrUncheckable.
 func isHeld(err error) bool {
 	return errors.Is(err, hold.ErrHeld) && !errors.Is(err, hold.ErrUncheckable)
 }
 
-// TestHeldWhenDispatchCannotBeAsked: with Dispatch's stand-in stopped, the gate answers from the
-// last answer the broker kept. ada, whom Dispatch last answered held, is refused; bob, last
-// answered not held, is served with one WARN line a minute and the counter labelled not_held;
-// carol, of whom no answer is kept, is served the same way labelled none; and dave, whose kept
-// answer the broker's database cannot read, is hold.ErrUncheckable. A new gate over the same
-// database, Dispatch still stopped, answers ada, bob and carol alike.
 func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)
@@ -344,11 +314,6 @@ func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 	answersAlike(newRig(dispatch.URL, dispatch.Account, st), "at a new gate over the same database")
 }
 
-// TestHoldGateReadsEachFailureAsCannotBeAsked: each way Dispatch fails to answer is a failure to
-// ask, which the gate answers from the answer it kept: a person kept held stays held through
-// every one. An answer naming a member kind the broker does not know, whose held decodes, is an
-// answer: it serves the person and is kept. Dispatch refusing the broker's own account is
-// hold.ErrUncheckable for every person, one kept held among them, logged at ERROR.
 func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
@@ -358,7 +323,6 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 		name     string
 		dispatch func(t *testing.T) string
 	}{
-		// A port the test holds and nothing listens on, so every dial is refused.
 		{"a refused connection", func(t *testing.T) string { return "http://" + testport.Refused(t) }},
 		{"a timeout", func(t *testing.T) string { url, _ := never(t); return url }},
 		{"a 500", func(t *testing.T) string {
@@ -433,8 +397,6 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	}
 }
 
-// noHeldWarning is the line the gate logs, once a minute for every person at once, while Dispatch
-// answers with no held field.
 const noHeldWarning = "broker: Dispatch answers no held, as a Dispatch older than the hold does; serving each person on the last answer Dispatch gave for them"
 
 // TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone: a Dispatch older than the hold
@@ -510,15 +472,6 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	}
 }
 
-// TestAHangingDispatchServesALaterCheckAtOnce: while Dispatch hangs, the client holds one call per
-// person open for its ten seconds. The first check starts that call and waits its own bound; a
-// later check, once the call has run the client's failureTTL, does not join and wait — it is
-// answered from the kept row at once, and asks Dispatch no second question. ada, kept not held, is
-// served both times.
-//
-// The fault: no in-flight short-circuit (projectaccess.personAnswer), so the later check joins the
-// hanging call and waits its whole bound; this test's second check then takes about its bound, not
-// the moment it takes now.
 func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
@@ -555,11 +508,6 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	}
 }
 
-// TestHoldGateKeepsAnswerThirtySeconds: the gate answers from Dispatch's answer as long as the
-// broker caches it, thirty seconds from its ask, so a hold Dispatch records after that answer is
-// read at the first check after those thirty seconds. Each answer is written once, by the read
-// that fetched it: the gate's check of a cached answer writes nothing, and one another caller
-// fetched (the exchange's MemberKind) is kept by that caller's read.
 func TestHoldGateKeepsAnswerThirtySeconds(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
@@ -637,20 +585,6 @@ func TestHoldGateUsesTheClientsFailureMemory(t *testing.T) {
 // deadline of the context its introspection, and so this gate's check, runs under.
 const calloutBudget = 1500 * time.Millisecond
 
-// TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget: the NATS auth service gives
-// a check the 1.5 s of its whole decision. While Dispatch hangs, a check with that budget is
-// answered from the row person_standing keeps, and returns while the budget still has time: ada,
-// kept not held, is served, with one WARN line and broker_hold_unchecked_total counting her; bob,
-// kept held, is refused hold.ErrHeld. The ask's own end is a failure the client remembers
-// (projectaccess.failureTTL): once the first questions have ended (stalling's end, settle), so that
-// a check that asked would make a question of its own rather than join one the client still shares,
-// ada's redial at once asks Dispatch nothing and is served the same way; a redial after the failure
-// is forgotten asks again, meets a Dispatch that answers 503, and is served from the kept row too.
-//
-// Controls: the ask bounded by the caller's deadline alone, as it was; the ask then ends only with
-// the caller's budget, the kept row is read with a spent context, and ada and bob are each
-// hold.ErrUncheckable past the budget. The client not remembering the failure (failureTTL set to
-// zero); ada's redial at once asks a question of its own, and the test fails naming it.
 func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
@@ -751,9 +685,6 @@ func TestACallerWithNoTimeToAskIsServedFromTheCache(t *testing.T) {
 	}
 }
 
-// TestHoldGateKeepsTheLatestAnswer: two broker processes write the answers Dispatch gave them out
-// of order, the later answer first; the earlier answer, written second, changes nothing, so the
-// row keeps the later answered_at. Each gate answers from the answer it was given.
 func TestHoldGateKeepsTheLatestAnswer(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)
@@ -775,14 +706,6 @@ func TestHoldGateKeepsTheLatestAnswer(t *testing.T) {
 	}
 }
 
-// TestTheHoldGatesAnswerLeavesItsKeptKindServed: on a broker whose Dispatch client keeps each
-// answer it fetches (projectaccess.Client.Keep), as cmd/cipherd builds one, the gate's check keeps
-// the hold and the member kind of the one answer it read, at the same as_of, and that kind stands:
-// once Dispatch is down ada, answered full and not held, is served full by the client and not held
-// by the gate.
-//
-// The fault: the hold written apart from the kind, as by a second writer; the two rows rest on
-// different as_of times, and the test fails naming them.
 func TestTheHoldGatesAnswerLeavesItsKeptKindServed(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
@@ -806,9 +729,6 @@ func TestTheHoldGatesAnswerLeavesItsKeptKindServed(t *testing.T) {
 	}
 }
 
-// TestHoldGateKeepsTheHeldAnswerAgainstAnOlderNotHeld: a held answer as of t2 is written; a
-// not-held answer as of t1, earlier than t2 though asked later, is not; and with Dispatch then
-// stopped, the person is held.
 func TestHoldGateKeepsTheHeldAnswerAgainstAnOlderNotHeld(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)
@@ -936,9 +856,6 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 	})
 }
 
-// TestHoldGateRemembersNoFailureOfACallerThatHungUp: an ask that ends because its own caller hung
-// up is no failure of Dispatch's that the client remembers, so the next caller asks Dispatch rather
-// than answer from the kept row.
 func TestHoldGateRemembersNoFailureOfACallerThatHungUp(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
@@ -952,9 +869,6 @@ func TestHoldGateRemembersNoFailureOfACallerThatHungUp(t *testing.T) {
 	}
 }
 
-// TestHoldGateChecksTheCanonicalLogin: the gate asks about and keeps a person as
-// record.CanonicalLogin spells them, so " Ada@Example.com " is ada; an empty person is an error;
-// and a nil gate, a broker with no Dispatch to ask, holds nobody.
 func TestHoldGateChecksTheCanonicalLogin(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)

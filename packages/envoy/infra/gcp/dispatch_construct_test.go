@@ -41,7 +41,6 @@ func dispatchConstructInputs() map[string]property.Value {
 	}
 }
 
-// setConstructApp sets the four GitHub App inputs, which come together.
 func setConstructApp(inputs map[string]property.Value) {
 	inputs["appClientId"] = property.New("example-app-client-id")
 	inputs["appId"] = property.New("123456")
@@ -49,8 +48,6 @@ func setConstructApp(inputs map[string]property.Value) {
 	inputs["appPrivateKeySecretKey"] = property.New("private-key.b64")
 }
 
-// dispatchConstructGCP, dispatchConstructRandom and dispatchConstructTailscale are the references
-// a consumer's program gives Construct, one per provider package it declares.
 var (
 	dispatchConstructGCP       = p.ProviderReference{Urn: resource.URN("urn:pulumi:s::p::" + gcpProviderType + "::gcp-example"), ID: "gcp-example-id"}
 	dispatchConstructRandom    = p.ProviderReference{Urn: resource.URN("urn:pulumi:s::p::" + randomProviderType + "::random-example"), ID: "random-example-id"}
@@ -88,10 +85,6 @@ func constructDispatchOnMocks(t *testing.T, m *pulumitest.Mocks, inputs map[stri
 	return pulumitest.Construct(t, m, dispatchType, "example-dispatch", inputs, m.Preview, dispatchConstructProviders())
 }
 
-// Every Input may come from another resource: tailnetAuthKey typically is the consumer's
-// Tailscale auth key, and signInClientSecret its OAuth client's, each read from a secret store
-// the program declares. The component resolves every one of them and still renders what the
-// front door needs, down to the serve.json the golden holds.
 func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	inputs := dispatchConstructInputs()
 	inputs["agentSecretsUrl"] = property.New("https://example-broker.internal.example")
@@ -118,8 +111,6 @@ func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-serve.golden"), data["serve.json"])
 }
 
-// Construct decodes the identity's three plain fields before registration. Without a key input
-// the front door still renders, but the component must not register an auth-key Secret.
 func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetIdentity"] = property.New(property.NewMap(map[string]property.Value{
@@ -142,7 +133,6 @@ func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
 	require.NotContains(t, env, "TS_AUTHKEY")
 }
 
-// dispatchConstructChildURN is the URN of the constructed component's child of type typ and name.
 func dispatchConstructChildURN(typ, name string) string {
 	return "urn:pulumi:stack::project::" + dispatchType + "$" + typ + "::" + name
 }
@@ -225,8 +215,6 @@ func TestConstructRefusesDispatchPlainInputFromAnotherResource(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// replicas is a plain *int: Construct refuses another resource's output there, as it does for
-// every plain input, before anything registers.
 func TestConstructRefusesDispatchReplicasFromAnotherResource(t *testing.T) {
 	inputs := dispatchConstructInputs()
 	inputs["replicas"] = property.New(3.0).WithDependencies([]resource.URN{upstream})
@@ -238,7 +226,6 @@ func TestConstructRefusesDispatchReplicasFromAnotherResource(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// pprofPort is a plain *int, refused from another resource's output as replicas is.
 func TestConstructRefusesDispatchPprofPortFromAnotherResource(t *testing.T) {
 	inputs := dispatchConstructInputs()
 	inputs["pprofPort"] = property.New(6060.0).WithDependencies([]resource.URN{upstream})
@@ -250,8 +237,6 @@ func TestConstructRefusesDispatchPprofPortFromAnotherResource(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// appCpu, appMemory, proxyCpu, proxyMemory, appEphemeralStorage and proxyEphemeralStorage are
-// plain strings, refused from another resource's output as replicas is.
 func TestConstructRefusesDispatchAppResourcesFromAnotherResource(t *testing.T) {
 	for _, input := range []string{"appCpu", "appMemory", "proxyCpu", "proxyMemory", "appEphemeralStorage", "proxyEphemeralStorage"} {
 		t.Run(input, func(t *testing.T) {
@@ -267,9 +252,6 @@ func TestConstructRefusesDispatchAppResourcesFromAnotherResource(t *testing.T) {
 	}
 }
 
-// priorityClassName and databaseAvailabilityType are plain strings, and the front door's and the
-// listener's replica counts and the three budgets plain *ints, each refused from another
-// resource's output as replicas is.
 func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.T) {
 	for input, value := range map[string]property.Value{
 		"priorityClassName":        property.New("example-priority"),
@@ -303,8 +285,6 @@ func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.
 // the entry's path, before any child is registered with it.
 func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	seed, _ := testnats.User(t)
-	// refused sends value as key, beside the inputs of a whole deployment, and requires the
-	// refusal to name path and never the value, and no child to hold the value.
 	refused := func(t *testing.T, key string, value property.Value, path string) {
 		t.Helper()
 		inputs := dispatchConstructInputs()
@@ -379,7 +359,6 @@ func TestConstructTakesAnExistingDatabaseInstanceFromAnotherResource(t *testing.
 	require.NoError(t, err)
 }
 
-// dispatchConstructBaseInputs is dispatchConstructInputs with the required Inputs set plainly.
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
@@ -389,8 +368,6 @@ func dispatchConstructBaseInputs() map[string]property.Value {
 	return inputs
 }
 
-// azureConstructForms are the Azure embedder's two credential forms as Construct inputs: the
-// Inputs each sets, the endpoint among them, and the quota, a plain input, beside them.
 var azureConstructForms = []struct {
 	name   string
 	inputs map[string]string
@@ -399,21 +376,16 @@ var azureConstructForms = []struct {
 	{"federation", map[string]string{"azureEmbedEndpoint": azureEmbedEndpoint, "azureEmbedDeployment": "example-embed-deployment", "azureTenantId": azureTenantID, "azureClientId": azureClientID}},
 }
 
-// appEnv is the app's envoy-dispatch container's environment, as containerEnv indexes it.
 func appEnv(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
 }
 
-// listenerEnv is the listener's envoy-listener container's environment, appEnv's counterpart.
 func listenerEnv(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch-listener"), "envoy-listener"))
 }
 
-// The endpoint, the deployment and either credential are Inputs, typically an Azure resource's or
-// a managed identity's outputs: Construct takes them from another resource and renders them as
-// they resolve.
 func TestConstructTakesAzureInputsFromAnotherResource(t *testing.T) {
 	for _, form := range azureConstructForms {
 		t.Run(form.name, func(t *testing.T) {
@@ -467,7 +439,6 @@ func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	}
 }
 
-// A refused Azure configuration fails Construct before anything registers.
 func TestConstructRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) {
 	inputs := dispatchConstructBaseInputs()
 	inputs["azureEmbedEndpoint"] = property.New(azureEmbedEndpoint).WithDependencies([]resource.URN{upstream})
@@ -516,8 +487,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 	}
 }
 
-// answererConstructForms are the answerer's two forms as Construct inputs: the Inputs each sets,
-// its endpoint among them, with the plain inputs that endpoint needs beside them.
 var answererConstructForms = []struct {
 	name   string
 	inputs map[string]string
@@ -535,9 +504,6 @@ var answererConstructForms = []struct {
 	},
 }
 
-// The answerer's endpoint, the Azure deployment, the shared sign-in and the chat token's secret
-// path are Inputs, typically an Azure resource's or a secret store's outputs: Construct takes
-// them from another resource and renders them as they resolve.
 func TestConstructTakesAnswererInputsFromAnotherResource(t *testing.T) {
 	for _, form := range answererConstructForms {
 		t.Run(form.name, func(t *testing.T) {
@@ -639,7 +605,6 @@ func TestConstructRefusesASeedInAnAnswererInput(t *testing.T) {
 	}
 }
 
-// dispatchAPIV1End is apiV1End as a deployment sets it: the instant /api/v1 ends, in UTC.
 const dispatchAPIV1End = "2027-01-01T00:00:00Z"
 
 // apiV1End reaches Dispatch as DISPATCH_API_V1_END on the app's envoy-dispatch container, as

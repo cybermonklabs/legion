@@ -168,11 +168,6 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-// startLiveDispatch starts a NATS server whose authorization holds Dispatch's user (grant), the
-// test client's (testClientPermissions) and the session's (core.SessionPermissions), seeds the
-// delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits for it to
-// answer healthy, and connects the test client as its own user, the session as its own, and a
-// second connection as Dispatch's.
 func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	seeds, server, uri := startDispatchServer(t, image, grant)
@@ -191,8 +186,6 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
 
-// dispatchSeeds are the nkey seeds of the three users the live server holds: Dispatch's own, the
-// test client's and the session's.
 type dispatchSeeds struct{ dispatch, client, session string }
 
 // startDispatchServer runs image with three users: Dispatch's, holding grant with its seed, the
@@ -471,8 +464,6 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	requireAgentFrame(t, socket, "frame", frame)
 }
 
-// requireAgentFrame reads the live socket past its heartbeats to the agent view's next frame, which
-// must be named event and carry data.
 func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string) {
 	t.Helper()
 	for {

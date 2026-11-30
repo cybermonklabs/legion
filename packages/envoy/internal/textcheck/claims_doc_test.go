@@ -98,17 +98,9 @@ func extractLines(t *testing.T, path string) []string {
 	return lines
 }
 
-// errCommented is why claimListOfThePage refuses a guide: an HTML comment holds a claim, the list
-// or its heading, or stands inside the list, so the guide as written and as its page renders read
-// the list differently.
 var errCommented = errors.New("the text as written and as the rendered page shows it read the claim " +
 	"list differently, so an HTML comment decides it: take the comment out of the list and its heading")
 
-// claimListOfThePage is the claim list of doc, a Markdown page, read in both its readings
-// (claimListNames of the text as written and of visibleMarkdown's): a list the two read
-// differently, or that one of them cannot read, is refused for the comment (errCommented), naming
-// what each reading gives. Where both fail alike, the written one answers, so a page whose
-// comments stand outside the list fails with the written reading's error alone.
 func claimListOfThePage(doc string) ([]string, error) {
 	written, writtenErr := claimListNames(doc)
 	shown, shownErr := claimListNames(visibleMarkdown(doc))
@@ -123,7 +115,6 @@ func claimListOfThePage(doc string) ([]string, error) {
 	return written, nil
 }
 
-// claimReading is what one reading of the claim list gives, for claimListOfThePage's refusal.
 func claimReading(claims []string, err error) string {
 	if err != nil {
 		return err.Error()
@@ -144,7 +135,6 @@ func claimListNames(doc string) ([]string, error) {
 	}
 
 	var claims []string
-	// The list is the section's first one: the prose lines between the heading and it are skipped.
 	for i := heading + 1; i < len(lines); i++ {
 		line := strings.TrimRight(lines[i], " ")
 		if len(claims) > 0 && (line == "" || strings.HasPrefix(line, " ")) {
@@ -172,8 +162,6 @@ func claimListNames(doc string) ([]string, error) {
 		claims = append(claims, name)
 	}
 
-	// An empty list is this check failing open: the heading is still there, the parse matched
-	// nothing, and the extract would then be held to a list nobody is reading.
 	if len(claims) == 0 {
 		return nil, fmt.Errorf("names no claim under %q: the bullet list the section promises "+
 			"is gone or no longer a list, and nothing is being held to it", claimsDocHeading)

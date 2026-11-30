@@ -21,19 +21,14 @@ import (
 // default proves nothing about it.
 const azureChatScope = "https://ai.azure.com/.default"
 
-// azureChatAccessToken is the bearer the local authority issues, which the chat call must then
-// present: it is what says the call was signed by the sign-in these settings describe.
 const azureChatAccessToken = "chat-access-token"
 
 // entraAuthorityHost is Entra's host, the one newAnswerer's token source signs in at;
 // serveHostsLocally stands a test server in for it.
 const entraAuthorityHost = "login.microsoftonline.com"
 
-// azureChatEndpointHost is the host azureChatEnvironment's DISPATCH_AZURE_CHAT_ENDPOINT names.
 const azureChatEndpointHost = "chat.example"
 
-// signInRecorder is Entra's token endpoint as a local server: it answers one bearer and keeps
-// every form it was sent, the scope among them.
 type signInRecorder struct {
 	mu    sync.Mutex
 	forms []url.Values
@@ -48,7 +43,6 @@ func (s *signInRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, `{"token_type":"Bearer","expires_in":3599,"access_token":%q}`, azureChatAccessToken)
 }
 
-// exchange is the form of the i-th sign-in, and fails the test when there was none.
 func (s *signInRecorder) exchange(t *testing.T, i int) url.Values {
 	t.Helper()
 	s.mu.Lock()
@@ -175,8 +169,6 @@ func TestNewAnswererOnAzureBesideABedrockEmbedderSignsInAtTheConfiguredScope(t *
 		})
 	}
 
-	// The negative control, under the Azure answerer this time: an embedder row is still read only
-	// with DISPATCH_EMBEDDER=azure, and an answerer on Azure changes nothing about that.
 	refusedWith(t, azureChatEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models"}),
 		"DISPATCH_AZURE_EMBED_ENDPOINT set, but DISPATCH_EMBEDDER is unset, which is bedrock")
 }

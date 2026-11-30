@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher-helper/main_test.go
 //go:build linux
 
 package main
@@ -34,8 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-// registerEnv names the helper socket a child of this test binary registers with as a session
-// root (registerAndWait), in place of running the tests.
 const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 
 // TestMain runs this binary as a session root that registers with the helper at registerEnv's
@@ -51,8 +48,6 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Main(m))
 }
 
-// registerCopy is the path of this test binary, which a test runs as a session root with
-// registerEnv in the copy's environment. It fails t where registerCopyRefusal refuses.
 func registerCopy(t *testing.T) string {
 	t.Helper()
 	if err := registerCopyRefusal(); err != nil {
@@ -61,10 +56,6 @@ func registerCopy(t *testing.T) string {
 	return os.Args[0]
 }
 
-// registerCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has registerEnv set was started as a session root, and TestMain runs such a
-// process as a session root, so one that runs the tests runs in a build without TestMain, and a
-// copy started there would run the tests again.
 func registerCopyRefusal() error {
 	if sock := os.Getenv(registerEnv); sock != "" {
 		return fmt.Errorf("this process has %s=%s, so a test started it as a session root, but it runs the tests: this build of the tests has no TestMain that runs a session root, and a copy started here would run the tests again", registerEnv, sock)
@@ -201,8 +192,6 @@ func TestHelperConfigWithNoMachineSettingAsksNoMetadataServer(t *testing.T) {
 	}
 }
 
-// TestServeRefusesAMachineFileThatDoesNotParse: a machine file that is there but is not a machine
-// login stops serve before it listens, naming the file, rather than serving with no login.
 func TestServeRefusesAMachineFileThatDoesNotParse(t *testing.T) {
 	dir := t.TempDir()
 	machineFile := filepath.Join(dir, "machine.json")
@@ -251,9 +240,6 @@ func TestServeStartsWithoutCredentialAndAnswersSessions(t *testing.T) {
 	}
 }
 
-// fakeBroker answers the broker routes a logged-in helper calls: a machine login, as an OAuth
-// device grant, that issues on the first token poll with a week's expiry, enrollments, and
-// revokes.
 func fakeBroker(t *testing.T) *httptest.Server {
 	t.Helper()
 	reply := func(w http.ResponseWriter, status int, v any) {
@@ -279,8 +265,6 @@ func fakeBroker(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// registerChild starts a child of this test binary that registers with the helper at sock as a
-// session root of its own, and keeps it alive until the test ends.
 func registerChild(t *testing.T, sock string) {
 	t.Helper()
 	cmd := exec.Command(registerCopy(t))
@@ -396,8 +380,6 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 	}
 }
 
-// TestServeLogsTheBrokerWithoutACredential: a user name and password AGENT_SECRETS_URL carries
-// never reach the helper's journal; its listening line names the broker with both masked.
 func TestServeLogsTheBrokerWithoutACredential(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	dir := shortTempDir(t)
@@ -439,10 +421,6 @@ func TestServeLogsTheBrokerWithoutACredential(t *testing.T) {
 	}
 }
 
-// TestALoginTheBrokerNeverAnswersNamesNoCredential: a machine login against a broker that never
-// answers fails with an error `agent-secrets machine login` prints. For an AGENT_SECRETS_URL
-// redact.URL will not print, it names the URL as redact.NotPrinted and the failure's class
-// alone; for a clean one, it reads as net/http wrote it.
 func TestALoginTheBrokerNeverAnswersNamesNoCredential(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	for _, row := range []struct{ base, want string }{
@@ -503,9 +481,6 @@ func TestALoginTheBrokerNeverAnswersNamesNoCredential(t *testing.T) {
 	}
 }
 
-// TestClaimSocketRefusesALiveHelperAndClearsAStaleSocket: serve never takes over a socket another
-// helper answers on (the error names it, and the socket still answers), and removes one nothing
-// answers on, as a helper that died leaves.
 func TestClaimSocketRefusesALiveHelperAndClearsAStaleSocket(t *testing.T) {
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	ln, err := net.Listen("unix", sock)
@@ -539,8 +514,6 @@ func TestClaimSocketRefusesALiveHelperAndClearsAStaleSocket(t *testing.T) {
 	}
 }
 
-// TestClaimSocketRefusesWhatIsNotASocket: a regular file at the socket's path (a misconfigured
-// AGENT_SECRETS_HELPER_SOCK) is refused, naming it, and left as it was.
 func TestClaimSocketRefusesWhatIsNotASocket(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "h.sock")
 	if err := os.WriteFile(sock, []byte("mine"), 0o600); err != nil {
@@ -555,9 +528,6 @@ func TestClaimSocketRefusesWhatIsNotASocket(t *testing.T) {
 	}
 }
 
-// TestASecondServeNeverSpendsTheRefreshToken: while one helper holds the socket's claim (before
-// it has even listened), a second serve on the same socket exits with an error naming the socket,
-// and never reaches the broker, so it never spends the refresh token the first one holds.
 func TestASecondServeNeverSpendsTheRefreshToken(t *testing.T) {
 	dir := t.TempDir()
 	var calls atomic.Int64
@@ -589,10 +559,6 @@ func TestASecondServeNeverSpendsTheRefreshToken(t *testing.T) {
 	}
 }
 
-// TestASecondServeOnTheSameMachineFileNeverSpendsItsRefreshToken: while one helper holds the
-// machine file's claim, a serve on another socket but the same machine file exits with an error
-// naming the file by its setting and never reaches the broker, so it never spends the login's
-// refresh token.
 func TestASecondServeOnTheSameMachineFileNeverSpendsItsRefreshToken(t *testing.T) {
 	dir := t.TempDir()
 	var calls atomic.Int64
@@ -673,7 +639,6 @@ func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 		t.Fatalf("identity key mode %04o; want 600, since whoever holds this key holds this machine's credential", mode)
 	}
 
-	// The restart: a second process, with nothing of the first's memory, reading the same HOME.
 	second, made, err := identityClient(identityHelperConfig(t, home), log)
 	if err != nil || second == nil || made {
 		t.Fatalf("the restarted helper's token client: %+v %v, made %v; want the key the first kept, not one made", second, err, made)

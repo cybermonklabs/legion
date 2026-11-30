@@ -7,13 +7,8 @@ import (
 	"testing"
 )
 
-// repoRoot is the repository root these tests read the broker's source from, as the docs build
-// reads it.
 func repoRoot() string { return filepath.Join("..", "..", "..", "..") }
 
-// TestConfigReadsEachStoresVariables: a variable only one store's package parses is read and
-// documented from that package, as one in config.Load or cmd/cipherd is, and BROKER_SECRETS_STORE
-// carries the default its registry gives it.
 func TestConfigReadsEachStoresVariables(t *testing.T) {
 	vars, err := readConfig(repoRoot())
 	if err != nil {

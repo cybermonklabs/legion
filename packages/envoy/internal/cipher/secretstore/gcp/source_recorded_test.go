@@ -160,9 +160,6 @@ func TestSourceFormatRecordedOnMain(t *testing.T) {
 	}
 }
 
-// compareSources fails t for each secret whose sources in got differ from the record want: the
-// secret, which source, the reads that answered it (listedBy, servedBy), and both values, with
-// "absent" for a secret the store answered and the record does not hold, or the reverse.
 func compareSources(t *testing.T, listedBy, servedBy string, got, want map[string]recordedSource) {
 	t.Helper()
 	var names []string

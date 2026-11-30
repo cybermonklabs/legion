@@ -14,8 +14,6 @@ import (
 // package's surface but the test binary's.
 
 const (
-	// LeaseNamespace, TakeLease and FreeLease let a test hold and give back a loop's lease the
-	// way Exclusive does, from a session of its own.
 	LeaseNamespace = leaseNamespace
 	TakeLease      = takeLease
 	FreeLease      = freeLease
@@ -28,17 +26,12 @@ const (
 	ReadPeriod = readPeriod
 )
 
-// ErrLockNotHeld is what FreeSessionLock answers when the unlock reports the session never held
-// the lock.
 var ErrLockNotHeld = errLockNotHeld
 
-// PeriodBoundary is the aligned start of the period a due time falls in.
 var PeriodBoundary = periodBoundary
 
-// JitterN points at the draw every jittered wait makes, so a test can fix it and put it back.
 var JitterN = &jitterN
 
-// ExclusiveOn lets a test set the clock for Exclusive's lease calls.
 var ExclusiveOn = exclusiveOn
 
 // RunLeasedUnderGate runs the fixed schedule on clock.Real(), with a test's gate and no lease
@@ -47,5 +40,4 @@ func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration
 	runLeased(ctx, clock.Real(), nil, nil, name, interval, first, exclusive, pass)
 }
 
-// Run is WokenLoop.run, the loop with an Exclusive of the test's own in place of the real one.
 func (l WokenLoop) Run(ctx context.Context, exclusive ExclusiveFunc) { l.run(ctx, exclusive) }

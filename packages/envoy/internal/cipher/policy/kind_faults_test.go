@@ -11,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// faultKinds are the kinds of the fault tests: tight, which mints alone, caps a grant at an hour
-// and allows GET under /a/ on api.example.com; and loose, which swaps on the same host, with
-// neither.
 const faultKinds = `[` +
 	`{"name": "tight", "hosts": ["api.example.com"], "ways": ["mint"], "max_grant": "1h", "allow": [{"method": "GET", "pathPrefix": "/a/"}]}, ` +
 	`{"name": "loose", "hosts": ["api.example.com"], "ways": ["swap"]}]`
 
-// faultyProfile is a profile of the stored value PLAIN_KEY behind tight by its proxy string, which
-// fails every rule a kind holds a profile to that its file decides and its source's tags decide:
-// a stored value mints by no way of tight's, its own maxGrant is above tight's, it has an allow
-// and its source no proxy-narrowed tag, one row names a host tight does not bind, and two rows are
-// outside tight's allow.
 const faultyProfile = `{"name": "PLAIN_READ", "source": "PLAIN_KEY", "proxy": "tight", "maxGrant": "2h", "allow": [` +
 	`{"method": "GET", "pathPrefix": "/a/b"}, {"method": "GET", "pathPrefix": "/b/", "host": "other.example.com"}, {"method": "POST", "pathPrefix": "/a/"}]}`
 
@@ -129,8 +121,6 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 		})
 	}
 
-	// The load and SecretOfTags refuse in the helper's order: a secret whose default-grant and type
-	// are both malformed is refused for its default-grant by both.
 	bad := policytest.Secret("BAD_KEY", appOwner, policy.TierAgent, "v1")
 	bad.Tags[policy.TagDefaultGrant], bad.Tags[policy.TagType] = "forever", "no-such-type"
 	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
@@ -226,13 +216,6 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	}
 }
 
-// TestSourceMissingFaultWordsEachStateOfASource: a profile whose source the load does not serve is
-// refused profile-source-missing, with the source's state as its detail, in the words of
-// SourceMissingFault, which `profiles check` reports the same profile in: the source's refusal
-// reason, with that refusal's detail where it has one; its wait for its value; its being a profile,
-// which is never the source of another; and its absence. Each load refusal carries the source's
-// owner where the store holds it. A stored secret refused or pending is worded so even when a
-// profile holds its name, as the load words it.
 func TestSourceMissingFaultWordsEachStateOfASource(t *testing.T) {
 	unknownKind := policytest.Proxied(policytest.Secret("UNKNOWN_KIND_KEY", appOwner, policy.TierAgent, "v1"), "gitlab")
 	store := memory.New(
@@ -277,9 +260,6 @@ func TestSourceMissingFaultWordsEachStateOfASource(t *testing.T) {
 	}
 }
 
-// TestNarrowedFaultsIsTheLoadsRuleForANarrowedSecret: NarrowedFaults words the narrowed rule for one
-// narrowed secret as the load refuses it: no profile names it, its one profile has no allow, and
-// two profiles name it; and its one profile with an allow serves it, with no fault.
 func TestNarrowedFaultsIsTheLoadsRuleForANarrowedSecret(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.KindsFile(
 		`{"name": "ONE_READ", "source": "ONE_KEY", "allow": [{"method": "GET", "pathPrefix": "/"}]}`,

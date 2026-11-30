@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two accounts GoogleAccounts reads for: example names alone.
 const (
 	firstAccount  = "first@example-project.iam.gserviceaccount.com"
 	secondAccount = "second@example-project.iam.gserviceaccount.com"
 )
 
-// TestGoogleAccountsMintsEachAccountsOwnToken: each Read mints at generateIdToken for the account it
-// names, for the reader's audience with includeEmail, with this pod's own access token.
 func TestGoogleAccountsMintsEachAccountsOwnToken(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -45,8 +42,6 @@ func TestGoogleAccountsMintsEachAccountsOwnToken(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountsRefusesAnEmptyAccount: a Read that names no account is refused and reads
-// nothing, not this machine's own identity.
 func TestGoogleAccountsRefusesAnEmptyAccount(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -59,9 +54,6 @@ func TestGoogleAccountsRefusesAnEmptyAccount(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountsSharesOneReaderPerAccount: two reads of one account mint twice at IAM, each
-// read its own identity token, and read this pod's own access token from the metadata server once,
-// since the account's one reader keeps the access-token source.
 func TestGoogleAccountsSharesOneReaderPerAccount(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -79,9 +71,6 @@ func TestGoogleAccountsSharesOneReaderPerAccount(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountsMintsForEachConcurrentReader: two reads of one account made at once each reach
-// IAM with a mint of their own, while IAM holds the first: no read joins another's mint, as
-// GoogleAccount's own Read joins them.
 func TestGoogleAccountsMintsForEachConcurrentReader(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)

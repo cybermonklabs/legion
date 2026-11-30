@@ -8,13 +8,8 @@ import (
 	"time"
 )
 
-// spareEnv names, to a child of the spent-deadline rows (TestSpentDeadlineChild), the spare its
-// wait asks Remaining for.
 const spareEnv = "TESTWAIT_SPARE"
 
-// Remaining is the test binary's deadline less the spare, read as the call reads it: no earlier
-// than the deadline less the spare once the call has returned, and no later than it was before the
-// call began.
 func TestRemainingIsTheDeadlineLessTheSpare(t *testing.T) {
 	deadline, bounded := t.Deadline()
 	if !bounded {
@@ -97,9 +92,6 @@ func TestLeftReturnsTheLineAndFailsNothing(t *testing.T) {
 	}
 }
 
-// spentChild runs TestSpentDeadlineChild under -timeout timeout, its wait asking for spare, and
-// returns the one failure that wait wrote to stderr, failing t unless the child failed that way, by
-// that wait and before Go's alarm.
 func spentChild(t *testing.T, timeout, spare time.Duration) string {
 	t.Helper()
 	child := exec.Command(os.Args[0], "-test.run=^TestSpentDeadlineChild$", "-test.timeout="+timeout.String(), "-test.v")
@@ -125,11 +117,6 @@ func spentChild(t *testing.T, timeout, spare time.Duration) string {
 	return failures[0]
 }
 
-// TestSpentDeadlineChild is the child of the spent-deadline rows above. Its first row runs until
-// the binary's deadline is the spare its parent names (spareEnv) away or nearer, which with a spare
-// of all but a millisecond of its -timeout, or one longer than its -timeout, is at once: a fact of
-// the deadline, not a span. Its second row then asks Remaining for that spare and fails. It runs
-// only when a parent re-executes this binary.
 func TestSpentDeadlineChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of the spent-deadline rows")

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// githubReadProfile is a GitHub profile of the App secret EXAMPLE_APP behind no kind: it reads
-// acme-org's contents, and a grant of it is released as the installation token itself.
 const githubReadProfile = `{"name": "EXAMPLE_APP_READ", "source": "EXAMPLE_APP",
 	"github": {"accounts": ["acme-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`
 
@@ -31,15 +29,8 @@ const githubReadProfile = `{"name": "EXAMPLE_APP_READ", "source": "EXAMPLE_APP",
 // any secret carries that tag yet.
 const deelKind = `{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}`
 
-// deelKindFile is a profiles file that declares deelKind and holds no profile: the least file
-// that turns the airlock on.
 const deelKindFile = `{"kinds": [` + deelKind + `], "profiles": []}`
 
-// TestMainServesAGitHubProfileWithoutTheAirlock: a deployment whose profiles file holds GitHub
-// profiles and declares no kind, as one that serves GitHub Apps and runs no airlock writes it,
-// starts with none of the airlock's settings, in a cluster and without
-// BROKER_AIRLOCK_CLUSTER_RANGES, binds no proxy port, and releases a grant of its GitHub profile as
-// the token GitHub minted.
 func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 	t.Parallel()
 	const (

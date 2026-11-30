@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/dpop_resource_test.go
-
 package helper
 
 import (
@@ -85,11 +83,6 @@ func (c *capturedRequests) RoundTrip(r *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash: a request presenting an access
-// token under the DPoP scheme is a resource request, and the proof the transport signs for it
-// passes the library's own RFC 9449 Section 4.3 resource check, 'ath' included; one whose 'ath'
-// hashes another token does not; and a request presenting no token is still a token endpoint
-// request, whose proof carries no 'ath' and verifies as it did before.
 func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.T) {
 	t.Parallel()
 	const (
@@ -112,7 +105,6 @@ func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.
 	strategy := rfc9449.NewDefaultStrategy(resourceConfig{}, newResourceStore())
 	ctx := t.Context()
 
-	// send carries one request through the transport and returns the request it signed.
 	send := func(method, u, authorization string) *http.Request {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, method, u, nil)
@@ -145,8 +137,6 @@ func TestTheDPoPTransportSignsAResourceRequestWithTheAccessTokenHash(t *testing.
 	})
 
 	t.Run("the resource server refuses a proof whose ath names another token", func(t *testing.T) {
-		// Signed against otherToken, then presented with the token the resource server knows, so
-		// nothing but the 'ath' claim differs from the request accepted above.
 		signed := send(http.MethodGet, resourceURL, "DPoP "+otherToken)
 		signed.Header.Set("Authorization", "DPoP "+accessToken)
 		_, err := strategy.ValidateResourceAccess(ctx, signed, accessToken, jkt, false)

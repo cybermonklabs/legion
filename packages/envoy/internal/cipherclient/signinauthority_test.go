@@ -38,8 +38,6 @@ type signInRig struct {
 	signIns   int
 }
 
-// newSignInRig is that box, with the broker answering credential ids in turn
-// (credential-1, credential-2, …) unless answer says otherwise.
 func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[string]any)) *signInRig {
 	t.Helper()
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-secret"
@@ -63,8 +61,6 @@ func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[st
 	}
 }
 
-// mintedToken is the broker's answer to a trade: an access token bound to the caller's key and
-// the launcher credential that trade minted.
 func mintedToken(n int) map[string]any {
 	return map[string]any{
 		"access_token": fmt.Sprintf("access-token-%d", n), "token_type": "DPoP", "expires_in": 3600,
@@ -101,9 +97,6 @@ func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 	return record
 }
 
-// TestNobodySignedInLeavesTheMachinesOwnAuthority: with no sign-in on the box, the authority
-// answers nothing at all — no error and no trade — and the caller enrols under its own machine
-// credential.
 func TestNobodySignedInLeavesTheMachinesOwnAuthority(t *testing.T) {
 	rig := newSignInRig(t, nil)
 	authority, err := rig.authority.Current(context.Background())
@@ -115,10 +108,6 @@ func TestNobodySignedInLeavesTheMachinesOwnAuthority(t *testing.T) {
 	}
 }
 
-// TestSignedInNamesTheSignInCurrentWouldActUnderWithNoTrade: SignedIn reads the store alone. It
-// names nobody on a box with no sign-in; the person and the thumbprint of the one sign-in; another
-// thumbprint once the person signs in again, which makes a key of its own; the refusal Current
-// gives for two people with nothing naming which; and the one PersonVar names. None of it trades.
 func TestSignedInNamesTheSignInCurrentWouldActUnderWithNoTrade(t *testing.T) {
 	rig := newSignInRig(t, nil)
 	if person, thumbprint, err := rig.authority.SignedIn(); person != "" || thumbprint != "" || err != nil {
@@ -145,10 +134,6 @@ func TestSignedInNamesTheSignInCurrentWouldActUnderWithNoTrade(t *testing.T) {
 	}
 }
 
-// TestASignInMadeWhileTheProcessRunsIsTakenAtTheNextEnrolment: the box's state decides, not the
-// moment the process started, so the helper needs no restart after `agent-secrets login`. The
-// credential is the person's, and the trade carried their identity token with this machine's as
-// the actor.
 func TestASignInMadeWhileTheProcessRunsIsTakenAtTheNextEnrolment(t *testing.T) {
 	const person = "ada@example.com"
 	rig := newSignInRig(t, nil)
@@ -197,9 +182,6 @@ func TestASignInMadeWhileTheProcessRunsIsTakenAtTheNextEnrolment(t *testing.T) {
 	}
 }
 
-// TestTheTokenInHandServesEveryEnrolmentUntilItLapses: asking at every enrolment costs a read of
-// the store, never a trade of its own, so a box registering sessions all day signs one person in
-// once.
 func TestTheTokenInHandServesEveryEnrolmentUntilItLapses(t *testing.T) {
 	rig := newSignInRig(t, nil)
 	rig.signIn(t, "ada@example.com")
@@ -257,9 +239,6 @@ func TestARevokedSignInFallsBackToTheMachine(t *testing.T) {
 	}
 }
 
-// TestSigningInAgainAfterARevokeIsANewSignIn: the refusal is remembered against the record it
-// refused, and `agent-secrets login` writes a record with a box key of its own, so the box works
-// again with no restart.
 func TestSigningInAgainAfterARevokeIsANewSignIn(t *testing.T) {
 	const person = "ada@example.com"
 	refuse := true
@@ -310,7 +289,6 @@ func TestARefusedCredentialIsTradedAgain(t *testing.T) {
 		t.Fatalf("%d trades; want two: the first and the one the refusal asked for", n)
 	}
 
-	// A credential the authority no longer holds says nothing: the trade above replaced it.
 	if err := rig.authority.Refused(context.Background(), first.CredentialID); err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +537,6 @@ func TestASignInsCredentialIsTradedBeforeItLapsesWhateverTheAccessTokensLife(t *
 				defer mu.Unlock()
 				return now
 			}
-			// expires is the credential's expiry at the broker, moved by each trade that lands.
 			var expires time.Time
 			trades, tradesWhileLive := 0, 0
 			rig := newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {

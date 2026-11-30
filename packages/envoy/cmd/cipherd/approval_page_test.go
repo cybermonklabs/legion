@@ -118,26 +118,21 @@ func (f approvalFixture) signInEnv() []string {
 	}
 }
 
-// start starts the binary with env on top of the base configuration on databaseURL.
 func (f approvalFixture) start(t *testing.T, databaseURL, publicURL string, env ...string) *brokerProcess {
 	t.Helper()
 	return startBroker(t, brokerOptions{Binary: f.binary, Env: append(f.baseEnv(databaseURL, publicURL), env...)})
 }
 
-// pods is a podclient.Pods on base, the one way every broker here is asked for a secret.
 func (f approvalFixture) pods(t *testing.T, base string) podclient.Pods {
 	return podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, f.issuer, f.podKey, approvalPodAudience)}
 }
 
-// dispatchToken is Dispatch's server's own projected ServiceAccount token, as it calls the broker.
 func (f approvalFixture) dispatchToken(t *testing.T) string {
 	claims := f.issuer.Claims(approvalDispatchAccount, approvalPodAudience)
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return f.issuer.Mint(t, f.podKey, claims)
 }
 
-// requirePending fails pods' test unless request id, which pod p made, is still pending on its
-// record.
 func requirePending(pods podclient.Pods, p podclient.Pod, id, after string) {
 	pods.T.Helper()
 	if reply := pods.State(p, id); reply.State != "pending" || reply.GrantID != nil {
@@ -177,7 +172,6 @@ func accountCall(t *testing.T, base, method, path string, headers map[string]str
 	return response.StatusCode, answer
 }
 
-// errorBody is a refusal's JSON body.
 type errorBody struct {
 	Code       string `json:"code"`
 	Error      string `json:"error"`
@@ -208,8 +202,6 @@ func forgedPageToken(t *testing.T, cookie string, expires int64, printed ...stri
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// requireSignInRedirect fails t unless res sends the browser to the issuer's authorization
-// endpoint to sign in again.
 func requireSignInRedirect(t *testing.T, issuer *oidctest.Issuer, res ciphertest.Response, what string) {
 	t.Helper()
 	if res.Status != http.StatusFound || !strings.HasPrefix(res.Header.Get("Location"), issuer.URL()+"/authorize?") {
@@ -238,7 +230,6 @@ func newFront(t *testing.T) *front {
 	return f
 }
 
-// route sends every request from now on to p.
 func (f *front) route(t *testing.T, p *brokerProcess) {
 	t.Helper()
 	target, err := url.Parse("http://" + p.Addr)
@@ -248,19 +239,6 @@ func (f *front) route(t *testing.T, p *brokerProcess) {
 	f.backend.Store(target)
 }
 
-// TestTheBinaryApprovesASecretOnItsOwnPage drives the REAL compiled broker on a real Postgres, over
-// HTTP alone, with one local issuer standing in for the cluster's ServiceAccount token issuer and
-// for the person's sign-in provider. A pod enrolled through a service's token login asks for ada's
-// human-tier secret and is answered pending with the record's page; a browser opening that page is
-// sent to the provider's sign-in with the broker's own client, PKCE, a nonce, a state and no login
-// hint, comes back to the page, and ada's one POST of its Approve grants the request, whose value
-// the pod then reads. Against a second pending record, nothing Dispatch or another person holds
-// decides it: carol's session, even with a page token minted from her own cookie; Dispatch's
-// ServiceAccount token on the account routes; an ID token for ada minted for Dispatch's own OAuth
-// client; a callback carrying a code the broker never asked for; a session past its expiry; and a
-// logged-out session's cookie. The binary refuses an incomplete or over-long sign-in
-// configuration, and finishes a sign-in begun on one process on another, whose session decides on
-// a third start of the binary.
 func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -521,7 +499,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A2: a session past its expiry decides nothing and signs in again", func(t *testing.T) {
-		// A second process on the same database and public URL, whose sessions last two seconds.
 		short := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SIGNIN_SESSION_SECONDS=2")...)
 		public.route(t, short)
 		defer public.route(t, broker)
@@ -606,8 +583,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A11: a sign-in begun on one process finishes on another and decides on a third", func(t *testing.T) {
-		// Three processes on a database of their own behind one public URL, as replicas sit
-		// behind a load balancer, and the row routes each step to the process it names.
 		shared := storetest.URL(t)
 		replicas := newFront(t)
 		first := f.start(t, shared, replicas.URL, f.signInEnv()...)

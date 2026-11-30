@@ -24,8 +24,6 @@ func TestNatsHubRefusesAMissingProviderBeforeRegistering(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// The resolver refuses every invalid input, naming it, with no engine; the constructor's own test
-// below shows a refusal stops it before anything registers.
 func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)
@@ -445,8 +443,6 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	})
 }
 
-// renderedPublish returns the publish rules of the user whose public key is nkey, read from its
-// line of the rendered authorization as the server reads them.
 func renderedPublish(t *testing.T, conf, nkey string) core.Rules {
 	t.Helper()
 	for _, line := range strings.Split(conf, "\n") {
@@ -460,8 +456,6 @@ func renderedPublish(t *testing.T, conf, nkey string) core.Rules {
 	return core.Rules{}
 }
 
-// requireMachineIDRefusal resolves args, requiring exactly want as the refusal and the
-// core.InputError naming input.
 func requireMachineIDRefusal(t *testing.T, args *gcp.NatsHubArgs, input, want string) {
 	t.Helper()
 	err := gcp.ResolveNatsHub(args)
@@ -471,8 +465,6 @@ func requireMachineIDRefusal(t *testing.T, args *gcp.NatsHubArgs, input, want st
 	require.Equal(t, input, refused.Input)
 }
 
-// A refused input stops the constructor, named as the hub and its name, before it registers
-// anything beyond the test's provider, and the wrapper keeps the core.InputError naming it.
 func TestNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	args := exampleArgs()
 	args.Hostname = "ab-"
@@ -527,7 +519,6 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		{"a seed inside a listener machine id", "users[3].listenerMachineId", "users[3].listenerMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[3].ListenerMachineID = pulumi.StringRef(inside)
 		}},
-		// The callout's fields are named by the hub's own path, never core's callout.issuer.
 		{"a seed as the callout's issuer", "authCallout.issuer", "authCallout.issuer", func(a *gcp.NatsHubArgs) {
 			a.AuthCallout = authCallout()
 			a.AuthCallout.Issuer = seed
@@ -705,7 +696,6 @@ func TestNatsHubRefusesASeedInTheComponentName(t *testing.T) {
 	}
 }
 
-// percentEncoded spells every byte of text as %XX.
 func percentEncoded(text string) string {
 	var b strings.Builder
 	for i := range len(text) {
@@ -714,11 +704,8 @@ func percentEncoded(text string) string {
 	return b.String()
 }
 
-// splitSeed is seed with sep between its halves.
 func splitSeed(seed, sep string) string { return seed[:len(seed)/2] + sep + seed[len(seed)/2:] }
 
-// resolverRefusal is one invalid input: edit makes it of exampleArgs, and the resolver refuses it
-// as a core.InputError naming input, its message holding each of err.
 type resolverRefusal struct {
 	name  string
 	input string
@@ -726,9 +713,6 @@ type resolverRefusal struct {
 	err   []string
 }
 
-// requireResolverRefusals runs each case through the resolver, which must refuse it as a
-// core.InputError naming the case's input, naming each of its err and never quoting the tailnet
-// auth key.
 func requireResolverRefusals(t *testing.T, cases []resolverRefusal) {
 	t.Helper()
 	for _, c := range cases {
@@ -746,15 +730,11 @@ func requireResolverRefusals(t *testing.T, cases []resolverRefusal) {
 	}
 }
 
-// seedRefusal is one plain input holding seed: edit puts it there, path is where the refusal's
-// message says the seed is, and input is the input its core.InputError names.
 type seedRefusal struct {
 	name, path, input string
 	edit              func(*gcp.NatsHubArgs)
 }
 
-// requireSeedRefusals runs each row through the resolver, which must refuse it as a
-// core.InputError naming the row's input, the message naming its path and never quoting the seed.
 func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 	t.Helper()
 	for _, row := range rows {

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// pprofListening is the line Dispatch writes once the profiler listens (startPprof), with the
-// address it bound.
 var pprofListening = regexp.MustCompile(`msg="dispatch: pprof listening" addr=(127\.0\.0\.1:[0-9]+)`)
 
 // What the document rooms hold - how many rooms are resident, how many browsers are connected,

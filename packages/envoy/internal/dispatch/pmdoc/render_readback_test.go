@@ -82,7 +82,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		})
 		return found
 	}
-	// texts is markdown's reading with its text nodes' text replaced in order.
 	texts := func(markdown string, replaced ...string) *Node {
 		doc := parsed(markdown)
 		for index, node := range all(doc, "text") {
@@ -105,8 +104,6 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		}
 		return doc
 	}
-	// cells is markdown's first table with each listed cell's inline content replaced by the
-	// reading of its markdown and its attributes set, and the cells a span covers removed.
 	type cellChange struct {
 		row, cell int
 		inline    string
@@ -414,7 +411,6 @@ func TestURLReadingsAgreeWithTheEngine(t *testing.T) {
 		{"x;https://a.test/*b* c\n", false},
 		{"see http\\://x.test/a_ b\n", false},
 		{"see http\\://x.test/a<b c\n", false},
-		// Each position the engine starts an address at.
 		{"éhttps://x.test b\n", false},
 		{"x—https://x.test b\n", false},
 		{"x;www.x.test b\n", false},
@@ -602,9 +598,6 @@ func parseAsTheEngine(t *testing.T, markdowns []string) []*Node {
 	return trees
 }
 
-// rendersBackInBothParsers renders each tree and reads each rendering back with Parse and with the
-// engine (engineReadings), and reports, under the tree's name, each that does not read back as the
-// tree in either, with the rendering and both trees.
 func rendersBackInBothParsers(t *testing.T, names []string, trees []*Node) {
 	t.Helper()
 	rendered := make([]string, len(trees))
@@ -787,7 +780,6 @@ func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
 		}
 		return doc
 	}
-	// inline is the paragraph holding a template's content: its table's body cell's, or its first.
 	inline := func(doc *Node) *Node {
 		if cell := firstNodeOfType(doc, "table_row"); cell != nil {
 			return cell.Children[0].Children[0]

@@ -29,13 +29,6 @@ var guarded = []string{
 	"internal/dispatch/store/storetest",
 }
 
-// The document tests and their helpers use no Cleanup method: they register a cleanup with Add.
-// The check reads their Go files as the parser does, test files and the helpers' other files
-// alike, and fails on every selector named Cleanup - a call, or a method value such as
-// `register := t.Cleanup` that a later call registers through - whatever it is taken from (a
-// *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
-// that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup
-// method of its own is no offence either.
 func TestTheDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -92,9 +85,6 @@ func TestTheCleanupCheckFindsWhatItLooksFor(t *testing.T) {
 	}
 }
 
-// cleanupCalls names, as file:line and the selector, every selector named Cleanup in the Go files
-// under dir, written from root. A file whose bytes do not hold "Cleanup" is not parsed: an offence
-// is reported from a selector named Cleanup, copied from these same bytes.
 func cleanupCalls(t *testing.T, root, dir string) []string {
 	t.Helper()
 	var offences []string

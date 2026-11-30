@@ -46,12 +46,6 @@ func chunkedWithTrailer(t *testing.T, name, value, body string) *http.Request {
 	return request
 }
 
-// TestAPlaceholderInATrailerIsRefusedWhereTheBodyIsRead: an upload whose body the proxy reads
-// carries its trailers to the proxy before anything goes upstream, so a placeholder in one is
-// refused 403 PLACEHOLDER_NOT_SWAPPED and the service is sent nothing - the same answer as a
-// placeholder in a header. The control, in the same run: the same upload whose trailer carries no
-// placeholder reaches the service, so the refusal is the placeholder's and not the trailer's, and
-// the trailer is no header there. The named revert: proxy-leftover-skips-trailers.
 func TestAPlaceholderInATrailerIsRefusedWhereTheBodyIsRead(t *testing.T) {
 	r := newAWSRig(t, true)
 	client := r.client(awsKeyPlaceholder)

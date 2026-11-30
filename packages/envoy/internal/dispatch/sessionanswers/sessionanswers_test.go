@@ -73,8 +73,6 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	topic := contracts.LegacyAgentSubject(session)
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
-	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into events (type, actor, payload, notify, created_at, published_destinations, seq)
 		select 'message.created', '{"kind":"user","id":"alice"}', '{}', false,
@@ -256,8 +254,6 @@ func readsWindow(t *testing.T, plan json.RawMessage) bool {
 	return reads == 1 && !other
 }
 
-// deliveryReads counts the nodes under plan that read message_deliveries by an index-only scan of
-// the window's index over the window's range, and reports whether any node reads it another way.
 func deliveryReads(t *testing.T, plan json.RawMessage) (int, bool) {
 	t.Helper()
 	var node struct {

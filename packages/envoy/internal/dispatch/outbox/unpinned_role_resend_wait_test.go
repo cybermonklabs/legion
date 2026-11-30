@@ -79,8 +79,6 @@ func keysOf(items []contracts.Envelope) []string {
 	return keys
 }
 
-// The claimant's copy waits on an unnamed role mention; the owner's next event bound for the
-// claimant must not overtake it.
 func TestAClaimantsWaitingCopyKeepsTheOwnersEventOrder(t *testing.T) {
 	t.Parallel()
 	const role = "unnamed-by-the-outbox"

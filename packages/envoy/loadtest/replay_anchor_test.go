@@ -43,8 +43,6 @@ func TestChooseAnchorBranches(t *testing.T) {
 	}
 	inSpan(t, c, bm.Blocks[2].Text)
 
-	// The quote lies outside its logged block but once in the text: still the logged quote, its
-	// span the quote itself; a logged block that is gone does not stop it either.
 	c = chooseAnchor(anchorDoc, bm, "p2", "third paragraph sentence", false, false, 1, "d", "c2")
 	if c.Branch != ruleLoggedQuote || anchorDoc[c.Start:c.End] != "third paragraph sentence" {
 		t.Fatalf("quote outside its block: %s", c.Branch)
@@ -52,14 +50,11 @@ func TestChooseAnchorBranches(t *testing.T) {
 	if c := chooseAnchor(anchorDoc, bm, "unknown", "third paragraph sentence", false, false, 1, "d", "c2b"); c.Branch != ruleLoggedQuote {
 		t.Fatalf("absent block, usable quote: %s", c.Branch)
 	}
-	// A repeated logged quote, once inside its located block: that occurrence (the second of
-	// three), under in_logged_block.
 	c = chooseAnchor(anchorDoc, bm, "p2", "paragraph sentence", false, false, 1, "d", "c2c")
 	if c.Branch != ruleInBlock || c.Occurrence == nil || *c.Occurrence != 1 || anchorDoc[c.QuoteAt:c.QuoteAt+len("paragraph sentence")] != "paragraph sentence" ||
 		c.QuoteAt < c.Start || !slices.Equal(c.Candidates, []string{"paragraph sentence"}) || quoteAt(c) != c.QuoteAt {
 		t.Fatalf("repeated quote in its block: %+v", c)
 	}
-	// Orphaned, or refused (skipLogged): in the block too.
 	for _, c := range []anchorChoice{
 		chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", true, false, 1, "d", "c3"),
 		chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", false, true, 1, "d", "c3"),
@@ -70,25 +65,20 @@ func TestChooseAnchorBranches(t *testing.T) {
 		inSpan(t, c, bm.Blocks[2].Text)
 	}
 
-	// The block's text is not in the text at At: the nearest surviving block, the earlier on a tie.
 	c = chooseAnchor(anchorDoc, bm, "gone", "", false, false, 1, "d", "c4")
 	if c.Branch != ruleNearest || c.BlockID != "p2" {
 		t.Fatalf("missing block text: %s %s", c.Branch, c.BlockID)
 	}
 	inSpan(t, c, bm.Blocks[2].Text)
 
-	// The block id is absent and the quote orphaned: from the block holding the quote in the
-	// current text.
 	c = chooseAnchor(anchorDoc, bm, "unknown", "third paragraph sentence", true, false, 1, "d", "c5")
 	if c.Branch != ruleNearest || c.BlockID != "p3" {
 		t.Fatalf("absent id with quote: %s %s", c.Branch, c.BlockID)
 	}
-	// Absent id, quote nowhere: the block at the middle.
 	c = chooseAnchor(anchorDoc, bm, "unknown", "nowhere at all", false, false, 1, "d", "c6")
 	if c.Branch != ruleNearest || c.BlockID != "p2" {
 		t.Fatalf("absent id without quote: %s %s", c.Branch, c.BlockID)
 	}
-	// Deterministic.
 	if a, b := chooseAnchor(anchorDoc, bm, "gone", "", false, false, 7, "d", "x"), chooseAnchor(anchorDoc, bm, "gone", "", false, false, 7, "d", "x"); !slices.Equal(a.Candidates, b.Candidates) {
 		t.Fatal("the choice must be deterministic")
 	}
@@ -120,9 +110,6 @@ func TestPadText(t *testing.T) {
 	}
 }
 
-// TestPadEdits walks padding paragraphs through growths, shrinks and unchanged sizes and holds
-// each edit to padEdit's promise: applied to the paragraph its find occurs in once, it gives the
-// next paragraph, and it carries the change and under 40 bytes besides.
 func TestPadEdits(t *testing.T) {
 	base := "Some text.\n\n## Heading\n\nMore text.\n"
 	sizes := []int{8, 8, 9, 9, 10, 19, 20, 21, 21, 29, 30, 31, 500, 500, 501, 499, 12, 12, 8, 4000, 3990, 3990, 3981, 3981, 9, 9, 8}
@@ -171,7 +158,6 @@ func TestJSONPrefix(t *testing.T) {
 
 func TestPlanHistorySizes(t *testing.T) {
 	text := "Intro paragraph text.\n\n## One\n\n" + strings.Repeat("first section words. ", 20) + "\n\n## Two\n\n" + strings.Repeat("second section words. ", 20) + "\n"
-	// Production: grows, stays (a named settlement), shrinks a lot, then grows to the text's size.
 	real := []int{300, 300, 900, 250, len(text) + 50}
 	p, err := planHistory(text, real, 5, nil, nil)
 	if err != nil {
@@ -192,8 +178,6 @@ func TestPlanHistorySizes(t *testing.T) {
 	if !strings.HasPrefix(text[p.RunStart:], "## ") && p.RunStart != 0 {
 		t.Fatal("a run starts at a section")
 	}
-	// Ask steps: an answer's or resolve's version keeps its place, and one past the end takes the
-	// last free version.
 	p, err = planHistory(text, real, 5, []askStep{{Ask: 0}, {Ask: 1, Resolve: true}}, []int{3, 0})
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +185,6 @@ func TestPlanHistorySizes(t *testing.T) {
 	if !slices.Equal(p.AskAt[3], []askStep{{Ask: 0}}) || !slices.Equal(p.AskAt[5], []askStep{{Ask: 1, Resolve: true}}) || p.Restore != 4 {
 		t.Fatalf("ask steps %v restore %d", p.AskAt, p.Restore)
 	}
-	// A missing size counts and is taken as unchanged.
 	if p, _ := planHistory(text, []int{300, -1, len(text)}, 3, nil, nil); p.Missing != 1 {
 		t.Fatalf("missing %d", p.Missing)
 	}

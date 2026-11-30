@@ -47,8 +47,6 @@ func TestOpenLoopSchedule(t *testing.T) {
 		t.Fatal("another seed gave the same schedule")
 	}
 
-	// A Poisson schedule: about rate arrivals per second from start to the window end, and the
-	// window's share of them about its share of that time.
 	span := winEnd.Sub(start).Seconds()
 	if want := rate * span; math.Abs(float64(len(in))-want) > 0.05*want {
 		t.Fatalf("%d arrivals over %.0f s at %g/s, want about %.0f", len(in), span, rate, want)
@@ -202,7 +200,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			t.Fatalf("%q parsed to token file %q, listener token file %q: the test does not pass the tokens", c.args, ef.tokenFile, ef.listenerTokenFile)
 		}
 		var logged bytes.Buffer
-		// The endpoints hold the tokens as readCredentials reads them out of the two files.
 		cfg := runConfig{
 			name: *name, allowForeign: true, boxBusyBefore: 0, args: recordedArgs(fs),
 			ep: endpoints{pg: ef.pg, token: agent, listenerToken: listener, pids: map[string]int{}},
@@ -223,9 +220,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 }
 
-// TestStepFailsWhenItsCommitRowsWereNotRead: the committed, receipt and delivery columns depend on
-// the commit rows, so a step whose read of them failed fails, naming it; a failed read of the other
-// probes marks its own table and does not fail the step.
 func TestStepFailsWhenItsCommitRowsWereNotRead(t *testing.T) {
 	const commitsErr = `read public.loadtest_event_commits (is commit-trigger.sql installed?): ERROR: relation "public.loadtest_event_commits" does not exist (SQLSTATE 42P01)`
 	err := stepFailure(summary{Events: eventsSummary{CommitsError: commitsErr}})
@@ -252,13 +246,6 @@ func TestStepFailsWhenItsCommitRowsWereNotRead(t *testing.T) {
 	}
 }
 
-// TestTheReportCarriesTheStreamsConsumersAndRefusesAStepThatGrewAboveTwiceItsSessions: the step's
-// report holds ENVOY_NOTIFICATIONS's own consumer_count at the step's start and at its end,
-// beside the sessions the step registered; a step whose end count stands more than twice those
-// sessions above its start count fails and names the difference, the bound and the sessions, one
-// at the bound passes, a step whose start or end read failed is neither judged on a difference
-// the run cannot take nor read as a stream that held none, and the standing consumers a step
-// inherits never refuse it, however few sessions it registered.
 func TestTheReportCarriesTheStreamsConsumersAndRefusesAStepThatGrewAboveTwiceItsSessions(t *testing.T) {
 	count := func(n int) *int { return &n }
 	report := func(name string, registered int, c streamConsumers) summary {
@@ -308,8 +295,6 @@ func TestTheReportCarriesTheStreamsConsumersAndRefusesAStepThatGrewAboveTwiceIts
 	}
 }
 
-// TestMetaRecordsAFailedPostgresVersionRead: meta.json's postgres_version is empty when it could not
-// be read, and postgres_version_error says why, so an empty version is never a silent gap.
 func TestMetaRecordsAFailedPostgresVersionRead(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	var logged bytes.Buffer
@@ -380,8 +365,6 @@ func TestMetaKeepsTheQuietGatesReadingsBesideBoxBusyBefore(t *testing.T) {
 	}
 }
 
-// cgroupFiles is a cgroup root of the test's own: each file of files, its name a path under the
-// root, holding its text.
 func cgroupFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -496,7 +479,6 @@ func TestMetaRecordsTheDispatchBuildOfEveryStep(t *testing.T) {
 	if !strings.Contains(string(b), `"dispatch_build":`) || !strings.Contains(string(b), `"go_version":"go1.27.1"`) {
 		t.Fatalf("meta.json lacks the whole build record:\n%s", b)
 	}
-	// No build record: the fields are empty and the log says so, and the step is not stopped.
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	logged.Reset()
 	meta = collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
@@ -505,15 +487,9 @@ func TestMetaRecordsTheDispatchBuildOfEveryStep(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsTheGOMAXPROCSDispatchRunsWith: meta.json's gomaxprocs is read back from the
-// running Dispatch's /proc/<pid>/environ, not from a variable of loadgen's own, beside the server
-// CPU list and its count. A step pinned to a list whose count Dispatch's GOMAXPROCS is not, or
-// whose GOMAXPROCS could not be read, is refused before its window, naming both numbers; one on
-// the list's count, or unpinned, is not.
 func TestMetaRecordsTheGOMAXPROCSDispatchRunsWith(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	t.Setenv("GOMAXPROCS", "7") // loadgen's own, which is not Dispatch's
-	// dispatch starts a process with env, standing in for a running Dispatch.
 	dispatch := func(env ...string) int {
 		cmd := exec.Command("sleep", "60")
 		cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
@@ -674,8 +650,6 @@ func TestLoopStepPlansTheSameWritesAndReadsTwice(t *testing.T) {
 	if reflect.DeepEqual(writes, otherWrites) || slices.Equal(reads, otherReads) {
 		t.Fatal("another -rng-seed gave the same plan")
 	}
-	// What it planned is the loop's: the three kinds, on proposals the kind can be sent to, and
-	// reads of the loop's own records with no placeholder left in them.
 	for _, p := range writes {
 		if p.kind != kindVerdict && p.kind != kindRequirement && p.kind != kindStatus {
 			t.Fatalf("the loop mix planned a %s write", p.kind)
@@ -691,8 +665,6 @@ func TestLoopStepPlansTheSameWritesAndReadsTwice(t *testing.T) {
 	}
 }
 
-// TestLoopSummaryConfigNamesItsSeed: a loop step's summary.json says which seed it ran against and
-// which plan that seed was exported from; a step without one carries neither key.
 func TestLoopSummaryConfigNamesItsSeed(t *testing.T) {
 	ls := loopTestSeed(t)
 	cfg := runConfig{loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
@@ -743,9 +715,6 @@ func TestLoopSummaryConfigRecordsItsFactorAndItsGenerator(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsTheLoopListenersWithoutCredentials: -loop-listeners is a list of listener URLs,
-// and meta.json records every element of it without its userinfo, as it records the endpoint
-// flags (TestAForeignRunsMetaHoldsNoTokenOrPassword).
 func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.String("loop-listeners", "", "")
@@ -763,11 +732,6 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 // serves none of but the plain comment.
 var productionKinds = []string{kindComment, kindAnchored, kindReply, kindEdit, kindUpload}
 
-// twoPopulationStep is a step driven at both seeds: production's own load from seed.json with
-// the production mix and the production routes loadgen holds embedded, and the spec loop's from
-// the loop seed with the loop mix and the loop's own route mix. It is the step vm.sh runs at a
-// factor: -events and -requests are the totals, -baseline-events and -baseline-requests the
-// portion production's own population sends.
 func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfig) {
 	t.Helper()
 	mix, err := parseEventMix(defaultEventMix)
@@ -798,8 +762,6 @@ func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfi
 	return st, cfg
 }
 
-// stepPlan is what one population of a step plans in its window: its in-window writes and the
-// paths of its in-window reads.
 func stepPlan(st *step, p *population) ([]eventPlan, []string) {
 	var writes []eventPlan
 	st.planWrites(p, func(plan eventPlan, in bool) {
@@ -819,12 +781,6 @@ func stepPlan(st *step, p *population) ([]eventPlan, []string) {
 	return writes, reads
 }
 
-// TestBothSeedsPlanEachPopulationFromItsOwnSeed: a step given -seed with -loop-seed drives two
-// populations. Production's own draws its writes from seed.json's issues with -event-mix and its
-// reads over the embedded production routes; the loop's draws its writes from the loop seed's
-// proposals with -loop-event-mix and its reads over -route-mix. Neither kind nor issue of one
-// population is ever drawn for the other, and -events and -requests are the totals the portion
-// splits.
 func TestBothSeedsPlanEachPopulationFromItsOwnSeed(t *testing.T) {
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	st, cfg := twoPopulationStep(t, sf, ls)
@@ -896,9 +852,6 @@ func TestBothSeedsPlanEachPopulationFromItsOwnSeed(t *testing.T) {
 	}
 }
 
-// TestOneSeedDrivesOnePopulation: a step given one seed drives one population at the whole of
-// -events and -requests, on streams 1 and 2, whichever seed it is, and its summary carries no
-// populations key: the two-population split changes nothing for it.
 func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	mix, err := parseEventMix(defaultEventMix)
@@ -951,8 +904,6 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	}
 }
 
-// twoSeedFiles writes production's own seed and the loop's in a temporary directory, as a step
-// reads them from the machine it runs on, and answers their paths.
 func twoSeedFiles(t *testing.T) (seedPath, loopPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -976,10 +927,6 @@ func twoSeedFiles(t *testing.T) (seedPath, loopPath string) {
 	return seedPath, loopPath
 }
 
-// TestTwoPopulationFlagsAreRefusedByName: every input a two-population step cannot be run with
-// is refused before the first connection, naming the flag - a baseline portion above the step's
-// total, a -baseline-* without both seeds, a -loop-event-mix without the loop seed, and a mix
-// one population's seed cannot serve - and the step the driver runs is refused by none of them.
 func TestTwoPopulationFlagsAreRefusedByName(t *testing.T) {
 	isolatePG(t)
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
@@ -1054,10 +1001,6 @@ func TestRunLoadRefusesScheduleWithReplay(t *testing.T) {
 	}
 }
 
-// TestSummaryCountsEachPopulationAndBoth: a step that drove both populations counts each one's
-// writes, receipts and requests on its own, under populations, and the two together in the
-// step's own events and requests, which is what the pass rule reads (curves.go). Each
-// population's join reads its own writes alone, so neither counts the other's.
 func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	st, _ := twoPopulationStep(t, sf, ls)

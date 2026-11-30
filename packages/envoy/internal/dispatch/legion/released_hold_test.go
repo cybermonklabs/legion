@@ -36,8 +36,6 @@ func (r *intakeRig) finishedThrough(seq uint64) func() bool {
 	}
 }
 
-// handBacksOf is how many times each message went back to the stream holding its project's owed
-// read, by its stream sequence (heldLine).
 func (r *intakeRig) handBacksOf() map[uint64]int {
 	handBacks := map[uint64]int{}
 	for _, line := range r.logRecords(heldLine) {
@@ -73,9 +71,6 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 	rig.awaitStartingRead("INFRA")
 	stall := func() { rig.clock.advance(RequestTimeout) }
 
-	// hold waits until named has served a read and INFRA's cursor owes one, as named's failed
-	// starting read leaves it, then publishes a message of named's in store under run, waits for
-	// that message to go back to the stream holding the read, and answers its stream sequence.
 	hold := func(name string, named *fakeDaemon, run, store string) uint64 {
 		t.Helper()
 		rig.waitFor(time.Minute, func() bool { return named.served() >= 1 && cursorOf(t, rig.database, "INFRA").readOwed }, func() string {

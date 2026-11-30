@@ -208,8 +208,6 @@ func (r *calloutRig) awaitAnswers(want int64) int64 {
 	return r.requests.Load()
 }
 
-// requireRequests requires that the auth service has answered want requests in all
-// (awaitAnswers).
 func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	t.Helper()
 	require.Equal(t, want, r.awaitAnswers(want), why)
@@ -334,9 +332,6 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		})
 	})
 
-	// The control that auth_users must be derived from users: the same text with the static user's
-	// key edited out of auth_users sends that user to the callout although its nkey signature is
-	// valid, and the auth service, which knows no such client, refuses it.
 	t.Run("a keyed user left out of auth_users is sent to the callout and refused", func(t *testing.T) {
 		rig := newCalloutRig(t, false)
 		staticKey := rig.authorization.Users[0].NKey

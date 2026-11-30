@@ -90,9 +90,6 @@ func keyRotationRows(t *testing.T) {
 	}
 
 	t.Run("a journal signed by a key no longer listed is refused naming its hold and key id; listed verify-only, the released restore stores", func(t *testing.T) {
-		// Claude's round-8 probe A: h-old ran under a key since retired, h-new under the rig's,
-		// then the row is lost. Fails while the refusal names neither the hold nor the key id
-		// (c23c8c1b87 names no key id, and its client keeps no refusal text).
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
@@ -124,8 +121,6 @@ func keyRotationRows(t *testing.T) {
 	})
 
 	t.Run("a write signed by a key not listed is refused bad_signature naming its key id", func(t *testing.T) {
-		// The operator's client signs with a key the broker does not list (a rotation done in the
-		// wrong order). Fails while the refusal names no key id, as at c23c8c1b87.
 		r := newRig(t)
 		unlisted, unlistedKey := newKey(t)
 		cfg := r.Config()

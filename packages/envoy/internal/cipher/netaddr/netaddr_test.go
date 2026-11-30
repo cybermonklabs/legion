@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// TestCanonicalDropsAZoneAndUnmaps: the one reading every address check makes. A zoned address is
-// the address without its zone, an IPv4-mapped address is the IPv4 address it holds, and a zoned
-// link-local or loopback address is still link-local or loopback.
 func TestCanonicalDropsAZoneAndUnmaps(t *testing.T) {
 	for in, want := range map[string]string{
 		"2001:db8:5::10%eth0":      "2001:db8:5::10",
@@ -95,8 +92,6 @@ func TestDestinationRefusalReadsTheIPv4AnAddressCarries(t *testing.T) {
 	}
 }
 
-// TestForwardedClientReadsTheEntryTheBalancerAppends: the second-to-last entry of the one line, as
-// a bucket's key, and an error for every header no such balancer wrote.
 func TestForwardedClientReadsTheEntryTheBalancerAppends(t *testing.T) {
 	for _, tc := range []struct {
 		lines []string

@@ -83,8 +83,6 @@ func TestHubListenerServesItsTailnetName(t *testing.T) {
 			require.Contains(t, body, "ENVOY_ALLOWED_HOSTS",
 				"the refusal does not name the list the hub failed to render")
 
-			// It answers loopback, so what it refused above is the Host and not a listener that
-			// cannot serve anything.
 			loopback := "127.0.0.1:" + strconv.Itoa(bugHeld.Port)
 			status, body = postListenerHost(t, bugHeld.Port, "/v1/interests/subscribe", subscribeBody, loopback)
 			require.Equal(t, http.StatusOK, status,

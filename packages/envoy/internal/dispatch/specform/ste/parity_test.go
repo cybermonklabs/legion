@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// corpusLines reads testdata/corpus.jsonl: one JSON string per line.
 func corpusLines(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/corpus.jsonl")
@@ -34,8 +33,6 @@ func corpusLines(t *testing.T) []string {
 	return texts
 }
 
-// multiset is findings as sorted "rule\x00match" keys, so two lists with the same findings in
-// another order compare equal.
 func multiset(findings []Finding) []string {
 	keys := make([]string, len(findings))
 	for index, finding := range findings {
@@ -45,8 +42,6 @@ func multiset(findings []Finding) []string {
 	return keys
 }
 
-// steLintRerun names the environment variable that makes TestPortMatchesSteLintOnTheCorpus run
-// the Python program again outside GitHub Actions.
 const steLintRerun = "STE_LINT_RERUN"
 
 // rerunsSteLint reports whether TestPortMatchesSteLintOnTheCorpus runs the Python program again:

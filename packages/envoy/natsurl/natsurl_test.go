@@ -42,7 +42,6 @@ func TestCheck(t *testing.T) {
 		// nats.go reads the first URL's scheme as url.Parse does: one that begins `ws:` with its
 		// `://` further on is a ws URL, so a later scheme-less URL is dialled as ws.
 		{"an opaque ws first URL, then a later URL with no scheme whose path stops parsing", []string{"ws:opaque://x", "host:4223/%25zz?x=1"}, 2, HandshakeReason},
-		// A ws host that stops parsing once decoded is named as the host, not the path.
 		{"a websocket host that stops parsing once decoded", []string{"ws://host%25zz:4222/nats"}, 1, HandshakeHostReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,8 +61,6 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// CheckEntries is Check without the tail rule: a later entry with a user name and another scheme,
-// or none, is dialled; the pool's scheme and the per-URL rules still hold.
 func TestCheckEntries(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

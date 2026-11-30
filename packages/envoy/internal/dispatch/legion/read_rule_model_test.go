@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// read_rule_model_test.go is a seeded random test of the read rule of the Legion state intake
-// (dispatch://INFRA-3931, the spec's R3; the cases of the rule are the issue's document
-// read-rule-cases.md). Each seed draws one sequence of steps over the kinds of input the cases
-// name, runs it on the package's intake rig with real NATS and real Postgres, keeps a model of
-// each fake daemon's true state beside the rig, and checks four invariants of R3 as it goes and
-// once the inputs stop.
-
 // readRuleRow is one sequence the test runs: the seed its steps are drawn from, how many steps it
 // draws, and whether it draws the compound steps of a held starting read too (heldStarts,
 // heldStartStep), from a second stream of the seed, so a row that leaves heldStarts off draws the
@@ -199,9 +192,6 @@ func TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndRea
 	}
 }
 
-// readRuleRowsOf is the sequences the variables name (LEGION_READ_RULE_SEED,
-// LEGION_READ_RULE_SEEDS, LEGION_READ_RULE_STEPS), each with heldStarts on, or readRuleRows with
-// none set. A value that does not parse fails the test, naming it.
 func readRuleRowsOf(t *testing.T) []readRuleRow {
 	t.Helper()
 	steps := 0
@@ -252,10 +242,6 @@ func readRuleRowsOf(t *testing.T) []readRuleRow {
 	return rows
 }
 
-// modelStore is one daemon store as the model knows it: its name in the phase values (s<n> for a
-// store a daemon serves, f<n> for a foreign store that no URL ever serves), its stateId, its run,
-// the sequence it has committed and INFRA-1's phase there, its schema version, and the highest
-// sequence a message of it has carried (published), which a whole read of its daemon also covers.
 type modelStore struct {
 	name, id  string
 	run       int
@@ -265,8 +251,6 @@ type modelStore struct {
 	schema    int64
 }
 
-// state is the state document the store's daemon serves: daemonStateIn at the store's sequence,
-// store and run, INFRA-1 in its latest phase, at the store's schema version.
 func (s *modelStore) state() string {
 	body := daemonStateIn("INFRA", s.seq, inPhase(s.phase), s.id, runID(s.run))
 	if s.schema != stateSchema {
@@ -275,7 +259,6 @@ func (s *modelStore) state() string {
 	return body
 }
 
-// runID is the run id of the model's run n.
 func runID(n int) string { return fmt.Sprintf("00000000-0000-4000-9000-%012x", n) }
 
 // modelDaemon is one fake daemon, the store it serves now, whether the setting ever named its URL,
@@ -376,7 +359,6 @@ func (m *readRuleModel) readStartsTrigger() {
 	}
 }
 
-// newStore is a store the model counts from seq, with a phase value of its own there.
 func (m *readRuleModel) newStore(foreign bool, seq int) *modelStore {
 	prefix, count := "s", len(m.stores)-len(m.foreign)
 	if foreign {
@@ -395,7 +377,6 @@ func (m *readRuleModel) newStore(foreign bool, seq int) *modelStore {
 	return s
 }
 
-// newDaemon is a fake daemon serving store, named by the next letter (D<n> past Z).
 func (m *readRuleModel) newDaemon(store *modelStore) *modelDaemon {
 	name := fmt.Sprintf("D%d", len(m.daemons))
 	if len(m.daemons) < 26 {
@@ -406,7 +387,6 @@ func (m *readRuleModel) newDaemon(store *modelStore) *modelDaemon {
 	return d
 }
 
-// value is INFRA-1's phase at store s's sequence, naming the store, the sequence and the commit.
 func (m *readRuleModel) value(s *modelStore) string {
 	m.commits++
 	value := fmt.Sprintf("%s.%d#%d", s.name, s.seq, m.commits)
@@ -414,7 +394,6 @@ func (m *readRuleModel) value(s *modelStore) string {
 	return value
 }
 
-// refresh has every daemon behind store s serve its state as it stands.
 func (m *readRuleModel) refresh(s *modelStore) {
 	for _, d := range m.daemons {
 		if d.store == s {
@@ -423,7 +402,6 @@ func (m *readRuleModel) refresh(s *modelStore) {
 	}
 }
 
-// commit commits n events to store s, each moving INFRA-1's phase, and answers them.
 func (m *readRuleModel) commit(s *modelStore, n int) []map[string]any {
 	var events []map[string]any
 	for range n {
@@ -435,8 +413,6 @@ func (m *readRuleModel) commit(s *modelStore, n int) []map[string]any {
 	return events
 }
 
-// boot commits a boot of store s under a new run at its next sequence, moving its schema where
-// schemaMoved is set, and answers the event.
 func (m *readRuleModel) boot(s *modelStore, schemaMoved bool) map[string]any {
 	m.runs++
 	s.run = m.runs
@@ -448,8 +424,6 @@ func (m *readRuleModel) boot(s *modelStore, schemaMoved bool) map[string]any {
 	return booted(s.seq, s.schema, 2)
 }
 
-// publish publishes events of store s as one message, more of its transaction to come where more
-// is set.
 func (m *readRuleModel) publish(s *modelStore, more bool, events ...map[string]any) {
 	m.rig.publishIn("INFRA", runID(s.run), s.id, time.Now().UTC().Truncate(time.Microsecond), more, events...)
 	if !more {
@@ -482,7 +456,6 @@ func (m *readRuleModel) write(d *modelDaemon) {
 	d.named, m.setting, m.behind[d.store] = true, d, true
 }
 
-// earlier is a daemon the setting named before that is not behind its URL now, nil for none.
 func (m *readRuleModel) earlier() *modelDaemon {
 	var candidates []*modelDaemon
 	for _, d := range m.daemons {
@@ -515,8 +488,6 @@ func (m *readRuleModel) droppedStore() *modelStore {
 	return m.foreignStore()
 }
 
-// reset gives d's reads no outcome of their own: every read answers d's state. It answers the new
-// outcome generation.
 func (d *modelDaemon) reset() uint64 {
 	generation := d.generation.Add(1)
 	d.fake.stalls(nil)
@@ -526,12 +497,10 @@ func (d *modelDaemon) reset() uint64 {
 	return generation
 }
 
-// record appends one step's line to the steps drawn so far.
 func (m *readRuleModel) record(format string, args ...any) {
 	m.steps = append(m.steps, fmt.Sprintf(format, args...))
 }
 
-// span names events of store s: s<n> 12, or s<n> 12-14.
 func span(s *modelStore, events []map[string]any) string {
 	first, last := events[0]["seq"].(int), events[len(events)-1]["seq"].(int)
 	if first == last {
@@ -626,8 +595,6 @@ func (m *readRuleModel) commitStep() {
 	}
 }
 
-// oldStoreStep: a daemon the setting named before, mostly the one the last write that named
-// another replaced, commits and publishes, or boots.
 func (m *readRuleModel) oldStoreStep() {
 	d := m.old
 	if d == nil || m.random.IntN(10) < 3 {
@@ -651,7 +618,6 @@ func (m *readRuleModel) oldStoreStep() {
 	m.publish(s, false, events...)
 }
 
-// foreignStep: a foreign store, which no URL ever serves, commits and publishes, or boots.
 func (m *readRuleModel) foreignStep() {
 	f := m.foreignStore()
 	if m.random.IntN(5) == 0 {
@@ -854,8 +820,6 @@ func (m *readRuleModel) writeStep() {
 	m.write(target)
 }
 
-// redeployStep: the daemon behind the setting's URL comes to serve another store with no write of
-// the setting - the old store, an earlier daemon's store, or a store of its own - and boots there.
 func (m *readRuleModel) redeployStep() {
 	d := m.setting
 	var target *modelStore
@@ -889,14 +853,12 @@ func (m *readRuleModel) redeployStep() {
 	m.publish(target, false, event)
 }
 
-// takeOverStep: the intake stops, and another takes the durable over.
 func (m *readRuleModel) takeOverStep() {
 	m.record("take-over")
 	m.rig.stop()
 	m.rig.start()
 }
 
-// clockStep: the intake's clock moves on 5 to 70 seconds.
 func (m *readRuleModel) clockStep() {
 	by := time.Duration(5+m.random.IntN(66)) * time.Second
 	m.record("the intake's clock moves on %s", by)
@@ -1256,16 +1218,12 @@ func recordedBetween(recorded []time.Time, from, to time.Time) bool {
 	return slices.ContainsFunc(recorded, func(at time.Time) bool { return at.After(from) && !at.After(to) })
 }
 
-// logTime is the time a JSON log record carries (slog's "time"), and the zero time for a record
-// with none.
 func logTime(record map[string]any) time.Time {
 	text, _ := record["time"].(string)
 	at, _ := time.Parse(time.RFC3339Nano, text)
 	return at
 }
 
-// readRuleRead is one whole read of INFRA: its legion_reads row and its start on the intake's
-// clock (readStartsTrigger), nil where none was recorded beside the row.
 type readRuleRead struct {
 	id      int64
 	reason  string
@@ -1355,7 +1313,6 @@ func (m *readRuleModel) alone() string {
 		m.t.Name(), m.total)
 }
 
-// stepList is the steps drawn so far, one line each.
 func (m *readRuleModel) stepList() string {
 	var list strings.Builder
 	list.WriteString("steps:")

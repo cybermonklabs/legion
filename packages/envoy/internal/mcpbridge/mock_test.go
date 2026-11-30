@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 )
 
-// writeMockServer writes a Go program that acts as a mock MCP server to disk
-// and returns the path to the compiled binary.
 func writeMockServer(dir string) string {
 	src := `package main
 
@@ -82,8 +80,6 @@ func main() {
 	os.WriteFile(srcPath, []byte(src), 0644)
 	return srcPath
 }
-
-// mockServerConfig returns a minimal config that uses a compiled binary as a mock MCP server.
 
 // mockServerConfig returns a minimal config that uses a shell script as a mock MCP server.
 // This approach avoids needing to compile a separate Go binary during tests.

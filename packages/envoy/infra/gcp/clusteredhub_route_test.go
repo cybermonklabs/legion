@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// routeAuthorization is a routeAuthorization at stage, from the Secret envoy-nats-route's key
-// route.
 func routeAuthorization(stage string) *gcp.ClusteredHubRouteAuthorizationArgs {
 	return &gcp.ClusteredHubRouteAuthorizationArgs{SecretName: "envoy-nats-route", SecretKey: "route", Stage: stage}
 }
 
-// wantRouteEnv is the nats container's env with the route credential of the Secret
-// envoy-nats-route: the password by reference, and the three pods' route URLs carrying it.
 func wantRouteEnv() map[string]any {
 	return map[string]any{
 		"GOMEMLIMIT": "1638MiB",
@@ -74,8 +70,6 @@ func TestClusteredNatsHubRouteStagesRenderInOrder(t *testing.T) {
 	}
 }
 
-// Beside a callout, the cluster block's merge holds the routes' ping pin and the stage's route
-// entries together, so neither replaces the other.
 func TestClusteredNatsHubRouteAuthorizationKeepsTheCalloutsRoutePing(t *testing.T) {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())

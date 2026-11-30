@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/judge/model_token_test.go
-// The bearer the judge presents to its model, as NewModel wires it from a
-// ciphertoken.GoogleAccount: the metadata server's identity token with no account named, the token
-// generateIdToken mints with one, and no verdict but an error, with no call to the model, when
-// that mint is refused. The metadata server and IAM Service Account Credentials are
-// ciphertokentest's stands-in, and the model is this package's own.
 package judge
 
 import (
@@ -16,21 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 )
 
-// judgeAccount is the service account these judges present the identity token of, a placeholder
-// of the form secrets.ValidServiceAccountEmail takes, and gatewayAudience the audience the token
-// is minted for, the model gateway's.
 const (
 	judgeAccount    = "judge-model@example-project.iam.gserviceaccount.com"
 	gatewayAudience = "https://gateway.example"
 )
 
-// tokenModel is the Model NewModel builds on account, against the model stand-in, which speaks
-// Chat Completions and so is presented the token as Authorization: Bearer.
 func tokenModel(model *modelStandIn, account *ciphertoken.GoogleAccount) Model {
 	return NewModel(model.server.URL, testModel, string(agentloop.OpenAIChat), account)
 }
 
-// tokenData is the block these judges ask the model about. What it says does not matter here.
 func tokenData() Data {
 	return Data{
 		Keys:   []KeyData{{Name: testSecret}},
@@ -39,9 +27,6 @@ func tokenData() Data {
 	}
 }
 
-// TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount: with BROKER_JUDGE_MODEL_ACCOUNT
-// unset the judge presents the metadata server's identity token, as it always has, and asks IAM
-// Service Account Credentials nothing, though one is named for it to reach.
 func TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)

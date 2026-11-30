@@ -37,7 +37,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// issue_comment with @legion mention
 	issueCommentWithMention := `{
 		"action": "created",
 		"issue": {"number": 42, "title": "test issue"},
@@ -46,7 +45,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// Bot sender on comment event
 	botComment := `{
 		"action": "created",
 		"issue": {"number": 42, "title": "test issue"},
@@ -55,7 +53,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// sub_issues event from a user sender
 	subIssuesUser := `{
 		"action": "sub_issue_added",
 		"parent_issue": {"number": 42, "title": "parent issue"},
@@ -64,7 +61,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// sub_issues event from a bot sender
 	subIssuesBot := `{
 		"action": "sub_issue_added",
 		"parent_issue": {"number": 42, "title": "parent issue"},
@@ -73,14 +69,12 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// Push event
 	pushEvent := `{
 		"ref": "refs/heads/main",
 		"sender": {"login": "octocat", "type": "User"},
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// Custom mention trigger
 	issueCommentCustomMention := `{
 		"action": "created",
 		"issue": {"number": 7, "title": "custom"},
@@ -103,7 +97,6 @@ func TestGitHubHandler(t *testing.T) {
 		"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 	}`
 
-	// A finished GitHub Actions job on the default branch, of a run with no pull request.
 	actionsJob := `{
 		"action": "completed",
 		"check_run": {
@@ -284,9 +277,6 @@ func TestGitHubHandler(t *testing.T) {
 			wantTopics:    []string{"notifications.github.sjawhar.legion.job.38230245571.completed"},
 		},
 		{
-			// A commit status is no event the listener normalizes, so it is published nowhere: it
-			// was published on the repository's comment topic with no payload, which the Legion
-			// daemon terminated as poison.
 			name:          "a commit status is answered 200 and published nowhere",
 			method:        "POST",
 			body:          commitStatus,
@@ -673,8 +663,6 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, bus.Stream)
 
-	// push is the body GitHub sends for a push to branch, and envelope the one envelope the
-	// handler publishes for it, under a Nats-Msg-Id of that envelope's dedupe key and topic.
 	push := func(branch string) []byte {
 		return []byte(`{"ref":"refs/heads/` + branch + `","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
 	}
@@ -727,14 +715,11 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		return rr.Code, lines
 	}
 
-	// The full stream refuses the delivery: 503, and the counted line once.
 	status, lines := post("d-full", "refused")
 	if status != http.StatusServiceUnavailable || len(lines) != 1 || !strings.HasPrefix(lines[0], "github publish failed: ") {
 		t.Fatalf("the delivery answered %d and logged %v, want 503 and one `github publish failed: …` line", status, lines)
 	}
 
-	// GitHub asks again under the same delivery, which the full stream refuses too. Still a 503,
-	// and the failure is logged only behind the uncounted prefix, naming the refusal.
 	status, lines = post("d-full", "refused")
 	if status != http.StatusServiceUnavailable || len(lines) != 1 || !strings.HasPrefix(lines[0], "redelivery d-full: github publish failed: ") {
 		t.Fatalf("the redelivery answered %d and logged %v, want 503 and one `redelivery d-full: …` line", status, lines)
@@ -743,9 +728,6 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		t.Fatalf("the redelivery logged %q, want it to name %q", lines[0], bus.ErrStreamFull)
 	}
 
-	// Another delivery the full stream refused, asked for again once the stream has room: the
-	// redelivery is stored, so the listener answers 200 and logs no failure, only the line naming
-	// the stored publish.
 	stored := envelope("d-room", "stored")
 	if status, lines = post("d-room", "stored"); status != http.StatusServiceUnavailable || len(lines) != 1 {
 		t.Fatalf("the delivery into the full stream answered %d and logged %v, want 503 and one counted line", status, lines)
@@ -778,7 +760,6 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	}
 }
 
-// githubSign computes HMAC SHA256 signature matching GitHub's format.
 func githubSign(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
@@ -875,8 +856,6 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 	}
 }
 
-// TestGitHubHandlerCIRecordsObservations asserts a check_run webhook records
-// one state fact per associated PR and never publishes the obsolete raw topic.
 func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 	checkRun := `{
 		"action": "completed",

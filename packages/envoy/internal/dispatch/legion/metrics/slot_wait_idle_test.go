@@ -25,13 +25,11 @@ func TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife(t *tes
 		observeString(legion.FieldPhase, hour(5), "planning").
 		observe(legion.FieldSlot, hour(10), "null").
 		observeString(legion.FieldPhase, hour(10), "done")
-	// Admitted from hour 0 holding a slot from that same moment: design, never a wait.
 	held := newIssue("INFRA-11").openedAt(hour(-1)).worked("architect", hour(0)).closedAt(hour(10)).
 		observeString(legion.FieldPhase, hour(0), "admitted").
 		observe(legion.FieldSlot, hour(0), "1").
 		observeString(legion.FieldPhase, hour(5), "planning").
 		observeString(legion.FieldPhase, hour(10), "done")
-	// No observation at all: its timeline is the event log's, which holds no observed phase.
 	unseen := newIssue("INFRA-12").openedAt(hour(-1)).worked("implementer", hour(0)).closedAt(hour(6)).
 		statusAt(hour(-1), "todo").
 		statusAt(hour(0), "in_progress")
@@ -128,10 +126,6 @@ func TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOut
 		}
 		t.Logf("%s (%s): idle hours by role %v", want.key, want.why, got)
 	}
-	// The idle hours by role are another rule than phase time's idle segment. The reviewer's bar
-	// of the root is all idle segment, as nobody was in a turn and no child worked. The
-	// implementer's bar holds an hour in a turn and two hours the root waited while its child
-	// worked, so its idle segment is one hour where the implementer's idle time is three.
 	bars := facts["INFRA-1"].Bars
 	if got := bars["reviewer"]; got.Hours != 3 || got.Segments.Idle != 3 {
 		t.Errorf("the root's reviewer bar is %+v, want 3 hours, all of them the idle segment", got)

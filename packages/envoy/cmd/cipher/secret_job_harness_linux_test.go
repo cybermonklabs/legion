@@ -154,21 +154,17 @@ func (s *promptShell) reset() {
 	s.from = 0
 }
 
-// wait waits until the terminal has shown want (waitFirst).
 func (s *promptShell) wait(want string) {
 	s.t.Helper()
 	s.waitFirst(want)
 }
 
-// waitFirst waits until the terminal has shown one of wants, and answers the one it showed first.
 func (s *promptShell) waitFirst(wants ...string) string {
 	s.t.Helper()
 	first, _ := s.waitFrom(0, wants...)
 	return first
 }
 
-// next waits until the terminal shows want after what the last next matched, and moves past it:
-// a test that sees the same line several times waits for each one in turn.
 func (s *promptShell) next(want string) {
 	s.t.Helper()
 	_, s.from = s.waitFrom(s.from, want)
@@ -223,7 +219,6 @@ func (s *promptShell) start(wrapper bool, background bool) {
 		// while the job waits behind bash's line editor.
 		reference = "AGENT_SECRETS_JOB_REFERENCE=" + s.foregroundState() + " "
 	}
-	// The helper's deadline is read after the probe above, so the probe's time is not in it.
 	command := reference + s.env + "AGENT_SECRETS_JOB_HELPER=1 " + shellword.Word(os.Args[0]) + " -test.run='^TestPromptJobHelper$'" + helperTimeout(s.t)
 	if wrapper {
 		ignores := s.wrapperIgnores
@@ -276,7 +271,6 @@ func (s *promptShell) foregroundState() string {
 	return strings.Fields(s.out.String()[start:])[0]
 }
 
-// termiosKey is every field of t, as one shell-safe word.
 func termiosKey(t *unix.Termios) string {
 	return fmt.Sprintf("%x.%x.%x.%x.%x.%x.%x.%x", t.Iflag, t.Oflag, t.Cflag, t.Lflag, t.Line, t.Cc[:], t.Ispeed, t.Ospeed)
 }
@@ -611,8 +605,6 @@ func (s *promptShell) jobStopped() {
 	}
 }
 
-// allInputRead waits until the terminal holds nothing unread: the prompt has read all that was
-// sent, so none of it is left for the shell.
 func (s *promptShell) allInputRead() {
 	s.t.Helper()
 	for ; ; time.Sleep(time.Millisecond) {
@@ -639,20 +631,16 @@ func processState(t *testing.T, pid int) string {
 	return strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+2:]))[0]
 }
 
-// catches reports whether process pid has a handler of its own installed for sig.
 func catches(t *testing.T, pid int, sig syscall.Signal) bool {
 	t.Helper()
 	return signalMaskHas(t, pid, "SigCgt", sig)
 }
 
-// ignores reports whether process pid ignores sig (SIG_IGN).
 func ignores(t *testing.T, pid int, sig syscall.Signal) bool {
 	t.Helper()
 	return signalMaskHas(t, pid, "SigIgn", sig)
 }
 
-// signalMaskHas reports whether the signal mask field (SigCgt, SigIgn) of /proc/<pid>/status holds
-// sig.
 func signalMaskHas(t *testing.T, pid int, field string, sig syscall.Signal) bool {
 	t.Helper()
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))

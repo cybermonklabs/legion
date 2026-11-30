@@ -395,7 +395,6 @@ func TestGithubEnvelopesIssueCommentNumber(t *testing.T) {
 			},
 		},
 	}, "@legion")
-	// issue_comment with no pull_request field → issue.7.comment
 	if len(items) != 1 {
 		t.Fatalf("expected 1 envelope, got %d", len(items))
 	}
@@ -542,7 +541,6 @@ func TestGithubEnvelopesMentionWithNumber(t *testing.T) {
 			},
 		},
 	}, "@legion")
-	// issue_comment with mention: issue.99.comment + issue.99.mention + repo mention
 	if len(items) != 3 {
 		t.Fatalf("expected 3 envelopes, got %d", len(items))
 	}
@@ -743,8 +741,6 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 		{GithubResourceSubject("acme", "a.b", "pr", "7"), "notifications.github.acme.a_b.pr.7"},
 		{GithubPushSubject("my-org", "a_b.c", "branch", "legion/X-1"), "notifications.github.my-org.a_b_c.push.branch.legion/X-1"},
 		{GithubWorkflowSubject("acme", "site.io", "ci.yml", "completed"), "notifications.github.acme.site_io.workflow.ci_yml.completed"},
-		// The TypeScript row of githubDefaultBranchWorkflowSubject (envelope.test.ts) names the same
-		// subject from the same values.
 		{GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
 		{GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
 		{GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
@@ -1014,7 +1010,6 @@ func TestDefaultBranchWorkflowIsAGithubTopicKind(t *testing.T) {
 	}
 }
 
-// The rule is the repository's own default branch, whatever it is called.
 func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 	t.Parallel()
 	body := actionsJob(func(body, checkRun map[string]any) {
@@ -1064,8 +1059,6 @@ func TestAJobWhosePayloadNamesNoBranchIsNotAJob(t *testing.T) {
 	}
 }
 
-// A job envelope copies a repository's texts (a job's name above all), so each is capped like every
-// other envelope text, and its summary stays one line of at most 160 runes.
 func TestAJobEnvelopeCapsEveryTextItCopies(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("界", 3000)
@@ -1326,8 +1319,6 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 	}
 }
 
-// The mapper is the one rule behind every observation: the webhook's fan-out and a caller that
-// names the number itself record the same bytes for the same GitHub object.
 func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 	t.Parallel()
 	run := map[string]any{
@@ -1768,8 +1759,6 @@ func githubFixture(t *testing.T, name string) map[string]any {
 	return body
 }
 
-// workflowRunEnvelopes is what the listener publishes for a workflow_run webhook body, in the order
-// it publishes them.
 func workflowRunEnvelopes(body map[string]any) []Envelope {
 	return GithubEnvelopes(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 }
@@ -2154,7 +2143,6 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 			if len(items) != 0 {
 				t.Fatalf("%s published %d envelopes, the first on %s with payload %q; want none", event, len(items), items[0].Topic, items[0].Payload)
 			}
-			// No topic either: no event is a comment, or any other kind, by default.
 			if topic := githubTopic("example-org", "example-repo", event, body); topic != "" {
 				t.Fatalf("%s has topic %s, want none", event, topic)
 			}

@@ -44,10 +44,6 @@ func TestEnrollPodNeverPrintsTheOutDirectory(t *testing.T) {
 	}
 }
 
-// TestEnrollHelperNeverPrintsTheKeyDirectory: enroll --helper keeps key.pem's enrollment in the
-// directory AGENT_SECRETS_KEY_DIR names, so a directory that cannot be made is named by that
-// variable and the system's reason, never by its path. Control: the same run with a directory it
-// can make goes on to ask the helper, and fails there instead, naming no directory.
 func TestEnrollHelperNeverPrintsTheKeyDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

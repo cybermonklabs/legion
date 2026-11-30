@@ -28,7 +28,6 @@ import (
 )
 
 const (
-	// revokePath is the RFC 7009 revocation route this test drives.
 	revokePath = "/v1/oauth/revoke"
 	// deviceCodeGrantType and refreshGrantType are the two grants a machine login polls and then
 	// renews with, which the library spells in a package its users cannot import.
@@ -43,16 +42,6 @@ const (
 	revocationHost   = "example-host-revocation"
 )
 
-// TestTheBinaryRevokesOneOfItsOwnAccessTokens is the live proof that a token the broker issued can
-// be ended before its own expiry: the real binary on a fresh schema, a pod's token exchanged
-// twice, one of the two access tokens ended through POST /v1/oauth/revoke by the dispatch caller,
-// and introspection answering active false for that one and active true for the other from the
-// moment the revocation commits. The refusals around it are the point of the route's authority:
-// the caller listed for introspection alone is refused by the power check and the token stays
-// live, a revocation naming the wrong client is refused and the token stays live, and a token
-// nobody issued is answered 200 (RFC 7009 Section 2.2) having ended nothing. Ending a token
-// twice, and ending one under the optional access_token hint, are each answered 200 too. It
-// skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -71,8 +60,6 @@ func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, revocationPodUID), revocationSession, registrarToken)
 	podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, revocationPodUID)
-	// Two exchanges of the same standing pod token: two access tokens of two requests, so that
-	// what the revocation ends can be told from what it leaves alone.
 	ending := live.exchanged(t, exchangeForm(podToken, revocationSession))
 	keeping := live.exchanged(t, exchangeForm(podToken, revocationSession))
 	if ending == keeping {
@@ -179,7 +166,6 @@ func (l *liveBroker) machineLogin(t *testing.T, key *ecdsa.PrivateKey, bearer st
 	return l.machineLoginAs(t, key, bearer, person, revocationHost)
 }
 
-// machineLoginAs is machineLogin for the machine host of the person who, the one who approves it.
 func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer, who, host string) (access, refresh string) {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -222,8 +208,6 @@ func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer,
 	return access, refresh
 }
 
-// exchanged exchanges form and answers the access token the broker minted, failing the test unless
-// it minted one: a step a test makes on the way to a revocation, not the thing it is proving.
 func (l *liveBroker) exchanged(t *testing.T, form url.Values) string {
 	t.Helper()
 	status, body := l.exchange(t, form)
@@ -259,8 +243,6 @@ func (l *liveBroker) revoke(t *testing.T, token, clientID, hint, bearer string) 
 	return status, body, answer
 }
 
-// revoked ends token as the caller whose ServiceAccount token is bearer and fails the test unless
-// the broker answered RFC 7009's own 200 with no body.
 func (l *liveBroker) revoked(t *testing.T, token, clientID, bearer string) {
 	t.Helper()
 	status, body, answer := l.revoke(t, token, clientID, "", bearer)
@@ -269,8 +251,6 @@ func (l *liveBroker) revoked(t *testing.T, token, clientID, bearer string) {
 	}
 }
 
-// requireActive reads token back as the caller whose ServiceAccount token is bearer and fails the
-// test unless introspection answers the liveness want, saying why that is what it must answer.
 func (l *liveBroker) requireActive(t *testing.T, token, bearer string, want bool, because string) {
 	t.Helper()
 	status, body := l.introspect(t, token, bearer)

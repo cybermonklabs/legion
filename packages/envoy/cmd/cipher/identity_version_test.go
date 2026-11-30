@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/identity_version_test.go
 //go:build linux
 
 package main
@@ -60,9 +59,6 @@ const (
 	olderHelperVersionAns = `{"code":"BAD_REQUEST","error":"unknown op version"}`
 )
 
-// TestIdentitySourceNamesTheHelpersVersion: the helper line of `identity --source` names the
-// release of the helper process that answers on the socket, read from the helper itself, both
-// where the helper is the source and where it only answered.
 func TestIdentitySourceNamesTheHelpersVersion(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)

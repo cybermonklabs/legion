@@ -91,8 +91,6 @@ func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 			t.Fatalf("Load(%s=%q) read %q; want %q", setting, row.value, got, row.want)
 		}
 	}
-	// The URL's user, path, query and fragment carry a word a refusal must not quote; each URL is
-	// put together here, so the word is one constant the check below reads too.
 	const userWord = "secret-word"
 	for _, row := range []struct{ name, value, dialAllow, want string }{
 		{"a host named twice", "dispatch.test=http://10.0.0.5:8766 dispatch.test=http://10.0.0.6:8766", "", "names the host dispatch.test twice"},
@@ -154,8 +152,6 @@ func mintedEntry(name string) proxyrules.Binding {
 	}}
 }
 
-// plainRules is the rules of a file of one kind, plain on api.example.com, that one stored name is
-// behind, and no dpop block.
 func plainRules() proxyrules.Rules {
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{{Name: "plain", Hosts: []string{"api.example.com"}, Ways: []string{proxyrules.WaySwap}}},
@@ -163,13 +159,11 @@ func plainRules() proxyrules.Rules {
 	}
 }
 
-// dispatchUpstream is BROKER_PROXY_PRIVATE_UPSTREAM=dispatch.test=http://dispatch.dispatch.svc.cluster.local:8766.
 func dispatchUpstream(t *testing.T) PrivateUpstream {
 	t.Helper()
 	return upstreamsOf(t, "dispatch.test=http://dispatch.dispatch.svc.cluster.local:8766")[0]
 }
 
-// upstreamsOf is the private destinations value names.
 func upstreamsOf(t *testing.T, value string) []PrivateUpstream {
 	t.Helper()
 	upstreams, err := ParsePrivateUpstreams(value)

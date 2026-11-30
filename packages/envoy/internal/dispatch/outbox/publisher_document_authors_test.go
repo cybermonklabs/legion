@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedDocument inserts a document creator made, owned by issueKey's issue when it is set and by
-// the project TT otherwise, with one version per entry of versions crediting that entry's
-// authors, and returns its id.
 func seedDocument(t *testing.T, database *store.Store, issueKey *string, slug string, creator model.Actor, versions ...[]model.Actor) string {
 	t.Helper()
 	ctx := context.Background()
@@ -47,7 +44,6 @@ func seedDocument(t *testing.T, database *store.Store, issueKey *string, slug st
 	return id
 }
 
-// seedDocumentComment inserts a comment author wrote on a project document, and returns its id.
 func seedDocumentComment(t *testing.T, database *store.Store, artifactID string, author model.Actor) string {
 	t.Helper()
 	authorJSON, err := json.Marshal(author)
@@ -63,7 +59,6 @@ func seedDocumentComment(t *testing.T, database *store.Store, artifactID string,
 	return id
 }
 
-// agentTopics is every notifications.agent.<id> topic among topics, in order.
 func agentTopics(topics []string) []string {
 	agents := []string{}
 	for _, topic := range topics {
@@ -78,10 +73,6 @@ func anchorOn(artifactID string) map[string]any {
 	return map[string]any{"artifact_id": artifactID, "mark_id": "mark-1", "quote": "Text", "version": 1}
 }
 
-// TestACommentOnADocumentReachesTheSessionsThatWroteIt publishes comment events whose Notify the
-// broker's own rule decides, as the outbox does, and reads which sessions' own topics they reached.
-// A case that names a claimant publishes as the batch does for an issue a session claims, where
-// the credits of a document are left out (addAuthorRoutes).
 func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -338,9 +329,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			wantAgents: []string{},
 		},
 		{
-			// An agent's comment does not notify (events.Broker.Notify: only a person's event
-			// does), so no author route runs for it: the writer commenting on its own document
-			// is not told, and neither is the document's other writer.
 			name: "an agent's comment reaches no author, the commenter included",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
@@ -385,8 +373,6 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	}
 }
 
-// The author routes skip the event's own actor wherever they find it, so a writer is never told
-// of its own comment even should an agent's comment notify.
 func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

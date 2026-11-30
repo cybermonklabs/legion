@@ -48,7 +48,6 @@ func (r podRenewalRig) setLease(t *testing.T, in time.Duration) {
 	}
 }
 
-// tokenRenewedAt reads the enrollment's pod_token_renewed_at: nil until a renewal carries the token.
 func (r podRenewalRig) tokenRenewedAt(t *testing.T) *time.Time {
 	t.Helper()
 	var at *time.Time
@@ -93,11 +92,6 @@ func TestARenewalCarryingThePodsCurrentTokenExtendsTheLease(t *testing.T) {
 	}
 }
 
-// TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused: a token for another pod UID, for another
-// service account, one no trusted issuer signed, or one bound to no pod is ErrPodIdentity, and one
-// past its expiry is ErrPodTokenExpired naming that expiry (as Create answers it), and the lease is
-// left where it was: a renewal carrying a token never renews an enrollment the token does not name,
-// and a token from another pod never renews this one.
 func TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused(t *testing.T) {
 	r := newPodRenewalRig(t)
 	expiry := time.Now().Add(-time.Hour).Truncate(time.Second)
@@ -174,9 +168,6 @@ func TestAPodEnrollmentRenewsWithoutItsTokenUntilItFirstRenewsWithIt(t *testing.
 	}
 }
 
-// TestARefusedTokenNeverSetsTheRatchet: a renewal whose token is refused (another pod's) leaves
-// pod_token_renewed_at null, so only a token the broker accepted moves an enrollment onto the
-// token-required path.
 func TestARefusedTokenNeverSetsTheRatchet(t *testing.T) {
 	r := newPodRenewalRig(t)
 	if _, err := r.svc.Renew(context.Background(), r.id, mintPodToken(t, r.issuer, r.key, renewAccount, "pod-uid-other")); !errors.Is(err, ErrPodIdentity) {
@@ -190,10 +181,6 @@ func TestARefusedTokenNeverSetsTheRatchet(t *testing.T) {
 	}
 }
 
-// TestAMachineSessionRenewsWithoutAPodTokenAndRefusesOne: a machine session renews on its key's
-// proof alone, as before. A pod token on its renewal is POD_IDENTITY_MISMATCH rather than silently
-// accepted: an invalid token, a token on a broker without a pod verifier, and a valid token for
-// the wrong enrollment all have one refusal.
 func TestAMachineSessionRenewsWithoutAPodTokenAndRefusesOne(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
@@ -234,7 +221,6 @@ func (r podUIDRig) login(t *testing.T, host string) Credential {
 	return mintCredential(t, r.svc, nil, str("legion-daemon"), host)
 }
 
-// enroll makes one pod row naming podUID in slot, under cred, with the pod's token as Create needs.
 func (r podUIDRig) enroll(t *testing.T, cred Credential, podUID, slot string) string {
 	t.Helper()
 	enr, err := r.svc.Create(context.Background(), cred, Enrollment{
@@ -319,8 +305,6 @@ func TestACopiedTokensRowIsRefusedTokenlessOnceTheRealPodRenewsWithItsToken(t *t
 	})
 }
 
-// TestAnOldImagePodKeepsRenewingTokenless: a pod whose renewer never sends a token marks nothing,
-// so its roles keep renewing token-less, each renewal reported so the API logs it.
 func TestAnOldImagePodKeepsRenewingTokenless(t *testing.T) {
 	r := newPodUIDRig(t)
 	ctx := context.Background()

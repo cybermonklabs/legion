@@ -53,8 +53,6 @@ func enrolPod(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest
 	return enr
 }
 
-// endLeavingDormant revokes enr as its own daemon does when it lets the role's process go, which
-// leaves a named session's grant standing on the row for the session's next enrolment.
 func endLeavingDormant(t *testing.T, svc *Service, cred Credential, enr Enrollment) {
 	t.Helper()
 	if err := svc.Revoke(context.Background(), cred, enr.ID.String(), "launcher"); err != nil {

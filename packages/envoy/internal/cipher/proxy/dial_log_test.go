@@ -44,8 +44,6 @@ import (
 // own, so its socket's line names its own caller, even when two callers' requests go to one
 // service at once and that service speaks HTTP/2, whose one connection would carry many requests.
 func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
-	// names fails t unless line names the rig's caller, the host and port asked for, and the
-	// address the socket was opened to.
 	names := func(t *testing.T, line logLine, host, port, address string) {
 		t.Helper()
 		for field, want := range map[string]any{
@@ -70,8 +68,6 @@ func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
 	}
 	names(t, lines[0], echoHost, "443", net.JoinHostPort(r.addresses[echoHost][0].String(), "443"))
 
-	// A bound host is no tunnel: the proxy opens its TLS and reads every request on it, and each
-	// of those requests writes its own call line. So it writes no tunnel line.
 	before := len(r.logs.tunnels())
 	if answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
 		"Authorization", "Bearer "+workerPlaceholder); answer.StatusCode != http.StatusOK {
@@ -82,8 +78,6 @@ func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
 		t.Fatalf("a bound host's CONNECT wrote %d tunnel line(s); want none: it is read, not tunnelled", after-before)
 	}
 
-	// A port written with leading zeros is the number it names: the tunnel is opened to that
-	// port and its line names it as the number, so a query for the port finds it.
 	t.Run("a CONNECT whose port has leading zeros", func(t *testing.T) {
 		r := newRig(t, Options{})
 		answer, conn, _ := r.connectRaw(echoHost+":0443", basic(workerPlaceholder))
@@ -157,9 +151,6 @@ func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
 		names(t, lines[0], upgradeHost, "80", "93.184.216.38:80")
 	})
 
-	// Two callers' requests, sent at once as absolute https URLs to a service that offers HTTP/2:
-	// every request reaches the service on a socket of its own, over HTTP/1.1, and each socket
-	// was dialled for the caller whose request it carried, so its line names that caller.
 	t.Run("forwards from two callers at once to a service that speaks HTTP/2", func(t *testing.T) {
 		const (
 			h2Host    = "h2.example.net"
@@ -288,9 +279,6 @@ func TestATunnelWritesOneLineNamingItsCallerAndAddress(t *testing.T) {
 // what crosses after the 101 is no protocol the proxy reads.
 const upgradeProtocol = "airlock-test-echo"
 
-// startUpgradeEcho is a plain-HTTP service that answers every request 101, switching to
-// upgradeProtocol, and then writes back whatever it is sent: the service behind a plain-HTTP
-// upgrade, whose bytes cross both ways once it has answered.
 func startUpgradeEcho(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -338,8 +326,6 @@ func TestAFailedDialWritesOneLineNamingItsClass(t *testing.T) {
 	)
 	private := netip.MustParseAddr("10.1.2.3")
 	unwired := netip.MustParseAddr("93.184.216.44")
-	// A rig whose names cover the three failures: an address the rules refuse, a name that
-	// resolves to nothing, and a public name wired to no service, whose dial the rig refuses.
 	newDialRig := func(t *testing.T) *rig {
 		r := newRig(t, Options{})
 		r.addresses[unreachableHost] = []netip.Addr{unwired}
@@ -531,8 +517,6 @@ func TestAFailedDialWritesOneLineNamingItsClass(t *testing.T) {
 // the command is gone before its 200 could reach it.
 func TestADialWhoseCommandLeftWritesOneLine(t *testing.T) {
 	target := net.JoinHostPort(echoHost, "443")
-	// until is a hold: it tells the row once that the proxy has reached it, and then waits for
-	// the request's context to end, which is the command leaving.
 	until := func(held chan struct{}) func(context.Context) {
 		var once sync.Once
 		return func(ctx context.Context) {
@@ -543,9 +527,6 @@ func TestADialWhoseCommandLeftWritesOneLine(t *testing.T) {
 			}
 		}
 	}
-	// leaveFor writes a CONNECT to target on a socket of its own, waits until the proxy is inside
-	// the lookup or dial the row holds, and resets the socket, as a command that gives up does;
-	// leave is that for echoHost.
 	leaveFor := func(t *testing.T, r *rig, held <-chan struct{}, target string) {
 		t.Helper()
 		conn, err := net.Dial("tcp", r.addr)
@@ -570,7 +551,6 @@ func TestADialWhoseCommandLeftWritesOneLine(t *testing.T) {
 		t.Helper()
 		leaveFor(t, r, held, target)
 	}
-	// names fails t unless line names the rig's caller, echoHost and its port, and address.
 	names := func(t *testing.T, line logLine, address string) {
 		t.Helper()
 		for field, want := range map[string]any{
@@ -692,7 +672,6 @@ func TestADialWhoseCommandLeftWritesOneLine(t *testing.T) {
 		wait := until(held)
 		var dials atomic.Int64
 		r.holdDial = func(ctx context.Context) context.Context {
-			// The first address times out at once; the second is held.
 			if dials.Add(1) == 2 {
 				wait(ctx)
 			}
@@ -711,8 +690,6 @@ func TestADialWhoseCommandLeftWritesOneLine(t *testing.T) {
 				t.Errorf("the dial's line's %s = %v; want %v (whole line: %v)", field, got, want, lines[0].fields)
 			}
 		}
-		// The control: the first dial did time out, so the row is about a timeout and not
-		// about a dial that failed some other way.
 		if reason, _ := lines[0].fields["reason"].(string); !strings.Contains(reason, "i/o timeout") {
 			t.Errorf("the dial's reason %q names no timeout; want the first address's i/o timeout", reason)
 		}

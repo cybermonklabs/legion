@@ -54,13 +54,9 @@ var codeNamesRows = []struct {
 	{text: "3/4 of a_ value", want: nil},
 	{text: "a `code` span and lib/x.ts", want: []string{"`code`", "lib/x.ts"}},
 	{text: "a\u202fspan\u202fin\u202f`go`", want: []string{"`go`"}},
-	// v-check-shape: "a program check whose procedure names a test". A Go test is named in Go's
-	// own form, with no underscore; the word Test alone, and Tests, name no test.
 	{text: "runs TestARestartLosesNoMessage, then TestB.", want: []string{"TestARestartLosesNoMessage", "TestB"}},
 	{text: "the TestARestart_LosesNoClaim test", want: []string{"TestARestart_LosesNoClaim"}},
 	{text: "Test results. Tests of the daemon, a Testament and Test's end", want: nil},
-	// R4: a symbol with an underscore, in lower camel case, as a package and its symbol, or
-	// with "()".
 	{text: "the read_set value", want: []string{"read_set"}},
 	{text: "readSet gives each message an owner, as isValid says", want: []string{"readSet", "isValid"}},
 	{text: "pmdoc.ReadSet gives each message an owner, and so does notes.ReadSet's set.", want: []string{"pmdoc.ReadSet", "notes.ReadSet"}},
@@ -71,8 +67,6 @@ var codeNamesRows = []struct {
 	{text: "ReadSet and the pmdoc package, GitHub and JetStream", want: nil},
 	{text: "e.g. one message, i.e. the first, at 9 a.m. on example.com", want: nil},
 	{text: "gRPC on macOS, iOS, tvOS and the iPhone, at 5 kHz and 64 kB, through eBPF, vCPU and jQuery", want: nil},
-	// Each character that is no letter, no digit and no underscore ends a name, in each script
-	// of quotes and brackets; the bare word Test stays a plain word.
 	{text: "runs \u201cTestMessagesSurvive\u201d. Then \u00abTestB\u00bb, \u2018TestC\u2019, \u300cTestD\u300d and TestE\u2019s end", want: []string{"TestMessagesSurvive", "TestB", "TestC", "TestD", "TestE"}},
 	{text: "TestF\u2026 and TestG\u2014then", want: []string{"TestF", "TestG"}},
 	{text: "the \u201creadSet\u201d and \u201epmdoc.ReadSet\u201c names", want: []string{"readSet", "pmdoc.ReadSet"}},
@@ -180,7 +174,6 @@ var codeNamesEdges = func() []string {
 		"main.go\u2019s",
 		"TestA's",
 		"Test's",
-		// The quotes and brackets of several scripts around a word.
 		"\u201csettings.go\u201d",
 		"\u00abTestA\u00bb",
 		"\u201ereadSet\u201c",
@@ -198,7 +191,6 @@ var codeNamesEdges = func() []string {
 		"<run.sh>",
 		"\"x/y\"",
 		"'a_b'",
-		// "()" after a letter, a digit, an underscore and a sign.
 		"a()", "\u00e9()", "\u0663()", "_()", "+()", "x+()", "()", "(", "a(b)", "Read()s", "Read().",
 		"a_b", "a_", "_a", "_", "\u00e9_b", "a_\u00e9",
 		"x/y", "x/", "/y", "/", "\u00e9/y", "3/4",
@@ -211,7 +203,6 @@ var codeNamesEdges = func() []string {
 		strings.Repeat("a", 100000),
 		strings.Repeat("a", 100000) + ".go",
 		"Test" + strings.Repeat("A", 100000),
-		// Invalid UTF-8.
 		"\xff", "a\xffb", "Test\xff", "Test\xffA", "file.\xffgo", "file.go\xff", "x\xc0/y", "read\xffSet", "a\xff()", "\xe2\x80", "\xe2\x80\x9cTestA",
 	}
 	for _, name := range productNames {
@@ -270,7 +261,6 @@ func codeNamesTexts(t *testing.T, dir string) (texts []string, files int) {
 	return texts, files
 }
 
-// yamlStrings is texts and each string scalar of node and of the nodes under it, keys included.
 func yamlStrings(texts []string, node *yaml.Node) []string {
 	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" {
 		texts = append(texts, node.Value)
@@ -281,8 +271,6 @@ func yamlStrings(texts []string, node *yaml.Node) []string {
 	return texts
 }
 
-// jsonStrings is texts and each string of value, a value that encoding/json reads into any, keys
-// included.
 func jsonStrings(texts []string, value any) []string {
 	switch value := value.(type) {
 	case string:

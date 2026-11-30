@@ -45,8 +45,6 @@ func (f *fakeEntra) form(i int) map[string][]string {
 	return f.forms[i]
 }
 
-// testEntra starts fake behind a test server and returns a token source pointed at it, reading
-// assertion from a token file the test may rewrite, on a clock the test moves.
 func testEntra(t *testing.T, fake http.Handler, assertion string) (*EntraTokenSource, string, *time.Time) {
 	t.Helper()
 	server := httptest.NewServer(fake)
@@ -248,9 +246,6 @@ func TestEntraFailuresArePlainErrors(t *testing.T) {
 	}
 }
 
-// TestEntraFailureReachesAzureEmbedAsANonThrottle wires the token source into an AzureClient: a
-// refused sign-in fails the batch as ordinary infrastructure, not a throttle, and Azure is never
-// called without a token.
 func TestEntraFailureReachesAzureEmbedAsANonThrottle(t *testing.T) {
 	source, _, _ := testEntra(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)

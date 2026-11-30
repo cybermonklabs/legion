@@ -60,8 +60,6 @@ func runWithASignInSecretFile(m *testing.M) int {
 	return m.Run()
 }
 
-// validEnv is a complete, minimal valid environment: every test starts from a copy of this and
-// overrides or deletes just the variable(s) under test.
 func validEnv() map[string]string {
 	return map[string]string{
 		"BROKER_DATABASE_URL":              "postgres://x",
@@ -248,10 +246,6 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAURLWithoutPrintingItsCredential: a BROKER_PUBLIC_URL or BROKER_MACHINE_LOGIN_URL
-// that carries a credential and is refused names the variable and the value as
-// redact.NotPrinted, never the user name, password or query; a clean refused value is named as
-// written.
 func TestLoadRefusesAURLWithoutPrintingItsCredential(t *testing.T) {
 	for _, row := range []struct{ name, value, want string }{
 		{"BROKER_PUBLIC_URL", userinfoURL("https", "tokuser9f3", "hunter2pw", "secrets.example/v1?token=qtok77"), redact.NotPrinted},
@@ -288,9 +282,6 @@ func TestLoadRefusesDispatchVariables(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesUIOrigin pins that BROKER_UI_ORIGIN, the WebAuthn origin approval by Dispatch
-// login removed, fails loudly rather than being silently ignored: a deployment still setting it
-// was built for the key-signature design and must be updated, not run half-migrated.
 func TestLoadRefusesUIOrigin(t *testing.T) {
 	e := validEnv()
 	e["BROKER_UI_ORIGIN"] = "https://secrets-ui.internal.example"
@@ -325,8 +316,6 @@ func TestLoadRefusesTheUIToken(t *testing.T) {
 	}
 }
 
-// TestLoadDefaultsTheIntegerSettings pins every seconds setting's default, the values a
-// deployment that sets none runs on.
 func TestLoadDefaultsTheIntegerSettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -367,11 +356,6 @@ func TestLoadReadsTheDrainSeconds(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesALeaseAnOutageCanRunOut pins the exact boundary of the lease refusal at the two
-// sweeps the documents and the tests name, from the model of the renewers' own retry schedules
-// (internal/cipher/leasetime): the largest refused lease is refused naming both settings, the
-// gap and the floor, and one second more is accepted. The defaults pass, and so does the pair
-// cmd/cipherd's outage test runs at, so no deployment and no test stops on this refusal.
 func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	model := leasetime.Production()
 	for _, sweep := range []int{5, 60} {
@@ -401,8 +385,6 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 		}
 		t.Logf("lease %s at a sweep of %d is accepted", accepted, sweep)
 	}
-	// The defaults, and the lease and sweep TestABrokerOutageLongerThanALease runs at, which it
-	// takes from the same model.
 	outageLease := int(model.Shortest(time.Second) / time.Second)
 	for _, c := range []struct{ lease, sweep string }{
 		{"", ""},
@@ -422,9 +404,6 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTrustedProxyHeaderOptionally pins that BROKER_TRUSTED_PROXY_HEADER is optional
-// (unset means "" — the rate limiter keys on r.RemoteAddr) and, when set, passes through
-// verbatim as the header name to trust.
 func TestLoadReadsTrustedProxyHeaderOptionally(t *testing.T) {
 	base := validEnv()
 	cfg, err := Load(env(base))
@@ -483,8 +462,6 @@ func TestLoadRefusesTheAirlockRulesFileSetting(t *testing.T) {
 	}
 }
 
-// airlockEnv is validEnv with the airlock in force: a profiles file and the three settings the
-// proxy of its kinds and dpop blocks cannot run without.
 func airlockEnv() map[string]string {
 	e := validEnv()
 	e["BROKER_PROFILES_FILE"] = "/etc/broker/profiles.json"
@@ -505,8 +482,6 @@ const subjectsFile = `{"kinds": [` +
 	`{"name": "TEST_MINTED_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}, ` +
 	`{"name": "APPROVE_TOKEN", "proxy": {"hosts": ["approve.test"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/approve/"}]}}]}`
 
-// fileRules is the file's own part of the airlock's rules as the boot reads it: its kinds and its
-// dpop blocks (policy.Profiles.FileRules).
 func fileRules(t *testing.T, file string) proxyrules.Rules {
 	t.Helper()
 	profiles, err := policy.ParseProfiles([]byte(file))
@@ -547,8 +522,6 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		}
 	}
 
-	// A profiles file that declares no kind and holds no dpop block, with none of the proxy's
-	// settings.
 	e := validEnv()
 	e["BROKER_PROFILES_FILE"] = "/etc/broker/profiles.json"
 	if cfg, err = Load(env(e)); err != nil {
@@ -558,8 +531,6 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		t.Fatalf("RequireAirlock of a file of no kind and no dpop block, with none of the proxy's settings: %v; want nil", err)
 	}
 
-	// No profiles file: the same configuration minus the file, and minus every proxy setting, is
-	// accepted, and so is one that still names the listen address and the idle bound.
 	e = validEnv()
 	e["BROKER_AIRLOCK_LISTEN_ADDR"] = "127.0.0.1:13999"
 	e["BROKER_AIRLOCK_IDLE_SECONDS"] = "60"
@@ -574,7 +545,6 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 		t.Errorf("airlock listen addr = %q and idle = %d; want 127.0.0.1:13999 and 60", cfg.AirlockListenAddr, cfg.AirlockIdleSeconds)
 	}
 
-	// And their defaults, which a deployment that configures neither takes.
 	if cfg, err = Load(env(validEnv())); err != nil {
 		t.Fatal(err)
 	}
@@ -700,9 +670,6 @@ func TestTheAirlocksProxyURLIsHeldToItsForm(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheAirlockClusterRanges: BROKER_AIRLOCK_CLUSTER_RANGES is a comma-separated list
-// of CIDR prefixes, IPv4 and IPv6 alike, with spaces around the commas allowed, each read as its
-// network; unset is none, which is a broker outside a cluster.
 func TestLoadReadsTheAirlockClusterRanges(t *testing.T) {
 	for _, row := range []struct{ name, value, want string }{
 		{"unset", "", ""},
@@ -763,7 +730,6 @@ func TestLoadRefusesAClusterRangeItCannotRead(t *testing.T) {
 // range cannot pass silently. Each refusal names both variables. Outside a cluster, and in a
 // cluster with neither, whether or not there is a profiles file, the setting is optional.
 func TestTheClusterRangesMustHoldTheKubernetesServiceAddress(t *testing.T) {
-	// requireAirlock loads e, which must load, and answers RequireAirlock of proxied over it.
 	requireAirlock := func(t *testing.T, e map[string]string, proxied []string) error {
 		t.Helper()
 		cfg, err := Load(env(e))
@@ -781,7 +747,6 @@ func TestTheClusterRangesMustHoldTheKubernetesServiceAddress(t *testing.T) {
 		// Kubernetes never sets these, and a value that is not empty is not "outside a cluster".
 		{"a KUBERNETES_SERVICE_HOST of spaces", "   ", "", "BROKER_AIRLOCK_CLUSTER_RANGES is required"},
 		{"a KUBERNETES_SERVICE_HOST of a tab", "\t", "", "BROKER_AIRLOCK_CLUSTER_RANGES is required"},
-		// A zone is read off before the check, and the refusal repeats the parsed address alone.
 		{"a zoned address outside the ranges", "fe80::1%some arbitrary text", "34.118.224.0/20", "KUBERNETES_SERVICE_HOST fe80::1 is inside no range"},
 	} {
 		t.Run("refuses "+row.name, func(t *testing.T) {
@@ -987,16 +952,12 @@ func TestAPrivateUpstreamEntryIsRefusedUnlessItIsOne(t *testing.T) {
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), "needs BROKER_PROFILES_FILE") {
 		t.Errorf("Load(%s with no profiles file) = %v; want a refusal naming the setting and BROKER_PROFILES_FILE", setting, err)
 	}
-	// The cluster ranges are the dial's: a public address the rows above take inside
-	// 34.118.224.0/20 is refused just outside it, naming both settings.
 	ranged := airlockEnv()
 	ranged["BROKER_AIRLOCK_CLUSTER_RANGES"] = "34.118.224.0/20"
 	ranged[setting] = "dispatch.test=http://34.118.240.1:8766"
 	if _, err := Load(env(ranged)); err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), "which this proxy would also tunnel to: list its range in BROKER_AIRLOCK_CLUSTER_RANGES") {
 		t.Errorf("Load(%s=%q, BROKER_AIRLOCK_CLUSTER_RANGES=34.118.224.0/20) = %v; want a refusal naming the setting and the address the proxy would tunnel to", setting, ranged[setting], err)
 	}
-	// The cluster ranges widen the private ranges and nothing else: a range that holds an IPv6
-	// form carrying the metadata server's address does not make that form a destination.
 	carried := airlockEnv()
 	carried["BROKER_AIRLOCK_CLUSTER_RANGES"] = "64:ff9b::/96"
 	carried[setting] = "dispatch.test=http://[64:ff9b::a9fe:a9fe]"
@@ -1005,17 +966,6 @@ func TestAPrivateUpstreamEntryIsRefusedUnlessItIsOne(t *testing.T) {
 	}
 }
 
-// TestTheCheckOfADestinationsAddressIsTheStartsRule: the address checks `profiles check
-// --private-upstream` makes are the start's own. Given the cluster ranges (`--cluster-ranges`, read
-// by ParseAirlockClusterRanges), it calls PrivateUpstreamDialable with them, which answers what
-// Load answers for that destination and those ranges, in the same words, for each ranges below:
-// none, the Service range, an IPv6 range that holds the NAT64 forms, and every address. Without
-// them, PrivateUpstreamRefusedOnEveryBroker is the start's rule for every cluster ranges a broker
-// can have: where it refuses, the
-// start refuses in the same words with no ranges and with ranges that hold every address; where it
-// takes a destination and judges it, the start takes it with both; and where it answers the
-// address unjudged, the start refuses that address with no ranges and takes it with ranges that
-// hold it, so that answer is exactly the part that needs the ranges.
 func TestTheCheckOfADestinationsAddressIsTheStartsRule(t *testing.T) {
 	const setting = "BROKER_PROXY_PRIVATE_UPSTREAM"
 	everything := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
@@ -1067,23 +1017,12 @@ func TestTheCheckOfADestinationsAddressIsTheStartsRule(t *testing.T) {
 	}
 }
 
-// privateEntry is the proxy block the private destination's host is bound by: the profile
-// DISPATCH_RESULTS_TOKEN's (resultsEntry), bound to dispatch.test.
 func privateEntry() proxyrules.Binding {
 	entry := resultsEntry()
 	entry.Inline.Hosts = []string{"dispatch.test"}
 	return entry
 }
 
-// TestAPrivateUpstreamNeedsOneBindingEntry: the start check of the results capability
-// (resultsStart: ResultsEntryRules and ProxyMintedRules) takes the profiles' proxy blocks when the
-// block that binds the destination's host is the profile DISPATCH_RESULTS_TOKEN's, bound to that
-// host alone, of kind dpop, with a non-empty allow list, carried in Authorization alone (a block
-// naming no headers carries the default, Authorization). A profile bound to another host, a kind
-// over it (proxyrules.HostBound, so a "*." kind over the host binds it too, and the refusal names
-// that host), a profile of no kind, no allow list, an empty one and
-// another header are each refused, naming BROKER_PROFILES_FILE, the setting or the profile, and
-// what is wrong. With no destination, no result entries and no dpop block, any profiles are taken.
 func TestAPrivateUpstreamNeedsOneBindingEntry(t *testing.T) {
 	const setting = "BROKER_PROXY_PRIVATE_UPSTREAM"
 	e := airlockEnv()
@@ -1160,7 +1099,6 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 		t.Fatalf("ServicesByAccount = %v, want %v", cfg.ServicesByAccount, want)
 	}
 
-	// One service may run its pods as several accounts, each of which proves it.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "example-service=system:serviceaccount:example:example-sa example-service=system:serviceaccount:example:another-sa"
 	cfg, err = Load(env(e))
@@ -1205,8 +1143,6 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 		t.Errorf("BROKER_SERVICES binding one account to two names: err = %v, want a refusal naming the account and both names", err)
 	}
 
-	// The same account named twice for one service is a mistake in the setting, refused naming the
-	// account and the service.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "a=system:serviceaccount:x:y a=system:serviceaccount:x:y"
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_SERVICES names the service account system:serviceaccount:x:y twice for \"a\"; each account proves one service, so name it once") {
@@ -1225,7 +1161,6 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 			t.Errorf("BROKER_SERVICES with %q: err = %v, want a refusal naming the entry and that it is a namespace's default service account", entry, err)
 		}
 	}
-	// An account merely named like it is a dedicated account of its own.
 	e = validEnv()
 	e["BROKER_SERVICES"] = "legion-daemon=system:serviceaccount:legion:default-worker other=system:serviceaccount:default:other-sa"
 	if _, err := Load(env(e)); err != nil {
@@ -1502,12 +1437,6 @@ func TestVMServicesNeedTheGoogleAudience(t *testing.T) {
 	}
 }
 
-// TestGoogleAPIAccountsAndVMServicesAreIndependent pins that either kind of Google caller here, a
-// google: entry in BROKER_API_ACCOUNTS or a BROKER_VM_SERVICES entry, is enough for the Google
-// audience and needs it, and that an audience with none, a Kubernetes API caller being no Google
-// caller, is refused at boot naming the audience and all three ways to give it a caller. The
-// third, a google: edge-listener entry in BROKER_NATS_SERVICES, has its rows in
-// TestNATSCalloutSettings.
 func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
 	const noGoogleCaller = "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES"
 	for _, row := range []struct {
@@ -1874,7 +1803,6 @@ func TestRegistrarSettings(t *testing.T) {
 		maps.Copy(e, set)
 		return e
 	}
-	// withoutIssuer is validEnv, which names no cluster issuer, with set.
 	withoutIssuer := func(set map[string]string) map[string]string {
 		e := validEnv()
 		maps.Copy(e, set)
@@ -1999,17 +1927,13 @@ func TestRegistrarSettings(t *testing.T) {
 // each set and each different from every listed audience, load beside the list as one value each.
 func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 	user, account, curve, _ := natsSeeds(t)
-	// issuer is the cluster issuer withK8sIssuer sets, which pod's rows read.
 	issuer := withK8sIssuer()["BROKER_K8S_OIDC_ISSUER"]
-	// pod is withK8sIssuer with BROKER_K8S_OIDC_AUDIENCE as audiences, and set.
 	pod := func(audiences string, set map[string]string) map[string]string {
 		e := withK8sIssuer()
 		e["BROKER_K8S_OIDC_AUDIENCE"] = audiences
 		maps.Copy(e, set)
 		return e
 	}
-	// natsAudience is the NATS auth service on, as TestNATSCalloutSettings's full sets it, with
-	// its audience for the cluster's tokens.
 	natsAudience := map[string]string{
 		"BROKER_NATS_URLS":             "nats://hub-a:4222, nats://hub-b:4222",
 		"BROKER_NATS_SEED_FILE":        user,
@@ -2485,7 +2409,6 @@ func TestLoadRefusesTheDatabasePassword(t *testing.T) {
 	}
 }
 
-// rdsHost is an Amazon RDS cluster endpoint of the form the deployment's URL names.
 const rdsHost = "example-cluster.cluster-abcdefghijkl.us-west-2.rds.amazonaws.com"
 
 // rdsBundle is the RDS CA bundle the broker image ships, as the repository vendors it.
@@ -2625,7 +2548,6 @@ func TestLoadRefusesAnIAMURLThatDoesNotVerifyTheServer(t *testing.T) {
 	}
 }
 
-// withK8sIssuer is validEnv with the cluster issuer every ServiceAccount token setting needs.
 func withK8sIssuer() map[string]string {
 	e := validEnv()
 	e["BROKER_K8S_OIDC_ISSUER"] = "https://oidc.eks.example.invalid/id/EXAMPLE"
@@ -3054,8 +2976,6 @@ const (
 	// jobWorkflow is the identity, <repository>=<workflow path>=<ref>, of the workflow
 	// BROKER_EXCHANGE_JOB_WORKFLOWS lists.
 	jobWorkflow = "example-org/example-repo=.github/workflows/sweep.yaml=refs/heads/main"
-	// secondFleet is a second Google service account, which jobFleetEnv lists as a VM service with
-	// no pins.
 	secondFleet = "second-fleet@example-project.iam.gserviceaccount.com"
 )
 
@@ -3084,7 +3004,6 @@ func jobFleetEnv() map[string]string {
 	return e
 }
 
-// jobList is the job list exchange.ParseJobProjects reads from text.
 func jobList(t *testing.T, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -3180,8 +3099,6 @@ func TestLoadRefusesAJobEntryItCannotServe(t *testing.T) {
 	for i := range 17 {
 		seventeen += ",P" + strconv.Itoa(10+i)
 	}
-	// projectRefusals are the rows of projects ParseJobProjects refuses, each after prefix, the
-	// identity of an entry and its "=".
 	projectRefusals := func(prefix string) []refusal {
 		return []refusal{
 			{name: "seventeen private projects", value: prefix + seventeen, says: "17 private projects are named"},
@@ -3329,10 +3246,6 @@ func TestLoadRefusesAnIdentityAJobSettingAndAPersonSettingBothName(t *testing.T)
 	}
 }
 
-// TestLoadRefusesAJobSettingWithoutItsIssuer: each job setting needs the issuer whose tokens its
-// identities present, and the start is refused without it, naming the setting and what it needs:
-// the pod setting the exchange audience of the cluster, the workflow setting GitHub's issuer and
-// audience, and the VM setting the Google audience and an account BROKER_VM_SERVICES lists.
 func TestLoadRefusesAJobSettingWithoutItsIssuer(t *testing.T) {
 	for _, row := range []struct {
 		name, setting, value string
@@ -3471,8 +3384,6 @@ func TestLoadReadsTheSignInClient(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAnIncompleteSignIn pins that all four settings are required: every set short of
-// all of them, the empty set included, refuses naming every setting it lacks.
 func TestLoadRefusesAnIncompleteSignIn(t *testing.T) {
 	for mask := 0; mask < 1<<len(signInSettings)-1; mask++ {
 		e := validEnv()
@@ -3498,7 +3409,6 @@ func TestLoadRefusesAnIncompleteSignIn(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesASignInSessionOutOfRange pins BROKER_SIGNIN_SESSION_SECONDS's range, 1 to 86400.
 func TestLoadRefusesASignInSessionOutOfRange(t *testing.T) {
 	for _, bad := range []string{"86401", "0", "-1", "a day"} {
 		e := validEnv()
@@ -3509,9 +3419,6 @@ func TestLoadRefusesASignInSessionOutOfRange(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAnUnusableSignInSecretFile pins that a secret file that cannot be read, or holds
-// only blank space, refuses naming BROKER_SIGNIN_CLIENT_SECRET_FILE, never falling back to
-// another source.
 func TestLoadRefusesAnUnusableSignInSecretFile(t *testing.T) {
 	dir := t.TempDir()
 	blank := dir + "/blank"
@@ -3527,9 +3434,6 @@ func TestLoadRefusesAnUnusableSignInSecretFile(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesThePlainSignInSecret pins that the secret is never taken from the environment:
-// BROKER_SIGNIN_CLIENT_SECRET refuses, naming the _FILE form, whether or not the file is set too,
-// and the refusal does not carry its value.
 func TestLoadRefusesThePlainSignInSecret(t *testing.T) {
 	noFile := validEnv()
 	delete(noFile, "BROKER_SIGNIN_CLIENT_SECRET_FILE")
@@ -3590,8 +3494,6 @@ func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 	}
 }
 
-// signInOffEnv is validEnv with the broker's person sign-in turned off: BROKER_SIGNIN=off and
-// none of the four sign-in settings.
 func signInOffEnv() map[string]string {
 	e := validEnv()
 	for _, name := range signInSettings {
@@ -3651,10 +3553,6 @@ func TestLoadKeepsMainsPublicURLRefusal(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesTheSignInBeforeThePublicURLsScheme pins the order main refuses in: an ftp://
-// BROKER_PUBLIC_URL beside a sign-in missing BROKER_SIGNIN_DOMAIN is refused for the sign-in, as
-// main's Load did, since main refused the scheme only later, in approval.New. The scheme check is
-// Load's last, so every refusal main's Load gave comes first, as it did.
 func TestLoadRefusesTheSignInBeforeThePublicURLsScheme(t *testing.T) {
 	e := validEnv()
 	e["BROKER_PUBLIC_URL"] = "ftp://secrets.internal.example"
@@ -3711,9 +3609,6 @@ func TestLoadRefusesSignInOffBesideASignInSetting(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesSignInOffBesideTheJudge: the model judge decides a request that waits for a
-// person, and with sign-in off no request waits, so a judge beside off would never run; the
-// broker refuses the pair as it refuses any setting that configures nothing.
 func TestLoadRefusesSignInOffBesideTheJudge(t *testing.T) {
 	e := judgeEnv()
 	for _, name := range signInSettings {
@@ -3806,11 +3701,6 @@ func TestLoadReadsTheAirlocksTestOnlySettings(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAnAirlockTestSettingItCannotActOn pins that a value the proxy or the judge
-// could not act on refuses the start naming the setting, rather than being read as none: an
-// address with no port, an entry that is no IP address, a host resolved twice, a token authority
-// that is no lower-case host name a rules entry can bind, and a switch that is neither true nor
-// false.
 func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	for _, c := range []struct{ setting, value, want string }{
 		{"BROKER_AIRLOCK_TEST_DIAL_ALLOW", "s.airlock.test", "must be <host>:<port>"},
@@ -3851,10 +3741,6 @@ var judgeSettings = []string{
 	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
 }
 
-// judgeEnv is validEnv with the judge configured: the endpoint it calls its model at, the
-// model, the audience of the identity token it presents there, and the Dispatch it reads an
-// issue from with its own projected token. It names no protocol, so a judge loaded from it
-// takes the default.
 func judgeEnv() map[string]string {
 	e := validEnv()
 	e["BROKER_JUDGE_MODEL_URL"] = "https://model.internal.example/v1"
@@ -3865,11 +3751,6 @@ func judgeEnv() map[string]string {
 	return e
 }
 
-// TestLoadReadsTheJudgeSettings pins the judge's seven: with none of the five set there is no
-// judge and every one of its fields is empty, and with all five set each is read as it was
-// given. The protocol is the one with a default, anthropic-messages, and each of the four it
-// takes is read as it was given. The account is optional: unset it reads empty, which is the
-// metadata server's identity token, and set it is read as given, without the space around it.
 func TestLoadReadsTheJudgeSettings(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -4043,11 +3924,6 @@ func TestTheJudgesURLsAreHeldToTheirForm(t *testing.T) {
 	}
 }
 
-// TestProjectAccessSettingsComeTogether pins BROKER_PROJECT_ACCESS_URL and
-// BROKER_PROJECT_ACCESS_TOKEN_FILE: neither set is a broker that asks Dispatch nothing, which is
-// every deployment with no private project; both set are read as given, the URL without the
-// slashes it ends in; one alone refuses the start naming the other, as the judge's settings do;
-// and a URL that is no absolute http(s) URL refuses the start naming the setting.
 func TestProjectAccessSettingsComeTogether(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
 	if err != nil {
@@ -4177,7 +4053,6 @@ func TestTheDirectoryURLIsGooglesUnlessSet(t *testing.T) {
 	}
 }
 
-// groupReaderAccount is the reader account a deployment names in BROKER_DIRECTORY_ACCOUNT.
 const groupReaderAccount = "group-reader@example-project.iam.gserviceaccount.com"
 
 // TestTheDirectoryAccountIsAServiceAccount pins BROKER_DIRECTORY_ACCOUNT: unset, the broker loads

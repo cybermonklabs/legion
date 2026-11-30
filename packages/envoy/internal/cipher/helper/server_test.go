@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/server_test.go
 //go:build linux
 
 package helper
@@ -80,7 +79,6 @@ func newRigOn(t *testing.T, statePath string) *rig {
 	return newLoggedRigOn(t, statePath, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 }
 
-// newLoggedRigOn is newRigOn with log as the helper's logger, as newLoggedRig is newRig with it.
 func newLoggedRigOn(t *testing.T, statePath string, log *slog.Logger) *rig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
@@ -178,10 +176,6 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	return r
 }
 
-// startRig is newRig plus an immediate machine login, so the returned rig's Broker already
-// holds a credential and ordinary session enrollment (Enroll) can succeed. Tests exercising the
-// pre-login state itself (TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue,
-// TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot) call newRig directly instead.
 func startRig(t *testing.T, statePath string) *rig {
 	t.Helper()
 	r := newRig(t, statePath)
@@ -216,7 +210,6 @@ func (r *rig) call(t *testing.T, req Request) Response {
 	return replyOf(t, sendCall(t, r.sock, req), "the helper's answer to "+strconv.Quote(req.Op))
 }
 
-// callAnswer is a helper call's reply, or the error that ended the call.
 type callAnswer struct {
 	resp Response
 	err  error
@@ -242,8 +235,6 @@ func sendCall(t *testing.T, sock string, req Request) <-chan callAnswer {
 	return answers
 }
 
-// replyOf waits for the answer on replies (sendCall), and fails the row when the call ended in
-// an error.
 func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 	t.Helper()
 	reply := testwait.Receive(t, what, replies)
@@ -333,7 +324,6 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	if d := r.call(t, Request{Op: "drain"}); !d.OK || len(d.Sessions) != 0 || !strings.Contains(logs.Lines("draining: refusing new sessions until restart"), "bound=1s") {
 		t.Fatalf("drain with the product's own timer: %+v; want it answered with no sessions, and the drain begun with its bound 1s in:\n%s", d, logs.String())
 	}
-	// The drain arms its bound before it answers.
 	if armed := r.clock.Armed(); !slices.ContainsFunc(armed, drained.Add(bound).Equal) {
 		t.Fatalf("the server's clock holds %v after the drain; want its bound armed for %s, %s after it", armed, drained.Add(bound), bound)
 	}
@@ -380,15 +370,11 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// armed is one call of a Server's timer seam (setDrainTimer): the bound the timer was armed with,
-// and the function that ends it, which the row calls when it chooses.
 type armed struct {
 	bound time.Duration
 	end   func()
 }
 
-// TestDrainWithSessionsSetsNothing: a drain that finds sessions answers them and leaves the
-// helper taking registrations.
 func TestDrainWithSessionsSetsNothing(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -450,7 +436,6 @@ func TestSignOnlyForDescendantsOfARoot(t *testing.T) {
 	if !reg.OK || reg.State != "enrolled" {
 		t.Fatalf("register child: %+v", reg)
 	}
-	// This test process is the child's PARENT: not a descendant, no proof.
 	r.callerPID.Store(int64(0))
 	resp := r.call(t, Request{Op: "sign", Method: "GET", URL: "https://secrets.test/v1/enrollments/self"})
 	if resp.OK || resp.Code != CodeNotASession {
@@ -462,7 +447,6 @@ func TestSignOnlyForDescendantsOfARoot(t *testing.T) {
 	if resp.OK || resp.Code != CodeNotASession {
 		t.Fatalf("pid 1 must get NOT_A_SESSION: %+v", resp)
 	}
-	// A register from a process INSIDE the child's session (the child itself again) returns it.
 	r.callerPID.Store(int64(child.Process.Pid))
 	again := r.call(t, Request{Op: "register"})
 	if !again.OK || again.RuntimeID != reg.RuntimeID {
@@ -470,13 +454,6 @@ func TestSignOnlyForDescendantsOfARoot(t *testing.T) {
 	}
 }
 
-// TestSignRequestBuildsAValidRequestObject covers signRequest's direct output: the compact JWS
-// it returns must verify with Plan A's own request-object verifier (record.VerifyRequestObject),
-// carry the calling session's own key as iss (never some other value), embed exactly the
-// requested agent_secret details and reason, and — since RequestTyp is disjoint from proof's own
-// typ header — must NOT verify as a per-call proof (record_test.go's
-// TestVerifyRequestObjectAcceptsItsOwnSignAndRefusesTheProofTyp proves the converse: a proof
-// refused as a request object).
 func TestSignRequestBuildsAValidRequestObject(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -505,10 +482,6 @@ func TestSignRequestBuildsAValidRequestObject(t *testing.T) {
 	}
 }
 
-// TestSignRequestOnlyForDescendantsOfARoot mirrors TestSignOnlyForDescendantsOfARoot: sign-request
-// uses the exact same descendancy gate as sign (both now go through resolveDescendant), so a peer
-// outside the session's process tree and a peer with no registered session at all must both be
-// refused, never handed a signed request object.
 func TestSignRequestOnlyForDescendantsOfARoot(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -518,7 +491,6 @@ func TestSignRequestOnlyForDescendantsOfARoot(t *testing.T) {
 	if !reg.OK || reg.State != "enrolled" {
 		t.Fatalf("register child: %+v", reg)
 	}
-	// This test process is the child's PARENT: not a descendant, no request object.
 	r.callerPID.Store(int64(0))
 	resp := r.call(t, Request{Op: "sign-request", Secrets: []string{"DEEL_API_KEY"}, Reason: "x"})
 	if resp.OK || resp.Code != CodeNotASession {
@@ -607,8 +579,6 @@ func TestEnrollRetriesUntilTheBrokerAnswers(t *testing.T) {
 	if signed.OK || signed.Code != CodeNotEnrolled {
 		t.Fatalf("before enrollment: %+v", signed)
 	}
-	// Two 503s, each retried on the ladder's own wait — 1 s, then 2 s — armed on the server's
-	// clock and fired here, and then the 201.
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
 		fireArmedAt(t, r.clock, r.clock.Now().Add(wait), fmt.Sprintf("the enroll retry's wait after a 503, %s from now", wait))
 	}
@@ -778,8 +748,6 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 	first := r.call(t, Request{Op: "register", WaitSeconds: 5})
-	// Wait for the enrolled record to actually reach disk before quiescing the old session —
-	// see TestRecoverRepinsLiveSessionsWithFreshKeys's identical wait for why this is needed.
 	awaitSaved(t, state, child.Process.Pid, first.EnrollmentID)
 	oldSess := r.srv.Registry.Get(child.Process.Pid)
 	r.srv.Registry.Remove(oldSess)
@@ -804,7 +772,6 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	enrolledBefore := func() int { posts, _, _ := r.fake.snapshot(); return len(posts) }()
-	// Recover runs on this goroutine, so adopt starts the recovered session's loops from it.
 	created := fmt.Sprintf(".(*Server).adopt in goroutine %d\n", goroutinetest.ID())
 	srv2.Recover(ctx)
 	// The revoke reaches the fake and waits at the gate, with the old row still live. The
@@ -841,8 +808,6 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	if !slices.Contains(deletes, first.EnrollmentID) {
 		t.Fatalf("the old enrollment must be revoked: %v", deletes)
 	}
-	// Quiesce srv2's own recovered session, synchronously, before this test returns — see
-	// TestRecoverRepinsLiveSessionsWithFreshKeys's identical teardown for why this is needed.
 	srv2.Registry.Remove(sess)
 	if sess.peer != nil {
 		sess.peer.Close()
@@ -886,8 +851,6 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 	first := registerEnrolled(t, r)
-	// Wait for the enrolled record to actually reach disk before quiescing the old session —
-	// see TestRecoverRepinsLiveSessionsWithFreshKeys's identical wait for why this is needed.
 	awaitSaved(t, state, child.Process.Pid, first.EnrollmentID)
 	// The old helper writes the state file no more from here (Registry.Close lets a save in flight
 	// finish first), so the record Recover reads below is the one just read, whatever the old
@@ -931,8 +894,6 @@ func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t
 	if id := sess.identity().EnrollmentID; id != "" {
 		t.Fatalf("the re-pinned session must not have reached its own first enroll yet: %q", id)
 	}
-	// The independent fallback must still revoke the old enrollment even though the session that
-	// was supposed to revoke it is gone.
 	endSessionThenReleaseRevokes(t, r, srv2, sess, first.EnrollmentID)
 	srv2.Registry.Close()
 	srv2.Broker.Close()
@@ -1039,9 +1000,6 @@ func TestRegisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) 
 	}
 }
 
-// TestRegisterRejectsAPeerWhosePIDChangedBeforeAdopting covers the same finding on the "new
-// session" path: a pid the ancestry walk finds unclaimed must not be adopted for a peer that no
-// longer names it, and the registry must not keep a half-adopted entry for the pid either.
 func TestRegisterRejectsAPeerWhosePIDChangedBeforeAdopting(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1191,13 +1149,11 @@ func TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot(t *testing.T) {
 	if !reg.OK {
 		t.Fatalf("register child: %+v", reg)
 	}
-	// This test process is the child's PARENT: not a descendant, refused sign.
 	r.callerPID.Store(int64(0))
 	signed := r.call(t, Request{Op: "sign", Method: "GET", URL: "https://secrets.test/v1/enrollments/self"})
 	if signed.OK || signed.Code != CodeNotASession {
 		t.Fatalf("a non-descendant must still be refused sign: %+v", signed)
 	}
-	// The SAME non-descendant peer may enroll-session-key: it is not a registry-session op.
 	login := r.call(t, Request{Op: "login"})
 	if !login.OK {
 		t.Fatalf("login: %+v", login)
@@ -1209,12 +1165,6 @@ func TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot(t *testing.T) {
 	}
 }
 
-// TestRegisterPinsTheNamedAncestor: a register that names its session launcher as its root makes
-// THAT process the session root, not the caller. The caller here is a child of a launcher, which
-// it names; the session's pid is the launcher's, every later request from the caller resolves to
-// it, and the proof it signs is the session's — so a build that pinned the caller instead (the
-// behaviour before this change) refuses the register outright, since the caller's pid is not the
-// root it asked for.
 func TestRegisterPinsTheNamedAncestor(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1352,8 +1302,6 @@ func TestRegisterAttachedWithNoRootInsideASessionNamesIt(t *testing.T) {
 	}
 }
 
-// TestRegisterWithoutARootKeepsTheCallersPid: a register that names no root — `--exec`, and
-// every client from before this field — pins the caller exactly as it always did.
 func TestRegisterWithoutARootKeepsTheCallersPid(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")

@@ -115,9 +115,6 @@ func TestMakeRefPlan(t *testing.T) {
 // version, moves it while every total stays.
 const refPlanSHA256 = "7414809c6e1617d6a0e25749a60ae834966a410ca911d691ff4747b4a756279b"
 
-// refPlanDigest is a sha256 over the whole plan in a fixed serialization: every target's number,
-// issue, version count, writers and writer of each version, in target order; then every LGA key,
-// in the plan's order, with the targets it cites, in the plan's order.
 func refPlanDigest(p refPlan) string {
 	h := sha256.New()
 	for _, t := range p.targets {

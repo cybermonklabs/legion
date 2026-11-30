@@ -56,15 +56,12 @@ func (w *countingWriter) count(of *int) {
 	*of++
 }
 
-// calls is what the bucket has been asked for since the last forget.
 func (w *countingWriter) calls() (updates, exists int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.updates, w.exists
 }
 
-// forget empties the counts, so what a test reads afterwards is what the pass after it cost and
-// nothing else, as the stand-in's own forgetRequests does for the requests it was sent.
 func (w *countingWriter) forget() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -92,10 +89,6 @@ func (h *harness) countWrites() *countingWriter {
 // two completed check runs, and one of the completed check suite they hang under.
 const writesPerHead = 2
 
-// unchangingHeads is count open pull requests of the harness's repository, each at a head commit
-// of its own with two completed check runs under one completed check suite, and nothing one query
-// cannot answer whole. Nothing about them changes between two passes, so a pass over them after
-// the first has nothing to write.
 func unchangingHeads(h *harness, count int64) []fakePull {
 	h.t.Helper()
 	pulls := heads(count)
@@ -206,7 +199,6 @@ func TestAHeadGitHubHasMoreForIsWrittenThroughTheFingerprint(t *testing.T) {
 	h.pass()
 
 	counted.forget()
-	// The second run ends, and the suite ends with it.
 	h.github.setCheckSuites(gitHubRepository, headSHA,
 		checkSuite(900, "completed", "success", otherApp, "2026-11-10T05:55:01Z"),
 	)
@@ -342,8 +334,6 @@ func TestACycleThatNoLongerListsAHeadForgetsItsFingerprint(t *testing.T) {
 
 	h.pass()
 
-	// The second pull request is closed, so the cycle this pass walks never lists its head and
-	// closes having forgotten it.
 	h.listHeads(pulls[0])
 	counted.forget()
 
@@ -352,8 +342,6 @@ func TestACycleThatNoLongerListsAHeadForgetsItsFingerprint(t *testing.T) {
 	if updates, _ := counted.calls(); updates != 0 {
 		t.Fatalf("the pass over the one head left made %d updates, want none: nothing changed at it", updates)
 	}
-	// It is reopened at the same commit, which is a head GitHub answers exactly what it
-	// answered before for.
 	h.listHeads(pulls...)
 	counted.forget()
 
@@ -433,8 +421,6 @@ func answeredSuites(pull *graphQLPull) []graphQLSuite {
 	return pull.Commits.Nodes[0].Commit.CheckSuites.Nodes
 }
 
-// firstRun is the first check run of that pull request's head, whichever of its suites holds
-// one.
 func firstRun(t *testing.T, pull *graphQLPull) *graphQLRun {
 	t.Helper()
 	suites := answeredSuites(pull)
@@ -447,8 +433,6 @@ func firstRun(t *testing.T, pull *graphQLPull) *graphQLRun {
 	return nil
 }
 
-// sameObjects reports whether two mappings of one head hold the very same check objects and
-// commit statuses, which is what makes a test of the fingerprint about the fingerprint.
 func sameObjects(t *testing.T, one, other queryHead) bool {
 	t.Helper()
 	if len(one.runs) != len(other.runs) || len(one.suites) != len(other.suites) || len(one.statuses) != len(other.statuses) {
@@ -472,8 +456,6 @@ func sameObjects(t *testing.T, one, other queryHead) bool {
 	return true
 }
 
-// sameValue compares two fields of a mapped object: the texts and numbers either builder
-// writes, and the one object inside an object, the App and its id.
 func sameValue(one, other any) bool {
 	nested, ok := one.(object)
 	if !ok {
@@ -526,8 +508,6 @@ func TestTheFingerprintIsOfTheObservationsTheAnswerMapsTo(t *testing.T) {
 			same.fingerprint, head.fingerprint)
 	}
 
-	// Every field either builder maps, changed one at a time: each is a field of an observation
-	// the record holds, so each must take the head's fingerprint with it.
 	for _, change := range []struct {
 		what  string
 		apply func(*graphQLPull)

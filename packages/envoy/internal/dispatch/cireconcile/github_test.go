@@ -129,7 +129,6 @@ type fakeRequest struct {
 	ifNoneMatch string
 }
 
-// The routes of the stand-in's mux, which a test counts requests by (fakeGitHub.byRoute).
 const (
 	installationRoute = "GET /repos/{owner}/{repo}/installation"
 	tokenRoute        = "POST /app/installations/{id}/access_tokens"
@@ -292,13 +291,10 @@ func combinedState(statuses []object) string {
 	return state
 }
 
-// commitKey is the key a commit's check objects are held under: "owner/repo@sha".
 func commitKey(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo") + "@" + r.PathValue("sha")
 }
 
-// serve records one request, answers it as a rate limit, as GitHub's own failure, or with its
-// path's status when a test asked for that, and otherwise hands it to the routes above.
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, route := f.mux.Handler(r)
 	f.mu.Lock()
@@ -359,8 +355,6 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mux.ServeHTTP(w, r)
 }
 
-// answer writes one JSON answer with the ETag of its body, or 304 and no body when the request
-// carries that ETag already.
 func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -439,7 +433,6 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
 }
 
-// setPullRequests makes repository's open pull requests exactly these.
 func (f *fakeGitHub) setPullRequests(repository string, pulls ...fakePull) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -495,7 +488,6 @@ func (f *fakeGitHub) rateLimitEverything() {
 	f.limitEverything = true
 }
 
-// rateLimitNext answers the next request to path so, and no other request.
 func (f *fakeGitHub) rateLimitNext(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -542,21 +534,18 @@ func (f *fakeGitHub) answerStatus(path string, status int) {
 	f.answerCodes[path] = status
 }
 
-// received is every request the stand-in has been sent, oldest first.
 func (f *fakeGitHub) received() []fakeRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]fakeRequest(nil), f.requests...)
 }
 
-// count is how many requests the stand-in has been sent.
 func (f *fakeGitHub) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.requests)
 }
 
-// countPath is how many of them named path.
 func (f *fakeGitHub) countPath(path string) int {
 	sent := 0
 	for _, request := range f.received() {
@@ -567,8 +556,6 @@ func (f *fakeGitHub) countPath(path string) int {
 	return sent
 }
 
-// byRoute is how many of the requests the stand-in has been sent each of its routes answered,
-// keyed by the route's pattern: what one pass costs GitHub, read one kind of request at a time.
 func (f *fakeGitHub) byRoute() map[string]int {
 	sent := map[string]int{}
 	for _, request := range f.received() {
@@ -577,8 +564,6 @@ func (f *fakeGitHub) byRoute() map[string]int {
 	return sent
 }
 
-// sincePath is every request from index from onwards that named path, oldest first: what one
-// pass sent to one listing, where from is count() read before that pass.
 func (f *fakeGitHub) sincePath(from int, path string) []fakeRequest {
 	var found []fakeRequest
 	for _, request := range f.received()[from:] {
@@ -589,7 +574,6 @@ func (f *fakeGitHub) sincePath(from int, path string) []fakeRequest {
 	return found
 }
 
-// etagOf is the ETag the stand-in last answered one URL (path and query together) with.
 func (f *fakeGitHub) etagOf(requestURI string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

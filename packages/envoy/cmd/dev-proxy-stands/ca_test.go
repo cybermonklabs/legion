@@ -1,8 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/ca_test.go
-// The command's own half of the ca stand: it is served at the address the report names, signs
-// under the root the report's file holds, issues the names POST /policy gives, dates each
-// certificate by the clock --clock-offset-file moves, and fails and answers again on its two
-// routes. What the stand issues under its policy is the stand-in package's own rows.
 package main
 
 import (

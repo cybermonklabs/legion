@@ -46,13 +46,6 @@ func (r *retagOnAsk) States(ctx context.Context, projects []string) (map[string]
 	return r.inner.States(ctx, projects)
 }
 
-// TestThePagePrintsNoOtherRequestOnAPolicyItsRuleDidNotCheck is the post-merge review's second
-// finding on cybermonklabs/legion#4135 at the page: two of ben's requests for SHARED_SECRET wait
-// on his page, the other naming TEAM-1, and ben is on no list of PRIV's. While the pending list
-// asks Dispatch about TEAM for that other request, the policy tags SHARED_SECRET with PRIV. The
-// page then prints that request nowhere and says nothing of PRIV, since the record it would print
-// is read on the policy its person rule checks (requests.Machine.ReadRecordFor), not on one read
-// after the list's rule did.
 func TestThePagePrintsNoOtherRequestOnAPolicyItsRuleDidNotCheck(t *testing.T) {
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privProject: {Visibility: "private", Owner: ada},

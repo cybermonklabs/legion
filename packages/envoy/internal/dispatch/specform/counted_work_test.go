@@ -36,10 +36,6 @@ const (
 	countedJudgeEnv = "SPECFORM_COUNTED_JUDGE"
 )
 
-// countedMark begins the line a counted run writes once it has run: the row, the n, whether it
-// judged, and what its judgment answered (findingsAnswer), or "built" for a run that judged
-// nothing. A run that writes no such line ran nothing, and the row is refused rather than read as
-// a run that executed nothing.
 const countedMark = "specform counted run: "
 
 // countedWrap is the count at which a block's counter wraps: the coverage counters are 32 bits wide
@@ -47,9 +43,6 @@ const countedMark = "specform counted run: "
 // remainder.
 const countedWrap = 1 << 32
 
-// countedJudgment is the count of one judgment at one n: the statements it ran in countedPackages,
-// less those of the run that only built its input, and the block that ran most often in the run
-// that judged, with its count.
 type countedJudgment struct {
 	statements   uint64
 	busiest      uint64
@@ -71,10 +64,6 @@ func countedBinary(t *testing.T) string {
 	return binary
 }
 
-// countedPackages are the packages whose statements the work table counts: this one and every
-// package outside the standard library that it imports, directly or through another (go list
-// -deps): ste, the reader (pmdoc), goldmark with its extensions, the server's reference grammar
-// (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
 	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",
@@ -113,9 +102,6 @@ func countedCommand(t *testing.T, what string, env []string, name string, args .
 	return string(out)
 }
 
-// countedWork counts row's judgment at n in the counted test binary, binary: the run that builds
-// its input and judges it, less the run that only builds it. want is what this build's own
-// judgment of that text answered (findingsAnswer), which the counted build's must be.
 func countedWork(t *testing.T, binary, row string, n int, want string) countedJudgment {
 	t.Helper()
 	built := countedRun(t, binary, row, n, false, "built")
@@ -156,13 +142,10 @@ func countedRun(t *testing.T, binary, row string, n int, judge bool, want string
 	return run
 }
 
-// countedLine is the line TestCountedWorkOfOneJudgment writes after countedMark.
 func countedLine(row string, n int, judging, answer string) string {
 	return fmt.Sprintf("%s|%d|%s: %s", row, n, judging, answer)
 }
 
-// findingsAnswer is what a judgment answered, as a counted run writes it and as this build compares
-// it: how many findings, and a digest of every field of each, in their order.
 func findingsAnswer(found []Finding) string {
 	digest := fnv.New64a()
 	for _, finding := range found {
@@ -206,10 +189,6 @@ func profileCounts(path string) (countedJudgment, error) {
 	return counted, lines.Err()
 }
 
-// TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it
-// builds the text of the row countedRowEnv names at the n countedSizeEnv names, judges it when
-// countedJudgeEnv is "1", and writes countedMark with what it answered. With no row named it
-// skips.
 func TestCountedWorkOfOneJudgment(t *testing.T) {
 	name := os.Getenv(countedRowEnv)
 	if name == "" {

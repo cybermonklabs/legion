@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// The names of the rule's examples, and the refusals: each name is the one written, and none is a
-// test file or a file built for some platforms alone. The control is a _linux.go name, which the
-// same check must leave out.
 func TestNameWritesOneNamePerRoute(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

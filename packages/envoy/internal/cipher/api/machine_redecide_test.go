@@ -117,10 +117,6 @@ func TestConcurrentApprovesOfAMachineLoginDecideItOnce(t *testing.T) {
 	}
 }
 
-// TestApprovingASecondLoginOnAKeyWithALiveCredentialIsKeyHoldsLiveCredential pins the answer for
-// two machine logins signed with one key: once the first is approved its key holds a live launcher
-// credential, so approving the second is 409 KEY_HOLDS_LIVE_CREDENTIAL, not RECORD_TERMINAL, since
-// the second record is still pending and stays so, with no credential minted for it.
 func TestApprovingASecondLoginOnAKeyWithALiveCredentialIsKeyHoldsLiveCredential(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

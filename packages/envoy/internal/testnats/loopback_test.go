@@ -32,8 +32,6 @@ func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testi
 	}
 	server := own.ConnectedServerId()
 	own.Close()
-	// strayReaches dials address the way a leftover client does and answers how many of its five
-	// dials, 200 ms apart, reached this server.
 	strayReaches := func(t *testing.T, address string) int {
 		reached := 0
 		for range 5 {
@@ -124,7 +122,6 @@ func TestAClientDialingTheHoldsRelayPortOnTheSharedLoopbackIsNoHeldAttempt(t *te
 	}
 }
 
-// urlHost is the host and port of the NATS URL uri.
 func urlHost(t *testing.T, uri string) string {
 	t.Helper()
 	parsed, err := url.Parse(uri)

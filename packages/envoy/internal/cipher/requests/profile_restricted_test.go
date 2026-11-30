@@ -72,12 +72,6 @@ func TestARestrictedMembersProfileRequestIsDeniedBeforeAnyCheckMintOrProfileAnsw
 // Dispatch calls a restricted member in the rows below.
 const guestApprover = "guest@outside.example"
 
-// approverProfileFixture is newProfileFixture whose one stored secret, APP_KEY, a human-tier
-// github-app secret, approver owns, served through two profiles: APP_KEY, of its source's own
-// name, and APP_READ, a profile of APP_KEY under a name of its own. The session is
-// checkOperator's, whom Dispatch calls a full member, so a request for either profile is pending
-// on approver after the check mint. Dispatch answers approverKind for approver until a row
-// changes it (projectaccesstest.Server.SetMemberKind), each change read by a client of its own.
 func approverProfileFixture(t *testing.T, approver, approverKind string) (*profileFixture, *projectaccesstest.Server) {
 	t.Helper()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, nil)
@@ -93,15 +87,6 @@ func approverProfileFixture(t *testing.T, approver, approverKind string) (*profi
 	return f, dispatch
 }
 
-// TestARestrictedMemberIsNoApproverOfAProfilesRequest: a profile is served from its source, and
-// a request for it waits on its source's owner. A person Dispatch calls a restricted member, the
-// owner of APP_KEY, is no approver of a request for either of its profiles, the one of its own
-// name and the one of another name: their pending list holds neither request and their approval
-// of it is refused requests.ErrRestrictedDecider, the request still pending; and a grant of the
-// profile they approved while Dispatch called them a full member leaves their grant list, and
-// their revoke of it is refused, once Dispatch calls them restricted. The control is a full
-// member in the same place, whose list holds the request, whose approval grants it, and whose
-// grant list and revoke reach the grant.
 func TestARestrictedMemberIsNoApproverOfAProfilesRequest(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []string{"APP_KEY", "APP_READ"} {

@@ -50,7 +50,6 @@ func TestACredentialThatRepeatsAKeyIsRefused(t *testing.T) {
 	const configRepeats = "the certificate configuration its credential_source names repeats a key"
 	for _, row := range []struct {
 		name string
-		// edit changes the credential's bytes, or the certificate configuration's at path.
 		edit func(t *testing.T, credential string, f x509Files) string
 		want string
 	}{
@@ -200,9 +199,6 @@ func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
 	}
 }
 
-// TestAMachineCredentialsFileThatRepeatsAKeyIsAnError: the machine source finds no identity in a
-// credentials file that repeats a key, and stops there, as for a file that is not JSON: the
-// error names the variable and not the path, and the metadata server is not asked.
 func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
 	externalAccountFile(t, "http://127.0.0.1:9", "https://iamcredentials.invalid")
 	path := os.Getenv(credentialsFileVar)
@@ -267,8 +263,6 @@ func TestARepeatedKeyIsFoundWhereTheLibraryDecodesOnePlace(t *testing.T) {
 			t.Errorf("repeatsKey(%q) answered no error; want one, as for data that is not one JSON value", data)
 		}
 	}
-	// Data after the value is repeatsKey's own error, and a repeat found before a defect answers
-	// true with no error.
 	if _, err := repeatsKey([]byte(`{} {}`), file); err == nil || err.Error() != "more than one JSON value" {
 		t.Errorf("repeatsKey of two values: %v; want the error more than one JSON value", err)
 	}
@@ -444,12 +438,8 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	}
 }
 
-// unknownType is how astShape writes a type it cannot name.
 var unknownType = regexp.MustCompile(`unknown\(([^)]*)\)`)
 
-// mirrorFailure is why library, the shape of a type of Google's library, is not mirror, the shape
-// of its mirror, and "" where the two are one: a type of the library's that astShape cannot name,
-// or another shape.
 func mirrorFailure(library, mirror string) string {
 	if unknown := unknownType.FindAllStringSubmatch(library, -1); unknown != nil {
 		var names []string
@@ -464,7 +454,6 @@ func mirrorFailure(library, mirror string) string {
 	return ""
 }
 
-// structTypes is every struct type the Go file at path declares, by name.
 func structTypes(t *testing.T, path string) map[string]ast.Expr {
 	t.Helper()
 	parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
@@ -483,7 +472,6 @@ func structTypes(t *testing.T, path string) map[string]ast.Expr {
 	return types
 }
 
-// fieldTagged is the field of the struct expr whose JSON name is name.
 func fieldTagged(t *testing.T, expr ast.Expr, name string) *ast.Field {
 	t.Helper()
 	for _, field := range expr.(*ast.StructType).Fields.List {
@@ -495,7 +483,6 @@ func fieldTagged(t *testing.T, expr ast.Expr, name string) *ast.Field {
 	return nil
 }
 
-// jsonName is the JSON name a struct field's tag gives it, or its Go name.
 func jsonName(field *ast.Field) string {
 	if field.Tag != nil {
 		tag, err := strconv.Unquote(field.Tag.Value)
@@ -517,11 +504,6 @@ var leafKinds = map[string]string{
 	"complex64": "complex64", "complex128": "complex128", "byte": "uint8", "rune": "int32", "any": "interface",
 }
 
-// astShape is the shape of a type expression of a file whose struct types are types: a leaf's
-// kind (leafKinds, and "interface" for an interface with no methods), "*" and the shape pointed
-// at, "map[" key "]" value, "[]" element, or "{" each field's JSON name and shape "}", in name
-// order. Any other type, such as a named type that is no struct of the file or a type of another
-// package, is "unknown(" its name or Go type ")".
 func astShape(expr ast.Expr, types map[string]ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -553,7 +535,6 @@ func astShape(expr ast.Expr, types map[string]ast.Expr) string {
 	return fmt.Sprintf("unknown(%T)", expr)
 }
 
-// reflectShape is the shape of a type, as astShape writes it, a leaf as its kind.
 func reflectShape(t reflect.Type) string {
 	switch t.Kind() {
 	case reflect.Pointer:
@@ -578,8 +559,6 @@ func reflectShape(t reflect.Type) string {
 	return t.Kind().String()
 }
 
-// routedClient is a client that sends a request for each host routes names to the stand-in at its
-// base URL, and any other request as it stands.
 func routedClient(t *testing.T, routes map[string]string) *http.Client {
 	t.Helper()
 	to := map[string]*url.URL{}
@@ -620,12 +599,6 @@ func TestACredentialSourceReadsAsGooglesLibraryReadsIt(t *testing.T) {
 	}
 }
 
-// TestNoCredentialThatRepeatsAKeyStartsASigner: every credentials file repeatprobe writes, which
-// repeat a key at each level of the credentials file and of its certificate configuration, in each
-// spelling Go's JSON decoder matches, is refused as one that repeats a key, and none starts the
-// enterprise certificate proxy's signer beside them. Control: Google's library alone, given each
-// file and the copy of it without the impersonation URL, starts the signer for some, so the probe
-// sees a signer that runs.
 func TestNoCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	surface, err := repeatprobe.New(t.TempDir())
 	if err != nil {
@@ -669,8 +642,6 @@ func TestNoCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	t.Logf("%d inputs; Google's library alone started the signer for %d of them", len(inputs), reached)
 }
 
-// stripped is data without its service_account_impersonation_url, as withoutImpersonation writes
-// it, or data itself where that fails.
 func stripped(data []byte) []byte {
 	out, err := withoutImpersonation(data)
 	if err != nil {
@@ -679,8 +650,6 @@ func stripped(data []byte) []byte {
 	return out
 }
 
-// proxyConfiguration writes in dir an enterprise certificate proxy's certificate configuration,
-// whose signer only creates the file ran, and answers the configuration's path and ran's.
 func proxyConfiguration(t *testing.T, dir string) (config, ran string) {
 	t.Helper()
 	ran = filepath.Join(dir, "ran")
@@ -694,7 +663,6 @@ func proxyConfiguration(t *testing.T, dir string) (config, ran string) {
 	return config, ran
 }
 
-// rewrite puts content in the file at path.
 func rewrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

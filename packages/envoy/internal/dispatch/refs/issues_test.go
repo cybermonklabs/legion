@@ -20,9 +20,6 @@ import (
 // cap refuses past and migration 0113's census counts against.
 const issueRepoCap = 32
 
-// issueRepoChainDefault is the default repository of the chain's project. No issue in the chain
-// names a repository of its own, so it is the answer for every issue whose walk finishes, and the
-// wrong answer for every issue whose walk does not.
 const issueRepoChainDefault = "acme/widgets"
 
 // newIssueRepoChain writes a project whose default repository is issueRepoChainDefault and a
@@ -60,7 +57,6 @@ func newIssueRepoChain(t *testing.T, length int) *store.Store {
 	return database
 }
 
-// repoName renders a resolved repository in a failure message.
 func repoName(repo *string) string {
 	if repo == nil {
 		return "none"
@@ -287,12 +283,6 @@ func TestIssueRepositoryAnswersWhatMainsLateralDid(t *testing.T) {
 	}
 }
 
-// An issue's repository is read only from ancestors of its own project: the walk ends at its
-// first ancestor of another project as at a root, and the issue takes its own project's default.
-// BETA-1 sits under ALPHA-1, which names acme/alpha, and takes BETA's default acme/beta. BETA-3's
-// chain leaves BETA and comes back, BETA-3 under ALPHA-2 under BETA-4, and it takes nothing from
-// BETA-4's acme/beta4 either; ALPHA-2 takes nothing from BETA-4, and resolves to ALPHA's default
-// alone. ALPHA-5 under ALPHA-1 and BETA-6 under BETA-5 still inherit, which is the control.
 func TestIssueRepositoryStopsAtTheProjectEdge(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -343,18 +333,12 @@ func TestIssueRepositoryStopsAtTheProjectEdge(t *testing.T) {
 	}
 }
 
-// issuePriorityStatement reads what IssuePriorityTerms resolve for every issue of the keys in $1,
-// as an issue read splices them: a subjects term of those keys, the terms, the join and the
-// columns.
 var issuePriorityStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key), ` + IssuePriorityTerms + `
 	select i.key, ` + IssuePriorityColumns + `
 	from issues i ` + IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// resolvedPriorities is what IssuePriorityTerms resolve for each of keys, rendered as a failure
-// line prints it: "P<n>, its own", "P<n> from <key>", or "none". A key no issue has gets no
-// entry.
 func resolvedPriorities(t *testing.T, database *store.Store, keys ...string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), issuePriorityStatement, keys)
@@ -388,14 +372,6 @@ func resolvedPriorities(t *testing.T, database *store.Store, keys ...string) map
 	return answers
 }
 
-// An issue with no priority of its own takes the priority of the nearest issue above it that has
-// one, in any project, and names it; an issue with one takes its own and names none. ALPHA-1, at
-// P0, passes P0 down two links to ALPHA-3 and on into BETA-1 of another project; ALPHA-4, under
-// ALPHA-1 at its own P2, passes P2 to ALPHA-5 below it rather than the root's P0; ALPHA-6 takes
-// P1 from BETA-2 of another project above it; and ALPHA-7's chain, on which no issue sets a
-// priority, resolves none all the way down. A walk of the root's priority alone answers ALPHA-5
-// P0, and a walk that stops at the project's edge, as the repository's does, answers BETA-1 and
-// ALPHA-6 none: each fails its own line.
 func TestIssuePriorityTermsTakeTheNearestOwnPriorityInAnyProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -451,10 +427,6 @@ func TestIssuePriorityTermsTakeTheNearestOwnPriorityInAnyProject(t *testing.T) {
 	}
 }
 
-// The walk IssuePriorityTerms run climbs at most issueRepoCap links, as every walk of the chain
-// does: on a chain whose one priority is its root's P0, the issue exactly issueRepoCap links below
-// the root takes it, and the issue one link deeper reads none, answered rather than refused as
-// the repository walk refuses it, since no issue it can read sets a priority.
 func TestIssuePriorityTermsReadNonePastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	database := newIssueRepoChain(t, issueRepoCap+2)
@@ -471,20 +443,10 @@ func TestIssuePriorityTermsReadNonePastTheDepthCap(t *testing.T) {
 	}
 }
 
-// descendantText renders an IssueDescendant as a failure line prints it.
 func descendantText(row IssueDescendant) string {
 	return fmt.Sprintf("%s under %s, %s, depth %d, in %s", row.Key, row.Parent, row.Status, row.Depth, row.Project)
 }
 
-// IssueInheritingDescendantRows descends from an issue through the children with no priority of
-// their own, at any status and into any project, and stops below an issue that has one, leaving
-// that issue out too. Under ALPHA-1: ALPHA-2, its done child ALPHA-3, BETA-1 of another project
-// under ALPHA-2 and BETA-2 under that are in; ALPHA-4, with its own P2, ALPHA-5 under it, and
-// ALPHA-6, with its own P0 under BETA-1, are not. The rows come nearest first, by project and
-// number at one depth, each with its parent, status, depth and project. A descent that passed
-// below an own priority lists ALPHA-5, and one that kept the issue with its own lists ALPHA-4 and
-// ALPHA-6. On a chain of issueRepoCap+1 issues below its root, none with a priority, the descent
-// reaches the issue issueRepoCap links down and no deeper. A leaf and the empty key answer none.
 func TestIssueInheritingDescendantRowsStopBelowAnOwnPriority(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

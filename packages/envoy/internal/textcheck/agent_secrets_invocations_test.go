@@ -84,16 +84,11 @@ func TestNoSkillOrRolePromptRestatesAnAgentSecretsInvocation(t *testing.T) {
 	}
 }
 
-// codeText is one piece of a markdown file's code: a line inside a fenced block, or one inline
-// code span, with the number of the line it is on.
 type codeText struct {
 	line int
 	text string
 }
 
-// markdownCode returns the code of text: each line inside a fence of ``` or ~~~ (indented under a
-// list item or not), and each inline code span of any other line. A span opens with a run of
-// backticks and closes at the next run of the same length on that line.
 func markdownCode(text string) []codeText {
 	var out []codeText
 	fence := ""

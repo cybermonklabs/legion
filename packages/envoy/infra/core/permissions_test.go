@@ -148,9 +148,6 @@ func TestListenerPermissions(t *testing.T) {
 	}, core.ListenerPermissions("example-host-a"))
 }
 
-// The listener-host set is the listener's own, with the subscribe to every notification topic
-// after the role lanes, which no reader is left for: a user no session shares, so it holds
-// none of the session's publish entries.
 func TestListenerHostPermissions(t *testing.T) {
 	require.Equal(t, core.Permissions{
 		Publish:   core.Rules{Allow: listenerPublish, Deny: listenerDeny},
@@ -201,7 +198,6 @@ func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *test
 	require.Contains(t, p.Subscribe.Allow, "notifications.role.> envoy-listener-example-host")
 }
 
-// edgePermissions is core.EdgePermissions(machineID, projects), which must take the list.
 func edgePermissions(t *testing.T, machineID string, projects ...string) core.Permissions {
 	t.Helper()
 	p, err := core.EdgePermissions(machineID, projects)
@@ -303,8 +299,6 @@ func renderedRules(t *testing.T, p core.Permissions) (publish, subscribe []strin
 	return nil, nil
 }
 
-// admitsInbox reports whether a subscribe allow entry, a subject pattern and an optional queue
-// group after a space, admits any subject under _INBOX.: its first token is _INBOX, * or >.
 func admitsInbox(entry string) bool {
 	first, _, _ := strings.Cut(strings.Fields(entry)[0], ".")
 	return first == "_INBOX" || first == "*" || first == ">"
@@ -456,8 +450,6 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, "notifications.>", own.Publish.Allow[0])
 	require.Equal(t, listenerDeny, own.Publish.Deny)
 	require.Equal(t, "_INBOX.>", own.Subscribe.Allow[0])
-	// The webhook listener's set takes GitHub's lane off a deny of its own: the next call of
-	// either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
 	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)

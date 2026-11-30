@@ -1,8 +1,3 @@
-// result_entry_digest_test.go drives REAL compiled brokers on one database with a result grant
-// made under another results entry than theirs: a grant records the digest of the profile
-// DISPATCH_RESULTS_TOKEN and the private destination it was made under (result_grants.entry_digest),
-// and a broker whose own differs serves it nothing (requests.MintedKind.EntryDigest). The
-// helpers are result_write_test.go's, result_entry_start_test.go's and main_test.go's.
 package main
 
 import (
@@ -34,8 +29,6 @@ const (
 	entryRefusalUntrue = "expired"
 )
 
-// startEntryBroker starts binary with env, a broker with an airlock, and answers its proxy port and
-// the thumbprint of the pod key it logged.
 func startEntryBroker(t *testing.T, binary string, env []string) *resultsBroker {
 	t.Helper()
 	process := startBroker(t, brokerOptions{Binary: binary, Env: env})
@@ -46,8 +39,6 @@ func startEntryBroker(t *testing.T, binary string, env []string) *resultsBroker 
 	return &resultsBroker{brokerProcess: process, proxyAddr: airlockProxyAddr(t, process), thumbprint: thumbprint}
 }
 
-// connectAt is one CONNECT to host:443 through b's proxy with password as the proxy password,
-// answering the proxy's answer and its body.
 func connectAt(t *testing.T, b *resultsBroker, host, password string) (*http.Response, string) {
 	t.Helper()
 	conn, err := net.Dial("tcp", b.proxyAddr)
@@ -90,8 +81,6 @@ func tryWrite(t *testing.T, g resultGrant, b *resultsBroker, host string) (int, 
 	return answer.StatusCode, string(body)
 }
 
-// tokensBoundTo is how many access-token sessions of the database at databaseURL carry
-// thumbprint, the key a minted results token is bound to.
 func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	t.Helper()
 	if thumbprint == "" {
@@ -109,19 +98,6 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	return bound
 }
 
-// TestABrokerOfAnotherResultsEntryServesNoGrant: broker A, with a result entry, grants run 7 a
-// placeholder. Each broker below shares A's database and passes its own start check.
-//
-//   - B holds the profile DISPATCH_RESULTS_TOKEN bound to evil.ci-results.test and the private
-//     destination of that host: A's placeholder through B to that host is answered 407
-//     GRANT_NOT_LIVE with Cipher-Proxy-Forwarded: false, in words that say the grant is refused by
-//     this broker for another dpop block or private destination, and not that it expired; the
-//     command's write gets no answer from a service, the stand-in of evil.ci-results.test receives
-//     nothing, and no access-token session carries B's key.
-//   - C holds A's profile and a destination of another URL, another loopback address and port: it
-//     is refused the same way, and the stand-in at that URL receives nothing.
-//   - Control: D, of A's profile and destination, stores A's write at Dispatch's stand-in (201),
-//     and the token it minted is found by the same count of D's key.
 func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -192,7 +168,6 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		})
 	}
 
-	// Control: D, of A's own profile and destination, serves A's grant, and its token is counted.
 	d := e.start(t)
 	answer, body := g.write(t, g.client(t, d))
 	assertResultStored(t, "A's run's write through D", answer, body)

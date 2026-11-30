@@ -245,8 +245,6 @@ func startedRig(t *testing.T, conn *natsgo.Conn) *heldRig {
 	}
 }
 
-// wantTopics fails unless pub has published one settlement on each of topics, in that order, and
-// no other; what names the passes run so far.
 func wantTopics(t *testing.T, pub *recPub, what string, topics ...string) {
 	t.Helper()
 	got := make([]string, 0, len(topics))

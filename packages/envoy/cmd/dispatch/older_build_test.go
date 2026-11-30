@@ -21,19 +21,8 @@ import (
 // not share.
 const olderBuildSigningKey = "older-build-signing-key"
 
-// TestAnOlderBuildServesOverANewerStoreSchema runs two builds over one database, as a release
-// does while it rolls (c-schema-older-build). The store is migrated to the schema version one
-// above this tree's, holding one element that version introduces: the typed block newer, whose
-// since and creatable_since are that version. This tree is the build one version below: its
-// process boots over that store, its /healthz answers 200, and it installs exactly the store's
-// elements whose since is at or below its own version, at its own version. It serves a document of
-// elements it knows, answers 409 DOC_NEWER_CONTENT for a document holding newer, and refuses a
-// write that adds it. The build of the store's version - this tree with blocks.json raised to that
-// version and declaring newer, built with a Go overlay - serves beside it on the same database,
-// installs the whole store and writes newer.
 func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 	t.Parallel()
-	// Two Dispatch processes at once: the older build keeps serving while the newer one starts.
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -90,9 +79,6 @@ func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 	}
 }
 
-// migrateStoreToANewerVersion applies, in one transaction, the type migration of the release whose
-// version is newer: the typed block newer, read and created from that version, and every block
-// type's version raised to it.
 func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.Pool, newer int) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -180,7 +166,6 @@ func createSpecThrough(t *testing.T, p *dispatchProcess, title, markdown string)
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-// documentText is the document's markdown as p reads it now (GET /api/v1/artifacts/{id}/text).
 func documentText(t *testing.T, p *dispatchProcess, artifactID string) string {
 	t.Helper()
 	var document struct {
@@ -193,7 +178,6 @@ func documentText(t *testing.T, p *dispatchProcess, artifactID string) string {
 	return document.Markdown
 }
 
-// encodedBody is value as a request's JSON body.
 func encodedBody(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -203,7 +187,6 @@ func encodedBody(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// typeNames is the names of the typed blocks value declares, in its order.
 func typeNames(value pmdoc.BlockSchema) []string {
 	names := make([]string, 0, len(value.Types))
 	for _, typ := range value.Types {

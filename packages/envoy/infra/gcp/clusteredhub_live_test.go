@@ -81,11 +81,8 @@ func installTool(ctx context.Context, dir, module, binary string) (string, error
 	return path, nil
 }
 
-// liveTool is a main package at a pinned version and the name of the binary it installs.
 type liveTool struct{ module, binary string }
 
-// installTools installs each of tools with installTool into dir, all at once, and returns their
-// binaries' paths in tools' order, failing the test with each tool that did not install.
 func installTools(t *testing.T, dir string, tools ...liveTool) []string {
 	t.Helper()
 	paths := make([]string, len(tools))
@@ -139,8 +136,6 @@ func liveAuthConf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 	return s.AuthConf
 }
 
-// clusteredHubRender is what helm renders from the values the hub registers its chart with: the
-// manifests, and the ConfigMap's nats.conf and auth.conf, for the users of keys.
 type clusteredHubRender struct {
 	keys               liveHubKeys
 	settings           gcp.ClusteredNatsHubSettings
@@ -205,8 +200,6 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	return r
 }
 
-// helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values, with helm at helmTool's version installed into a directory of its own.
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
 	dir := t.TempDir()
@@ -230,7 +223,6 @@ func helmTemplate(t *testing.T, archive, release, namespace string, values any) 
 // includes.
 const clusteredHubAuthConfKey = "auth.conf"
 
-// fileSHA256 is the hex SHA-256 of the file at path.
 func fileSHA256(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -239,7 +231,6 @@ func fileSHA256(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// decodeManifests decodes helm template's output, a YAML stream, into its non-empty documents.
 func decodeManifests(t *testing.T, out []byte) []map[string]any {
 	t.Helper()
 	var manifests []map[string]any
@@ -257,7 +248,6 @@ func decodeManifests(t *testing.T, out []byte) []map[string]any {
 	}
 }
 
-// one is the rendered manifest of kind named name, failing the test unless there is exactly one.
 func (r *clusteredHubRender) one(t *testing.T, kind, name string) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -270,14 +260,11 @@ func (r *clusteredHubRender) one(t *testing.T, kind, name string) map[string]any
 	return found[0]
 }
 
-// container is the hub pods' container named name, as the rendered StatefulSet holds it.
 func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any {
 	t.Helper()
 	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
 }
 
-// dig is the value at path in v, each step a key of an object or an index of an array, failing
-// the test when a step is missing.
 func dig(t *testing.T, v any, path ...any) any {
 	t.Helper()
 	for i, step := range path {
@@ -296,7 +283,6 @@ func dig(t *testing.T, v any, path ...any) any {
 	return v
 }
 
-// stringMap is v, a YAML object of strings, as a map of strings.
 func stringMap(t *testing.T, v any) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -308,7 +294,6 @@ func stringMap(t *testing.T, v any) map[string]string {
 	return out
 }
 
-// stringList is v, a YAML array of strings, as a slice.
 func stringList(t *testing.T, v any) []string {
 	t.Helper()
 	var out []string
@@ -502,8 +487,6 @@ func (s *hubServer) commandArgs() []string {
 	)
 }
 
-// routeRemotesAt is the set of servers the /routez of the server whose monitoring port is
-// host:monitor names at the other end of its routes, by the names they chose.
 func routeRemotesAt(host string, monitor int) (map[string]bool, error) {
 	var routez struct {
 		Routes []struct {
@@ -722,11 +705,6 @@ func reservePortsOn(t *testing.T, host string, n int) []int {
 	return ports
 }
 
-// A port reserved on an address refuses a program that binds it without SO_REUSEADDR, at that
-// address and at every address, and refuses a dial while nothing listens there, yet takes a
-// server's bind at that address as Go's listeners make it, at a first start and again after that
-// server's exit. The every-address row fails when the reservation is on another address, the
-// server rows when it drops SO_REUSEADDR or listens, and the dial too when it listens.
 func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 	host := testport.LoopbackIP().String()
 	port := reservePortsOn(t, host, 1)[0]
@@ -819,7 +797,6 @@ func getJSON(url string, into any) error {
 	return json.NewDecoder(resp.Body).Decode(into)
 }
 
-// streamLastSeq is the last sequence of the server's own copy of stream, from its /jsz.
 func (s *hubServer) streamLastSeq(stream string) (uint64, error) {
 	var jsz struct {
 		Accounts []struct {
@@ -859,8 +836,6 @@ func (s *hubServer) metaCluster() (leader string, size int, err error) {
 	return jsz.Meta.Leader, jsz.Meta.Size, nil
 }
 
-// agreedMetaLeader is the JetStream meta leader every server of servers names, or why they name
-// none: a server whose /jsz did not answer, one that names no leader, or two that disagree.
 func agreedMetaLeader(servers []*hubServer) (string, error) {
 	agreed := ""
 	for _, s := range servers {
@@ -934,9 +909,6 @@ func stepDownStreamLeader(conn *natsgo.Conn, stream, preferred string) (string, 
 	return string(msg.Data), nil
 }
 
-// podArgs is a container's rendered arguments with each key of replace, a value fixed by the pod,
-// replaced by its value on this machine, failing the test when one is in no argument, so a chart
-// that moved it is caught here.
 func podArgs(t *testing.T, rendered []string, replace map[string]string) []string {
 	t.Helper()
 	args := slices.Clone(rendered)
@@ -952,7 +924,6 @@ func podArgs(t *testing.T, rendered []string, replace map[string]string) []strin
 	return args
 }
 
-// seedOption authenticates a connection as the nkey user whose seed is seed.
 func seedOption(t *testing.T, seed string) natsgo.Option {
 	t.Helper()
 	user, err := nkeys.FromSeed([]byte(seed))
@@ -997,7 +968,6 @@ func writeAtomically(t *testing.T, path, text string) {
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// promSeries is one series of an exporter's scrape.
 type promSeries struct {
 	name   string
 	labels map[string]string
@@ -1006,7 +976,6 @@ type promSeries struct {
 
 var promLabel = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)
 
-// scrape reads every series the exporter on port serves.
 func scrape(port int) ([]promSeries, error) {
 	resp, err := monitorClient.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
 	if err != nil {
@@ -1063,7 +1032,6 @@ func streamSeries(ports []int, stream string) ([]promSeries, error) {
 	return out, nil
 }
 
-// lastSeqs is the last_seq series among series, by the server_name label.
 func lastSeqs(series []promSeries) map[string]float64 {
 	out := map[string]float64{}
 	for _, s := range series {
@@ -1074,7 +1042,6 @@ func lastSeqs(series []promSeries) map[string]float64 {
 	return out
 }
 
-// seriesNames is the names of series, sorted, each once.
 func seriesNames(series []promSeries) []string {
 	var names []string
 	for _, s := range series {

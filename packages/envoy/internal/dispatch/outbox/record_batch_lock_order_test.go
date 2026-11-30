@@ -136,14 +136,11 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		t.Fatalf("event %d is not published after the scan, so the record the test followed is not one that committed", event.ID)
 	}
 	requireTuple(t, database, graphstore.KindRole, role, graphstore.TupleHeldBy, graphstore.KindSession, holder, true)
-	// The owner hold is let go only here, after the batch committed: the record took a subset of
-	// the order's steps, in the order, with no owner row among them, and passed.
 	t.Logf("the batch was recorded while %s were still held: recordBatch took %q, a subset of the store's lock order with no owner row, in the order", owner.name, names)
 	owner.release()
 	storetest.RequireNoMarkedCause(t, database, "recordBatch")
 }
 
-// recordHold is one transaction the lock-order test holds rows in, named as a failure names it.
 type recordHold struct {
 	name     string
 	tx       pgx.Tx

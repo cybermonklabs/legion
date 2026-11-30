@@ -9,11 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A held thread is pinned to the CPU it is on, and the rig reads that CPU's softirq counts beside
-// its clocks: a burst of loopback datagrams the thread sends raises the CPU's NET_RX count, a read
-// allocates nothing, and the thread's CPUs are put back when it is let go. With the count read
-// planted to read nothing, the burst counts no NET_RX; with the unpin planted out, the thread keeps
-// its one CPU.
 func TestTheRigCountsTheSoftirqsItsPinnedCPURuns(t *testing.T) {
 	RequireXidGapJudgment(t)
 	runtime.LockOSThread()
@@ -61,7 +56,6 @@ func TestTheRigCountsTheSoftirqsItsPinnedCPURuns(t *testing.T) {
 	}
 }
 
-// A count line parses at the CPU's column, and a file with a vector missing is not a reading.
 func TestASoftirqCountIsReadAtItsCPUsColumn(t *testing.T) {
 	file := []byte("                    CPU0       CPU1       CPU2\n" +
 		"          HI:          1          2          3\n      TIMER:         10         20         30\n" +

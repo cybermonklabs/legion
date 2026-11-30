@@ -21,8 +21,6 @@ func azureChatEnvironment(overrides map[string]string) map[string]string {
 	return signInEnvironment(withOverrides(values, overrides))
 }
 
-// endpointChatEnvironment is a boot environment whose answerer is an OpenAI-shaped chat
-// completions service, with overrides applied.
 func endpointChatEnvironment(overrides map[string]string) map[string]string {
 	return signInEnvironment(withOverrides(map[string]string{
 		"DISPATCH_ANSWERER":        "endpoint",
@@ -83,8 +81,6 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 	// withheld is how a refusal quotes an endpoint redact.URL does not print: one with no scheme or
 	// no host, since such a value could hold a credential no check can find.
 	const withheld = `="` + redact.NotPrinted + `" ` + endpointShape
-	// queried is the refusal of a query or a fragment, which credentialURLRefusal names by the
-	// setting alone, as it does a user name, a password and an "@" past the host.
 	const queried = " cannot be read: it holds a query or a fragment, which an endpoint's URL has none of"
 	const quotaShape = "(expected a positive integer, the deployment's tokens-per-minute quota)"
 	type refusal struct {

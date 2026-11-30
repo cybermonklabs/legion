@@ -1,9 +1,3 @@
-// requesters_test.go drives a secret whose requesters tag names who may ask for it through the
-// request machine: what a refused session is told, what becomes of a live grant the list drops
-// the session from — by a retag, or by an account mapping that stops proving the pod's service
-// — what an approval of such a request records, even when another of its names would be refused
-// first, what a secret's own max-grant bounds its grants to, and what the list decides on its
-// own for a type whose rules make a service's pod wait for the secret's one person owner.
 package requests
 
 import (
@@ -32,16 +26,10 @@ const listedValue = "listed-v1"
 // keeps whatever cap it sets, or none at all (TestUncappedListedLoginAwaitsOwner).
 const anHour = 3600
 
-// listedSecret is policytest.ListedSecret holding the one value this file releases: a namespace
-// secret whose requesters tag names requesters, carrying that fixture's max-grant of an hour so
-// that the requests below sign for exactly as long as the secret allows. A test of a secret the
-// list leaves uncapped, or of a type whose own rules demand a cap, builds its secret itself.
 func listedSecret(name, owner, tier, requesters string) memory.Secret {
 	return policytest.ListedSecret(name, owner, tier, requesters, listedValue)
 }
 
-// createdAudit reads request requestID's one request.created audit row: the state it recorded and
-// the person and service it named, each empty when the row names neither.
 func createdAudit(t *testing.T, m *Machine, requestID string) (state, person, service string) {
 	t.Helper()
 	if err := m.Store.Pool.QueryRow(context.Background(), `select detail->>'state', coalesce(detail->>'person',''), coalesce(detail->>'service','')
@@ -51,11 +39,6 @@ func createdAudit(t *testing.T, m *Machine, requestID string) (state, person, se
 	return state, person, service
 }
 
-// TestRequestersARefusalNamesTheSecretAndTheRule: a session the list does not name is denied, and
-// the request it gets back and the row the broker wrote both say which secret refused it and why,
-// instead of only that something did. The request.created audit row names who asked — the person
-// for an operator's session, the verified service for a service's pod — which is what a later
-// read of the trail answers "who asked for this?" from.
 func TestRequestersARefusalNamesTheSecretAndTheRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -192,11 +175,6 @@ func TestRequestersTheNextRequestEndsTheGrantTheListDropped(t *testing.T) {
 	}
 }
 
-// TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial: a card waiting on its owner when the
-// list drops the requesting session is not left pending for a person who can do nothing with it.
-// The approval is recorded as the request's denial by the broker, naming the secret and the rule,
-// and mints no grant, while the event keeps the login of whoever pressed approve. With the list
-// unchanged the same approval grants, which is what makes the denial the list's doing.
 func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -259,12 +237,6 @@ func TestRequestersAnApprovalAfterTheDropIsRecordedAsADenial(t *testing.T) {
 	}
 }
 
-// TestRequestersAListedSecretGrantsForNoLongerThanItsOwnMaxGrant: the hour this listed secret's
-// own max-grant tag bounds its grants to is enforced where every other max-grant is, before the
-// policy decides the request — a two hour request is refused and names the bound, and the hour
-// one is granted for the hour. The bound is the secret's own tag and nothing its requesters tag
-// demands: a secret that lists who may ask for it sets whatever cap it likes, or none at all
-// (TestUncappedListedLoginAwaitsOwner).
 func TestRequestersAListedSecretGrantsForNoLongerThanItsOwnMaxGrant(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`time.Until(*released.Expires) > time.Hour`).
 	ctx := context.Background()
@@ -397,9 +369,6 @@ func TestRequestersADroppedNameIsDeniedBeforeAnEarlierNameRefusesTheApprover(t *
 		t.Fatalf("Create(ALPHA_HUMAN_KEY, ZETA_LISTED_KEY) = %+v, %v; want one card pending on their owner", req, err)
 	}
 
-	// ALPHA_HUMAN_KEY, which the names are read in order of, moves to another owner, so the
-	// current policy has someone other than the approver decide it; ZETA_LISTED_KEY leaves the
-	// list.
 	retag(t, m,
 		policytest.Secret("ALPHA_HUMAN_KEY", otherPerson, policy.TierHuman, "alpha-v1"),
 		listedSecret("ZETA_LISTED_KEY", fixtureOperator, policy.TierHuman, otherPerson))

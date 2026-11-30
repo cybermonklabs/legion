@@ -72,7 +72,6 @@ func TestVerifyRequestObjectAcceptsItsOwnSignAndRefusesTheProofTyp(t *testing.T)
 	if ro.Thumbprint != tp || ro.Details[0].Identifier != "DEEL_API_KEY" || ro.LoginHint != "" {
 		t.Fatalf("claims: %+v", ro)
 	}
-	// A per-call proof must never pass as a request object.
 	p, _ := proof.Sign(key, "enr-1", "POST", "https://secrets.test/v1/requests", now)
 	if _, err := VerifyRequestObject(p, "https://secrets.test", time.Minute, now); err == nil {
 		t.Fatal("a proof-typ JWS passed as a request object")
@@ -143,8 +142,6 @@ func TestVerifyRequestObjectTellsAnotherAudienceFromEveryOtherRefusal(t *testing
 		t.Fatalf("an object signed for another audience = %v; want ErrRequestInvalid and ErrAudienceMismatch, reading %q", err, "request object invalid: aud does not match")
 	}
 
-	// Another object's signature over this one's header and payload: one key signed both, so the
-	// header is the same and only the signature fails.
 	signed := strings.Split(sign("https://another-broker.internal.example", "first", now), ".")
 	other := strings.Split(sign("https://another-broker.internal.example", "second", now), ".")
 	forged := signed[0] + "." + signed[1] + "." + other[2]
@@ -189,15 +186,10 @@ func TestParseBodyRefusesAnyEditedLine(t *testing.T) {
 	}
 }
 
-// targetDetail is one agent_secret detail for GITHUB_READ whose locations are locations.
 func targetDetail(locations ...string) AuthorizationDetail {
 	return AuthorizationDetail{Type: KindAgentSecret, Identifier: "GITHUB_READ", Actions: []string{"inject"}, Locations: locations}
 }
 
-// TestARequestRefusesEachTargetItCannotHold: a request object's locations are its target, one
-// GitHub account or repositories of one account, on its one agent_secret detail
-// (validateDetails). Each row breaks one rule, and the refusal names that rule, so a row cannot
-// pass on another row's refusal.
 func TestARequestRefusesEachTargetItCannotHold(t *testing.T) {
 	key, _ := proof.NewKey()
 	now := time.Now()
@@ -382,10 +374,6 @@ func podBody(request string) Body {
 	}
 }
 
-// TestASlotIsAFourthEnrollmentFieldAndASlotlessBodyKeepsItsBytes pins the slot's place in the
-// signed record: a body with no slot renders the exact three-field enrollment line and parses back
-// to the same bytes, and a pod's slot is a fourth field that round-trips and gives the record an id
-// of its own, distinct for every slot of one pod.
 func TestASlotIsAFourthEnrollmentFieldAndASlotlessBodyKeepsItsBytes(t *testing.T) {
 	legacyBody := podBody("eyJ.fake.jws")
 	old := legacyBody.Canonical()
@@ -422,8 +410,6 @@ func TestASlotIsAFourthEnrollmentFieldAndASlotlessBodyKeepsItsBytes(t *testing.T
 	}
 }
 
-// TestParseBodyRefusesAnEnrollmentFourthFieldThatIsNotAPodSlot pins ParseBody's slot rule: the
-// enrollment line's fourth field is a pod's nonempty slot matching ValidSlot, and nothing else.
 func TestParseBodyRefusesAnEnrollmentFourthFieldThatIsNotAPodSlot(t *testing.T) {
 	withEnrollment := func(enrollment string) string {
 		return strings.Replace(podBody("eyJ.fake.jws").Canonical(), "enrollment: pod\t0b6c2f6e-pod-uid\t-\n", "enrollment: "+enrollment+"\n", 1)
@@ -451,10 +437,6 @@ func TestParseBodyRefusesAnEnrollmentFourthFieldThatIsNotAPodSlot(t *testing.T) 
 	}
 }
 
-// TestChainVerifierHoldsASlotlessAndASlottedRecordToTheirOwnBytes runs ChainVerifier over a pod
-// record with no slot and one with a slot, each signed by the requester and approved by its
-// approver: both verify, and a stored body that lost its slot no longer reproduces the slotted
-// record's id.
 func TestChainVerifierHoldsASlotlessAndASlottedRecordToTheirOwnBytes(t *testing.T) {
 	key, _ := proof.NewKey()
 	now := time.Now()
@@ -573,13 +555,6 @@ func machineLoginBody(t *testing.T, approver, service, loginHint string, now tim
 	}
 }
 
-// TestAServiceLoginIsDecidedByAnyoneAndAPersonsByThemAlone pins the machine-login half of the
-// approver rule, which keys on the service the signed request names, never on the approver stored
-// beside it: a service's login is decided by any login but the sentinel and an empty one, whether
-// its record names anyone (every one a broker before token logins opened), the person an older daemon put in its
-// login_hint, or a person a broker from before this rule stored, and its chain verifies over
-// whichever login approved it; a person's machine login is decided by that person alone, and one
-// naming anyone, which an older binary could open, by no one, its chain verifying over none.
 func TestAServiceLoginIsDecidedByAnyoneAndAPersonsByThemAlone(t *testing.T) {
 	now := time.Now()
 	service := machineLoginBody(t, AnyoneApprover, "legion-daemon", "", now)
@@ -759,10 +734,6 @@ func TestUnsignedTypHeaderFailsForRequestObject(t *testing.T) {
 	}
 }
 
-// TestARequestNamesItsGrantsLifetimeOrNone pins the lifetime_seconds claim: a request for agent
-// secrets may sign one, which verifies back as the grant's lifetime; one that names none verifies
-// as 0, a grant that lasts until its session ends; and a lifetime outside 1..MaxInt32, or on a
-// machine login, is refused.
 func TestARequestNamesItsGrantsLifetimeOrNone(t *testing.T) {
 	key, _ := proof.NewKey()
 	now := time.Now()
@@ -830,10 +801,6 @@ func TestABodyWithNoLifetimeRendersADash(t *testing.T) {
 	}
 }
 
-// TestJudgeLoginReadsBackWhatJudgeActorWrote pins the judge's audit actor against every other
-// actor the broker writes: the model id goes in and comes back out, and a human actor, a launcher
-// actor, a bare login, the prefix with no model and a differently-cased prefix are each no judge,
-// so nothing but JudgeActor's own output reads as one.
 func TestJudgeLoginReadsBackWhatJudgeActorWrote(t *testing.T) {
 	for _, modelID := range []string{"claude-opus-5", "anthropic/claude-opus-5", "sami@example.com"} {
 		if model, ok := JudgeLogin(JudgeActor(modelID)); !ok || model != modelID {
@@ -856,11 +823,6 @@ func TestJudgeLoginReadsBackWhatJudgeActorWrote(t *testing.T) {
 	}
 }
 
-// TestNoJudgeActorDecidesARecordAsAPerson pins the judge out of the approver rule: a login
-// spelling a judge actor decides nothing, whatever the record's approver and kind — the sentinel
-// anyone, the judge actor itself as an owner tag, and a service's machine login, which admits
-// every other login there is. A person is still admitted in each of those places, so the refusal
-// takes the judge out and nobody else.
 func TestNoJudgeActorDecidesARecordAsAPerson(t *testing.T) {
 	judge := JudgeActor("claude-opus-5")
 	for _, c := range []struct{ kind, approver, service string }{
@@ -910,8 +872,6 @@ func TestMayJudgeAdmitsBoundedJudgeKeys(t *testing.T) {
 		b.LifetimeSeconds = seconds
 		return b
 	}
-	// onlyDeel is a request whose one key that needed a decision is DEEL_API_KEY: the rest are
-	// keys its session gets at once.
 	onlyDeel := func(secret string) bool { return secret == "DEEL_API_KEY" }
 	none := func(string) bool { return false }
 	for _, c := range []struct {
@@ -1004,8 +964,6 @@ func TestMayJudgeAdmitsBoundedJudgeKeys(t *testing.T) {
 	}
 }
 
-// judgeModel is the model the test's judge decides as, in the audit actor its approved event
-// carries.
 const judgeModel = "claude-opus-5"
 
 // TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound pins the arm ChainVerifier.Verify

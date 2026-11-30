@@ -33,8 +33,6 @@ func newStore(t *testing.T) (*oauthstore.Store, *pgxpool.Pool) {
 	return oauthstore.New(pool), pool
 }
 
-// newCredential inserts a live launcher credential and answers its id, which every token session
-// names.
 func newCredential(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -45,8 +43,6 @@ func newCredential(t *testing.T, pool *pgxpool.Pool) string {
 	return id
 }
 
-// tokenRequest is a token session for requestID carrying credentialID ("" for none) in its
-// session's extra claims, its tokens expiring in an hour.
 func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID string) *oauth2.Request {
 	t.Helper()
 	client, err := s.GetClient(context.Background(), oauthwire.ClientID)
@@ -86,8 +82,6 @@ func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	}
 }
 
-// TestReadingIntoAnotherSessionTypeIsRefused: the store keeps *oauth2.DefaultSession sessions, so
-// a read into any other session type is an error, never a silent partial decode.
 func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -99,7 +93,6 @@ func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	}
 }
 
-// otherSession is an oauth2.Session that is not an *oauth2.DefaultSession.
 type otherSession struct{ oauth2.DefaultSession }
 
 func TestDeviceCodeRoundTripsAndIsFoundByUserCode(t *testing.T) {
@@ -435,8 +428,6 @@ func TestADPoPNonceIsValidUntilItExpires(t *testing.T) {
 	}
 }
 
-// TestSweepDeletesOnlySpentState pins each of Sweep's rules against a row it must delete and one
-// it must keep.
 func TestSweepDeletesOnlySpentState(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -451,9 +442,6 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 			('access-expired', 'r', '{}', now() - interval '1 second'), ('access-live', 'r', '{}', now() + interval '1 hour')`,
 		`insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint) values
 			('narrowed-expired', 'n', '{}', now() - interval '1 second', 'k'), ('narrowed-live', 'n', '{}', now() + interval '1 hour', 'k')`,
-		// rotated: its old token's grace passed, its newest is live, so all of it stays.
-		// revoked: every row inactive. lapsed: every row past its expiry. spent: its only token's
-		// grace passed with no successor. retrying: its only token is inside its grace.
 		`insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at) values
 			('rotated-old', 'rotated', '{}', true, now() - interval '1 second', now() + interval '1 day'),
 			('rotated-new', 'rotated', '{}', true, null, now() + interval '1 day'),
@@ -485,8 +473,6 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 	}
 }
 
-// TestSweepDeletesABacklogOfSeveralBatches: a backlog of several batches, within the per-call cap,
-// is all deleted in one Sweep, and a live family survives it.
 func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -515,9 +501,6 @@ func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {
 	}
 }
 
-// TestSweepWorkIsBoundedPerCall: one Sweep runs at most sweepMaxBatches batches of each kind and
-// leaves the rest to the next; a refresh token family larger than a batch is deleted row by row
-// over several Sweeps, and a live family is never touched.
 func TestSweepWorkIsBoundedPerCall(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -620,10 +603,6 @@ func TestEverySweepStatementHasAnIndexPath(t *testing.T) {
 	}
 }
 
-// TestSweepExaminesALiveFamilyOncePerPass: the refresh sweep walks the table with a cursor, so a
-// tick examines rows the last tick did not, a live family's rows are read once per pass over the
-// table rather than every tick, and a family that dies after the cursor passed its rows loses
-// them on the next pass.
 func TestSweepExaminesALiveFamilyOncePerPass(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -637,7 +616,6 @@ func TestSweepExaminesALiveFamilyOncePerPass(t *testing.T) {
 	if err := s.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep 1: %v", err)
 	}
-	// Sweep 1 examined live-1 to live-3 and kept them; the family dies now.
 	if _, err := pool.Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = 'live'`); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
@@ -779,8 +757,6 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	}
 }
 
-// A transaction the caller passes with WithTx spans the store's writes, and the library's own
-// BeginTX/Commit inside it neither nests a transaction nor commits the caller's.
 func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

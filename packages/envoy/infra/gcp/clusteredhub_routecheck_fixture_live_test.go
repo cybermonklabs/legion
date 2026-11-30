@@ -69,7 +69,6 @@ type stamper struct {
 	stamps []time.Time
 }
 
-// stampOutput starts stamping p's output, until p exits.
 func stampOutput(p *cmdtest.Process) *stamper {
 	st := &stamper{p: p}
 	go func() {
@@ -88,7 +87,6 @@ func stampOutput(p *cmdtest.Process) *stamper {
 	return st
 }
 
-// read stamps, with now, every line the output has completed since the last read.
 func (st *stamper) read() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -129,8 +127,6 @@ type stagedHub struct {
 	passwordVar, routesVar string
 }
 
-// newStagedHub starts the three servers on the env render, with the route password and the route
-// URLs in their environment, and waits for their mesh.
 func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServer, password string) *stagedHub {
 	t.Helper()
 	r := renders["env"]
@@ -159,9 +155,6 @@ func newStagedHub(t *testing.T, renders map[string]*clusteredHubRender, natsServ
 	return h
 }
 
-// writeConf writes the stage's nats.conf, and auth.conf, into s's directory as its own
-// (writeRouteServerConf), and, at env, with the chart's route URLs, which name the pods by their
-// headless Service, replaced by the three servers' route ports.
 func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	t.Helper()
 	local := map[string]string{}
@@ -215,15 +208,11 @@ func (h *stagedHub) beforeAuthorization() {
 	time.Sleep(time.Until(until))
 }
 
-// reloadRefused sends every server the stage's nats.conf the same way, and waits for each to log
-// that it refused it, as a server does whose new nats.conf it cannot load.
 func (h *stagedHub) reloadRefused(t *testing.T, stage string) {
 	t.Helper()
 	h.reloadEach(t, stage, "Failed to reload server configuration", "Reloaded server configuration")
 }
 
-// reloadEach writes each server the stage's nats.conf, sends it the hangup, and waits for one more
-// want line in its output, failing on one more unwanted line.
 func (h *stagedHub) reloadEach(t *testing.T, stage, want, unwanted string) {
 	t.Helper()
 	for _, s := range h.servers {
@@ -256,7 +245,6 @@ func (h *stagedHub) restart(t *testing.T, s *stagedServer) {
 	h.awaitMesh(t)
 }
 
-// serverIDs is each server's id, from its /varz.
 func (h *stagedHub) serverIDs(t *testing.T) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
@@ -296,7 +284,6 @@ func (h *stagedHub) awaitMesh(t *testing.T) {
 	})
 }
 
-// routezOf is the /routez of the server whose monitoring port is host:monitor.
 func routezOf(host string, monitor int) (routes.Routez, error) {
 	body, err := monitorGet("http://" + net.JoinHostPort(host, strconv.Itoa(monitor)) + "/routez")
 	if err != nil {
@@ -330,7 +317,6 @@ func (h *stagedHub) server(name string) *stagedServer {
 	return nil
 }
 
-// Cluster is the one cluster the staged hub stands for.
 func (h *stagedHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: "local", Server: "https://127.0.0.1"}, nil
 }
@@ -468,8 +454,6 @@ func routedBy(s *stagedServer, ip, id string) (bool, error) {
 	return false, nil
 }
 
-// findingNames is whether report has a finding of verdict about pod whose detail holds each of
-// parts.
 func findingNames(report routes.Report, verdict routes.Verdict, pod string, parts ...string) bool {
 	for _, f := range report.Findings {
 		if f.Verdict != verdict || (pod != "" && f.Pod != pod) {
@@ -486,7 +470,6 @@ func findingNames(report routes.Report, verdict routes.Verdict, pod string, part
 	return false
 }
 
-// serverLine is a line in nats-server's logger form, as a process of id pid writes it at at.
 func serverLine(pid string, at time.Time, level, message string) string {
 	return "[" + pid + "] " + at.UTC().Format("2006/01/02 15:04:05.000000") + " [" + level + "] " + message
 }
@@ -709,8 +692,6 @@ func (r rotatedAt) Log(ctx context.Context, pod string) ([]byte, error) {
 	return log[strings.LastIndex(string(log[:at]), "\n")+1:], nil
 }
 
-// restartOnLog is the hub with one server restarted when the check reads its log: after the
-// check's read of the pods, and before its second.
 type restartOnLog struct {
 	*stagedHub
 	t   *testing.T

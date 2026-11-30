@@ -56,11 +56,9 @@ func TestPerPRFiltering(t *testing.T) {
 		{topic: "notifications.github.acme.widgets.pr.7706", ok: false},
 		{topic: "notifications.github.acme.widgets.pr.7706.comment", ok: true},
 		{topic: "notifications.github.acme.widgets.pr.7706.review", ok: true},
-		// Should NOT match: different PR number
 		{topic: "notifications.github.acme.widgets.pr.7707", ok: false},
 		{topic: "notifications.github.acme.widgets.pr.7707.comment", ok: false},
 		{topic: "notifications.github.acme.widgets.pr.7707.review", ok: false},
-		// Should NOT match: issue topics
 		{topic: "notifications.github.acme.widgets.issue.7706", ok: false},
 		{topic: "notifications.github.acme.widgets.issue.7706.comment", ok: false},
 	}
@@ -111,17 +109,14 @@ func TestPerSlackThreadFiltering(t *testing.T) {
 }
 
 func TestGhostWisprTopicFiltering(t *testing.T) {
-	// Wildcard subscription for all Ghost Wispr events
 	pattern := "notifications.ghostwispr.>"
 	cases := []struct {
 		topic string
 		ok    bool
 	}{
-		// Should match: ghostwispr events
 		{topic: "notifications.ghostwispr.rec-abc123.transcript", ok: true},
 		{topic: "notifications.ghostwispr.rec-abc123.summary", ok: true},
 		{topic: "notifications.ghostwispr.rec-xyz789.transcript", ok: true},
-		// Should NOT match: other source topics
 		{topic: "notifications.github.sjawhar.legion.pr", ok: false},
 		{topic: "notifications.slack.T123.C456.message", ok: false},
 		{topic: "notifications.agent.ses_123", ok: false},
@@ -135,16 +130,13 @@ func TestGhostWisprTopicFiltering(t *testing.T) {
 }
 
 func TestGhostWisprPerRecordingFiltering(t *testing.T) {
-	// Subscription for a specific recording's events
 	pattern := "notifications.ghostwispr.rec-abc123.>"
 	cases := []struct {
 		topic string
 		ok    bool
 	}{
-		// Should match: target recording events
 		{topic: "notifications.ghostwispr.rec-abc123.transcript", ok: true},
 		{topic: "notifications.ghostwispr.rec-abc123.summary", ok: true},
-		// Should NOT match: different recording
 		{topic: "notifications.ghostwispr.rec-xyz789.transcript", ok: false},
 		{topic: "notifications.ghostwispr.rec-xyz789.summary", ok: false},
 	}
@@ -157,19 +149,15 @@ func TestGhostWisprPerRecordingFiltering(t *testing.T) {
 }
 
 func TestWhatsappTopicFiltering(t *testing.T) {
-	// Wildcard subscription for all messages on a phone number
 	pattern := "notifications.whatsapp.15551234567.>"
 	cases := []struct {
 		topic string
 		ok    bool
 	}{
-		// Should match: WhatsApp messages for this phone number
 		{topic: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message", ok: true},
 		{topic: "notifications.whatsapp.15551234567.group-abc@g.us.message", ok: true},
 		{topic: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.status", ok: true},
-		// Should NOT match: different phone number
 		{topic: "notifications.whatsapp.15559876543.5551234567@s.whatsapp.net.message", ok: false},
-		// Should NOT match: other source topics
 		{topic: "notifications.slack.T123.C456.message", ok: false},
 		{topic: "notifications.github.sjawhar.legion.pr", ok: false},
 		{topic: "notifications.agent.ses_123", ok: false},
@@ -191,12 +179,9 @@ func TestWhatsappPerJIDFiltering(t *testing.T) {
 		topic string
 		ok    bool
 	}{
-		// Should match: events for this specific chat
 		{topic: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message", ok: true},
 		{topic: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.status", ok: true},
-		// Should NOT match: different JID on same phone
 		{topic: "notifications.whatsapp.15551234567.group-abc@g.us.message", ok: false},
-		// Should NOT match: different phone number
 		{topic: "notifications.whatsapp.15559876543.5551234567@s.whatsapp.net.message", ok: false},
 	}
 	for _, item := range cases {

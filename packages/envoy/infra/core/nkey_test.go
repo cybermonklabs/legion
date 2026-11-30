@@ -16,8 +16,6 @@ const (
 	readmePublicKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
 )
 
-// UserSeedPublicKey derives a user seed's public key, and otherwise says why the value is none,
-// one reason per check in its order, without quoting the value.
 func TestUserSeedPublicKey(t *testing.T) {
 	public, err := core.UserSeedPublicKey([]byte(readmeSeed))
 	require.NoError(t, err)

@@ -821,9 +821,6 @@ func commonTypes(of, in pmdoc.BlockSchema) []string {
 	return names
 }
 
-// report fails the run once with what a change to blocks.json needs: the types and attributes
-// the file and the store's nodes disagree on, the two versions where they differ, and the
-// migration that brings the store to the file. It says nothing where the two agree.
 func (d *schemaDrift) report(t *testing.T) {
 	t.Helper()
 	if len(d.names) == 0 && d.fileVersion == d.storeVersion {
@@ -939,7 +936,6 @@ func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	}
 }
 
-// namesAType reports whether a route's path or a subcommand's name addresses a type node.
 func namesAType(name string) bool {
 	for _, word := range []string{"supertag", "schema/blocks", "block-schema", "blockschema", "/types", "attribute-of"} {
 		if strings.Contains(name, word) {
@@ -949,11 +945,6 @@ func namesAType(name string) bool {
 	return false
 }
 
-// requireTheServedSchemaFollowsTheNodes changes a type in the database alone - a field of the
-// attribute node callout/kind, then a field of the supertag node callout itself - starts the
-// server's install again after each (InstallFromStore, the call the server's boot makes), and
-// holds both the schema the server serves (pmdoc.SchemaJSON, the bytes GET
-// /api/v1/schema/blocks writes) and the refusal a write earns to following the node.
 func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const danger = ":::callout{#c1 kind=\"danger\" title=\"T\"}\nOnly.\n:::\n"
@@ -979,9 +970,6 @@ func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, po
 		t.Errorf("a callout of kind danger is refused after the store declares that choice: %v", err)
 	}
 
-	// The supertag node's own content rule. The file gives callout block+, so a callout that
-	// holds a list is written; the store alone moves it to paragraph+, after which the served
-	// schema says paragraph+ and the same callout is refused.
 	const listed = ":::callout{#c2 kind=\"note\" title=\"T\"}\n- one\n- two\n:::\n"
 	if _, err := pmdoc.ParseForWrite(listed, nil); err != nil {
 		t.Fatalf("a callout holding a list is refused before the store changes the callout's content rule: %v", err)
@@ -1083,10 +1071,8 @@ func requireAPointerReadsItsTargetsTypeAtEachRead(t *testing.T, ctx context.Cont
 	}
 }
 
-// pointerDocument is one document of the pointer fixture: its uuid and its ref_key.
 type pointerDocument struct{ id, refKey string }
 
-// blockPointer is one pointer of the fixture: the document it is written in and its citing block.
 type blockPointer struct{ document, task string }
 
 func seedPointerDocument(t *testing.T, ctx context.Context, pool *store.Pool, slug string) pointerDocument {
@@ -1102,9 +1088,6 @@ func seedPointerDocument(t *testing.T, ctx context.Context, pool *store.Pool, sl
 	return document
 }
 
-// writeStampedPointer writes the requirement r1 and the task t1 of document, and t1's serves at
-// r1, as this build's block index writes a version: the two blocks' nodes, their in_document
-// tuples and the serves tuple through the store's writer, and then the rows, each naming its node.
 func writeStampedPointer(t *testing.T, ctx context.Context, pool *store.Pool, document pointerDocument, targets []string) {
 	t.Helper()
 	writer := model.Actor{Kind: "system", ID: "supertag-test"}
@@ -1166,9 +1149,6 @@ func setPointerTargets(t *testing.T, ctx context.Context, pool *store.Pool, targ
 	}
 }
 
-// requirePointersListed holds the three readers of each pointer to listing it, or to hiding it,
-// as listed says: the serves edge in at the requirement from its task, the serves edge out of its
-// document at the requirement, and the requirement's backlink count, which counts the listed ones.
 func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, stage, requirement string, listed map[blockPointer]bool) {
 	t.Helper()
 	in, err := refs.Edges(ctx, pool, model.Actor{}, refs.Query{Direction: "in", Kind: "block", ID: requirement})
@@ -1202,7 +1182,6 @@ func requirePointersListed(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// servesEdges counts the serves edges of a read whose far end is node.
 func servesEdges(edges []model.GraphEdge, node string) int {
 	count := 0
 	for _, edge := range edges {
@@ -1223,7 +1202,6 @@ func retypeBlock(t *testing.T, ctx context.Context, pool *store.Pool, node, typ 
 	}
 }
 
-// pointerRows is the block_refs row of one pointer and its citing block's row, each as text.
 func pointerRows(t *testing.T, ctx context.Context, pool *store.Pool, pointer blockPointer) []string {
 	t.Helper()
 	read, err := pool.Query(ctx, `
@@ -1253,9 +1231,6 @@ func pointerRows(t *testing.T, ctx context.Context, pool *store.Pool, pointer bl
 	return rows
 }
 
-// requireAnUnknownKindIsSkipped adds a supertag the block schema never declared and a node of a
-// kind this build cannot address, and holds the reader to skipping both and to taking a new
-// block type with no Go file changed.
 func requireAnUnknownKindIsSkipped(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema) {
 	t.Helper()
 	writer := `{"kind": "system", "id": "supertag-test"}`
@@ -1280,7 +1255,6 @@ func requireAnUnknownKindIsSkipped(t *testing.T, ctx context.Context, pool *stor
 		t.Errorf("the schema beside the unknown kinds holds %d types, want the %d the file declares", len(built.Types), len(file.Types))
 	}
 
-	// A block type added as a row alone, with no Go file changed, is served.
 	if _, err := pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values
@@ -1399,8 +1373,6 @@ func mustMarshal(t *testing.T, value any) []byte {
 	return encoded
 }
 
-// missing is what the left list holds and the right does not, as a difference a reader can act
-// on.
 func missing(left, right []string) []string {
 	var only []string
 	for _, name := range left {

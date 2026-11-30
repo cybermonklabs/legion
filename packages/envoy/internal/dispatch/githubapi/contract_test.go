@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// updateContract is this package's -update flag, as internal/dispatch/api's: it rewrites the
-// contract file from the proxy's declarations rather than comparing them.
 var updateContract = flag.Bool("update", false, "rewrite testdata/proxy-contract.json from the proxy's declarations")
 
 // contractPath is the proxy's contract, which the dashboard's recording test reads
@@ -90,8 +88,6 @@ func renderContract() []byte {
 	return rendered.Bytes()
 }
 
-// TestProxyContractFile holds the committed contract to a fresh render of the proxy's own
-// declarations. -update writes the render instead.
 func TestProxyContractFile(t *testing.T) {
 	rendered := renderContract()
 	if *updateContract {

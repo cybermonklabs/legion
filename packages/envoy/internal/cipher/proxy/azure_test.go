@@ -56,7 +56,6 @@ func azureRules() proxyrules.Rules {
 	}
 }
 
-// newAzureRig is newAzureRuledRig under azureRules.
 func newAzureRig(t *testing.T, o Options) (*rig, *proxyrulestest.MicrosoftStand) {
 	t.Helper()
 	return newAzureRuledRig(t, azureRules(), o)
@@ -124,15 +123,12 @@ func tokenForm(assertion string) url.Values {
 	}
 }
 
-// tokenRequestAt is one token request with the form given, to the token endpoint path given.
 func tokenRequestAt(t *testing.T, r *rig, client *http.Client, path string, form url.Values) (*http.Response, string) {
 	t.Helper()
 	return r.do(client, http.MethodPost, "https://"+boundHost+path, form.Encode(),
 		"Content-Type", "application/x-www-form-urlencoded")
 }
 
-// placeholderTokenOf reads the access token out of the answer the command was given and fails t
-// unless the answer is Microsoft's own shape with a placeholder where the token was.
 func placeholderTokenOf(t *testing.T, body string) string {
 	t.Helper()
 	var answer map[string]any
@@ -157,11 +153,6 @@ func placeholderTokenOf(t *testing.T, body string) string {
 	return token
 }
 
-// TestAnAzureTokenRequestIsExchangedByTheBrokerAndItsTokenSwappedIn: the command's assertion is
-// a placeholder, the exchange the endpoint sees carries the real federated token, the command
-// is answered a placeholder access token, and the request it then makes with that placeholder
-// reaches the service carrying the real access token - from the token this pod already holds,
-// so one exchange serves both.
 func TestAnAzureTokenRequestIsExchangedByTheBrokerAndItsTokenSwappedIn(t *testing.T) {
 	r, stand := newAzureRig(t, Options{})
 	answer, body := tokenRequest(t, r, r.client(azureFederatedPlaceholder), azureFederatedPlaceholder)
@@ -238,9 +229,6 @@ func TestASecondPodExchangesTheSlotForItself(t *testing.T) {
 	}
 }
 
-// secondPod is another broker pod: a Server of its own, with a cache of its own and no token in
-// it, given the same grants - and with them the same rules - and the same way out as the rig's.
-// It answers the address this returns.
 func secondPod(t *testing.T, r *rig) string {
 	t.Helper()
 	second := New(Options{
@@ -319,7 +307,6 @@ func TestAnAccessTokenNearItsExpiryIsExchangedAgain(t *testing.T) {
 	placeholder := placeholderTokenOf(t, body)
 	client := r.client(azureFederatedPlaceholder)
 
-	// Well inside the token's life: the one this pod holds.
 	fake.Advance(time.Hour - 10*time.Minute)
 	r.get(client, "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+placeholder)
 	seen := r.requests()
@@ -330,7 +317,6 @@ func TestAnAccessTokenNearItsExpiryIsExchangedAgain(t *testing.T) {
 		t.Fatalf("the endpoint was sent %d exchanges; want the one, since the token is not near its expiry", len(sent))
 	}
 
-	// Within five minutes of the expiry: exchanged again, and the new token is what leaves.
 	fake.Advance(6 * time.Minute)
 	r.get(client, "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+placeholder)
 	seen = r.requests()
@@ -371,8 +357,6 @@ func TestAnAccessSlotCarriesTheExchangeItWasMadeFor(t *testing.T) {
 	}
 }
 
-// TestAnAccessPlaceholderTheBrokerDoesNotKnowIsRefused: a request carrying a placeholder whose
-// slot names no exchange reaches no service, because there is nothing to exchange for it.
 func TestAnAccessPlaceholderTheBrokerDoesNotKnowIsRefused(t *testing.T) {
 	r, stand := newAzureRig(t, Options{})
 	brokenSlot := requests.SlotAzureAccessPrefix + "not-the-encoding"

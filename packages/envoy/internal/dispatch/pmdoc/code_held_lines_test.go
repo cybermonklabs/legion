@@ -4,11 +4,6 @@ import (
 	"testing"
 )
 
-// Three readings sjawhar/legion#2481 gave the lines a code block holds, which nothing locked: the
-// reader's own suite stayed green with any of them taken out (#2481's review, "Not proven /
-// risk"). Each test below fails when its reading is taken out, so the next change to these lines
-// is told.
-
 // A fenced code block whose last line is the document's own, with no line feed and nothing past
 // the fence's indentation, holds none of that line: the browser editor's parser takes as many
 // columns off each line of the code as the opening fence stands past its container, so the line is

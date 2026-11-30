@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// triggerPattern is the pattern that commit-trigger.sql extracts each new event's marker with:
-// the argument of `substring(new.payload::text from '...')`.
 func triggerPattern(t *testing.T) *regexp.Regexp {
 	t.Helper()
 	m := regexp.MustCompile(`substring\(new\.payload::text from '([^']+)'\)`).FindStringSubmatch(commitTriggerSQL)
@@ -37,7 +35,6 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 			t.Errorf("parseMarker(%q, 42) accepted it", s)
 		}
 	}
-	// The trigger extracts the first match of its pattern in the payload: the whole marker.
 	trigger := triggerPattern(t)
 	if got := trigger.FindString(`{"body":"` + tag + ` reply: text"}`); got != tag {
 		t.Fatalf("the trigger's pattern %s extracts %q, want %q", trigger, got, tag)
@@ -47,8 +44,6 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 	}
 }
 
-// Two runs on one database without a reset: each wrote counters 1 and 2. The second run counts
-// only its own commit rows.
 func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
 	const first, second = 111111111, 222222222
 	at := time.Unix(0, 1500*msNs)

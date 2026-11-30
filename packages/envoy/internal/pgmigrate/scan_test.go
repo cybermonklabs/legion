@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// WithoutComments blanks a comment where Postgres reads one and nowhere else, byte for byte, a
-// line break kept, so the answer is as long as the text: each row is a text whose comment ends, or
-// never starts, where a reader that ends a -- comment at a newline alone, or that skips no quoted
-// span, reads it otherwise.
 func TestWithoutCommentsReadsACommentWherePostgresReadsOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -23,16 +19,13 @@ func TestWithoutCommentsReadsACommentWherePostgresReadsOne(t *testing.T) {
 		{"select 1 -- c\rupdate projects set name = name", []string{"-- c"}},
 		// A /* */ comment nests, so the first */ does not end it; its line break stays.
 		{"select /* a /* b\n */ c */ 1; update projects", []string{"/* a /* b\n */ c */"}},
-		// No comment starts inside a string or a quoted identifier.
 		{"select '--'; update projects set name = name", nil},
 		{"select 'it''s -- no comment', '/*'; update projects", nil},
 		{`select "a--b" from projects`, nil},
 		// A dollar quote's tag takes bytes 0x80-0xff, as scan.l's ident_start does, so the text
 		// between the two tags is the quote's body and the -- after the second is a comment.
 		{"select $é$ x $é$; update projects -- why", []string{"-- why"}},
-		// A parameter opens no dollar quote.
 		{"update projects set name = $1 -- the new name", []string{"-- the new name"}},
-		// A dollar quote's body is read as SQL: its comments are blanked, its strings stay.
 		{"do $$ begin -- delete from graph_nodes\n execute '-- kept'; end $$", []string{"-- delete from graph_nodes"}},
 		{"select $x$ -- $x$; update projects", []string{"-- "}},
 		// A dollar quote inside a body is a string to PL/pgSQL, kept whole: the -- in it is string
@@ -61,8 +54,6 @@ func TestWithoutCommentsReadsACommentWherePostgresReadsOne(t *testing.T) {
 	}
 }
 
-// Statements splits at the semicolons Postgres reads as such: none inside a string, a quoted
-// identifier, a dollar quote or a comment.
 func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxy/chain_test.go
-// The chain a leaf is signed in: a mounted intermediate and its chain to a root, today's
-// self-signed root, the roots a release carries, a leaf that ends no later than what signed it,
-// and readiness, which is whether the authority holds a certificate it may still sign with.
 package proxy
 
 import (
@@ -24,13 +20,11 @@ import (
 	"time"
 )
 
-// testCertificate is one certificate of a test chain and its key.
 type testCertificate struct {
 	cert *x509.Certificate
 	key  *ecdsa.PrivateKey
 }
 
-// testRoot is a self-signed root valid for a month either side of now.
 func testRoot(t *testing.T, name string) testCertificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -53,8 +47,6 @@ func testRoot(t *testing.T, name string) testCertificate {
 	return testCertificate{cert, key}
 }
 
-// testIntermediate is an authority of path length 0 that issuer signs, for names (none permits no
-// DNS name), from notBefore to notAfter.
 func testIntermediate(t *testing.T, issuer testCertificate, names []string, notBefore, notAfter time.Time) testCertificate {
 	t.Helper()
 	return shapedIntermediate(t, issuer, names, notBefore, notAfter, nil)
@@ -141,10 +133,6 @@ func verifyLeaf(t *testing.T, a *Authority, host string, root *x509.Certificate,
 	return parsed
 }
 
-// TestAMountedIntermediateAndItsChainSign is k21's local half in this package: a mounted
-// intermediate with its chain to its root signs every bound host, the TLS answer carries the
-// leaf and the intermediate and not the root, a command that trusts the root alone verifies it,
-// and the release carries that root.
 func TestAMountedIntermediateAndItsChainSign(t *testing.T) {
 	root := testRoot(t, "mounted root")
 	intermediate := testIntermediate(t, root, []string{"s.airlock.test", "example.com"}, time.Now().Add(-time.Hour), time.Now().Add(7*24*time.Hour-time.Hour))
@@ -170,8 +158,6 @@ func TestAMountedIntermediateAndItsChainSign(t *testing.T) {
 	}
 }
 
-// TestTodaysSelfSignedRootStillSigns: until today's authority is retired, a mounted self-signed
-// root signs as before, sends itself after the leaf, and is the root a release carries.
 func TestTodaysSelfSignedRootStillSigns(t *testing.T) {
 	root := testRoot(t, "today's authority")
 	certFile, keyFile := writeChain(t, root)
@@ -192,9 +178,6 @@ func TestTodaysSelfSignedRootStillSigns(t *testing.T) {
 	}
 }
 
-// TestTheAuthorityRefusesAChainItCannotSignIn: an intermediate with no chain, a chain that
-// ends at another root, a chain with no root at its end, an authority whose name constraints
-// leave out a bound host, and one whose life is over. Each refusal names what is wrong.
 func TestTheAuthorityRefusesAChainItCannotSignIn(t *testing.T) {
 	root, other := testRoot(t, "root"), testRoot(t, "another root")
 	now := time.Now()
@@ -227,9 +210,6 @@ func TestTheAuthorityRefusesAChainItCannotSignIn(t *testing.T) {
 	}
 }
 
-// TestTheReleaseCarriesTheReleaseRootsBesideItsOwn: BROKER_PROXY_RELEASE_ROOTS_FILE's roots go
-// in every release after the root of the authority's own chain, and a root named twice is
-// carried once.
 func TestTheReleaseCarriesTheReleaseRootsBesideItsOwn(t *testing.T) {
 	today, next := testRoot(t, "today's authority"), testRoot(t, "the new root")
 	certFile, keyFile := writeChain(t, today)
@@ -248,9 +228,6 @@ func TestTheReleaseCarriesTheReleaseRootsBesideItsOwn(t *testing.T) {
 	}
 }
 
-// TestALeafEndsNoLaterThanItsIntermediate: a leaf lasts 25 hours at most from its start to its
-// end, and one signed while its intermediate has less than that left ends with the
-// intermediate. Once the intermediate has ended the authority signs nothing and is not ready.
 func TestALeafEndsNoLaterThanItsIntermediate(t *testing.T) {
 	root := testRoot(t, "root")
 	now := time.Now().Truncate(time.Second)
@@ -265,7 +242,6 @@ func TestALeafEndsNoLaterThanItsIntermediate(t *testing.T) {
 	if !leaf.NotAfter.Equal(intermediate.cert.NotAfter) {
 		t.Errorf("the leaf ends %v; want the intermediate's end %v", leaf.NotAfter, intermediate.cert.NotAfter)
 	}
-	// Another authority with a long life: the leaf's whole validity is 25 hours at most.
 	long := testIntermediate(t, root, []string{"s.airlock.test"}, now.Add(-time.Hour), now.Add(7*24*time.Hour-time.Hour))
 	certFile, keyFile = writeChain(t, long, root.cert)
 	longAuthority, err := NewAuthority(certFile, keyFile, AuthorityOptions{Clock: clock, Hosts: []string{"s.airlock.test"}})
@@ -313,14 +289,6 @@ func TestALeafNearItsIntermediatesEndIsNotSignedAgainForNothing(t *testing.T) {
 	}
 }
 
-// TestEachBoundNamesWhatItRefuses: the mounted form is held to the bounds the pool's answer is
-// (checkBounds), and each refusal names the bound and the value past it: an intermediate of path
-// length 1, of no path length constraint, whose key usage does not name signing certificates,
-// whose extended key usage is not serverAuth alone, of 30 days, with a name no host binds, with
-// no DNS name permitted, with no name-constraints extension at all, that excludes no IP address,
-// that excludes IPv4 alone or IPv6 alone, that permits an IP range, or whose name constraints are
-// not critical is refused at start, naming the bound. Control: the same intermediate inside every
-// bound starts, and a leaf it signs for a bound host verifies against the root alone.
 func TestEachBoundNamesWhatItRefuses(t *testing.T) {
 	root := testRoot(t, "root")
 	now := time.Now()
@@ -380,8 +348,6 @@ func TestEachBoundNamesWhatItRefuses(t *testing.T) {
 	}
 }
 
-// noNameConstraints takes every name constraint off a template, so the certificate carries no
-// name-constraints extension at all.
 func noNameConstraints(c *x509.Certificate) {
 	c.PermittedDNSDomains, c.PermittedDNSDomainsCritical, c.ExcludedIPRanges = nil, false, nil
 }
@@ -389,9 +355,6 @@ func noNameConstraints(c *x509.Certificate) {
 func everyIPv4() *net.IPNet { return &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)} }
 func everyIPv6() *net.IPNet { return &net.IPNet{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)} }
 
-// steppedClock is a clock a row moves by hand, which a waiter on it notices at once: each set
-// wakes every SleepUntil, which looks at the clock again. It records each SleepUntil's target, so
-// a row reads when a loop meant to wake without waiting for it.
 type steppedClock struct {
 	mu      sync.Mutex
 	now     time.Time
@@ -415,7 +378,6 @@ func (c *steppedClock) set(now time.Time) {
 	}
 }
 
-// sleeps is every target a SleepUntil has been called with, in order.
 func (c *steppedClock) sleeps() []time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

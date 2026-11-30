@@ -36,8 +36,6 @@ const (
 	foreignIdentity    = embed.BedrockModel
 )
 
-// placeEmbedder is a fake embedder of a chosen identity: every text embeds, and every call is
-// recorded, so a test can tell which identity a stored vector came from and count calls.
 type placeEmbedder struct {
 	identity string
 	limits   embed.Limits
@@ -56,8 +54,6 @@ func (e *placeEmbedder) Embed(_ context.Context, texts []string, _ embed.InputTy
 	return fakeVectors(len(texts)), nil
 }
 
-// querier is what the seeding helpers write through: the pool, or one connection whose triggers
-// are off (withTriggersOff).
 type querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -114,8 +110,6 @@ func mustExec(t *testing.T, q querier, sql string, args ...any) {
 	}
 }
 
-// seededItems is what seedItems wrote, by the owner key its windows go under: the document's
-// artifact id, and <kind>/<uuid> for the comment, the two asks and the message.
 type seededItems struct {
 	issueKey                   string
 	document, comment, message string
@@ -174,8 +168,6 @@ func seedItems(t *testing.T, q querier, project string) seededItems {
 	return items
 }
 
-// enqueueWindow writes one window of owner ownerKey, covering covers, as the writer of that
-// owner's windows writes it (refs.writeWindows, through embeddings_enqueue_window).
 func enqueueWindow(t *testing.T, q querier, kind, ownerKey, suffix, text string, covers ...string) {
 	t.Helper()
 	mustExec(t, q, `select embeddings_enqueue_window($1, $2, $3, $4)`, kind, ownerKey+"#"+suffix, text, covers)
@@ -208,7 +200,6 @@ func seedWindowsAgain(t *testing.T, database *store.Store) {
 		from embeddings where covers is not null`)
 }
 
-// drain runs ProcessBatch until a call finds nothing eligible, failing on any failed row.
 func drain(t *testing.T, deps Deps) {
 	t.Helper()
 	for range 1000 {
@@ -342,7 +333,6 @@ func TestCoverLabelsTheIssueRowItAddsWithTheIssuesProject(t *testing.T) {
 	}
 }
 
-// Run with no embedder starts nothing: no pass adds a row.
 func TestRunWithNoEmbedderDoesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -357,10 +347,6 @@ func TestRunWithNoEmbedderDoesNothing(t *testing.T) {
 	}
 }
 
-// What the issue's trigger and the indexers' windows already enqueued is left alone: once every
-// row is embedded, two passes, an update that fires the issue trigger without changing its text
-// and a rewrite of the windows of an owner nothing changed (as every index of unchanged blocks
-// makes) write no row, and nothing is embedded again.
 func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -400,10 +386,6 @@ func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
 	}
 }
 
-// A row whose text changed with the triggers off is repaired to the item's text with fresh
-// attempts, and then embedded at it. The repair leaves the row due now and pending from the pass,
-// both read on the database's clock: its next_attempt_at at or before the database's now(), and
-// its pending_since at or after that clock as read before the pass.
 func TestCoverRepairsAStaleRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -449,8 +431,6 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 	}
 }
 
-// seedSpec gives issueKey its primary document, as issue creation does, with spec as its first
-// version, and returns the document's id.
 func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 	t.Helper()
 	var artifactID string
@@ -471,7 +451,6 @@ func addVersion(t *testing.T, q querier, artifactID string, number int, markdown
 		artifactID, number, markdown)
 }
 
-// issueRow reads an issue's embeddings row: its text and whether it waits for a vector.
 func issueRow(t *testing.T, database *store.Store, issueKey string) (text string, pending bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -492,9 +471,6 @@ func embeddedTexts(e *placeEmbedder) map[string]bool {
 	return texts
 }
 
-// An issue embeds its title and its spec: a new version of its primary document queues the issue
-// again at the title, a blank line and that version's markdown, a title change keeps the spec,
-// and the coverage pass builds the same text, so it changes nothing the triggers wrote.
 func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -588,8 +564,6 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 	}
 }
 
-// A spec that is empty or holds only white space adds nothing to the issue's text: the issue
-// embeds its title alone, and the coverage pass agrees.
 func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -728,9 +702,6 @@ func TestCoverDropsAnotherIdentitysVectors(t *testing.T) {
 	}
 }
 
-// A row confirmed dead under another identity, or under none (a row the release before 0118
-// confirmed dead during the roll), gets the configured identity's attempts once; a row dead under
-// the configured identity stays dead, and so does a re-admitted row once it dies again here.
 func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -813,8 +784,6 @@ func TestCoverLeavesARowDeadUnderBedrockDeadUntilAnotherIdentity(t *testing.T) {
 	}
 }
 
-// seedForeignRows gives the database one issue embedded by another identity and one dead under
-// another identity, the two rows the pass's identity steps change, and nothing pending.
 func seedForeignRows(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	seedIssue(t, database, project, project+"-1", "Embedded elsewhere")
@@ -923,8 +892,6 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	}
 }
 
-// An Embed this process's queue made that succeeded proves the configured embedder: the pass
-// then drops another identity's vector and re-admits its dead row with no canary call.
 func TestASuccessfulEmbedProvesTheEmbedderForThePass(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -988,7 +955,6 @@ func normalizedRows(t *testing.T, database *store.Store) map[string]rowState {
 	return rows
 }
 
-// Two passes at once, in two processes, finish and leave the state one pass leaves.
 func TestTwoConcurrentPassesLeaveTheStateOnePassLeaves(t *testing.T) {
 	t.Parallel()
 	single := storetest.Open(t)
@@ -1022,7 +988,6 @@ func TestTwoConcurrentPassesLeaveTheStateOnePassLeaves(t *testing.T) {
 	}
 }
 
-// modelOf is the identity of the vector the row holds, empty when it holds none.
 func modelOf(t *testing.T, database *store.Store, id string) string {
 	t.Helper()
 	var model string
@@ -1208,8 +1173,6 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	}
 }
 
-// issueWritten is the created_at of issue key: the moment a lacking issue ages from when it has no
-// embeddings row, or a row that has waited since before the issue was written (Coverage).
 func issueWritten(t *testing.T, database *store.Store, key string) time.Time {
 	t.Helper()
 	var written time.Time
@@ -1287,7 +1250,6 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 		t.Errorf("total %+v, want the issue counts %+v (no other kind has items)", report.Total, issues)
 	}
 
-	// No row's own age counts from its write.
 	mustExec(t, database.Pool, `update issues set created_at = now() where key in ('CVRG-4', 'CVRG-5')`)
 	before = databaseNow(t, database)
 	_, _, _, _, oldest := coverage(t, database, configuredIdentity)
@@ -1337,8 +1299,6 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-// notIndexedCountsOf is the report's uncovered kinds as kind to items, holding the list to
-// notIndexedKinds: every one of them, once, in the order the report declares.
 func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
 	if len(report.NotIndexed) != len(notIndexedKinds) {
@@ -1434,8 +1394,6 @@ func TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows(t *testing.T) {
 	database := storetest.Open(t)
 	seeded := seedEveryKind(t, database.Pool, "RTRD")
 	fillCounts(t, database)
-	// The rows the release before this one's triggers wrote, which its block index has retired
-	// now that every owner holds a window.
 	items := snapshotRows(t, database)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}

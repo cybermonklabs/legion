@@ -117,7 +117,6 @@ func (l *verdictListener) run(id int, name, conclusion string, app int) {
 	}`, id, name, conclusion, verdictHead, app))
 }
 
-// suite delivers a check suite of the head in action and status, created by app.
 func (l *verdictListener) suite(id int, action, status, conclusion string, app int) {
 	l.t.Helper()
 	l.handler("check_suite", fmt.Sprintf(`{
@@ -128,8 +127,6 @@ func (l *verdictListener) suite(id int, action, status, conclusion string, app i
 	}`, action, id, status, conclusion, verdictHead, app))
 }
 
-// suiteWithoutApp delivers a check suite of the head in action and status that names no App, as
-// a record written before the record carried a suite's App holds one.
 func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion string) {
 	l.t.Helper()
 	l.handler("check_suite", fmt.Sprintf(`{
@@ -219,12 +216,6 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 	}
 }
 
-// GitHub Actions' queued suite is a CI result still to come, so it holds the head from settling
-// with ENVOY_VERDICT_APP_ID set, as it did before the verdict App's suites were left out: the
-// listener leaves out that App's suites alone. Another App's requested suite is no CI result and
-// holds nothing (cistore's suiteHolds), and the listener does not take it for the verdict App's.
-// The test then completes Actions' suite and requires the settlement, which shows the
-// subscription would have seen one.
 func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 	l := newVerdictListener(t)
 	l.recorded(810, "queued", fmt.Sprint(actionsApp))

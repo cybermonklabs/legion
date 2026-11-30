@@ -47,9 +47,6 @@ func (f failingSecretRead) Read(ctx context.Context, source string, _ secretstor
 	return f.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
-// storeSourceOf is the Secrets Manager source name the broker reads name's stored value with,
-// read out of the policy snapshot it releases from, so a reader that fails this one fails
-// exactly the read the check and the release both make.
 func storeSourceOf(t *testing.T, f *profileFixture, name string) string {
 	t.Helper()
 	_, source, minted, err := policy.ParseTypeSource(f.Policy.Get().Secrets[name].Source)
@@ -59,8 +56,6 @@ func storeSourceOf(t *testing.T, f *profileFixture, name string) string {
 	return source
 }
 
-// answerStatus is a token-route hook answering status with body to every token request, for the
-// answers GitHub gives that are no verdict on a narrowing.
 func answerStatus(status int, header map[string]string, body string) func(http.ResponseWriter, int) bool {
 	return func(w http.ResponseWriter, _ int) bool {
 		for name, value := range header {

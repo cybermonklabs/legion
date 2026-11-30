@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// --- a bus and a listener a test runs a loop session against ----------------------------------
-
-// fakeBus is a sessionBus with no NATS: it keeps every subscription by topic, drops the ones a
-// session unsubscribed, and hands a message to the handlers of one topic.
 type fakeBus struct {
 	mu   sync.Mutex
 	subs map[string][]*fakeSub
@@ -38,8 +34,6 @@ func (b *fakeBus) subscribe(conn int, topic string, h func(busMsg)) (sessionSub,
 	return s, nil
 }
 
-// deliver hands m to every subscription of topic no session has dropped, and answers how many
-// took it.
 func (b *fakeBus) deliver(topic string, m busMsg) int {
 	b.mu.Lock()
 	subs := slices.Clone(b.subs[topic])
@@ -54,7 +48,6 @@ func (b *fakeBus) deliver(topic string, m busMsg) int {
 	return taken
 }
 
-// live is every topic that still has a subscription, sorted.
 func (b *fakeBus) live() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -87,8 +80,6 @@ func (s *fakeSub) live() bool {
 	return !s.gone
 }
 
-// fakeMsg is one message of the fake bus: its bytes, the headers a relay frame carries and the
-// answers the session gave it.
 type fakeMsg struct {
 	body    []byte
 	headers map[string]string
@@ -112,7 +103,6 @@ func (m *fakeMsg) answers() []string {
 	return slices.Clone(m.replies)
 }
 
-// loopFrame is one relay frame of event id on subject, at stream sequence seq.
 func loopFrame(subject, seq string, stored time.Time, id int64) *fakeMsg {
 	payload, _ := json.Marshal(map[string]any{"id": id, "type": "comment.created"})
 	data, _ := json.Marshal(contracts.Envelope{EventID: "e", Topic: subject, Payload: string(payload)})
@@ -124,13 +114,11 @@ func loopFrame(subject, seq string, stored time.Time, id int64) *fakeMsg {
 	}}
 }
 
-// listenerCall is one call a loop session made to the fake listener.
 type listenerCall struct {
 	path string
 	body map[string]any
 }
 
-// topics is the topics a subscribe or an unsubscribe call named.
 func (c listenerCall) topics() []string {
 	var out []string
 	raw, _ := c.body["topics"].([]any)
@@ -178,7 +166,6 @@ func startFakeListener(t *testing.T) *fakeListener {
 	return fl
 }
 
-// of is every call the sessions made to one path.
 func (fl *fakeListener) of(path string) []listenerCall {
 	fl.mu.Lock()
 	defer fl.mu.Unlock()
@@ -212,18 +199,11 @@ func testLoopSessions(t *testing.T, ls *loopSeed, fl *fakeListener, b sessionBus
 	return lp
 }
 
-// --- the placement ----------------------------------------------------------------------------
-
-// TestUnitPlacerCapsAProposalAndCountsTheSpill: a proposal holds unitCapPerProposal unit sessions
-// and no more; a draw past the cap goes to the next proposal by share and is counted, and the
-// proposal takes starts again once its sessions' lives have run out. The clock is the test's: the
-// placer takes the time each start was planned for.
 func TestUnitPlacerCapsAProposalAndCountsTheSpill(t *testing.T) {
 	ls := loopTestSeed(t)
 	p := newUnitPlacer(ls, unitCapPerProposal)
 	now := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
 	const life = 5 * time.Minute
-	// 0.1 of the seed's 400 requirement ids lands on proposal 0, which holds 300 of them.
 	for i := range unitCapPerProposal {
 		at, spilled := p.take(now.Add(time.Duration(i)*time.Second), 0.1, life)
 		if at != 0 || spilled {
@@ -237,7 +217,6 @@ func TestUnitPlacerCapsAProposalAndCountsTheSpill(t *testing.T) {
 	if most, spills := p.mostOnOneProposal(), p.spilled(); most != unitCapPerProposal || spills != 1 {
 		t.Fatalf("most on one proposal %d, spilled %d; want %d and 1", most, spills, unitCapPerProposal)
 	}
-	// Two of the thirty ran out a second past their life, so the proposal takes a start again.
 	later := now.Add(life + time.Second)
 	if live := p.liveAt(later); live != 29 {
 		t.Fatalf("%d sessions live at %s, want 29: two of the thirty-one have run out", live, later)
@@ -250,8 +229,6 @@ func TestUnitPlacerCapsAProposalAndCountsTheSpill(t *testing.T) {
 	}
 }
 
-// TestUnitScheduleAndPlacementAreTheSameTwice: one -rng-seed gives one schedule of unit starts and
-// one placement of them, and another seed gives another; the cap holds over the whole schedule.
 func TestUnitScheduleAndPlacementAreTheSameTwice(t *testing.T) {
 	ls := loopTestSeed(t)
 	start := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
@@ -279,8 +256,6 @@ func TestUnitScheduleAndPlacementAreTheSameTwice(t *testing.T) {
 	if most > unitCapPerProposal {
 		t.Fatalf("a proposal held %d unit sessions, past the cap of %d", most, unitCapPerProposal)
 	}
-	// The seed holds three proposals of 30 sessions each, and the schedule starts far more than
-	// ninety over five minutes, so the cap spills and the placement never leaves the seed.
 	if spilled == 0 {
 		t.Fatalf("%d starts over three capped proposals spilled nothing", len(first))
 	}
@@ -291,14 +266,8 @@ func TestUnitScheduleAndPlacementAreTheSameTwice(t *testing.T) {
 	}
 }
 
-// --- the driver -------------------------------------------------------------------------------
-
-// TestDriverFollowsItsProposalsThenTheLargestDocuments: the driver follows every proposal the
-// loop's driver is live on first, then the others by the size of their part documents, and
-// registers those topics and the units' exit topic.
 func TestDriverFollowsItsProposalsThenTheLargestDocuments(t *testing.T) {
 	ls := loopTestSeed(t)
-	// Proposal 0 is the live one; proposal 1 has one part document and proposal 2 none.
 	for n, want := range map[int][]int{1: {0}, 2: {0, 1}, 3: {0, 1, 2}, 9: {0, 1, 2}} {
 		if got := driverProposals(ls, n); !slices.Equal(got, want) {
 			t.Errorf("-driver-topics %d follows proposals %v, want %v", n, got, want)
@@ -321,8 +290,6 @@ func TestDriverFollowsItsProposalsThenTheLargestDocuments(t *testing.T) {
 	if id, _ := calls[0].body["session_id"].(string); id != "ses-lg-driver" {
 		t.Fatalf("the driver registered as %q", id)
 	}
-	// The registration is the listener's own body, naming no field its handler does not read: the
-	// driving flag it used to carry was one, and the listener never read it.
 	raw, _ := json.Marshal(calls[0].body)
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -333,7 +300,6 @@ func TestDriverFollowsItsProposalsThenTheLargestDocuments(t *testing.T) {
 	if s := lp.summary(); s.DriverTopics != 3 || !s.DriverSubscribed {
 		t.Fatalf("driver topics %d subscribed %v, want 3 and true", s.DriverTopics, s.DriverSubscribed)
 	}
-	// It lives until the step ends, so it is still subscribed and its window stays open.
 	cancel()
 	lp.stop()
 	windows := lp.windows.snapshot()
@@ -342,13 +308,6 @@ func TestDriverFollowsItsProposalsThenTheLargestDocuments(t *testing.T) {
 	}
 }
 
-// --- a unit session's life ----------------------------------------------------------------------
-
-// TestUnitSessionStartsFollowsOneProposalAndStops: a unit session subscribes its deliver subject
-// alone, registers its proposal's topic with its listener and asks it for consumer delivery,
-// takes its relay frames as its own receipts, heartbeats while it lives, publishes one exit
-// message, unsubscribes the topics it held and drops its subscription; the step records its
-// start, its subscribe and its unsubscribe.
 func TestUnitSessionStartsFollowsOneProposalAndStops(t *testing.T) {
 	ls := loopTestSeed(t)
 	fl := startFakeListener(t)
@@ -384,9 +343,6 @@ func TestUnitSessionStartsFollowsOneProposalAndStops(t *testing.T) {
 		t.Fatalf("the unit registered delivery %v, want consumer delivery", first[0].body["delivery"])
 	}
 
-	// Its relay frames are its receipts, under its own session id, each stream sequence once. It
-	// subscribes the topic it follows nowhere, so a copy published on that topic reaches it not
-	// at all.
 	stored := time.Unix(1762160000, 0)
 	frame := loopFrame(issue, "7", stored, 10)
 	b.deliver(bus.DeliverSubject(s.id), frame)
@@ -404,8 +360,6 @@ func TestUnitSessionStartsFollowsOneProposalAndStops(t *testing.T) {
 
 	<-done
 
-	// It heartbeated while it lived, then published its exit message and unsubscribed what it
-	// held, in that order.
 	if beats := len(fl.of("/v1/interests/subscribe")); beats < 2 {
 		t.Fatalf("the unit registered %d times in 200 ms at a 10 ms heartbeat, want its first and at least one heartbeat", beats)
 	}
@@ -447,9 +401,6 @@ func TestUnitSessionStartsFollowsOneProposalAndStops(t *testing.T) {
 	}
 }
 
-// TestAUnitSessionWhoseUnsubscribeIsRefusedIsCounted: a listener that refuses the unsubscribe is
-// counted and stops nothing; the session's life ends all the same, since its subscriptions are
-// gone and nothing after it could reach it.
 func TestAUnitSessionWhoseUnsubscribeIsRefusedIsCounted(t *testing.T) {
 	ls := loopTestSeed(t)
 	fl := startFakeListener(t)
@@ -478,11 +429,6 @@ func TestAUnitSessionWhoseUnsubscribeIsRefusedIsCounted(t *testing.T) {
 	}
 }
 
-// --- the flags --------------------------------------------------------------------------------
-
-// TestLoopSessionFlagsCheck: the flags of a loop-session population are refused before a step
-// connects to anything, each refusal naming the flag it is about; a step that names none of them
-// runs the flat population and is refused nothing.
 func TestLoopSessionFlagsCheck(t *testing.T) {
 	good := loopSessionFlags{unitStarts: 2, unitLife: 5 * time.Minute,
 		listeners: "http://127.0.0.1:1, http://127.0.0.1:2/", driverTopics: 614, deadline: time.Second}

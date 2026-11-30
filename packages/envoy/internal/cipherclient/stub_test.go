@@ -37,17 +37,14 @@ type stubRequest struct {
 	Proof string
 }
 
-// stubBroker is a broker's token endpoint and nothing else.
 type stubBroker struct {
 	server *httptest.Server
-	// answer gives the status and body for the nth trade, counting from zero.
 	answer func(n int, form url.Values) (int, map[string]any)
 
 	mu       sync.Mutex
 	requests []stubRequest
 }
 
-// newStubBroker serves POST /v1/oauth/token, answering what answer gives for each trade in turn.
 func newStubBroker(t *testing.T, answer func(n int, form url.Values) (int, map[string]any)) *stubBroker {
 	t.Helper()
 	broker := &stubBroker{answer: answer}
@@ -93,7 +90,6 @@ func (b *stubBroker) Requests() []stubRequest {
 	return append([]stubRequest(nil), b.requests...)
 }
 
-// decodeProof reads a DPoP proof's header and claims out of its compact serialisation.
 func decodeProof(compact string) (header, claims map[string]any, err error) {
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
@@ -120,15 +116,12 @@ func decodeSegment(segment string) (map[string]any, error) {
 	return object, nil
 }
 
-// errNoProof is the stub's refusal of a request carrying no DPoP proof at all, which is what a
-// client that forgot the proof looks like from the broker's side.
 var errNoProof = &proofError{"the request carries no DPoP proof"}
 
 type proofError struct{ message string }
 
 func (e *proofError) Error() string { return e.message }
 
-// testKey is one ECDSA P-256 key, what every client in these tests proves.
 func testKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -150,8 +143,6 @@ func (s *scriptedSource) Token(context.Context) (string, string, error) {
 
 func (s *scriptedSource) Describe() string { return s.describe }
 
-// newRawServer is one httptest server on handler, answering its base URL; the stubs that are not
-// the broker's token endpoint are built on it.
 func newRawServer(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
 	server := httptest.NewServer(handler)

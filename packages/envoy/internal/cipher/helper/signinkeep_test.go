@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/signinkeep_test.go
 //go:build linux
 
 // A helper that proves an identity of its own, with a person signed in on the box, keeps the
@@ -22,11 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keepEvery is the tick these tests give keepSignIns.
 const keepEvery = 20 * time.Millisecond
 
-// startKeeping starts b with a short tick and answers a reading of how often it has asked
-// signIns since, and the stop of its context.
 func startKeeping(t *testing.T, b *Broker, signIns *stubSignIns) (asks func() int, stop context.CancelFunc) {
 	t.Helper()
 	b.SignIns = signIns
@@ -47,7 +43,6 @@ func startKeeping(t *testing.T, b *Broker, signIns *stubSignIns) (asks func() in
 	}, cancel
 }
 
-// asksStop fails t unless asks stays where it is for ten ticks.
 func asksStop(t *testing.T, asks func() int, why string) {
 	t.Helper()
 	settled := asks()
@@ -152,8 +147,6 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 		f := newEnrolBroker(t)
 		file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))
 		person := signedIn(t, f, "ada@example.com", "credential-of-adas-sign-in")
-		// The first helper starts with nobody signed in, so it holds no sign-in for want of a
-		// record and starts one; the person signs in, and a launcher enrols a box under them.
 		first, _, _ := machineIdentityBroker(t, f)
 		first.SignInBoxesFile = file
 		signIns := &stubSignIns{}
@@ -223,11 +216,6 @@ func TestAHelperTradesItsSignInOnlyWhileAnEnrollmentMayStandUnderIt(t *testing.T
 	})
 }
 
-// TestSignInHoldsCountWhatMayStandUnderTheSignIn is the rule keepSignIns reads, on a clock of the
-// test's own: a session counts while its lease runs unless this helper enrolled it under its own
-// machine credential, and one it renews without having enrolled it counts. A box, and a sign-in
-// held for want of a record, count whatever the time while the sign-in they name is the one on the
-// box, until the box ends or another sign-in takes that one's place, which drops them.
 func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 	const ada, adaAgain = "thumbprint-of-adas-key", "thumbprint-of-adas-next-key"
 	now := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -248,7 +236,6 @@ func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 		t.Fatal("a session whose lease has run out is needed")
 	}
 
-	// A day on, no session's lease runs, so only a box or a hold can make the sign-in needed.
 	later := now.Add(24 * time.Hour)
 	if err := holds.box("signin-box", ada); err != nil {
 		t.Fatal(err)
@@ -292,10 +279,6 @@ func TestSignInHoldsCountWhatMayStandUnderTheSignIn(t *testing.T) {
 	}
 }
 
-// TestSignInHoldsDecidedTwiceKeepTheirRecord: what a record that was not read holds is decided
-// once, but a second decide cannot take the record's path from the helper: a box recorded after
-// two decisions is still saved to the record, as is the box recorded before them, which was not
-// saved while the decision waited.
 func TestSignInHoldsDecidedTwiceKeepTheirRecord(t *testing.T) {
 	const ada = "thumbprint-of-adas-key"
 	file := SignInBoxesPath(filepath.Join(t.TempDir(), "sessions.json"))

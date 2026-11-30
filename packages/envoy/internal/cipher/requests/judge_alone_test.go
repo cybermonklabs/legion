@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_alone_test.go
-// Who decides a request is a setting of its keys: nobody for a key granted at once, the model
-// judge for a key whose judge tag gives the judge seconds of it, and a person for any other key and every
-// administrator's. A request the judge decides is held for it (requests.judge_until): it is on no
-// list, no person may decide it, and the judge writes its verdict only while the hold lasts.
-// Anything the judge cannot decide goes to the key's person, once.
 package requests
 
 import (
@@ -41,8 +35,6 @@ func listedFor(t *testing.T, m *Machine, login string) []string {
 	return ids
 }
 
-// listedAs is the state the stateful list (Dispatch's, pending and expired) gives recordID for
-// login, and "" where it does not list it.
 func listedAs(t *testing.T, m *Machine, login, recordID string) string {
 	t.Helper()
 	pending, err := m.PendingForApprover(t.Context(), login, PendingStates{Pending: true, Expired: true})
@@ -57,12 +49,6 @@ func listedAs(t *testing.T, m *Machine, login, recordID string) string {
 	return ""
 }
 
-// TestTheJudgesHoldIsARecordStateEveryListReads: recordStateSQL, the one rule Dispatch's list,
-// Dismiss and ReadRecord read, applies the judge's hold. A request the judge holds before its
-// deadline is on no list, pending or expired, and cannot be dismissed, since it may still be
-// decided; once the hold ends before the deadline it is listed pending; a request still held past
-// its deadline is listed expired, as every request past its deadline is, and its decision stays
-// refused.
 func TestTheJudgesHoldIsARecordStateEveryListReads(t *testing.T) {
 	t.Parallel()
 	t.Run("held before its deadline, then the hold ends", func(t *testing.T) {
@@ -104,8 +90,6 @@ func TestTheJudgesHoldIsARecordStateEveryListReads(t *testing.T) {
 	})
 }
 
-// judgeHold is how long after the request was written its hold runs, and false for a request
-// with no hold at all.
 func judgeHold(t *testing.T, m *Machine, requestID string) (time.Duration, bool) {
 	t.Helper()
 	var seconds *float64
@@ -119,7 +103,6 @@ func judgeHold(t *testing.T, m *Machine, requestID string) (time.Duration, bool)
 	return time.Duration(*seconds * float64(time.Second)), true
 }
 
-// endHold moves a request's hold into the past, as two minutes passing with no verdict does.
 func endHold(t *testing.T, m *Machine, requestID string) {
 	t.Helper()
 	if _, err := m.Store.Pool.Exec(t.Context(), `update requests set judge_until = now() - interval '1 second' where id=$1`, requestID); err != nil {
@@ -127,8 +110,6 @@ func endHold(t *testing.T, m *Machine, requestID string) {
 	}
 }
 
-// handOver is a run that could not decide recordID handing it to its person, which a test of a
-// person's decision of a judge key's request does first.
 func handOver(t *testing.T, m *Machine, recordID string) {
 	t.Helper()
 	if _, err := m.LogJudged(t.Context(), recordID, judgeModel, map[string]any{"verdict": "deny", "error": "the model did not answer"}); err != nil {
@@ -136,13 +117,6 @@ func handOver(t *testing.T, m *Machine, recordID string) {
 	}
 }
 
-// TestWhoDecidesIsTheKeysSetting: the broker reads who decides from the request's keys when it
-// writes the request. A request whose every key that needs a decision is a judge key is held for
-// the judge and handed to it, naming those keys as the ones it decides — a key the session gets
-// at once beside them needs no decision and is no key the judge decides; a request with any key
-// a person decides — one with no judge tag, an administrator's — is that person's from the
-// start and never handed to the judge; and on a broker that runs no judge, a judge key's request
-// is the person's too. No reason cites anything in any row.
 func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -195,10 +169,6 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 	}
 }
 
-// TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth: a request for a judge key and an
-// agent-tier key its session gets at once is the judge's, and the judge's grant of it is a grant
-// of both — admitted by record.MayJudge on the judge key alone, since the agent-tier key needed
-// no decision, and by the chain check every release makes again. Both values are released.
 func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -214,10 +184,6 @@ func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 	}
 }
 
-// TestAJudgeKeysLifetimeIsItsJudgeSeconds: a key with a judge tag grants at most the tag's
-// seconds. A request that names no lifetime gets them, and one that asks for longer is refused
-// when it is written, as a max-grant tag refuses one, naming the --ttl that would do; nothing is
-// written for it and the judge is never asked.
 func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -241,12 +207,6 @@ func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	}
 }
 
-// TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant: the lifetime a request the judge
-// holds gets is the shortest judge seconds of the keys it decides, read before the max-grant tags.
-// A human-tier judge key whose max-grant is shorter than the fifteen-minute default, asked with no
-// lifetime, gets its judge seconds rather than the max-grant's refusal; and a key the session gets
-// at once beside it, whose own judge tag gives the judge fewer seconds, neither bounds the
-// request nor is named in a refusal, since the judge decides nothing of it.
 func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 	t.Parallel()
 	unsigned := func(t *testing.T, m *Machine, key *ecdsa.PrivateKey, names ...string) string {
@@ -289,11 +249,6 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 	})
 }
 
-// TestJudgeSecondsBoundOnlyARequestTheJudgeHolds: a key's judge seconds are the judge's bound,
-// so they hold a request only when the judge decides it. A judge key beside a key with no judge
-// tag is its person's request whole, and so is a judge key on a broker that runs no judge: each
-// may ask for longer than the judge seconds, is written pending for its person with the lifetime
-// it asked for, and is never handed to the judge.
 func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -327,9 +282,6 @@ func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 	}
 }
 
-// TestAPersonCannotDecideWhileTheJudgeHolds: while the judge holds a request, its person's
-// decision of it — approve or deny, from any page or route — is refused and writes nothing. Once
-// the hold has ended, the same decision is the person's to make.
 func TestAPersonCannotDecideWhileTheJudgeHolds(t *testing.T) {
 	t.Parallel()
 	for _, approve := range []bool{true, false} {
@@ -348,9 +300,6 @@ func TestAPersonCannotDecideWhileTheJudgeHolds(t *testing.T) {
 	}
 }
 
-// TestTheJudgeWritesOnlyWhileItHolds: a hold that ended — two minutes with no verdict, or a run
-// that handed the request over — ends the judge's part. Its late grant and its late refusal are
-// both refused, and the request is on its person's list.
 func TestTheJudgeWritesOnlyWhileItHolds(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -394,10 +343,6 @@ func TestHandingOverEndsTheHold(t *testing.T) {
 	}
 }
 
-// TestTheJudgeRefusesARequestItHolds: the judge's refusal of a request it holds is the request's
-// own denial, written as a person's denial is — one terminal event, the request denied — but under
-// the judge's actor, with no login, and with the sentence its agent reads in the decision's detail.
-// The verdict goes in beside it, in the same transaction, saying nothing was applied.
 func TestTheJudgeRefusesARequestItHolds(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -425,9 +370,6 @@ func TestTheJudgeRefusesARequestItHolds(t *testing.T) {
 	}
 }
 
-// TestTheJudgeDeniesNothingAPersonDecides: a refusal from the judge is for a request it holds and
-// for no other. A key with no judge tag, and a judge key on a broker that ran no judge, are a
-// person's to decide; the judge's verdict on them is never their end.
 func TestTheJudgeDeniesNothingAPersonDecides(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

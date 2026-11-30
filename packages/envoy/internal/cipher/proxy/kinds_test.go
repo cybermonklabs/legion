@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/kinds_test.go
-//
-// The rows of the airlock's rules read from kinds, on the rig's fake grants: the call line names
-// the way the name's credential went in, an exchange writes the one line of the token it got and
-// never the token, the proxy removes Cipher-Repository from what it forwards whatever way the
-// call takes, a path that two readers would resolve differently is refused, and a profile's own
-// allow narrows its kind's. The rows of a real broker behind the proxy, the anthropic kind's, are
-// anthropic_kind_test.go's.
 package proxy
 
 import (
@@ -26,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// holdsText reports whether v, as encoding/json writes it, holds text. It is the one search the
-// rows below make, both over what the broker logged and over what a stand-in recorded, so the
-// search that finds a token in the stand-in's record is the one that finds none in the log.
 func holdsText(t *testing.T, v any, text string) bool {
 	t.Helper()
 	encoded, err := json.Marshal(v)
@@ -38,19 +27,11 @@ func holdsText(t *testing.T, v any, text string) bool {
 	return strings.Contains(string(encoded), text)
 }
 
-// sha256Hex is the hex SHA-256 of text, as requests.MintMessage's sha256 field writes it.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// TestTheCallLineNamesTheWay: each call to a bound host logs the way its name's credential went
-// into it, the binding's way: swap for a stored value, mint for a minted token, sign for an AWS
-// key pair signed again, exchange for the access token of an azure-login exchange, and dpop for a
-// capability the broker minted and holds. A reader of the log tells from the line alone which of
-// the five paths carried the call.
-//
-// The named revert: drop the way from callFields, and every row fails.
 func TestTheCallLineNamesTheWay(t *testing.T) {
 	for _, row := range []struct {
 		way string
@@ -266,7 +247,6 @@ func TestCipherRepositoryNeverReachesTheService(t *testing.T) {
 // encoded slash is carried.
 func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 	v1 := []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/v1/"}, {Method: http.MethodPost, PathPrefix: "/v1/"}}
-	// rules is testRules with kind the kind's allow and profile the binding's own, nil for none.
 	rules := func(kind, profile []proxyrules.Allow) proxyrules.Rules {
 		r := testRules()
 		r.Kinds[0].Allow, r.Names[0].Allow = kind, profile
@@ -350,8 +330,6 @@ func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRuledRig(t, row.rules, Options{})
-			// What the service was sent, as it read the request line: the path as escaped on the
-			// wire, and the query.
 			var forwarded []string
 			var mu sync.Mutex
 			r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
@@ -404,15 +382,6 @@ func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 	}
 }
 
-// TestAProfilesAllowNarrowsItsKind: a name's binding carries its profile's own allow, and the proxy
-// forwards a request only when the kind's allow and the profile's both allow it: a row the kind
-// allows and the profile does not is refused "not allowed by the profile's rule", a row the kind
-// does not allow is refused by the kind's rule first, a present empty list allows nothing, and a
-// method override header is refused where the profile alone has an allow. Nothing refused reaches
-// the service.
-//
-// The named revert: drop the profile's allow from the decision (proxyrules.check's second
-// allowOK), and the narrowed rows are carried.
 func TestAProfilesAllowNarrowsItsKind(t *testing.T) {
 	reports := []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/v1/reports/"}}
 	for _, row := range []struct {

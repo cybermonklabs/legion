@@ -262,7 +262,6 @@ func TestStaticHandlerAnswers500WhenTheFilesystemFails(t *testing.T) {
 	}
 }
 
-// slowClient is a browser on a slow link: each write it is sent waits before it lands.
 type slowClient struct {
 	*httptest.ResponseRecorder
 	delay time.Duration
@@ -350,8 +349,6 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	}
 }
 
-// countingStore answers every list of keys with one shared object under the last key, the file
-// itself, as a build that published no compressed copy does, and counts the calls.
 type countingStore struct {
 	object []byte
 	calls  atomic.Int32
@@ -902,7 +899,6 @@ func TestStaticHandlerReadsTheStoreOnceForConcurrentMisses(t *testing.T) {
 // own invariant (bytelru).
 func TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed(t *testing.T) {
 	t.Parallel()
-	// alone is the entry of a file asked for with no compressed copy, which answered itself.
 	alone := func(name string) assetCacheKey { return assetCacheKey{keys: name, answered: name} }
 	cache := newAssetCache(maxCachedAssetBytes)
 	sizes := []int64{MaxRetainedAssetSize, 3 << 20, 1, MaxRetainedAssetSize - 1, 5 << 20, 1747955}

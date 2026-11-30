@@ -99,8 +99,6 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 		t.Fatalf("the comment holds fallback rows %v past the bound, want its forward held as a row of %s", rows, roleTopic)
 	}
 
-	// The lanes reach the sends at last; both resolve to no session and fail, so nothing of the
-	// mentions is owed and the row's copy goes.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1
 	`, commentID); err != nil {

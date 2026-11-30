@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// A tie covers a path it names, each file directly in a "<dir>/*" directory and each file under a
-// "<dir>/**" directory, and no other path: not a file one level deeper than "<dir>/*", not a path
-// that only starts with a tied path, and not a file in a directory that only starts with a tied
-// directory's name.
 func TestTieCovers(t *testing.T) {
 	t.Parallel()
 	tie, err := NewTie([]string{"p/testdata/**", "go.work", "p/*", "go.work"})
@@ -62,12 +58,6 @@ func TestNewTieRefusesAnotherForm(t *testing.T) {
 	}
 }
 
-// ReadCommitTies reads the tie of each check at each commit (R18: "At each commit, Dispatch derives
-// four ties"). A check that the object of a commit does not name, and each check at a commit that
-// the form does not name, has a tie that is not known. It refuses a commit of no letter and no digit,
-// as the scenario reader refuses such a commit of a subject, a tie that NewTie refuses, naming its
-// commit and its check, and a value of another type, such as the form by check alone, which names
-// no commit, with the form that the file needs and the place of the value.
 func TestReadCommitTies(t *testing.T) {
 	t.Parallel()
 	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["p/**","go.work"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))

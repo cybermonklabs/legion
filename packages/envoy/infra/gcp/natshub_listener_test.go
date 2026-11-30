@@ -19,8 +19,6 @@ const (
 	listenerOrigin = "http://example-hub.example-tailnet.ts.net:9020"
 )
 
-// A hub without a listener registers no grant on a seed secret, and its group waits for the key's
-// grant alone.
 func TestNatsHubWithoutAListenerGrantsNoSeedSecret(t *testing.T) {
 	args := exampleArgs()
 	args.Listener = nil
@@ -54,8 +52,6 @@ func TestNatsHubWithoutAListenerNeedsNoTailnetDnsName(t *testing.T) {
 	}
 }
 
-// The resolver refuses every invalid listener or session user input as a core.InputError naming
-// it.
 func TestNatsHubResolverRefusesInvalidListenerAndSessionUserInputs(t *testing.T) {
 	user, err := nkeys.CreateUser()
 	require.NoError(t, err)

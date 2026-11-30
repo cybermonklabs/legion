@@ -42,12 +42,6 @@ func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	require.Equal(t, doc, parsed)
 }
 
-// The order matters: the mount point exists before the disk entry runs, which formats the disk
-// only when it is proven empty and then mounts it, and the directories the containers bind are
-// made on it; the key file exists, empty, before any container binds it; the units are written
-// before they are loaded and started, the key fetched before tailscaled starts, the host firewall
-// opened before NATS starts. The golden pins each entry's text; these are the relations between
-// them.
 func TestCloudConfigOrdersBootcmdFilesAndUnits(t *testing.T) {
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
 	require.NoError(t, err)
@@ -86,7 +80,6 @@ func TestCloudConfigOrdersBootcmdFilesAndUnits(t *testing.T) {
 	}
 }
 
-// indexOf returns the index of the first entry of list that holds text.
 func indexOf(t *testing.T, list []string, text string) int {
 	t.Helper()
 	for i, entry := range list {
@@ -98,7 +91,6 @@ func indexOf(t *testing.T, list []string, text string) int {
 	return -1
 }
 
-// fileOf returns the content of the cloud-config's file at path.
 func fileOf(t *testing.T, doc gcp.CloudConfig, path string) string {
 	t.Helper()
 	for _, f := range doc.WriteFiles {
@@ -164,8 +156,6 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 	require.Equal(t, want, fileOf(t, doc, "/etc/nats/nats-server.conf"))
 }
 
-// Without a listener or a session user the configuration holds users alone, and a client
-// presenting no credential is no user at all.
 func TestCloudConfigNatsConfigurationWithUsersAlone(t *testing.T) {
 	args := exampleArgs()
 	args.Listener, args.SessionUser = nil, nil
@@ -200,11 +190,6 @@ func TestCloudConfigUnitsFollowTheHostnameTagsAndImages(t *testing.T) {
 	require.Contains(t, listener, "\nExecStartPre=/etc/envoy/listener-seed-env /run/envoy/listener.env "+listenerSeed+"\n")
 }
 
-// The listener listens on the VM's loopback alone, where Tailscale Serve forwards the tailnet's
-// connections, reaches NATS there too, and needs no remote-NATS opt-in for it. It gets its seed
-// from the env file the unit writes before each start, never from its arguments, and starts
-// after NATS. Serve's configuration forwards the listener's port, sits in a directory of its own
-// that the Tailscale container mounts, and is the file TS_SERVE_CONFIG names.
 func TestCloudConfigRunsTheListenerBehindTailscaleServe(t *testing.T) {
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
 	require.NoError(t, err)

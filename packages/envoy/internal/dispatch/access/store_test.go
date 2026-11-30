@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// inTx runs write in one transaction of database, committed when it answers no error.
 func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
 	t.Helper()
 	ctx := context.Background()
@@ -32,12 +31,6 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 	return nil
 }
 
-// TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
-// appends one project.access_changed on that project, carrying the project and the change alone,
-// with the server's own record of the event (project_access_changes) naming the person or group the
-// change named - for an owner change, the person the project was taken from - and the owner and
-// visibility as the write left them; each write of a group appends one access_group.changed, and a
-// group's delete also takes it off every list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

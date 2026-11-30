@@ -19,11 +19,6 @@ var updateAbsentFields = flag.Bool("update", false, "rewrite testdata/absent-fie
 // it holds those words to every pointer the table names, as data and not as Go source.
 const absentFieldsFixture = "testdata/absent-fields.json"
 
-// TestTheAbsentFieldsFixtureIsAbsentFields holds testdata/absent-fields.json to asof.AbsentFields:
-// an object that names, by route, each pointer the route's past-time answer can name in
-// Dispatch-As-Of-Absent, sorted. The file is the bytes this test writes. A change to the table, or
-// a hand edit of the file, is red here until the file is written again:
-// `go -C packages/envoy test -count=1 -run '^TestTheAbsentFieldsFixtureIsAbsentFields$' ./internal/dispatch/asof -update`.
 func TestTheAbsentFieldsFixtureIsAbsentFields(t *testing.T) {
 	const rewrite = "go -C packages/envoy test -count=1 -run '^TestTheAbsentFieldsFixtureIsAbsentFields$' ./internal/dispatch/asof -update"
 	pointers := make(map[string][]string, len(asof.AbsentFields))

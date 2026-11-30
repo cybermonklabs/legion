@@ -136,8 +136,6 @@ type releasableHold struct {
 	released sync.Once
 }
 
-// channels answers the hold's two channels: held, which the first read the
-// hold stops closes, and release, which the test closes to let them answer.
 func (h *releasableHold) channels(t *testing.T) (held, release chan struct{}) {
 	h.open.Do(func() {
 		h.held, h.release = make(chan struct{}), make(chan struct{})
@@ -170,8 +168,6 @@ func (h *releasableHold) wait(t *testing.T, r *http.Request) {
 	}
 }
 
-// fakeRepo is one repository of the fake GitHub other than archRepo: its
-// branch head, its architecture files and its failures.
 type fakeRepo struct {
 	commit        string
 	files         map[string]string
@@ -188,7 +184,6 @@ type fakeRepo struct {
 	holdBlobs bool
 }
 
-// repo answers the repository the request's route names, as it stands now.
 func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	name := r.PathValue("owner") + "/" + r.PathValue("repo")
 	if name == archRepo {
@@ -211,8 +206,6 @@ func (f *fakeSource) reads() (trees, blobs int) {
 	return f.treeReads, f.blobReads
 }
 
-// lookups counts what a sync asks for before it reads any content: the
-// repository's installation, and its branch's head.
 func (f *fakeSource) lookups() (installations, heads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -554,9 +547,6 @@ func TestSyncSameCommitIsIdempotentEventlessAndFetchesNothing(t *testing.T) {
 	}
 }
 
-// The head moved but the architecture directory did not (a push elsewhere in
-// the repository): the subtree sha matches, so the new commit is recorded
-// without a blob read, a snapshot, a re-projection, or an event.
 func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -590,7 +580,6 @@ func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 		t.Fatalf("unchanged tree emitted an event: %#v", got)
 	}
 
-	// A real model change under the next head goes the whole way again.
 	fake.commit = commitThree
 	fake.files = map[string]string{"server.md": "---\ntitle: Server\n---\nThe server.\n"}
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
@@ -662,7 +651,6 @@ func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *test
 		t.Fatalf("recovery events = %#v", got)
 	}
 
-	// And the recovered source stays silent while nothing changes.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("steady sync: %v", err)
 	}
@@ -884,7 +872,6 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	var heads atomic.Int64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		// A push lands between the two processes' head lookups.
 		writeCommit(w, r, fmt.Sprintf("%040x", heads.Add(1)))
 	})
 	mux.Handle("/", fake.handler())
@@ -1059,9 +1046,6 @@ func TestSyncRejectsAFrontMatterNulOnTheRow(t *testing.T) {
 	}
 }
 
-// A projection PostgreSQL refuses for any reason is a failure on the row as a model problem is: the
-// source says why the import stopped, one sync_failed event says so, and the previous projection
-// stays, rather than an error that records nothing.
 func TestAProjectionFailureIsRecordedOnTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1092,8 +1076,6 @@ func TestAProjectionFailureIsRecordedOnTheRow(t *testing.T) {
 	}
 }
 
-// What one failure writes — last_error, the sync_failed payload, the
-// Settings row — is capped: the first problems and a count of the rest.
 func TestRecordedFailureIsCapped(t *testing.T) {
 	t.Parallel()
 	files := map[string][]byte{}
@@ -1113,7 +1095,6 @@ func TestRecordedFailureIsCapped(t *testing.T) {
 		t.Fatalf("capped message = %q", message)
 	}
 
-	// Many short problems: the first ones survive whole, the rest are counted.
 	var problems []error
 	for n := range 1000 {
 		problems = append(problems, fmt.Errorf("f%d.md: unknown parent %q", n, "ghost"))
@@ -1132,9 +1113,6 @@ func TestRecordedFailureIsCapped(t *testing.T) {
 	}
 }
 
-// A commit another process already snapshotted is a duplicate key on
-// (project_key, commit): the import reuses that snapshot instead of recording
-// an error, and the row keeps its clean state.
 func TestSyncReusesAnExistingSnapshotForTheSameCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1222,8 +1200,6 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-// ListEnabled names every enabled source as its project and repository, ordered by project and
-// then by the order the project's sources were added (not by repository name).
 func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1248,9 +1224,6 @@ func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 	}
 }
 
-// graph_edges carries the component arms: part_of from components.parent,
-// depends_on from component_depends, both with node kind 'component' addressed
-// '<project>/<id>' — and never a row in refs.
 func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1296,10 +1269,8 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	}
 }
 
-// componentFact is one component_facts row as text: each time in UTC, "null" for a null.
 type componentFact struct{ Made, Changed, Digest string }
 
-// stamp spells a recorded time as componentFacts does.
 func stamp(at *time.Time) string {
 	if at == nil {
 		return "null"
@@ -1307,7 +1278,6 @@ func stamp(at *time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// componentFacts reads CORE's component_facts rows by component id.
 func componentFacts(t *testing.T, database *store.Store) map[string]componentFact {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -1336,11 +1306,6 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 	return facts
 }
 
-// Every import deletes the source's components and inserts them again, and component_facts still
-// records when each was made and last changed: an import that changes nothing moves no time, a
-// change to one component moves its changed_at alone, a component retired and imported again is
-// made again, and a component stored before its times were recorded (the migration's null row)
-// keeps them unrecorded through an import that leaves it unchanged and gains its digest.
 func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1351,8 +1316,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	// Every commit answers its own subtree sha, so an import of identical files still projects.
 	fake := &fakeSource{t: t, files: tree("The web.\n"), treeShaFollowsCommit: true}
 	importer, database := newImporterFixture(t, fake)
-	// importAt imports files at commit through the full projection and answers the import's time
-	// (the source's last_sync_at, written by the import's transaction).
 	importAt := func(commit string, files map[string]string) time.Time {
 		t.Helper()
 		fake.commit, fake.files = commit, files
@@ -1377,7 +1340,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		}
 	}
 
-	// Commit A makes both components at its import.
 	importA := importAt(commitOne, tree("The web.\n"))
 	afterA := componentFacts(t, database)
 	for _, id := range []string{"platform", "web"} {
@@ -1393,11 +1355,9 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      {stamp(&importA), stamp(&importA), afterA["web"].Digest},
 	})
 
-	// A's files again, at another commit: both components are inserted again and nothing moves.
 	importAt(commitTwo, tree("The web.\n"))
 	check("after A again", afterA)
 
-	// Commit B changes web's prose alone: web's changed_at moves, platform stays.
 	importB := importAt(commitThree, tree("The web, rewritten.\n"))
 	if !importB.After(importA) {
 		t.Fatalf("import B at %s is not after import A at %s", importB, importA)
@@ -1411,11 +1371,9 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"web":      {stamp(&importA), stamp(&importB), afterB["web"].Digest},
 	})
 
-	// Commit C retires web, and its row goes with it.
 	importAt(strings.Repeat("4", 40), map[string]string{"platform.md": platform})
 	check("after C", map[string]componentFact{"platform": afterA["platform"]})
 
-	// Commit D brings web back as B left it: it is made again at D.
 	importD := importAt(strings.Repeat("5", 40), tree("The web, rewritten.\n"))
 	if !importD.After(importB) {
 		t.Fatalf("import D at %s is not after import B at %s", importD, importB)
@@ -1430,7 +1388,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		`update component_facts set made_at = null, changed_at = null, digest = null where project_key = 'CORE' and id = 'platform'`); err != nil {
 		t.Fatalf("seed platform unrecorded: %v", err)
 	}
-	// Commit E changes web alone: platform gains its digest and keeps its times unrecorded.
 	importE := importAt(strings.Repeat("6", 40), tree("The web, once more.\n"))
 	afterE := componentFacts(t, database)
 	check("after E", map[string]componentFact{
@@ -1511,10 +1468,6 @@ func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 	}
 }
 
-// Two server processes that both fetched the same head before either
-// projected it: the second waits on the row lock, finds the row recorded since
-// its load, and starts again from the load, which takes the unchanged-head
-// refresh — one snapshot, one architecture.synced.
 func TestSyncAcrossProcessesEmitsOneEventForOneHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1575,8 +1528,6 @@ func TestSyncAcrossProcessesEmitsOneEventForOneHead(t *testing.T) {
 // infraRepo is the second source of CORE in the multi-source tests.
 const infraRepo = "acme/infra"
 
-// infraFiles is acme/infra's model: infra > infra-db, and infra-dns depending on infra-db. None of
-// its ids is one of validFiles'.
 func infraFiles() map[string]string {
 	return map[string]string{
 		"infra.md":     "---\ntitle: Infrastructure\n---\nThe cluster.\n",
@@ -1585,7 +1536,6 @@ func infraFiles() map[string]string {
 	}
 }
 
-// addSource gives CORE a source from repo on main, which fake serves as files at commit.
 func addSource(t *testing.T, database *store.Store, fake *fakeSource, repo, commit string, files map[string]string) {
 	t.Helper()
 	if fake.repos == nil {
@@ -1600,8 +1550,6 @@ func addSource(t *testing.T, database *store.Store, fake *fakeSource, repo, comm
 	}
 }
 
-// sourceComponents names every component of CORE with the repository of the source projecting
-// it, by source and then id.
 func sourceComponents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1619,8 +1567,6 @@ func sourceComponents(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-// attachments names each component CORE's issues are attached to with the repository of the
-// source projecting it now, or "retired" when no source does.
 func attachments(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1640,9 +1586,6 @@ func attachments(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-// projectionState reads CORE's whole projection as text: every component row with its source's
-// repository, every component arm of graph_edges (part_of, depends_on, and an issue's affects),
-// and every attachment.
 func projectionState(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var state string
@@ -1658,7 +1601,6 @@ func projectionState(t *testing.T, database *store.Store) string {
 	return state + "\n" + strings.Join(attachments(t, database), "\n")
 }
 
-// attachToCore creates CORE-1 attached to each of ids.
 func attachToCore(t *testing.T, database *store.Store, ids ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -1675,8 +1617,6 @@ func attachToCore(t *testing.T, database *store.Store, ids ...string) {
 	}
 }
 
-// sourceEvents reads every architecture event as its type, the source's repo@branch it names, and
-// its commit and component count or its error.
 func sourceEvents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1694,10 +1634,6 @@ func sourceEvents(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-// A project with two sources imports each from its own repository's head: each row records its
-// own commit and how many components it projects, each component belongs to the source whose files
-// define it, each source's edges stand, and each source's synced event names its repository and
-// branch. A second import of both records the same heads, fetches no file and changes nothing.
 func TestEverySourceOfAProjectImportsItsOwnHeadAndComponents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1758,10 +1694,6 @@ func TestEverySourceOfAProjectImportsItsOwnHeadAndComponents(t *testing.T) {
 	}
 }
 
-// One source's model failure is that source's alone: its row records the error and keeps its
-// commit, its previous components stay, and every component, edge and attachment of the other
-// source is untouched, the other source importing as usual. The failed event names the failing
-// source's repository and branch, and the same failure on the next import emits nothing more.
 func TestOneSourcesFailedImportKeepsEverySourcesProjection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1799,10 +1731,6 @@ func TestOneSourcesFailedImportKeepsEverySourcesProjection(t *testing.T) {
 	}
 }
 
-// An import whose model holds an id another source of the project projects fails for the
-// importing source alone, its error naming each id and the repository holding it; both sources'
-// previous projections stay. Once the holder drops the ids, the failed source's next import (a
-// full one, as its row carries an error) takes them.
 func TestACollidingComponentIDFailsTheImportingSourceAndNamesTheHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1870,7 +1798,6 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 			files:  map[string]string{"shared.md": "---\ntitle: Infra's\n---\n", "infra-only.md": "---\ntitle: Infra\n---\n"},
 		}},
 	}
-	// Both processes look up their heads before either projects.
 	var arrived sync.WaitGroup
 	arrived.Add(2)
 	mux := http.NewServeMux()
@@ -1926,9 +1853,6 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 	}
 }
 
-// A component id is the project's, whichever source supplies it: an issue attached to a component
-// of a deleted source reads it as retired, and once another source of the project imports that id
-// the attachment is live again, now on that source.
 func TestAnIDAnotherSourceImportsRevivesItsAttachment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1964,9 +1888,6 @@ func TestAnIDAnotherSourceImportsRevivesItsAttachment(t *testing.T) {
 	}
 }
 
-// A project's one source from before sources were per repository reads id 0, and its next sync
-// takes the unchanged-head shortcut like any healthy source: the freshness stamp moves, no tree or
-// blob is read, its components stay as they were, and no event is emitted.
 func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2006,8 +1927,6 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 	}
 }
 
-// SyncProject leaves out a source deleted while it runs, and a project with no source is
-// ErrNoSource.
 func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2072,22 +1991,18 @@ func newMovingBranch(t *testing.T, head string, commits map[string]map[string]st
 	return &movingBranch{t: t, head: head, commits: commits}
 }
 
-// moveHead pushes commit as the branch's new head.
 func (b *movingBranch) moveHead(commit string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.head = commit
 }
 
-// holdNextHeadLookup holds the next head lookup; holdBlobs holds every blob read of commit.
 func (b *movingBranch) holdNextHeadLookup() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.holdHead = true
 }
 
-// holdNextHeadLookupAnswering is holdNextHeadLookup for a lookup GitHub then answers status
-// rather than the head.
 func (b *movingBranch) holdNextHeadLookupAnswering(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2101,7 +2016,6 @@ func (b *movingBranch) holdBlobs(commit string) {
 	b.holdBlobsOf = commit
 }
 
-// waitHeld returns once a held read has arrived.
 func (b *movingBranch) waitHeld(t *testing.T) {
 	t.Helper()
 	b.hold.waitHeld(t)
@@ -2109,10 +2023,8 @@ func (b *movingBranch) waitHeld(t *testing.T) {
 
 func (b *movingBranch) releaseHeld() { b.hold.releaseHeld(b.t) }
 
-// wait blocks a held read until the release or the request's end.
 func (b *movingBranch) wait(r *http.Request) { b.hold.wait(b.t, r) }
 
-// handler serves the branch's reads, and the installation and token routes from fakeSource.
 func (b *movingBranch) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", (&fakeSource{t: b.t, installationID: 11}).handler())
@@ -2198,20 +2110,15 @@ func twoProcesses(t *testing.T, branch *movingBranch) (a, b *Importer, database 
 	return a, b, database
 }
 
-// syncAnswer is what one Sync returned.
 type syncAnswer struct {
 	source model.ArchitectureSource
 	err    error
 }
 
-// syncInBackground starts process's sync of CORE's source from archRepo and answers it on the
-// channel.
 func syncInBackground(process *Importer) <-chan syncAnswer {
 	return syncRepoInBackground(process, archRepo)
 }
 
-// syncRepoInBackground starts process's sync of CORE's source from repo and answers it on the
-// channel.
 func syncRepoInBackground(process *Importer, repo string) <-chan syncAnswer {
 	answer := make(chan syncAnswer, 1)
 	go func() {
@@ -2283,12 +2190,8 @@ func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held sync
 	}
 }
 
-// infraComponents are infraFiles' components as sourceComponents names them on archRepo.
 var infraComponents = []string{archRepo + " infra", archRepo + " infra-db", archRepo + " infra-dns"}
 
-// A process held in its blob reads at one head while the branch moves and another process imports
-// the newer head: once released, the held process never projects its older head over the newer
-// one, and the newer head's synced event is the only one.
 func TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
@@ -2306,9 +2209,6 @@ func TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer(t *testing.T) {
 	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents, []string{"architecture.synced " + commitTwo})
 }
 
-// The unchanged-head shortcut on a process whose head lookup answered the recorded commit before
-// another process imported a newer head: its freshness write never records the older commit over
-// the newer projection.
 func TestAStaleUnchangedHeadNeverRecordsTheOlderCommit(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
@@ -2330,8 +2230,6 @@ func TestAStaleUnchangedHeadNeverRecordsTheOlderCommit(t *testing.T) {
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }
 
-// A failure a process met at a head the branch has since left, while another process imported
-// the newer head: the healthy source is never marked failed, and no sync_failed event is emitted.
 func TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{

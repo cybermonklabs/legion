@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// pageIssuer is the identity provider of every approval-page session these tests sign in.
 const pageIssuer = "https://accounts.google.com"
 
 // ApplyDecision decides recordID as login on the broker's own approval page, the way a person
@@ -33,9 +32,6 @@ func (m *Machine) ApplyDecision(ctx context.Context, recordID string, approve bo
 	return m.ApplyPageDecision(ctx, recordID, approve, session)
 }
 
-// signInToThePage writes an approval-page session of login, signed in by its own account of
-// pageIssuer, live for an hour, as the page's sign-in callback does (store.Store.CreateBrowserSession),
-// and answers it as a decision names it.
 func (m *Machine) signInToThePage(ctx context.Context, login string) (store.BrowserSessionRef, error) {
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret) // crypto/rand.Read never fails.
@@ -45,7 +41,6 @@ func (m *Machine) signInToThePage(ctx context.Context, login string) (store.Brow
 	})
 }
 
-// pageAccount is the account signInToThePage signs login in by.
 func pageAccount(login string) store.IssuerSubject {
 	return store.IssuerSubject{Issuer: pageIssuer, Subject: "sub-" + login}
 }
@@ -145,7 +140,6 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 	}
 }
 
-// reportPercentiles reports the 50th, 99th and 100th percentiles of what, in milliseconds.
 func reportPercentiles(b *testing.B, what string, latencies []time.Duration) {
 	if len(latencies) == 0 {
 		b.Errorf("no %s latency was measured", what)

@@ -59,7 +59,6 @@ type graphQLAnswer struct {
 	body   string
 }
 
-// answerGraphQL makes every later query answer this.
 func (f *limitGitHub) answerGraphQL(answer graphQLAnswer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -133,7 +132,6 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// limit makes every later request to path answer an exhausted rate limit; "" stops it.
 func (f *limitGitHub) limit(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -150,14 +148,12 @@ func (f *limitGitHub) holdMints(n int) {
 	f.mintsArrived = make(chan struct{})
 }
 
-// moveInstallation makes acme/web's installation lookup answer id.
 func (f *limitGitHub) moveInstallation(id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.installationID = id
 }
 
-// count is how many requests GitHub was sent whose line holds every part.
 func (f *limitGitHub) count(parts ...string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -458,7 +454,6 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		cause:   answeredAt200(limitedInData, "X-RateLimit-Remaining: 0"),
 		absent:  []string{"secret", "NOT_FOUND"},
 	}, {
-		// GitHub asks for a second, and the strike holds the installation a minute at least.
 		name: "a query GitHub answers 403 with a secondary limit, which its strike holds past GitHub's own wait",
 		prepare: func(_ *testing.T, _ *ratelimit.Store, fake *limitGitHub) {
 			fake.answerGraphQL(graphQLAnswer{status: http.StatusForbidden, header: map[string]string{"Retry-After": "1"}, body: secondaryLimit})
@@ -592,7 +587,6 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 	rows := []struct {
 		status int
 		body   string
-		// detail is what the text carries after the limit's wait, "" for nothing.
 		detail string
 	}{
 		{status: http.StatusOK, body: marker},
@@ -836,9 +830,6 @@ func TestAnExpiredTokensInstallationIsForgottenAtTheNextMint(t *testing.T) {
 	}
 }
 
-// A limit one process meets on the App's own calls (installation lookups, token mints, the
-// installation list) holds the other process's App calls, with no request. A rate-limited mint is
-// the typed *RateLimitError, so every caller tells it from a refusal.
 func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database, a, b := twoProcesses(t, fake)
@@ -917,8 +908,6 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	}
 }
 
-// The webhook redelivery sweep's own backoff doubles to an hour under its own scope; the App's
-// token mints obey only GitHub's own wait, so a strike against redelivery never holds them.
 func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
@@ -953,7 +942,6 @@ func TestAnUnreadableLimitLetsTheRequestGo(t *testing.T) {
 	}
 }
 
-// testClock is a clock a test moves by hand.
 type testClock struct {
 	mu  sync.Mutex
 	now time.Time

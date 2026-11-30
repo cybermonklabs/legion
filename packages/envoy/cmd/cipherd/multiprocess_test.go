@@ -141,7 +141,6 @@ func storeReadsPerPod(t *testing.T, fleet *brokerFleet) []int {
 	return reads
 }
 
-// readsSince is how many reads each pod took between two such passes.
 func readsSince(before, after []int) []int {
 	reads := make([]int, len(after))
 	for i := range after {
@@ -150,7 +149,6 @@ func readsSince(before, after []int) []int {
 	return reads
 }
 
-// readEverywhere reports whether every pod has read the store at least once since before.
 func readEverywhere(before, after []int) bool {
 	for i := range after {
 		if after[i] <= before[i] {
@@ -160,9 +158,6 @@ func readEverywhere(before, after []int) bool {
 	return true
 }
 
-// newBrokerClient is a ciphertest.Client for a process this file started, presenting uiToken on
-// the routes Dispatch's server calls. The binary under test takes its own listed caller's token
-// and its own DPoP signer; ciphertest supplies neither, for the reasons its own fields give.
 func newBrokerClient(t *testing.T, publicURL, addr, uiToken string) *ciphertest.Client {
 	t.Helper()
 	client := ciphertest.NewClient(t, publicURL, addr)
@@ -171,15 +166,11 @@ func newBrokerClient(t *testing.T, publicURL, addr, uiToken string) *ciphertest.
 	return client
 }
 
-// listedCaller is what makes a broker this file starts take a caller on the routes Dispatch's
-// server calls: Env, which has it trust a local issuer standing in for the cluster's and list
-// apiAccount as the caller "dispatch", and Token, that account's own token from that issuer.
 type listedCaller struct {
 	Env   []string
 	Token string
 }
 
-// newListedCaller starts the issuer a listedCaller names, which lives as long as t.
 func newListedCaller(t *testing.T) listedCaller {
 	t.Helper()
 	issuer := oidctest.New(t)
@@ -214,9 +205,6 @@ type brokerFleet struct {
 	Processes []*brokerProcess
 	Clients   []*ciphertest.Client
 
-	// binary, caller and env are what it takes to bring one more process up alongside the rest:
-	// the broker to start, the one issuer and listed caller every process of this fleet trusts,
-	// and whatever else the row configured all of them with.
 	binary string
 	caller listedCaller
 	env    []string
@@ -262,8 +250,6 @@ func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env .
 	return fleet
 }
 
-// launch starts one more process of the fleet and returns before it has bound, as every start
-// here does.
 func (f *brokerFleet) launch(t *testing.T, drain time.Duration) *brokerProcess {
 	t.Helper()
 	return startBroker(t, brokerOptions{
@@ -443,8 +429,6 @@ func (c *rereadCaller) send(t *testing.T) (status, retryAfter int) {
 	return resp.StatusCode, after
 }
 
-// spend asks for rereads until one is refused, and answers how many were accepted first and the
-// Retry-After that refusal carried.
 func (c *rereadCaller) spend(t *testing.T) (accepted, retryAfter int) {
 	t.Helper()
 	for sent := range spendBound {
@@ -480,7 +464,6 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 	return connectToBroker(t, f.DatabaseURL)
 }
 
-// countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -585,16 +568,11 @@ func errorCode(t *testing.T, body string) string {
 	return answer.Code
 }
 
-// tokenAnswer is what one process answered a racing OAuth step with: the token pair it issued, or
-// the error it refused with.
 type tokenAnswer struct {
 	token *oauth2.Token
 	err   error
 }
 
-// describeRefusal renders what a racing step was refused with, for the line that records the
-// loser's answer without pinning it: the broker's own status and body when the broker answered at
-// all, and the error itself when nothing did.
 func describeRefusal(err error) string {
 	var retrieve *oauth2.RetrieveError
 	if errors.As(err, &retrieve) {
@@ -687,9 +665,6 @@ func TestTwoBrokers(t *testing.T) {
 			}
 		}
 
-		// The machine login is still live: its credential still enrolls a session, and that
-		// session is served — enrolled through one process, its request decided by the other, its
-		// values released by the first.
 		enrollmentID, sessionKey := pair.Clients[1].EnrollSession(t, machineKey, credentialID, host+"-session")
 		grantID := pair.Clients[0].RequestAgentSecret(t, sessionKey, enrollmentID, "the refresh race left the login live", multiprocessSecret)
 		if values := pair.Clients[1].GrantValues(t, sessionKey, enrollmentID, grantID); values[multiprocessSecret] != multiprocessSecretValue {
@@ -813,8 +788,6 @@ func TestTwoBrokers(t *testing.T) {
 	// answer whatever the policy now says — forever.
 	t.Run("4_ARereadOnOneProcessNarrowsTheSecretOnTheOther", func(t *testing.T) {
 		const host = "two-brokers-reread"
-		// A is the process the reread is sent to; B is the one that must learn of it without
-		// the test ever telling it anything.
 		a, b := pair.Clients[0], pair.Clients[1]
 		machineKey := ciphertest.NewSigningKey(t)
 		authorization := b.DeviceLogin(t, machineKey, multiprocessPerson, host)
@@ -907,8 +880,6 @@ func TestTwoBrokers(t *testing.T) {
 		const burstBound = 20
 		a, b := pair.Clients[0], pair.Clients[1]
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
-		// Every reread A accepts makes B read the store once, when A's notification of it
-		// reaches B (peerReread).
 		bReads := storeReads(t, pair.Processes[1])
 		var status int
 		var body []byte
@@ -1396,8 +1367,6 @@ const (
 	leftWarning     = "broker: the token exchange left a session name the configuration fixes with its holder until the entry claims it"
 )
 
-// rolloutAccounts is BROKER_EXCHANGE_ACCOUNTS for one generation of the rollout: the three
-// accounts, with rolloutSession fixed for fixer's entry and for no other.
 func rolloutAccounts(fixer string) string {
 	entries := make([]string, 0, 3)
 	for _, account := range []string{oldEntryAccount, newEntryAccount, podAccount} {
@@ -1424,9 +1393,6 @@ func rolloutRegistrars() string {
 	return strings.Join(entries, " ")
 }
 
-// rolloutBroker is one process of the rollout: what its messages call it, the account its
-// configuration fixes rolloutSession for, the process whose log a row reads, and a client of that
-// process's own address.
 type rolloutBroker struct {
 	name    string
 	fixer   string
@@ -1487,11 +1453,6 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 
 	old := start(t, "the old-configuration process", oldEntryAccount)
 
-	// Reserving takes no name from another principal any more, so it is worth showing that it
-	// still does the one thing it is there for: the first exchange this database ever sees is a
-	// stranger's, asking for the name the process's configuration fixes for an entry none of
-	// whose pods has exchanged, and the reservation that exchange makes first is all that can
-	// refuse it.
 	t.Run("1_AStrangerIsRefusedAFixedNameItsEntryHasNeverClaimed", func(t *testing.T) {
 		status, body := exchange(t, old, podAccount, rolloutSession)
 		if !refusedTheName(status, body) {
@@ -1504,10 +1465,6 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 		}
 	})
 
-	// The no-thrash property, which taking the name at the claim must not cost: two processes of
-	// one generation, both fixing the name for one entry, serve that entry's exchanges by turns,
-	// the second process's first exchange among them. The name never moves, and neither process
-	// logs that it took it.
 	t.Run("2_TwoProcessesOfOneGenerationNeverTakeTheNameFromEachOther", func(t *testing.T) {
 		twin := start(t, "a second old-configuration process", oldEntryAccount)
 		for turn, broker := range []rolloutBroker{old, twin, old, twin} {
@@ -1529,12 +1486,6 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 		}
 	})
 
-	// The rollout. A process of the new configuration starts and serves the entry that
-	// configuration re-points the name to, which takes it from the old entry and says so. Then a
-	// process of the old configuration starts and serves an exchange of its own, as one restarted
-	// mid-rollout would; its first exchange reserves its configuration's names, which once took
-	// this one back and left the new entry refused its own name until a process restarted. After
-	// it, the new entry still has the name and the old one, no longer fixed for it, does not.
 	t.Run("3_AnOldProcessStartedMidRolloutLeavesTheNameWithTheNewEntry", func(t *testing.T) {
 		next := start(t, "the new-configuration process", newEntryAccount)
 		status, body := exchange(t, next, newEntryAccount, rolloutSession)
@@ -1582,18 +1533,6 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 		}
 	})
 
-	// What the rollout does while both generations are still live, as they are until the last
-	// old-configuration process stops: each configuration says the name is its own entry's, and
-	// each process acts on its own. The old entry exchanging at the old-configuration process that
-	// survived the rows above takes the name back, and that process logs the take; the new entry
-	// exchanging at a new-configuration process takes it again and logs it the same way; and so on
-	// by turns, neither entry refused at any of them. While the old entry holds the name, a
-	// new-configuration process answers it 200 for the name too, although its configuration fixes
-	// nothing for that entry: a claim by the holder is the holder's whichever process serves it,
-	// and the serving process's configuration decides only who may take the name from a holder.
-	// It is bounded by the rollout: once no old-configuration process serves, the new entry's next
-	// exchange takes the name for the last time, it stays with the new entry, and the old entry is
-	// refused it.
 	t.Run("4_UntilTheLastOldProcessStopsTheEntriesTakeTheNameByTurnsAndItsHolderIsAnsweredOnEveryProcess", func(t *testing.T) {
 		claim := func(broker rolloutBroker, account, why string) {
 			t.Helper()
@@ -1626,10 +1565,6 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			}
 		}
 
-		// The surviving old-configuration process is the first row's, which has taken nothing
-		// yet. The new-configuration process of this row reserves at its first exchange, the new
-		// entry's own on the name the last row left that entry holding, so it starts the turns
-		// from a fleet at rest: it takes nothing and leaves nothing with another holder.
 		next := start(t, "a new-configuration process", newEntryAccount)
 		claim(next, newEntryAccount, "which its configuration fixes for that account and that account already holds")
 		requireHolder(next.name+" served the new entry's first exchange there", newEntryPrincipal)
@@ -1646,15 +1581,10 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			requireHolder(fmt.Sprintf("turn %d: the old entry exchanged at %s", turn, old.name), oldEntryPrincipal)
 			requireTakes(old, turn, newEntryPrincipal, oldEntryPrincipal)
 
-			// The part a reader will not expect: the old entry, which this process's
-			// configuration fixes nothing for, is answered the name because it holds it.
 			claim(next, oldEntryAccount, fmt.Sprintf("turn %d: which its configuration fixes for %s, not for that account, but which that account holds", turn, newEntryAccount))
 			requireHolder(fmt.Sprintf("turn %d: the old entry exchanged at %s", turn, next.name), oldEntryPrincipal)
 			requireTakes(next, turn-1, oldEntryPrincipal, newEntryPrincipal)
 
-			// The bound: on the last turn the old-configuration process stops while the old
-			// entry holds the name, which stopping does not move; the new entry's next exchange
-			// is what takes it, for the last time.
 			if turn == turns {
 				old.process.Terminate(t)
 				if err := old.process.AwaitExit(t); err != nil {
@@ -1668,8 +1598,6 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			requireTakes(next, turn, oldEntryPrincipal, newEntryPrincipal)
 		}
 
-		// No old-configuration process serves any more: the name stays with the new entry, the
-		// old entry is refused it, and nothing takes it again.
 		if status, body := exchange(t, next, oldEntryAccount, rolloutSession); !refusedTheName(status, body) {
 			t.Fatalf("with no old-configuration process serving, %s answered a pod of %s, for which its configuration fixes no name, asking for %s, %d %v; want 400 invalid_grant naming the name another identity's",
 				next.name, oldEntryAccount, rolloutSession, status, body)

@@ -49,10 +49,6 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsParsed(t *testing.T) {
 	}
 }
 
-// The built binary answers in three ways: exit 0 for a valid set, 1 for a refused one, and 2 for a
-// directory it cannot judge or arguments that do not name one directory. Every path it prints is
-// absolute, and no text it takes from the directory or its arguments starts a line of its own or
-// holds a "##[".
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "architecture-check")
@@ -166,7 +162,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		if want := "architecture-check: " + dir + ": 4 notes, the set is refused\n"; got.code != 1 || got.stdout != want {
 			t.Errorf("exit %d, stdout %q; want exit 1, stdout %q", got.code, got.stdout, want)
 		}
-		// The warning, and then notes.Parse's problems in name order: the tab, the \n, the \r.
 		warning := "architecture-check: warning: " + dir + `/x\n::error title=Injected::forged annotation: not a note (file); the importer passes over it`
 		refusals := []string{
 			"architecture-check: " + dir + `: \tq.md: file name must be <slug>.md`,
@@ -215,9 +210,6 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 }
 
-// An entry that is no file, no directory and no symbolic link is not a note, though its name is a
-// note's: the built binary warns of the named pipe queue.md once, as an other entry, and the valid
-// note beside it keeps the exit status at 0.
 func TestANamedPipeIsAWarningThatKeepsTheExitStatus(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "architecture-check")
@@ -233,7 +225,6 @@ func TestANamedPipeIsAWarningThatKeepsTheExitStatus(t *testing.T) {
 	})
 }
 
-// result is one run of the command: its exit status and what it wrote to each stream.
 type result struct {
 	code   int
 	stdout string
@@ -270,7 +261,6 @@ func runBinary(t *testing.T, binary, dir string, args ...string) result {
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// expect fails the test unless got is want.
 func expect(t *testing.T, got, want result) {
 	t.Helper()
 	if got != want {
@@ -297,8 +287,6 @@ func expectNoCommand(t *testing.T, stream, out string) {
 	}
 }
 
-// testdataDir is the absolute path of name under the notes package's testdata directory, the note
-// sets notes.ReadSet's own tests read.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
@@ -308,7 +296,6 @@ func testdataDir(t *testing.T, name string) string {
 	return dir
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {

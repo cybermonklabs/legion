@@ -82,7 +82,6 @@ func frozenImageAlt(alt string, context inlineContext) string {
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
-			// A pipe in a table cell is escaped with the others below.
 			out.WriteByte(alt[index])
 		}
 	}
@@ -141,10 +140,6 @@ func frozenUpdateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node)
 	return nil
 }
 
-// textRangeMarks is what updateYText read a run's marks with before textRunMarks walked the whole
-// delta once: it answers the attributes to clear over one range, whether the marks the text holds
-// over it are the range's own, and the "Yjs text is shorter than target" error where the delta
-// ends before the range does, reading the delta from its first operation for each range.
 func textRangeMarks(operations []crdt.Delta, from, length int, marks []Mark) (crdt.Attributes, bool, error) {
 	to := from + length
 	offset := 0
@@ -194,8 +189,6 @@ func almostMatchingCorpus() (haystack, needle string) {
 	return strings.Repeat(block, (1<<20)/len(block)), strings.Repeat("a", needleLength)
 }
 
-// BenchmarkFindAllUnits measures the UTF-16 scan on the corpus a quote almost matches everywhere,
-// beside the base implementation (frozenFindAllUnits).
 func BenchmarkFindAllUnits(b *testing.B) {
 	haystack, needle := almostMatchingCorpus()
 	units, pattern := utf16.Encode([]rune(haystack)), utf16.Encode([]rune(needle))
@@ -217,8 +210,6 @@ func BenchmarkFindAllUnits(b *testing.B) {
 	})
 }
 
-// BenchmarkFindAllRunes measures the rune scan on the same corpus BenchmarkFindAllUnits reads,
-// beside the base implementation (frozenFindAllRunes).
 func BenchmarkFindAllRunes(b *testing.B) {
 	haystack, needle := almostMatchingCorpus()
 	text, pattern := []rune(haystack), []rune(needle)
@@ -248,8 +239,6 @@ var imageAltBenchmarkAlts = []struct{ name, alt string }{
 	{"punctuation", "an alt [with] brackets, *stars*, `ticks` and a <tag> in it"},
 }
 
-// BenchmarkImageAlt measures writing an image's alt text in a paragraph, beside the base
-// implementation (frozenImageAlt).
 func BenchmarkImageAlt(b *testing.B) {
 	context := inlineContext{startsLine: true}
 	for _, test := range imageAltBenchmarkAlts {
@@ -287,9 +276,6 @@ func markedRuns(prefix string, count int) []*Node {
 	return runs
 }
 
-// yTextOfRuns is a Yjs document holding runs as one paragraph's text, built as update_test.go
-// builds one: Update writes the tree into a fresh document, whose paragraph's Y text is the one a
-// benchmark or a fuzz target then updates.
 func yTextOfRuns(runs []*Node) (*crdt.Doc, *crdt.YXmlText, error) {
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
@@ -354,15 +340,11 @@ func BenchmarkUpdateYText(b *testing.B) {
 	}
 }
 
-// context16Corpus is a mebibyte of prose with accented and astral characters in it, the text a
-// quote's context is cut from.
 func context16Corpus() string {
 	const sentence = "The reader writes a comment between blocks: naïve café 𝔸lpha 😀 quote. "
 	return strings.Repeat(sentence, (1<<20)/len(sentence)+1)
 }
 
-// BenchmarkContext16 measures cutting one quote's context - the 80-unit window find.go asks for -
-// out of the middle of a mebibyte of text, beside the base implementation (frozenContext16).
 func BenchmarkContext16(b *testing.B) {
 	value := context16Corpus()
 	const window = 80
@@ -459,8 +441,6 @@ var imageAltSeeds = []string{
 	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
 }
 
-// imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
-// written: in a paragraph, in a heading or in a table cell, the three blocks it branches on.
 func FuzzImageAltMatchesFrozen(f *testing.F) {
 	for _, alt := range imageAltSeeds {
 		f.Add(alt)
@@ -480,8 +460,6 @@ func FuzzImageAltMatchesFrozen(f *testing.F) {
 	})
 }
 
-// fuzzMarkSets are the marks a fuzzed text run carries: none, one, two, and marks whose attributes
-// a run is told apart by.
 var fuzzMarkSets = [][]Mark{
 	nil,
 	{{Type: "strong"}},
@@ -530,9 +508,6 @@ var updateYTextSeeds = []struct {
 	{before: "one two three four", after: "one two three four", salt: 7},
 }
 
-// updateYText leaves the Y text as the base implementation left it, whatever runs it is given and
-// whatever the text held: the two are run over separately built but equal Y texts, and the texts'
-// deltas must agree.
 func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 	for _, seed := range updateYTextSeeds {
 		f.Add(seed.before, seed.after, seed.salt)
@@ -573,10 +548,7 @@ func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 	})
 }
 
-// context16 cuts what the base implementation cut, whatever text and window it is given.
 func FuzzContext16MatchesFrozen(f *testing.F) {
-	// The pairs and the hard strings position_test.go's own tables hold, each cut whole and in
-	// halves, a cut inside a surrogate pair among them.
 	for _, value := range append([]string{"a" + pairA + "b"}, len16Cases...) {
 		units := len16(value)
 		f.Add(value, 0, units)
@@ -599,14 +571,8 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 	})
 }
 
-// altReadsBackCallsOnAPlainAlt is how many times imageAlt reads an alt back while writing one that
-// holds no ASCII punctuation, no line feed and no carriage return. It is zero: the writer leaves
-// such an alt as it stands whatever a read back would say, where the base read it back once
-// before deciding the same thing.
 const altReadsBackCallsOnAPlainAlt = 0
 
-// TestImageAltReadsAPlainAltBack holds imageAlt to how many reads back it costs to write an alt
-// that needs no escape at all, through the altReadsBackFn seam.
 func TestImageAltReadsAPlainAltBack(t *testing.T) {
 	const alt = "a plain alt text with no punctuation at all in it"
 	reads := 0

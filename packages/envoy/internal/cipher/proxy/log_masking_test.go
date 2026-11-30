@@ -60,7 +60,6 @@ func TestNoProxyLineHoldsAValueOrPlaceholder(t *testing.T) {
 	t.Run("the lines the bytes a bound service sends reach", noLineABoundServicesBytesReachHoldsAValueOrPlaceholder)
 }
 
-// The values the rows plant where a command really puts them, which no line may hold.
 const (
 	plantedHeader = "planted-header-value-nothing-may-log"
 	plantedBody   = "planted-body-value-nothing-may-log"
@@ -89,8 +88,6 @@ func recordText(record slog.Record) string {
 	return text
 }
 
-// checkNoLineHolds fails t for each text of sinks - the bytes a sink was written - that holds the
-// placeholder in any case, a planted value, or a run of eight bytes of the real value.
 func checkNoLineHolds(t *testing.T, sinks map[string]string) {
 	t.Helper()
 	lowered := strings.ToLower(workerPlaceholder)
@@ -111,15 +108,11 @@ func checkNoLineHolds(t *testing.T, sinks map[string]string) {
 	}
 }
 
-// writtenWhere is whether a line written under message holds what holds says it must.
 func writtenWhere(lines []map[string]any, message string, holds func(map[string]any) bool) bool {
 	_, found := logtest.LineWhere(lines, func(line map[string]any) bool { return line["message"] == message && holds(line) })
 	return found
 }
 
-// noLineOfACommandsRequestsHoldsAValueOrPlaceholder is the first half: one rig, the requests a
-// command sends with the planted values and the placeholder in its own text, and a forwarded
-// service that quotes the placeholder back in its certificate and in a trailer line.
 func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 	const (
 		zoned       = "2001:db8::1"
@@ -145,7 +138,6 @@ func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 	r.dialTo[net.JoinHostPort(plainHost, "80")] = service.Listener.Addr().String()
 	correlation := "X-Correlation-Id: " + workerPlaceholder + "\r\n"
 
-	// A tunnel that opened, with the planted value in a header of the CONNECT itself.
 	connected, conn, _ := r.connectRaw(net.JoinHostPort(echoHost, "443"),
 		basic(workerPlaceholder), "X-Planted: "+plantedHeader+"\r\n", correlation)
 	if connected.StatusCode != http.StatusOK {
@@ -164,11 +156,6 @@ func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 	if answer, body := r.requestRaw(http.MethodConnect, "/x", echoHost+":"+workerPlaceholder, basic(workerPlaceholder), correlation); answer.StatusCode == http.StatusOK {
 		t.Fatalf("a CONNECT whose port is the placeholder answered 200 %q; want it refused", body)
 	}
-	// A carried call to the bound host with the placeholder in the header the entry allows and
-	// the planted value in its body; a call whose Host header is the placeholder's host, which
-	// the decision refuses; a call whose path holds the placeholder, which no rule allows; and one
-	// whose path holds it under a prefix the rule allows, which is refused for the placeholder it
-	// still carries after the swap.
 	client := r.client(workerPlaceholder)
 	r.do(client, http.MethodPost, "https://"+boundHost+"/v1/things", plantedBody,
 		"Authorization", "Bearer "+workerPlaceholder, "X-Planted", plantedHeader)
@@ -178,8 +165,6 @@ func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 		"Authorization", "Bearer "+workerPlaceholder, "X-Correlation-Id", workerPlaceholder)
 	r.do(client, http.MethodGet, "https://"+boundHost+"/v1/"+workerPlaceholder, "",
 		"Authorization", "Bearer "+workerPlaceholder, "X-Correlation-Id", workerPlaceholder)
-	// The placeholder as a plain-HTTP host, in its own case, as the zone of a plain-HTTP
-	// address literal, and as the Host header of a plain-HTTP request the proxy forwards.
 	r.plainRaw(placeholderHost, "/x", basic(workerPlaceholder), correlation)
 	r.plainRaw("["+zoned+"%25"+workerPlaceholder+"]", "/x", basic(workerPlaceholder), correlation)
 	if answer, body := r.requestRaw(http.MethodGet, "http://"+plainHost+"/status", placeholderHost, basic(workerPlaceholder), correlation); answer.StatusCode != http.StatusOK {
@@ -251,15 +236,11 @@ func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 			t.Fatal("no line says the copy of the trailer service's answer failed")
 		}
 	}
-	// The placeholder as the method of a request that is no proxy request at all.
 	r.requestRaw(workerPlaceholder, "/x", "proxy.example.net", correlation)
 	r.logs.tunnelsAtLeast(t, 2)
 	r.logs.dialFailuresAtLeast(t, 7)
 	r.logs.callsAtLeast(t, 1)
 
-	// The control: each place the placeholder was planted reached a record as the command wrote
-	// it, lowercased where the proxy lowercases a host, so a line that kept that text as it came
-	// would hold it.
 	planted := 0
 	for _, record := range r.logs.Records() {
 		if strings.Contains(strings.ToLower(recordText(record)), strings.ToLower(workerPlaceholder)) {
@@ -269,7 +250,6 @@ func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 	if planted < 8 {
 		t.Errorf("%d records the proxy wrote hold the placeholder as the command wrote it; want one for each place it was planted, at least 8", planted)
 	}
-	// And each line the broker writes of them holds the mark where the placeholder was.
 	written := r.logs.writtenLines(t)
 	for _, control := range []struct {
 		what, message, field, want string
@@ -311,9 +291,6 @@ func noLineOfACommandsRequestsHoldsAValueOrPlaceholder(t *testing.T) {
 	}
 	checkNoLineHolds(t, sinks)
 
-	// The control: the planted values really were sent, so a line that held one would have had
-	// it to hold. The service saw the body and the header, and the swap put the real value in
-	// the request it forwarded.
 	seen := r.requests()
 	posted := slices.IndexFunc(seen, func(request seenRequest) bool { return request.Body == plantedBody })
 	if posted < 0 {
@@ -424,8 +401,6 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 	}()
 	bound.dialTo[net.JoinHostPort(boundHost, "443")] = answers.Addr().String()
 	boundClient := bound.client(workerPlaceholder)
-	// The last path holds the placeholder, which the proxy refuses before anything goes upstream
-	// (leftoverPlaceholder): its refusal line is the record of it the control below reads.
 	paths := []string{"/v1/trailer", "/v1/unsolicited", "/v1/echo-path", "/v1/echo-value", "/v1/echo-json", "/v1/echo-status", "/v1/" + workerPlaceholder}
 	// The four answers that end in bytes after them. The proxy's transport puts a connection back
 	// idle once it has read an answer to its end, and only then peeks for bytes after it
@@ -475,9 +450,6 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 	if !writtenWhere(written, netHTTPMessage, copyFailed) {
 		t.Errorf("no net/http line of the bound proxy says its body copy failed with the trailer written as %s (standard logger: %q): %q", logmask.PeerBytesShown, stdlog.String(), bound.logs.written.String())
 	}
-	// The 502 the command was answered for the status line made of the real value holds the
-	// fixed phrase where the service's bytes were, and none of the value; the bound proxy's
-	// upstream line says the answer was malformed, with the same phrase.
 	if status := answered["/v1/echo-status"]; !strings.Contains(status, logmask.PeerBytesShown) {
 		t.Errorf("the answer to the status line made of the real value is %q; want %s where the service's bytes were", status, logmask.PeerBytesShown)
 	}
@@ -493,8 +465,6 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 	if shown := strings.Count(stdText, `starting with \"[service bytes not shown]\"`); shown < 4 {
 		t.Errorf("the standard logger writes %d unsolicited answers as %s; want four: %q", shown, logmask.PeerBytesShown, stdText)
 	}
-	// The control for the placeholder: the bound proxy wrote it down as the command sent it, in
-	// the request path of the refused call that holds it, so a line that kept it would hold it.
 	if !slices.ContainsFunc(bound.logs.Records(), func(record slog.Record) bool {
 		return strings.Contains(recordText(record), workerPlaceholder)
 	}) {
@@ -514,10 +484,6 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 	checkNoLineHolds(t, sinks)
 }
 
-// TestNetHTTPsLineIsReadAsTheStandardLoggersIs: the line net/http writes through the proxy's
-// ErrorLog (slogWriter) reads a write as the broker's standard logger does (logmask.LibraryLines):
-// the bytes it quotes from a peer hidden, its first line as its error, the rest as its stack, and
-// no stack for a write that ends in a blank line.
 func TestNetHTTPsLineIsReadAsTheStandardLoggersIs(t *testing.T) {
 	for _, c := range []struct {
 		name, write, first, stack string

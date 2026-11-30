@@ -64,7 +64,6 @@ func fixtureSecrets() []memory.Secret {
 	}
 }
 
-// fixtureStore is the memory.Store m's policy and values come from.
 func fixtureStore(m *Machine) *memory.Store {
 	return m.Secrets.(*memory.Store)
 }
@@ -81,8 +80,6 @@ func retag(t *testing.T, m *Machine, changed ...memory.Secret) {
 	}
 }
 
-// replayer builds a Machine.Replay backed directly by the proof_jtis table, mirroring
-// enroll.Service.Replay (which this fixture cannot use — see newEnrollment).
 func replayer(st *store.Store) func(context.Context, string, time.Time) (bool, error) {
 	return func(ctx context.Context, jti string, expires time.Time) (bool, error) {
 		_, err := st.Pool.Exec(ctx, `insert into proof_jtis (jti, expires_at) values ($1,$2)`, jti, expires)
@@ -113,8 +110,6 @@ func newServiceEnrollment(t *testing.T, st *store.Store, service, subject, runti
 	return insertEnrollment(t, st, "pod", runtimeID, nil, &service, &subject)
 }
 
-// insertEnrollment inserts a launcher credential naming operator and service, and a live
-// enrollment under it.
 func insertEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, operator, service, subject *string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
@@ -186,7 +181,6 @@ func appCurrent(t testing.TB, local *memory.Store, apps ...string) *policy.Curre
 	return policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...), fixtureService)
 }
 
-// signRequest signs an agent_secret request object over names, ready for Machine.Create.
 func signRequest(t testing.TB, m *Machine, key *ecdsa.PrivateKey, reason string, names ...string) string {
 	t.Helper()
 	details := make([]record.AuthorizationDetail, len(names))
@@ -224,7 +218,6 @@ func TestCreatePendingWritesTheRecordAndApproveMintsTheGrant(t *testing.T) {
 	if err != nil || dec.GrantID == "" {
 		t.Fatal(err)
 	}
-	// second decision changes nothing
 	if _, err := m.ApplyDecision(ctx, *req.RecordID, false, approver); !errors.Is(err, ErrTerminal) {
 		t.Fatalf("late deny: %v", err)
 	}
@@ -272,8 +265,6 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 	if err != nil || req.RecordID == nil {
 		t.Fatalf("%+v %v", req, err)
 	}
-	// Simulate a database writer other than the broker: a grant row pointing at a request whose
-	// record has never received an approval event.
 	grantID := uuid.NewString()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into grants (id, request_id, enrollment_id, approver, expires_at) values ($1,$2,$3,'sami@example.com', now() + interval '1 hour')`,
 		grantID, req.ID, enr); err != nil {
@@ -579,9 +570,6 @@ func TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands(t *testing.T
 	}
 }
 
-// TestMissRereadsAreBoundedPerEnrollment pins the miss path's bound: a session inventing names
-// costs at most its enrollment's burst of DescribeSecret calls, and a miss past it is refused
-// without one.
 func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -653,8 +641,6 @@ func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
 	}
 }
 
-// abandoningDescriber is a client that goes away while the reread's Describe is in flight: it
-// ends the request's context and fails as a store's client does once its context has ended.
 type abandoningDescriber struct {
 	secretstore.Store
 	cancel context.CancelFunc
@@ -665,9 +651,6 @@ func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretst
 	return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, ctx.Err())
 }
 
-// TestAnOrdinaryRereadFailureRaisesThePolicyAlarm pins the other half of that rule: a reread
-// Secrets Manager itself fails, while the request is still live, logs LoadFailedMessage once,
-// naming the requested secret, and the name stays unknown with no request written.
 func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	m, enr, key, _ := newFixture(t)
@@ -746,11 +729,6 @@ func TestExpirePendingWritesTheExpiredEventAndFlipsTheRequest(t *testing.T) {
 	}
 }
 
-// TestApplyDecisionRefusesARecordPastItsExpiry pins that a record past its expiry is decided no
-// more, before the sweeper has expired it as well as after: approve and deny both answer
-// ErrExpired, whose message says the record expired rather than that it was decided, and neither
-// writes a decision or a grant — including after the sweep has actually run, which writes exactly
-// the one 'expired' event and nothing a later decision adds to.
 func TestApplyDecisionRefusesARecordPastItsExpiry(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -1022,8 +1000,6 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 	m, enr, key, operator := newFixture(t)
 	ctx := context.Background()
 
-	// The operator may revoke an automatic grant nobody approved; mallory, neither its approver
-	// nor its operator, may not.
 	automatic, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
 	if err != nil || automatic.GrantID == nil {
 		t.Fatalf("Create(automatic) = %+v, %v", automatic, err)
@@ -1038,8 +1014,6 @@ func TestRevokeByApproverIsLimitedToTheApproverOrOperator(t *testing.T) {
 		t.Fatalf("RevokeByApprover(the operator) = %v", err)
 	}
 
-	// A grant alice approved: alice, its approver though not its operator, may revoke it, and
-	// mallory still may not.
 	pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "ALICE_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(pending) = %+v, %v", pending, err)
@@ -1092,10 +1066,6 @@ func TestApprovalAfterTheEnrollmentLapsedDenies(t *testing.T) {
 	}
 }
 
-// TestTightenedPolicyStopsLiveGrants pins that a live automatic grant is re-checked against tags
-// edited after it was decided: once the policy denies the requester, wants an approval the
-// automatic grant never had, or no longer serves the secret at all, values are refused and the
-// grant is no longer handed back by reuse.
 func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 	t.Parallel()
 	autoToken := func(owner, tier string) memory.Secret {
@@ -1145,9 +1115,6 @@ func TestTightenedPolicyStopsLiveGrants(t *testing.T) {
 	}
 }
 
-// TestUnchangedPermissionSurvivesAPolicyChange pins the other side: a tag edit that still lets the
-// requester have the secret at once keeps its grant usable and reusable, whether the edit is to
-// another secret or to this one.
 func TestUnchangedPermissionSurvivesAPolicyChange(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string]memory.Secret{
@@ -1209,8 +1176,6 @@ func TestValuesNamesASecretDeletedBeforeTheNextRefresh(t *testing.T) {
 	}
 }
 
-// TestRevokingARevokedGrantWritesNoSecondAuditRow pins that a repeated revoke succeeds without
-// recording a revocation that never happened: one grant.revoked row, naming the first revoker.
 func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -1236,17 +1201,6 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 	}
 }
 
-// TestEveryRequesterIsDecidedByOwnerAndTier drives the policy's whole table through Create: the
-// owner's own session, another person's session, a pod, and a pod the service's launcher enrolled
-// running as fixtureSubject each ask for a person's agent-tier and human-tier secret, a shared
-// agent-tier and human-tier secret, and a service's secret. A request that needs approval writes a
-// record naming the
-// approver and reaches that approver's pending list: another person's session or a pod asking for
-// a person's agent-tier secret is an approval request to its owner. A shared human-tier secret's
-// record names anyone and reaches the pending list of the person responsible for the session that
-// asked, its operator, or of everyone for a pod whose claim names no issue (responsible_test.go
-// pins who that person is). The service's pod is a pod
-// with no operator to every secret but the service's own, which it alone gets at once.
 func TestEveryRequesterIsDecidedByOwnerAndTier(t *testing.T) {
 	t.Parallel()
 	const otherOperator = "bob@example.com"
@@ -1516,9 +1470,6 @@ func TestAScopeTheMinterRefusesIsNotAMintFailure(t *testing.T) {
 	}
 }
 
-// TestAGoogleProfileReleaseAsksForTheProfilesScopes: a release of a profile of a
-// google-service-account source hands its minter the profile's google scopes, as whole scope
-// URLs, and never its source's wider scopes tag.
 func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)

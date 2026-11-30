@@ -80,7 +80,6 @@ func cloudsqlSeriesAnswer(metric string, int64Value bool, nextPageToken string, 
 	return b.String()
 }
 
-// The memory the test instance reports: two points of its total usage, and its RAM.
 var (
 	cloudsqlTestMemory = []cloudsqlPoint{
 		{At: cgWinStart.Add(time.Minute), Value: 20 << 30},
@@ -89,7 +88,6 @@ var (
 	cloudsqlTestQuota = []cloudsqlPoint{{At: cgWinStart.Add(time.Minute), Value: 60 << 30}}
 )
 
-// cloudsqlMetricOf is the metric a read's filter names.
 func cloudsqlMetricOf(r *http.Request) string {
 	_, rest, ok := strings.Cut(r.URL.Query().Get("filter"), `metric.type="`)
 	if !ok {
@@ -111,7 +109,6 @@ func cloudsqlMemoryAnswer(r *http.Request) (string, bool) {
 	return "", false
 }
 
-// cloudsqlStepDir is a step directory whose meta.json holds the test window (cgroup_test.go).
 func cloudsqlStepDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -125,8 +122,6 @@ func cloudsqlStepDir(t *testing.T) string {
 	return dir
 }
 
-// runCloudSQLCPUAgainst runs the command against the two test servers and reads back what it
-// wrote.
 func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, cloudsqlCPUFile, error) {
 	t.Helper()
 	dir := cloudsqlStepDir(t)
@@ -145,9 +140,6 @@ func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, c
 	return out, f, err
 }
 
-// TestCloudSQLCPUReadsTheWindow: against a recorded-shape answer, the request carries the
-// filter, the interval and the 60 s alignment the step's window asks for, and the file holds the
-// mean, the peak and every sample, as fractions and as cores of the stated vCPU count.
 func TestCloudSQLCPUReadsTheWindow(t *testing.T) {
 	points := []cloudsqlCPUPoint{
 		{At: cgWinStart.Add(3 * time.Minute), Utilization: 0.30},
@@ -217,8 +209,6 @@ func TestCloudSQLCPUReadsTheWindow(t *testing.T) {
 	if f.DatabaseID != cloudsqlDatabaseID(cloudsqlTestProject, cloudsqlTestInstance) || f.Metric != cloudsqlCPUMetric {
 		t.Errorf("the file names %s of %s, want the instance's CPU utilization", f.Metric, f.DatabaseID)
 	}
-	// The answer's points are newest first; the file's are the window in order, each with the
-	// cores its fraction works out to.
 	for i, want := range []cloudsqlCPUPoint{points[2], points[1], points[0]} {
 		p := f.Points[i]
 		if !p.At.Equal(want.At) || p.Utilization != want.Utilization || math.Abs(p.Cores-want.Utilization*16) > 1e-9 {
@@ -227,7 +217,6 @@ func TestCloudSQLCPUReadsTheWindow(t *testing.T) {
 	}
 }
 
-// TestCloudSQLCPUFollowsThePages: a window the API answers in two pages gives every point once.
 func TestCloudSQLCPUFollowsThePages(t *testing.T) {
 	pages := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +293,6 @@ func TestCloudSQLCPUReadsMemoryBesideCPU(t *testing.T) {
 	if len(f.MemoryPoints) != 2 || f.MemoryPoints[0].Bytes != float64(20<<30) || f.MemoryPoints[0].At.IsZero() {
 		t.Errorf("the memory points are %+v, want the window's own, oldest first", f.MemoryPoints)
 	}
-	// The CPU is still what it was: the memory is read beside it, not instead of it.
 	if f.Samples != 1 || f.CoresMean != 4 {
 		t.Errorf("the file holds %d CPU samples and %g cores mean, want the CPU this read answered", f.Samples, f.CoresMean)
 	}
@@ -338,8 +326,6 @@ func TestCloudSQLCPURefusesAWindowWithNoMemory(t *testing.T) {
 	}
 }
 
-// TestCloudSQLCPUWritesTheMemoryWithNoQuota: an instance whose quota series answered nothing
-// still records its memory; the share of a quota nobody reported is null, never 0.
 func TestCloudSQLCPUWritesTheMemoryWithNoQuota(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch cloudsqlMetricOf(r) {
@@ -401,8 +387,6 @@ func TestCloudSQLCPURefusesWhatItCannotMeasure(t *testing.T) {
 	}
 }
 
-// TestCloudSQLCPURefusesAMetadataServerWithNoToken: a pod whose identity gives no access token
-// says so, rather than reading Cloud Monitoring without one.
 func TestCloudSQLCPURefusesAMetadataServerWithNoToken(t *testing.T) {
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no service account", http.StatusNotFound)

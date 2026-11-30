@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubRoom is a websocket server that reads the peer's first frame, its sync step 1, and then
-// does what act says with the connection.
 func stubRoom(t *testing.T, act func(*gws.Conn)) string {
 	t.Helper()
 	upgrader := gws.Upgrader{}
@@ -45,8 +43,6 @@ func stubRoom(t *testing.T, act func(*gws.Conn)) string {
 	return "ws" + strings.TrimPrefix(server.URL, "http")
 }
 
-// A frame the reader cannot apply stops it with the socket still open, and the peer says so: a
-// test that sees Ended must not read that as a connection that ended.
 func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
 	t.Parallel()
 	// The stub room's read of the peer's next frame, whatever it ends in: a read that fails sends
@@ -90,7 +86,6 @@ func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("the room's read of the peer's write returned an error: %v", got.err)
 	}
-	// AskForDocument sends a sync step 1 naming no state, in the peer's Hocuspocus frame.
 	want := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString("doc")
 		encoder.WriteVarUint(messageSync)
@@ -101,7 +96,6 @@ func TestAReaderThatCannotApplyAFrameGivesUpWithItsSocketOpen(t *testing.T) {
 	}
 }
 
-// A room that drops the connection ends it: the reader did not give up, and the drop is named.
 func TestAConnectionTheRoomDropsIsNoReaderThatGaveUp(t *testing.T) {
 	t.Parallel()
 	url := stubRoom(t, func(connection *gws.Conn) {
@@ -151,8 +145,6 @@ func requireGiveUp(t *testing.T, test, gaveUp string) {
 	}
 }
 
-// roomFrame is a Hocuspocus frame the room sends on document "doc": its name, kind, then what body
-// writes.
 func roomFrame(kind uint64, body func(*encoding.Encoder)) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString("doc")
@@ -161,8 +153,6 @@ func roomFrame(kind uint64, body func(*encoding.Encoder)) []byte {
 	})
 }
 
-// readUntilEnd reads connection until a read fails: on the peer's close at the test's end, or on
-// the room's own close.
 func readUntilEnd(connection *gws.Conn) {
 	for {
 		if _, _, err := connection.ReadMessage(); err != nil {
@@ -171,14 +161,10 @@ func readUntilEnd(connection *gws.Conn) {
 	}
 }
 
-// bodyText renders the peer's copy of the document: its "body" text, which textRoom writes.
 func bodyText(p *Peer) string {
 	return p.Doc.GetText("body").ToString()
 }
 
-// textRoom is a stub room's act (stubRoom) that answers the sync step 1s the peer sends after its
-// first, one for each of bodies in turn, with a sync step 2 of a document whose "body" text is that
-// body, and answers none once bodies are spent. It reads until the connection ends.
 func textRoom(bodies ...string) func(*gws.Conn) {
 	return func(connection *gws.Conn) {
 		for {
@@ -209,7 +195,6 @@ func textRoom(bodies ...string) func(*gws.Conn) {
 	}
 }
 
-// syncStep1 is the sync step 1 a frame the peer sent carries, and whether it carries one.
 func syncStep1(frame []byte) ([]byte, bool) {
 	decoder := encoding.NewDecoder(frame)
 	if _, err := decoder.ReadVarString(); err != nil {
@@ -223,13 +208,6 @@ func syncStep1(frame []byte) ([]byte, bool) {
 	return message, err == nil && kind == ygsync.MsgSyncStep1
 }
 
-// AwaitText asks the room for the document until the peer's copy renders the text it waits for,
-// asking again each time the room answers: the room answers the first ask with a document with no
-// text and only the second with the text, so a form that ends at the first answer returns a copy
-// without it. A connection the room drops first ends the wait with an error naming how it ended,
-// not with the give-up. A text the room never sends fails the row by name: the child asks the room
-// once in its setup and has its answer, takes the give-up as its next step (testwait.SetUpDone),
-// and its wait gives up at its first question, naming the text and the copy's last render.
 func TestAwaitTextWaitsForTheRoomsTextAndFailsByName(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(giveUpChildEnv) != "" {
@@ -275,7 +253,6 @@ const (
 	typing    = `{"typing":true}`
 )
 
-// awarenessFrame is the room's awareness update of one client, as y-protocols encodes it.
 func awarenessFrame(client, clock uint64, state string) []byte {
 	update := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(1)
@@ -286,19 +263,10 @@ func awarenessFrame(client, clock uint64, state string) []byte {
 	return roomFrame(messageAwareness, func(encoder *encoding.Encoder) { encoder.WriteVarBytes(update) })
 }
 
-// clientTyping holds when the room has sent client 7 as typing.
 func clientTyping(states map[uint64]json.RawMessage) bool {
 	return string(states[7]) == typing
 }
 
-// AwaitAwareness waits until the awareness states the room sent hold what it waits for, asking
-// again after they do not: the room sends client 7 not typing, and sends it typing only once the
-// row's condition has seen it not typing, so a form that ends at its first answer returns states
-// that do not hold. A reader that gives up first, on an awareness frame it cannot decode, ends the
-// wait with an error naming that and the states it holds, not with the give-up. States that never
-// hold fail the row by name: the child has the room's one state in its setup, takes the give-up as
-// its next step (testwait.SetUpDone), and its wait gives up at its first question, naming the
-// states it last read.
 func TestAwaitAwarenessWaitsForTheStatesToHoldAndFailsByName(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(giveUpChildEnv) != "" {
@@ -348,7 +316,6 @@ func TestAwaitAwarenessWaitsForTheStatesToHoldAndFailsByName(t *testing.T) {
 			if connection.WriteMessage(gws.BinaryMessage, awarenessFrame(7, 1, notTyping)) != nil {
 				return
 			}
-			// An awareness frame with no update, which the reader cannot decode.
 			if connection.WriteMessage(gws.BinaryMessage, roomFrame(messageAwareness, func(*encoding.Encoder) {})) == nil {
 				readUntilEnd(connection)
 			}
@@ -366,8 +333,6 @@ func TestAwaitAwarenessWaitsForTheStatesToHoldAndFailsByName(t *testing.T) {
 	})
 }
 
-// readToken reads the peer's next frame and returns the auth token it carries, or what it read in
-// its place.
 func readToken(connection *gws.Conn) string {
 	_, frame, err := connection.ReadMessage()
 	if err != nil {
@@ -384,12 +349,6 @@ func readToken(connection *gws.Conn) string {
 	return token
 }
 
-// AwaitAuthentication sends the token and waits for the room's answer, which the room sends only
-// once it has read the token, and returns the scope the room granted. A connection the room ends
-// first with a close frame ends the wait with an error naming the frame, not with the give-up. A
-// room that never answers fails the row by name: the child dials the room in its setup, takes the
-// give-up as its next step (testwait.SetUpDone), and its wait gives up at its first question,
-// naming the answer it waited for.
 func TestAwaitAuthenticationWaitsForTheRoomsAnswerAndFailsByName(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(giveUpChildEnv) != "" {
@@ -443,7 +402,6 @@ func TestAwaitAuthenticationWaitsForTheRoomsAnswerAndFailsByName(t *testing.T) {
 	})
 }
 
-// shutdownFunc is a document service as Shutdown takes it: its Shutdown is the function.
 type shutdownFunc func(context.Context) error
 
 func (f shutdownFunc) Shutdown(ctx context.Context) error { return f(ctx) }

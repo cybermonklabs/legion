@@ -74,14 +74,12 @@ type signer struct {
 	jkt    string
 }
 
-// newSigner is a caller with a key of its own.
 func newSigner(t *testing.T) *signer {
 	t.Helper()
 	caller := ciphertokentest.NewCaller(t)
 	return &signer{t: t, caller: caller, jkt: caller.JKT()}
 }
 
-// request is one signed request presenting token at url, as Dispatch's handler would see it.
 func (s *signer) request(url, token string) *http.Request {
 	s.t.Helper()
 	signed := s.caller.Signed(s.t, http.MethodGet, url, token)
@@ -89,19 +87,16 @@ func (s *signer) request(url, token string) *http.Request {
 	return signed
 }
 
-// at is a signed GET of path under Dispatch's own origin.
 func (s *signer) at(path, token string) *http.Request {
 	return s.request(dispatchOrigin+path, token)
 }
 
-// rig is one verifier, the broker it asks and the clock it reads.
 type rig struct {
 	broker   *ciphertokentest.StubBroker
 	clock    *clock
 	verifier *ciphertoken.Verifier
 }
 
-// newRig builds a verifier on a database of its own, with options applied before it is built.
 func newRig(t *testing.T, options ...func(*ciphertoken.Options)) *rig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -719,7 +714,6 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 	}
 	const cutText = "2026-11-18T09:30:00.123456Z"
 	cut := time.Date(2026, 11, 18, 9, 30, 0, 123456000, time.UTC)
-	// cuts is the cut of each golden answer that names one; every other names none.
 	cuts := map[string]time.Time{"machine-login-with-a-cut": cut}
 
 	type row struct {
@@ -748,7 +742,6 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 		t.Fatalf("the golden answers carry the narrowed words %v, want each of %v", slices.Sorted(maps.Keys(narrowedWords)), slices.Sorted(maps.Keys(bases)))
 	}
 
-	// changed is the golden answer of kind with one change made, on a copy of its projects.
 	changed := func(kind string, change func(*ciphertoken.Introspection)) ciphertoken.Introspection {
 		answer, ok := answers[kind]
 		if !ok {
@@ -928,8 +921,6 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	}
 }
 
-// TestALiveTokenWithASoundProofIsAccepted: the two checks together admit the caller, and what
-// the broker said the token is reaches the caller's decision.
 func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -957,8 +948,6 @@ func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 	}
 }
 
-// TestAPersonScopedTokenNamesNoProject: a token scoped to its person whose trade asked for no
-// project names none, and says so with its scope.
 func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -1030,8 +1019,6 @@ func TestATokenTheBrokerCallsNotLiveIsRefusedAndNeverRemembered(t *testing.T) {
 	}
 }
 
-// TestAProofSignedByAnotherKeyIsRefused: holding the token is not enough, which is what the
-// binding is for.
 func TestAProofSignedByAnotherKeyIsRefused(t *testing.T) {
 	rig := newRig(t)
 	owner, thief := newSigner(t), newSigner(t)
@@ -1044,9 +1031,6 @@ func TestAProofSignedByAnotherKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestAReplayedProofIsRefused: the same proof presented twice is refused, which is Dispatch's
-// replay store doing its work — the second presentation asks the broker nothing, so only the
-// store can have refused it.
 func TestAReplayedProofIsRefused(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)

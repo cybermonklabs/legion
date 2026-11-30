@@ -32,7 +32,6 @@ func page(entry, marker string) []byte {
 		`<link rel="stylesheet" crossorigin href="/assets/index-styles.css"></head><body><div id="root"></div></body></html>`)
 }
 
-// writeDist writes files, by slash-separated path below the dist, into a new dist directory.
 func writeDist(t *testing.T, files map[string][]byte) string {
 	t.Helper()
 	dist := t.TempDir()
@@ -48,7 +47,6 @@ func writeDist(t *testing.T, files map[string][]byte) string {
 	return dist
 }
 
-// captureLogs sends slog's records to a JSON buffer until the test ends.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var logs bytes.Buffer
@@ -56,7 +54,6 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 	return &logs
 }
 
-// errorRecords is every ERROR record of logs, each by its path attribute.
 func errorRecords(t *testing.T, logs *bytes.Buffer) []string {
 	t.Helper()
 	var paths []string
@@ -72,7 +69,6 @@ func errorRecords(t *testing.T, logs *bytes.Buffer) []string {
 	return paths
 }
 
-// requireAsset fails the test unless the store answers key, asked alone, with want.
 func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	t.Helper()
 	answered, got, err := assets.GetAsset(context.Background(), []string{key})
@@ -81,7 +77,6 @@ func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	}
 }
 
-// requireNoAsset fails the test unless the store holds nothing under key.
 func requireNoAsset(t *testing.T, assets *Store, key string) {
 	t.Helper()
 	if answered, got, err := assets.GetAsset(context.Background(), []string{key}); !errors.Is(err, routes.ErrAssetNotFound) {
@@ -98,8 +93,6 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 	return n
 }
 
-// A build's every file is stored under the key the router asks for, and read back byte for byte;
-// the build is recorded with the entry its page names and the commit it was given.
 func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	files := map[string][]byte{
@@ -200,9 +193,6 @@ func TestGetAssetAnswersTheFirstKeyItHolds(t *testing.T) {
 	}
 }
 
-// A process restarted on a build already stored writes no asset: it neither reads nor sends a file
-// (a file changed on disk since is never compared, so nothing is logged) and leaves every asset
-// row as it was, and it renews only the build's last start, on the database's clock.
 func TestPublishOfAStoredBuildWritesNoAsset(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -256,8 +246,6 @@ func TestPublishOfAStoredBuildWritesNoAsset(t *testing.T) {
 	requireAsset(t, NewStore(pool), "assets/chunk-b1.js", []byte("export default 1"))
 }
 
-// A file larger than the router serves refuses the whole publish, naming the file, and stores
-// nothing of the build.
 func TestPublishRefusesAFileOverTheLimit(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{
@@ -388,7 +376,6 @@ func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T
 		t.Fatal(err)
 	}
 
-	// The row's control: a real collision still names itself.
 	if paths := errorRecords(t, logs); len(paths) != 1 || paths[0] != "assets/clash-0.js" {
 		t.Errorf("ERROR records for %q, want one for assets/clash-0.js and none for the compressed copy assets/yjs-0.js.gz", paths)
 	}
@@ -426,8 +413,6 @@ func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 	}
 }
 
-// publishNumbered publishes build n, holding its own chunk and the shared one, and dates its last
-// start age before now on the database's clock.
 func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, shared []byte) Published {
 	t.Helper()
 	ctx := context.Background()
@@ -449,16 +434,12 @@ func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, s
 	return published
 }
 
-// The prune keeps every build a live process runs and the KeepNewest started most recently, and
-// deletes every other build with each asset only it held; an asset a deleted build shared with a
-// kept one stays.
 func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	shared := []byte("export const shared = true")
 	const total = KeepNewest + 5
 	builds := make([]Published, total)
 	for n := range total {
-		// Build 0 is the oldest, and build total-1 the newest.
 		builds[n] = publishNumbered(t, pool, n, time.Duration(total-n)*time.Hour, shared)
 	}
 	live := []string{builds[1].Build}
@@ -468,7 +449,6 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Kept: the live build 1 and the newest KeepNewest (5 to 24); dropped: 0, 2, 3 and 4.
 	dropped := map[int]bool{0: true, 2: true, 3: true, 4: true}
 	if pruned.Builds != int64(len(dropped)) || pruned.Assets != int64(2*len(dropped)) {
 		t.Errorf("Prune = %+v, want %d builds and their %d own assets", pruned, len(dropped), 2*len(dropped))
@@ -492,7 +472,6 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	}
 	requireAsset(t, assets, "assets/shared-0.js", shared)
 
-	// With no live build, the newest KeepNewest alone stay: build 1 goes too.
 	if pruned, err := Prune(context.Background(), pool, nil); err != nil || pruned.Builds != 1 {
 		t.Errorf("Prune with no live build = %+v, %v; want build 1 pruned", pruned, err)
 	}

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// signedMove sends PUT /v1/nats-hold as an operator process whose clock reads signedAt would: the
-// move from expectedGen to phase and holdID, signed at signedAt with the rig's key. It answers the
-// status and the refusal's code and message ("" on a 200).
 func signedMove(t *testing.T, r rig, expectedGen uint64, phase natsgrant.OperatorPhase, holdID string, signedAt time.Time) (int, string, string) {
 	t.Helper()
 	signedAt = signedAt.UTC().Truncate(time.Microsecond)

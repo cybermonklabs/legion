@@ -164,10 +164,6 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 	requireComplete(t, ctx, database, "after the create and the sweep")
 }
 
-// The sweep of one orphaned document (StateOrphanedGone) takes the store's lock order: the issue's
-// owner lock first, then the node's row, then the state tuple it appends under the removal's event, and
-// never the project's row. Each step is held in turn while the sweep's own backend is read at the
-// statement it waits at and the locks it holds.
 func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -448,10 +444,6 @@ func (c *beginCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (*beginCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A kind whose batch fails holds back no other kind: with the store refusing every ask's node, the
-// pass still writes the message's node, and answers the asks' failure.
-//
-// Its control is the pass stopping at the first failing kind: the message then keeps no node.
 func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

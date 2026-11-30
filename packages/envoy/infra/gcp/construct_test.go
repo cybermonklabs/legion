@@ -20,12 +20,8 @@ import (
 // and subnetwork are the inputs a consumer takes from its own resources, so these tests send each
 // as an output of another resource, then unknown as under preview.
 
-// upstream is the resource tailnetAuthKey, network and subnetwork come from.
 var upstream = resource.URN("urn:pulumi:s::p::example:index:Network::upstream")
 
-// construct serves the plugin in process with gcp's mocks behind it, constructs a hub named
-// example-hub from inputs with a gcp provider, and returns what the mocks saw, Construct's
-// response and its error.
 func construct(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -86,7 +82,6 @@ func plainInputs() map[string]property.Value {
 	}
 }
 
-// requireNatsURL requires Construct's state to hold natsUrl, known and plain.
 func requireNatsURL(t *testing.T, resp p.ConstructResponse) {
 	t.Helper()
 	natsURL, ok := resp.State.GetOk("natsUrl")
@@ -124,8 +119,6 @@ func TestConstructTakesAnUnknownAuthKeyAndNetworkUnderPreview(t *testing.T) {
 	m, resp, err := construct(t, inputs, true)
 	require.NoError(t, err)
 
-	// The children are the ones a known network records; only the inputs taken from the
-	// unknown network and auth key are unknown.
 	requireChildren(t, m, constructURN, wantChildren(t, "example-network", "example-subnetwork"),
 		map[string][]string{firewallType: {"network"}, templateType: {"networkInterfaces"}})
 	data, _ := pulumitest.Plain(m.One(t, versionType).Inputs["secretData"])

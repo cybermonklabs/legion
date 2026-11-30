@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// fileCommit is the commit the files below are read at.
 const fileCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// fileAnswer is the contents read's answer for one file under the object media type, of content,
-// with size its listed size.
 func fileAnswer(t *testing.T, content string, size int) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -29,10 +26,6 @@ func fileAnswer(t *testing.T, content string, size int) string {
 	return string(body)
 }
 
-// File reads one file at a commit with one contents read under the installation token, asking for
-// the object media type, each part of the path escaped on its own so a part that holds an "@", a
-// space or a "#" reaches GitHub as itself and a "/" between parts travels as a "/", and the
-// commit as the ref. It answers the file's bytes.
 func TestFileReadsOneFileAtACommit(t *testing.T) {
 	const content = "jobs:\n  build:\n    runs-on: ubuntu-latest\n"
 	var seen []string
@@ -95,7 +88,6 @@ func TestFileHoldsAFileToTheNotesBound(t *testing.T) {
 	}
 }
 
-// An answer that is no file, or no base64, or no JSON, is an error and never a file's bytes.
 func TestFileRefusesAnAnswerThatIsNoFile(t *testing.T) {
 	for name, answer := range map[string]string{
 		"a directory":       `{"type":"dir","size":0,"entries":[]}`,
@@ -113,7 +105,6 @@ func TestFileRefusesAnAnswerThatIsNoFile(t *testing.T) {
 	}
 }
 
-// A client with no App key answers ErrNoAppKey, as every read of this package does.
 func TestFileWithNoAppKey(t *testing.T) {
 	var client *Client
 	if _, err := client.File(context.Background(), "ghs_installation", "acme", "web", fileCommit, ".github/workflows/ci.yaml"); !errors.Is(err, ErrNoAppKey) {

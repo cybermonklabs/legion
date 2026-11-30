@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// drainingHelper listens at a fresh socket and answers register DRAINING for its first drains
-// calls, then enrolled; it counts the calls.
 func drainingHelper(t *testing.T, drains int32) (string, *atomic.Int32) {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
@@ -44,8 +42,6 @@ func drainingHelper(t *testing.T, drains int32) (string, *atomic.Int32) {
 	return sock, &calls
 }
 
-// TestRegisterRetriesADrainingHelper: a helper that answers DRAINING is about to be restarted, so
-// register retries it and registers with the restarted helper rather than giving up at once.
 func TestRegisterRetriesADrainingHelper(t *testing.T) {
 	t.Parallel()
 	sock, calls := drainingHelper(t, 2)

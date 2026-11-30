@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_restart_test.go
 //go:build linux
 
 package helper
@@ -166,9 +165,6 @@ func TestContractARevokedMachinesNextRefreshDropsItsLogin(t *testing.T) {
 	}
 }
 
-// TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin: a restarted helper whose refresh
-// cannot reach the token endpoint keeps the login it kept, reports it issued, and enrolls sessions
-// with it; the machine file is unchanged.
 func TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	t.Parallel()
 	first := newContractRig(t)

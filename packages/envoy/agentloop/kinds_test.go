@@ -47,8 +47,6 @@ func TestOpenAIChatSendsTheEndpointsQueryAndTheBearerToken(t *testing.T) {
 	if auth := got[0].header.Get("Authorization"); auth != "Bearer the-chat-token" {
 		t.Errorf("Authorization %q, want the request's token as a bearer token", auth)
 	}
-	// The stream's usage chunk, priced at the fixture's model: 120 prompt tokens of which 20
-	// were served from the cache, 30 reply tokens of which 5 were reasoning.
 	want := Usage{
 		Input: 100, Output: 30, CacheRead: 20, Reasoning: 5,
 		CostUSD: (100*anthropicPrice.Input + 30*anthropicPrice.Output + 20*anthropicPrice.CacheRead) / 1e6,
@@ -170,10 +168,6 @@ func responseFormatOf(t *testing.T, r recorded) []byte {
 	return format
 }
 
-// An azure-anthropic run reaches the Messages path under the endpoint's /anthropic service root,
-// is authorized with the endpoint's token as a bearer token and with no API key header, and names
-// the deployment as the model it calls, falling back to the model's own id where the endpoint
-// names no deployment.
 func TestAzureAnthropicSendsTheDeploymentNameAndTheBearerToken(t *testing.T) {
 	t.Parallel()
 	answered := func() reply {
@@ -217,9 +211,6 @@ func TestAzureAnthropicSendsTheDeploymentNameAndTheBearerToken(t *testing.T) {
 	}
 }
 
-// An azure-anthropic run of a request that sets no cache field marks the cache as an
-// anthropic-messages run does: one mark kept at the end of the replayed history and one on the
-// newest message, moved there as the run goes on.
 func TestAzureAnthropicMarksTheCacheLikeAnthropic(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t,
@@ -248,13 +239,10 @@ func TestAzureAnthropicMarksTheCacheLikeAnthropic(t *testing.T) {
 	}
 }
 
-// proseSchema is the form of a reply that is one prose field, and proseDeltas the pieces one such
-// reply arrives in.
 const proseSchema = `{"type":"object","properties":{"prose":{"type":"string"}},"required":["prose"],"additionalProperties":false}`
 
 var proseDeltas = []string{`{"prose":"The note `, `says plum`, ` and pear."}`}
 
-// sameJSON is whether two JSON documents hold the same value, whatever they are written as.
 func sameJSON(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any
@@ -267,10 +255,6 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(x, y)
 }
 
-// A run's callbacks see it as it happens: the reply's prose reaches OnText in the order it
-// streams and in full, the Final object reaches OnPartial as it is built, the last snapshot being
-// the value the run answers with and an earlier one already carrying part of the prose, and
-// OnStep is given each model call as it finishes, with that call's own usage and finish reason.
 func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t,
@@ -349,14 +333,9 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	}
 }
 
-// A callback that returns an error ends the run there: Run returns that error with the Result so
-// far, which carries every model call that finished and what it spent, and the run makes no more
-// calls than Bounds.Calls allows.
 func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) {
 	t.Parallel()
 	stopped := errors.New("the caller stopped the run")
-	// Three replies for a three-call run: a tool call, then the prose and a second tool call,
-	// then the answer.
 	replies := func() []reply {
 		return []reply{
 			anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
@@ -364,8 +343,6 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 			anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 7}, anthropicText(`{"prose":"The note says plum."}`)),
 		}
 	}
-	// With no callback to stop it the run makes all three calls, which is the run each case
-	// below cuts short.
 	whole := newStandIn(t, replies()...)
 	f := newFixture(t, whole, AnthropicMessages, 3)
 	f.req.Final = json.RawMessage(proseSchema)
@@ -432,8 +409,6 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 	}
 }
 
-// The tools of one step are numbered in the order the model asked for them, counting on from the
-// request's FirstToolIndex, however long each tool takes to answer.
 func TestToolCallsAreNumberedInTheModelsOrderFromFirstToolIndex(t *testing.T) {
 	t.Parallel()
 	const first = 7
@@ -507,8 +482,6 @@ func TestAToolErrorAndAnUnknownToolGoBackToTheModel(t *testing.T) {
 	}
 }
 
-// toolResultText is the text of one Messages API tool_result block, whichever shape its content
-// takes.
 func toolResultText(block map[string]any) string {
 	switch content := block["content"].(type) {
 	case string:

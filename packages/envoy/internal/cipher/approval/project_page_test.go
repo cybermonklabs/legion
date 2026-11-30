@@ -21,14 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// privProject is the private project of the page's project tests: ada owns it and its access
-// list names ben, whose machine every request comes from; carol is on no list.
 const privProject = "PRIV"
 
-// projectRig is newRig with a Dispatch stand-in holding PRIV, served to the request machine and
-// the enrollment, and two secrets of PRIV beside the rig's four: PRIV_SECRET, ada's and human
-// tier, which ada approves; PRIV_SHARED, shared and human tier, which anyone signed in may approve
-// by owner and tier. profiles, each one entry's JSON, are the rig's profiles file, none for none.
 func projectRig(t *testing.T, profiles ...string) (*rig, *projectaccesstest.Server) {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -49,7 +43,6 @@ func projectRig(t *testing.T, profiles ...string) (*rig, *projectaccesstest.Serv
 	return r, dispatch
 }
 
-// nameProjects sets the projects enrollmentID's session names, as its enrollment recorded them.
 func (r *rig) nameProjects(t *testing.T, enrollmentID string, projects ...string) {
 	t.Helper()
 	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set projects=$2 where id=$1`, enrollmentID, projects); err != nil {
@@ -82,9 +75,6 @@ func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecd
 	return *created.RecordID
 }
 
-// TestTheApprovalPageShowsAPrivateSecretsProject: the page of a request for PRIV's secret, from
-// a session naming PRIV, says which project the secret belongs to, that it is private and that
-// the session names it, and which projects the session names.
 func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 	r, _ := projectRig(t)
 	enrollmentID, key := r.benSession(t, "ben-priv-box")
@@ -104,12 +94,6 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 	}
 }
 
-// TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource: PRIV_SHARED_READ, a profile of
-// PRIV_SHARED under a name of its own, belongs to PRIV as its source does. The page of a request
-// for it, from a session naming PRIV, says its project is PRIV, private and named by the session,
-// as TestTheApprovalPageShowsAPrivateSecretsProject's page says of PRIV_SECRET; and carol, outside
-// PRIV, who may approve the profile by owner and tier, gets the 404 an id no record has, as for
-// PRIV_SHARED (TestAnOutsiderSeesNoPrivateRequest).
 func TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource(t *testing.T) {
 	r, _ := projectRig(t, `{"name": "PRIV_SHARED_READ", "source": "PRIV_SHARED", "proxy": "example"}`)
 	enrollmentID, key := r.benSession(t, "ben-profile-box")
@@ -269,20 +253,8 @@ func TestASignInToAHiddenRequestNamesNoApprover(t *testing.T) {
 	}
 }
 
-// unansweredNote is what the page says of a request Dispatch cannot answer for: whether the
-// person may see it is unknown, so the page shows nothing of it and nothing decides it.
 const unansweredNote = "the secrets broker could not ask Dispatch whether you may see this request, so it shows nothing of it and cannot decide it until Dispatch answers. Try again shortly."
 
-// TestADispatchOutageShowsOnlyItsRequestAsUnavailable: nothing is tagged, and ben's request for
-// the shared secret names an issue, INFRA-12, beside one that names none. Both are listed for ben,
-// the person the session acts for (requests.responsiblePerson), and his page prints both while
-// Dispatch answers. Dispatch then cannot answer for a project, its person route still answering,
-// and he approves all he was shown: the request naming no issue is granted, and the one naming
-// INFRA-12 is decided by nobody and stays pending. The page he lands on answers 200 with each
-// outcome, the INFRA-12 one saying only that it is unavailable; the INFRA-12 request's own page
-// answers 503 showing that one request as unavailable and nothing of it, its reason included.
-// Once Dispatch answers it is shown and decidable again. (While the person route fails too, an
-// approval of either is refused, since it asks what kind of member the session's person is.)
 func TestADispatchOutageShowsOnlyItsRequestAsUnavailable(t *testing.T) {
 	up := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
 	access := &projectaccesstest.Swappable{}
@@ -406,14 +378,6 @@ func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *test
 	requireNoErrorLine(t, "approve all while Dispatch is down", capture.Records()[logged:])
 }
 
-// TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable: ben's page prints his request, and
-// then Dispatch stops answering altogether, its person route included. His approval is refused,
-// since the broker cannot learn whether ben is a restricted member, and the request stays
-// pending; the address it lands on carries the refusal's code, error. The page there answers 503:
-// it cannot learn whether he may decide secret requests either, so it shows him none and says to
-// try again shortly. The broker writes no ERROR line: Dispatch not answering is no fault of the
-// page's. Once Dispatch answers, the same address says the request is still pending because the
-// broker could not decide it.
 func TestAnApprovalWhosePersonDispatchCannotReadIsUnavailable(t *testing.T) {
 	access := &projectaccesstest.Swappable{}
 	up := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
@@ -530,8 +494,6 @@ func TestTheApprovalPageReadsTheMemberKindWithinItsBound(t *testing.T) {
 	}
 }
 
-// The page's own words for a person it shows no secret request: one Dispatch calls a restricted
-// member, and one whose member kind it cannot learn.
 const (
 	restrictedNote = "A person Dispatch calls a restricted member is no approver of a secret, and Dispatch calls you one, so this page shows you no secret request."
 	kindUnreadNote = "The secrets broker could not ask Dispatch whether you may decide secret requests, so this page shows you none, nor what became of a decision you made. Try again shortly."

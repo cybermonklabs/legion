@@ -95,7 +95,6 @@ type writeHold struct {
 	closeOnce   sync.Once
 }
 
-// heldConn is a connection whose writes pass through hold.
 type heldConn struct {
 	net.Conn
 	hold *writeHold

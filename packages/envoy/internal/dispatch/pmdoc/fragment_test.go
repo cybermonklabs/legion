@@ -52,13 +52,10 @@ func TestATildeRunPairsOnlyWithACloserItsOwnLength(t *testing.T) {
 	// A run of three or more is literal text to GFM (the third marker ends the sequence), so the
 	// `~~` closer is the only delimiter here, and the cut is what took its opener.
 	balanced(t, "x ~~~a~~ y", "x ~~~a y")
-	// Runs that do pair are the author's, at either length.
 	balanced(t, "a ~~struck~~ and ~one~ here", "a ~~struck~~ and ~one~ here")
-	// A cut that took the closer leaves the opener to drop, as it does for `**`.
 	balanced(t, "report ~~struck text the cut", "report struck text the cut")
 }
 
-// Delimiters inside a code span are code, never counted.
 func TestDelimitersInsideACodeSpanAreNeverCounted(t *testing.T) {
 	t.Parallel()
 	balanced(t, "`code with ** inside` and **bold**", "`code with ** inside` and **bold**")
@@ -66,7 +63,6 @@ func TestDelimitersInsideACodeSpanAreNeverCounted(t *testing.T) {
 	balanced(t, "``a ` tick`` stays", "``a ` tick`` stays")
 }
 
-// A snippet cut inside a link keeps the link's words.
 func TestASnippetCutInsideALinkKeepsTheLinksWords(t *testing.T) {
 	t.Parallel()
 	balanced(t, "read it and [link", "read it and link")
@@ -74,7 +70,6 @@ func TestASnippetCutInsideALinkKeepsTheLinksWords(t *testing.T) {
 	balanced(t, "docs](https://example.com/docs) and then", "docs and then")
 }
 
-// A fragment whose marks are balanced is left exactly as it is.
 func TestABalancedFragmentIsLeftExactlyAsItIs(t *testing.T) {
 	t.Parallel()
 	whole := "**Bold** then `code` and [a link](https://example.com) and ~~old~~ __u__ *i* _j_"
@@ -96,15 +91,12 @@ const (
 	snippetCore1 = snippetStart + "CORE" + snippetStop + snippetStart + "-1" + snippetStop
 )
 
-// snippetText is one text node of a snippet's display read: its text without the sentinels, the
-// types of its marks, and the type of the node holding it.
 type snippetText struct {
 	text   string
 	marks  []string
 	parent string
 }
 
-// snippetTexts is every text node of markdown read for display, in document order.
 func snippetTexts(markdown string) []snippetText {
 	var texts []snippetText
 	var walk func(node *Node)
@@ -128,8 +120,6 @@ func snippetTexts(markdown string) []snippetText {
 	return texts
 }
 
-// snippetTextHolding is the text node of markdown's display read that holds word, and whether
-// there is one.
 func snippetTextHolding(markdown, word string) (snippetText, bool) {
 	for _, text := range snippetTexts(markdown) {
 		if strings.Contains(text.text, word) {
@@ -212,7 +202,6 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 			check: readsText("The release is blocked on CORE-99 until it lands"),
 		},
 		{
-			// The window starts on an indented line: the snippet keeps the lines' indentation.
 			name: "an indented code block",
 			source: "Run these on the build host when the deploy finishes.\n\n    step one alpha bravo charlie\n" +
 				"    step two delta echo foxtrot\n    step three golf hotel india\n    run gyroscope calibrate now\n" +
@@ -297,7 +286,6 @@ func inCodeSpan(word string) func(*testing.T, string) {
 	}
 }
 
-// inLink checks that words read whole as the text of a link.
 func inLink(words string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -313,7 +301,6 @@ func inLink(words string) func(*testing.T, string) {
 	}
 }
 
-// readsText checks that the snippet's text, read for display, holds words whole.
 func readsText(words string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -327,7 +314,6 @@ func readsText(words string) func(*testing.T, string) {
 	}
 }
 
-// inCodeBlock checks that word reads inside a code block.
 func inCodeBlock(word string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
@@ -341,7 +327,6 @@ func inCodeBlock(word string) func(*testing.T, string) {
 	}
 }
 
-// readsNoBold checks that no text of the snippet is bold and none holds a `**` left over.
 func readsNoBold(t *testing.T, snippet string) {
 	t.Helper()
 	for _, text := range snippetTexts(snippet) {

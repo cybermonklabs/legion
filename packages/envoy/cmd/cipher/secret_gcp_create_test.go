@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_create_test.go
-//
-// secret create on GCP, against the fake Secret Manager of secret_gcp_test.go: the secret is made,
-// empty and with its tags, before the value is read, so the store's refusal of the create asks for
-// no value; a create that then stores no value deletes the secret it made, and names that secret
-// and the command that clears it when the store refuses the delete too.
 package main
 
 import (
@@ -29,14 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newTestID is the store's whole name of NEW_TEST, the secret these tests create.
 const newTestID = testGCPPrefix + "new-test"
 
-// clearEmptySecret is the command a refused delete names for clearing NEW_TEST's empty secret.
 const clearEmptySecret = "gcloud secrets delete agent-secrets-new-test --project " + testGCPProject
 
-// onFirstRead answers r's bytes to the form's read of standard input, and runs first once, before
-// the first of them reaches the form: at the moment the form reads the value.
 type onFirstRead struct {
 	r     io.Reader
 	first func()
@@ -51,8 +41,6 @@ func (o *onFirstRead) Read(p []byte) (int, error) {
 	return o.r.Read(p)
 }
 
-// useStdinThen makes value the secret forms' standard input for the rest of t, running first at
-// the form's first read of it.
 func useStdinThen(t *testing.T, value string, first func()) {
 	t.Helper()
 	restore := secretStdin
@@ -60,7 +48,6 @@ func useStdinThen(t *testing.T, value string, first func()) {
 	t.Cleanup(func() { secretStdin = restore })
 }
 
-// count is how many times calls names method.
 func count(calls []string, method string) int {
 	n := 0
 	for _, call := range calls {
@@ -155,8 +142,6 @@ func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
 	}
 }
 
-// requireNothingLeft fails t unless Secret Manager holds no secret and the broker was asked to
-// reread name once, answering it absent: what a create that discarded its empty secret leaves.
 func requireNothingLeft(t *testing.T, fake *gcptest.FakeSecretManager, broker *secretBroker, name string) {
 	t.Helper()
 	if n := fake.Written(); n != 0 {
@@ -615,7 +600,6 @@ func TestGCPSecretCreateDiscardRejectsReplacementDuringDelete(t *testing.T) {
 	}
 }
 
-// blockedStdin is a standard input that never answers a read, as a pipe whose writer never writes.
 type blockedStdin struct{}
 
 func (blockedStdin) Read([]byte) (int, error) { select {} }

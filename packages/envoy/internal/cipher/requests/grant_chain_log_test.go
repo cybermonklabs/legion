@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// approvedGrant is a live grant of names to enrollment enr, approved by approver, as the broker of
-// audience makes one: the request object, its record and the approval are all made while m
-// answers for audience, so a grant of anotherBroker carries a record signed for that address. m
-// answers for testAudience again before it returns, whatever the calls answered.
 func approvedGrant(t *testing.T, m *Machine, audience, enr string, key *ecdsa.PrivateKey, approver string, names ...string) (request Request, grantID string) {
 	t.Helper()
 	m.Audience = audience
@@ -43,14 +39,10 @@ func approvedGrant(t *testing.T, m *Machine, audience, enr string, key *ecdsa.Pr
 	return req, dec.GrantID
 }
 
-// failedChain is what one GrantChainInvalidMessage line names: the grant, the record its chain
-// rests on, the enrollment that holds it and the release that found it failing.
 type failedChain struct {
 	grant, record, enrollment, at string
 }
 
-// chainLines are the GrantChainInvalidMessage lines capture holds, each checked to be at WARN, as
-// the attributes they were written with, in the order they were written.
 func chainLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -63,10 +55,6 @@ func chainLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	return lines
 }
 
-// requireChainLines fails t unless capture holds exactly the GrantChainInvalidMessage lines want,
-// in that order, each carrying its four ids and a reason and no other key. The reason is the
-// refusal's text: ErrGrantChainInvalid's, then the chain's own, which for a record signed for
-// another broker address says "aud does not match".
 func requireChainLines(t *testing.T, capture *logtest.Recorder, want ...failedChain) {
 	t.Helper()
 	got := chainLines(t, capture)
@@ -98,7 +86,6 @@ func requireNoneLogged(t *testing.T, capture *logtest.Recorder, forbidden ...str
 	}
 }
 
-// objectParts are the header, the claims and the signature of each compact request object.
 func objectParts(compacts ...string) []string {
 	var parts []string
 	for _, c := range compacts {
@@ -107,9 +94,6 @@ func objectParts(compacts ...string) []string {
 	return parts
 }
 
-// TestAReleaseOfAGrantWhoseChainFailsIsLogged: the session's release of a grant whose record is
-// signed for another broker address is refused GRANT_CHAIN_INVALID, as before, and writes one
-// WARN line naming the grant, its record, the enrollment, at=values and the refusal's own text.
 func TestAReleaseOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
@@ -127,9 +111,6 @@ func TestAReleaseOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestReusingAGrantWhoseChainFailsIsLoggedAndAsksAfresh: an ask for the very names and lifetime
-// of a live grant whose chain fails gets no such grant back, as before, and writes one WARN line
-// at=reuse naming it; the session gets a new pending request of this broker instead.
 func TestReusingAGrantWhoseChainFailsIsLoggedAndAsksAfresh(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
@@ -164,9 +145,6 @@ func TestTheAirlocksReadOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestAGrantOfThisBrokerLogsNoFailedChain: the control. A grant whose record is signed for this
-// broker is released to the session and to the proxy, and handed back to the session's next ask
-// for the same names, and none of the three writes the line.
 func TestAGrantOfThisBrokerLogsNoFailedChain(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
@@ -197,10 +175,6 @@ func TestAGrantOfThisBrokerLogsNoFailedChain(t *testing.T) {
 	requireNoneLogged(t, capture, append(forbidden, objectParts(compact)...)...)
 }
 
-// TestADatabaseFailureInTheChainCheckLogsNoFailedChain: a chain check that cannot read the record
-// is no failed chain. The release answers the database's error as it is, not
-// ErrGrantChainInvalid, Create's reuse answers it too rather than asking afresh, and neither
-// writes the line, though the grant is one whose chain would fail once the record was read.
 func TestADatabaseFailureInTheChainCheckLogsNoFailedChain(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)

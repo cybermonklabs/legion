@@ -188,8 +188,6 @@ func TestAHandoffBeforeTheFirstWorkerEventDoesNotStartTheWorkTime(t *testing.T) 
 func TestEachCutCountsRootsOrChildren(t *testing.T) {
 	root := newIssue("INFRA-1").worked("architect", hour(0)).closedAt(hour(9))
 	child := newIssue("INFRA-2").under("INFRA-1").worked("implementer", hour(1)).closedAt(hour(8))
-	// An issue under a parent no Legion session ever worked is a root of its own: a Legion tree
-	// does not climb into the tracking issues above it.
 	tracking := newIssue("INFRA-9")
 	free := newIssue("INFRA-3").under("INFRA-9").worked("implementer", hour(2)).closedAt(hour(7))
 	population := fixture(hour(-24), hour(24), root, child, tracking, free)
@@ -244,7 +242,6 @@ func TestEachPhaseStartsAtItsRolesFirstEventAndEndsWhereTheNextStarts(t *testing
 	if !reflect.DeepEqual(hoursPerBar, want2) {
 		t.Fatalf("the bars are %v, want %v: the architect's design and accepting, and the implementer's phase from the plan handoff rather than from its own first event, which leaves the bar of no role empty", hoursPerBar, want2)
 	}
-	// Nothing was observed, so segments 2 and 3 can hold through nothing and every hour is idle.
 	if share := valueOf(w.phaseTime(t).IdleShare); share != 1 {
 		t.Errorf("the idle share = %g, want 1 before any observation exists", share)
 	}
@@ -300,9 +297,6 @@ func TestRetroIsOnTheImplementersBar(t *testing.T) {
 	}
 }
 
-// TestAPhaseStartsAtTheHandoffOrStatusThatMarksItWhenItsRoleWroteNoEvent: a role whose session
-// left no event on the issue still starts its phase, at the handoff the phase before it ended
-// with or at the status the workflow set.
 func TestAPhaseStartsAtTheHandoffOrStatusThatMarksItWhenItsRoleWroteNoEvent(t *testing.T) {
 	root := newIssue("INFRA-1").
 		worked("planner", hour(0)).
@@ -334,14 +328,10 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 		worked("planner", hour(4)).
 		handedOff("review", hour(6)).
 		closedAt(hour(8))
-	// A child no architect session of its own ever wrote on: its architect bar is its accepting
-	// phase alone, from its review handoff to its close.
 	plain := newIssue("INFRA-3").under("INFRA-1").
 		worked("implementer", hour(1)).
 		handedOff("review", hour(3)).
 		closedAt(hour(5))
-	// Dispatch recorded a slot an hour before this one's architect spoke, which is where its
-	// design phase begins.
 	admitted := newIssue("INFRA-4").
 		observe(legion.FieldSlot, hour(1), "2").
 		worked("architect", hour(2)).
@@ -363,8 +353,6 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 			}
 		})
 	}
-	// The child with its own architect holds a design hour and two accepting ones; the one
-	// without holds its two accepting hours and no design hour at all.
 	if bar := barOf(t, windowOf(population, ScopeChildren), "architect"); bar.Hours != 5 {
 		t.Fatalf("the two children's architect bar = %g hours, want 5: one design hour and two accepting of INFRA-2, and the two accepting of INFRA-3", bar.Hours)
 	}
@@ -373,11 +361,6 @@ func TestAnIssuesOwnArchitectEventsGiveItADesignPhase(t *testing.T) {
 	}
 }
 
-// TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem: "Each phase ends, and the next one
-// starts, at the earlier of the phase's own handoff and the next role's first event ... So a
-// handoff starts the next phase, and no hour between phases is left over" (the spec's "Phase
-// boundaries before observations"). The implementer here hands off two hours before the tester
-// speaks and the tester three before the reviewer does, and neither gap is left on no bar.
 func TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem(t *testing.T) {
 	root := newIssue("INFRA-1").
 		worked("implementer", hour(0)).
@@ -404,16 +387,6 @@ func TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem(t *testing.T) {
 	}
 }
 
-// The fallback timeline follows the order of the steps the issue's plan names, not the default
-// steps' order. Under `implementer reviewer tester` the implement handoff starts reviewing, the
-// review handoff starts testing, the tester's first event is no step back, and the test handoff,
-// the last step's, starts the retro. Each mark reads the version of the plan written last at or
-// before it, or the first version where it falls before every version: the implement handoff at
-// hour 2 reads a first version written at hour 2.5, and under a later version written at hour 4
-// the marks before hour 4 read the first version and the marks after it the later one.
-// `needs_review` names the first of reviewing and accepting that the line holds: accepting under
-// `implementer acceptance reviewer`. The controls are the same event logs with no plan, read in
-// the default steps' order.
 func TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan(t *testing.T) {
 	events := func() *Issue {
 		return newIssue("INFRA-1").
@@ -475,8 +448,6 @@ func TestTheNoRoleBarHoldsAwaitingPersonAndHeld(t *testing.T) {
 	if bar.Hours != 2 {
 		t.Fatalf("the no-role bar = %g hours, want the awaiting_person hour and the held one", bar.Hours)
 	}
-	// The hour the daemon recorded the issue in `awaiting_person` is segment 1 of that bar; the
-	// held hour is no wait on a person, so it is idle.
 	if bar.Segments != (Segments{WaitingOnPerson: 1, Idle: 1}) {
 		t.Fatalf("the no-role bar is %+v, want the awaiting_person hour waiting on a person and the held one idle", bar.Segments)
 	}
@@ -538,8 +509,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 		statusAt(hour(1), "testing").
 		worked("reviewer", hour(2)).
 		statusAt(hour(2), "needs_review").
-		// The reviewer asked for changes: implementing, testing and reviewing again, each named
-		// by the status alone, and the round's review handoff starts the accepting that follows.
 		statusAt(hour(3), "in_progress").
 		statusAt(hour(4), "testing").
 		statusAt(hour(5), "needs_review").
@@ -547,9 +516,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 		statusAt(hour(8), "done").
 		closedAt(hour(8))
 	population := fixture(hour(-24), hour(24), issue)
-	// The admission's `in_progress` at hour -1 starts no phase ("A status write such as the
-	// `in_progress` of admission starts no phase", the spec's "What starts planning"), and this
-	// issue has no planner event, so its timeline opens at its implementer's first event.
 	want := []string{
 		"implementing 0-1", "testing 1-2", "reviewing 2-3", "implementing 3-4",
 		"testing 4-5", "reviewing 5-6", "accepting 6-8",
@@ -559,7 +525,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 	}
 	w := windowOf(population, ScopeAll)
 	hoursPerBar, whole := w.hoursPerBar(t)
-	// The hour before the first worker event is on no bar, whatever phase named it.
 	want2 := map[string]float64{
 		"architect": 2, "planner": 0, "implementer": 2, "tester": 2, "reviewer": 2, "merger": 0, barNoRole: 0,
 	}
@@ -579,12 +544,6 @@ func TestAfterASendBackTheDispatchStatusSetsThePhase(t *testing.T) {
 	}
 }
 
-// TestARolesFirstEventAfterItsPhaseHasPassedLeavesThePhaseUnchanged: "A role's first event starts
-// that role's phase only when that phase is later in the workflow than the furthest phase the
-// issue has yet reached; otherwise the event is passed over and the phase is unchanged" (the
-// spec's "No re-entry by a first event"). The statuses below took the issue through testing into
-// reviewing before its tester first wrote on it, during the review: the review runs on to its
-// handoff, and no hour of it goes back to testing.
 func TestARolesFirstEventAfterItsPhaseHasPassedLeavesThePhaseUnchanged(t *testing.T) {
 	issue := newIssue("INFRA-1").
 		worked("implementer", hour(0)).
@@ -694,12 +653,6 @@ func TestAfterASendBackARolesFirstEventStartsNoPhase(t *testing.T) {
 	}
 }
 
-// TestPlanningStartsAtTheFirstPlannerEventAndNotTheAdmissionWrite: "For an issue with no design
-// phase, [planning] starts at the first planner event, as every other role's phase starts at its
-// role's first event. A status write such as the `in_progress` of admission starts no phase" (the
-// spec's "What starts planning"). The issue below has no architect event, so it has no design
-// phase, and the workflow's admission write two hours before its planner spoke opens nothing: its
-// first phase is the planning its planner's own first event starts.
 func TestPlanningStartsAtTheFirstPlannerEventAndNotTheAdmissionWrite(t *testing.T) {
 	issue := newIssue("INFRA-1").
 		statusAt(hour(-2), "in_progress").
@@ -742,8 +695,6 @@ func TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar(t *testing.T) {
 		handedOff("implement", hour(3)).
 		closedAt(hour(5))
 	population := fixture(hour(-24), hour(24), issue)
-	// The implementing the plan handoff starts at hour 2 reaches back to the handoff that opened
-	// the work time, so the two hours between them are on the implementer's bar and not on none.
 	want := []string{"implementing 0-3", "testing 3-5"}
 	if got := timelineOf(population, issue); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
@@ -766,13 +717,6 @@ func TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar(t *testing.T) {
 	}
 }
 
-// TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar: the same rule on the other timeline.
-// The hours before an issue's first observation are the event log's to name (the spec's
-// "Statuses before observations"), so the first observed phase is the issue's first phase only
-// where the event log names none before it: here, an issue whose Legion work opens with a
-// handoff naming no phase two hours before Dispatch first observed it. Those hours are on the bar
-// of the phase it is first seen in, as the fallback's are, or the seven bars would not add up to
-// the work time.
 func TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar(t *testing.T) {
 	issue := newIssue("INFRA-1").
 		handedOff("retro", hour(0)).
@@ -802,15 +746,6 @@ func TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar(t *testing.T) {
 	}
 }
 
-// TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents: "An issue in flight when its
-// first observation is stored takes its phases from observations only from that observation on.
-// Its hours before it come from these status rules, so they keep the phases its events mark
-// rather than all falling on the first phase the sampler saw" (the spec's "Statuses before
-// observations"). The issue below was implemented, tested, reviewed and sent back before the
-// first observation of it found it implementing at hour 4; from there the daemon's phases name
-// its second round. Metric 3 reads the same two halves: the status history's first round and its
-// send-back before hour 4, and the observed second round after it, whose `needs_review` status
-// is the observations' to count and not the status history's.
 func TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents(t *testing.T) {
 	issue := newIssue("INFRA-1").
 		worked("implementer", hour(0)).
@@ -1073,8 +1008,6 @@ func TestAStepRolesBarCountsEveryFinishedIssueOfTheWindow(t *testing.T) {
 	}
 }
 
-// TestAMedianInterpolatesBetweenTheClosestRanks: "Medians and p90s use linear interpolation
-// between the closest ranks".
 func TestAMedianInterpolatesBetweenTheClosestRanks(t *testing.T) {
 	for _, one := range []struct {
 		name   string

@@ -1,9 +1,3 @@
-// requester_rule_e2e_test.go is INFRA-1417's production-like proof: the REAL compiled broker
-// binary and the REAL compiled agent-secrets client, driven over sockets against a real Postgres,
-// with the requesters tag deciding every answer. Nothing here is a unit test — the binaries are
-// the ones cmd/cipherd and cmd/cipher build, the schema is a fresh one on the test server,
-// the policy comes from a memory store file the broker reads off disk, and every refusal is read
-// off the client's own output rather than out of the broker's internals.
 package main
 
 import (
@@ -140,10 +134,6 @@ const (
 	// policy.Secret.ScopeURLs puts back in front of each name the tag holds.
 	requesterScopePrefix = "https://www.googleapis.com/auth/"
 
-	// requesterUnboundSecret is this leg's negative case: a google-service-account secret tagged
-	// exactly as a well-formed one, so the policy serves it, which BROKER_SERVICE_ACCOUNT_SECRETS
-	// names nowhere. Its release is refused at the mint with secrets.ErrMintNotBound, before any
-	// call reaches Google, and nothing else in this run asks for it.
 	requesterUnboundSecret = "GCP_UNBOUND"
 	// requesterUnboundAccount is the account its stored value names, which the deployment binds
 	// to no secret at all.
@@ -353,9 +343,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 	})
 
-	// This issue's own case, end to end through the binaries: a Legion pod asks for an
-	// administrator's Google service-account grant, the owner approves it, and the token the
-	// broker mints carries exactly the Workspace scopes the secret lists.
 	t.Run("a pod of legion-daemon is granted GCP_ADMIN by its owner and reads a token of exactly its scopes", func(t *testing.T) {
 		code, stdout, stderr := daemonPod.run(t, cli, base, "request", requesterGCPAdmin, "--ttl", requesterTTL,
 			"--reason", "the daemon pod needs its owner's admin grant")
@@ -374,7 +361,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 		recordID := path.Base(approveURLFrom(t, stdout))
 
-		// jason approves it on the broker's own page, as the owner does.
 		browser := ciphertest.NewBrowser(t, base, http.DefaultTransport, issuer)
 		browser.SignIn(t, recordID, ciphertest.Person(jason))
 		form := ciphertest.DecisionForm(t, browser.Page(t, recordID).Body, recordID)
@@ -415,8 +401,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 	})
 
-	// The leg's negative case: the deployment, not the stored value, chooses the account, so a
-	// secret the deployment binds to none releases nothing however well-formed its tags are.
 	t.Run("a google-service-account secret the deployment binds to no account is refused at the mint", func(t *testing.T) {
 		before := len(google.mints())
 		code, stdout, stderr := adityaSession.run(t, cli, base, requesterUnboundSecret, "--ttl", requesterTTL,
@@ -430,7 +414,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 				t.Fatalf("the client's own output does not carry %q:\nstderr: %s\nthe session must read which secret released nothing and that its binding is why", want, stderr)
 			}
 		}
-		// The operator's own line, the one that says the deployment's binding is what to fix.
 		record := broker.AwaitRecord(t, requests.MintFailedMessage, map[string]any{"name": requesterUnboundSecret})
 		if record["class"] != "binding" {
 			t.Fatalf("the broker's %q line for %s carries class %v, want binding: %v", requests.MintFailedMessage, requesterUnboundSecret, record["class"], record)
@@ -447,8 +430,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 	})
 
-	// The negative control, in this same run: a secret that lists nobody is decided by owner and
-	// tier alone, exactly as it was before the requesters tag existed.
 	var openRecordID string
 	t.Run("a secret with no requesters is still an approval request to its owner", func(t *testing.T) {
 		code, stdout, stderr := jasonSession.run(t, cli, base, "request", requesterOpenSecret,
@@ -474,8 +455,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		t.Logf("%s waits on %s at %s", requesterOpenSecret, sami, approve)
 	})
 
-	// The approver's own path, which no other row reaches: a request that was pending while the
-	// list still named its person, approved after the list dropped them.
 	t.Run("approving a pending request the list no longer allows records a policy denial", func(t *testing.T) {
 		code, stdout, stderr := jasonSession.run(t, cli, base, "request", requesterAzureAdmin, "--ttl", requesterTTL,
 			"--reason", "checking an approval after the list drops the requester")
@@ -492,7 +471,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		fakeStore.retag(t, requesterAzureAdmin, policy.TagRequesters, requesterDaemonService+" "+sami)
 		fakeStore.reread(t, broker, databaseURL, requesterAzureAdmin)
 
-		// sami approves it on the broker's own page, as the owner does.
 		browser := ciphertest.NewBrowser(t, base, http.DefaultTransport, issuer)
 		browser.SignIn(t, recordID, ciphertest.Person(sami))
 		form := ciphertest.DecisionForm(t, browser.Page(t, recordID).Body, recordID)
@@ -637,8 +615,6 @@ type requesterSession struct {
 	service      string
 }
 
-// actor is who this session acts as in an assertion's own words: the person it is signed in as,
-// or, for a pod, the registered service it proves.
 func (s requesterSession) actor() string {
 	if s.person != "" {
 		return s.person
@@ -646,9 +622,6 @@ func (s requesterSession) actor() string {
 	return "a pod of " + s.service
 }
 
-// run runs the real agent-secrets binary as this session and answers its exit code and both
-// streams. It fails t only when the process could not be run at all: a nonzero exit is an answer
-// this test reads, not a failure of the harness.
 func (s requesterSession) run(t *testing.T, cli, brokerURL string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	cmd := exec.Command(cli, args...)
@@ -800,8 +773,6 @@ func signInOnSharedBox(t *testing.T, live *liveBroker, boxKey *ecdsa.PrivateKey,
 	return launcher{key: boxKey, credentialID: credentialID}
 }
 
-// cliField is the value agent-secrets printed for the line "<name>: <value>", failing t when it
-// printed no such line: every assertion that reads one names the field it wanted.
 func cliField(t *testing.T, out, name string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(out, "\n") {
@@ -813,11 +784,8 @@ func cliField(t *testing.T, out, name string) string {
 	return ""
 }
 
-// approveURLPattern reads the page a pending request waits on out of the sentence agent-secrets
-// prints for it (the CLI's waitingOn), which ends in ": <url>".
 var approveURLPattern = regexp.MustCompile(`approve it on the secrets broker: (\S+)`)
 
-// approveURLFrom is the approval page agent-secrets named for a pending request.
 func approveURLFrom(t *testing.T, out string) string {
 	t.Helper()
 	match := approveURLPattern.FindStringSubmatch(out)
@@ -827,8 +795,6 @@ func approveURLFrom(t *testing.T, out string) string {
 	return match[1]
 }
 
-// denialPattern reads the request id out of the exec form's own denial line on stderr
-// ("agent-secrets: request <id> to <source> was denied: <detail>").
 var denialPattern = regexp.MustCompile(`agent-secrets: request (\S+) to .* was denied`)
 
 // requestIDFromDenial is the request the client says was denied, so the grant-log row the review
@@ -851,7 +817,6 @@ type requesterStore struct {
 	rows []memory.Secret
 }
 
-// newRequesterStore writes the run's six secrets and answers the store that holds them.
 func newRequesterStore(t *testing.T) *requesterStore {
 	t.Helper()
 	s := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
@@ -892,7 +857,6 @@ func newRequesterStore(t *testing.T) *requesterStore {
 			policy.TagRequesters: aditya,
 			policy.TagMaxGrant:   requesterMaxGrant,
 		}),
-		// The negative control: no requesters tag at all, and so no max-grant either.
 		requesterRow(requesterOpenSecret, sami, policy.TierHuman, requesterOpenValue, nil),
 	}}
 	s.write(t)
@@ -912,8 +876,6 @@ func requesterStoreName(name string) string {
 	return testSecretsPrefix + slug
 }
 
-// requesterRow is one secret of the memory store: its place in the store (requesterStoreName),
-// its owner, its tier and whatever of this feature's tags the row sets.
 func requesterRow(name, owner, tier, value string, extra map[string]string) memory.Secret {
 	row := memory.Secret{
 		Name:  requesterStoreName(name),
@@ -926,7 +888,6 @@ func requesterRow(name, owner, tier, value string, extra map[string]string) memo
 	return row
 }
 
-// write puts the store's rows in the file the broker follows.
 func (s *requesterStore) write(t *testing.T) {
 	t.Helper()
 	content, err := json.MarshalIndent(map[string]any{"secrets": s.rows}, "", "  ")
@@ -1008,14 +969,12 @@ func (g *fakeGoogle) env() []string {
 	}
 }
 
-// connects is every host the broker asked the proxy to reach, newest last.
 func (g *fakeGoogle) connects() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.connect)
 }
 
-// mints is every IAM path the broker asked for a token at, newest last.
 func (g *fakeGoogle) mints() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1026,16 +985,12 @@ func (g *fakeGoogle) mints() []string {
 	return paths
 }
 
-// mintRequests is every call the IAM endpoint answered whole, newest last: each path with the
-// scopes it was asked for.
 func (g *fakeGoogle) mintRequests() []mintRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.minted)
 }
 
-// startFakeGoogle starts both endpoints and the proxy in front of the TLS one, and stops them
-// when t ends.
 func startFakeGoogle(t *testing.T) *fakeGoogle {
 	t.Helper()
 	g := &fakeGoogle{}

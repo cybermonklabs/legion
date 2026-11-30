@@ -242,9 +242,6 @@ func TestTableRowInsertPadsRowsToContainingTableWidth(t *testing.T) {
 	assertRenderedMarkdown(t, out, "| Key | Value |\n| --- | --- |\n| A10 | old |\n| A11 |  |\n")
 }
 
-// List content anchored on a block inside a list is spliced into that list, beside the item
-// holding the anchor: the boundary ListBoundary answers, where the splice's own fitting rule takes
-// the content as items of that list (fitReplacement).
 func TestListBoundaryPlacesContentBesideTheAnchoredItem(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("- a\n  - x\n  - y\n- b\n")

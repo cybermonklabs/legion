@@ -29,8 +29,6 @@ func listeningDescriptor(t *testing.T) (string, *net.TCPAddr) {
 	return strconv.Itoa(int(file.Fd())), listener.Addr().(*net.TCPAddr)
 }
 
-// With ENVOY_LISTEN_FD and neither ENVOY_LISTEN_HOST nor PORT given (empty is not given), the
-// listener's address is the socket's own, not 127.0.0.1 on the default port.
 func TestLoadTakesTheInheritedSocketsAddress(t *testing.T) {
 	descriptor, addr := listeningDescriptor(t)
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
@@ -48,7 +46,6 @@ func TestLoadTakesTheInheritedSocketsAddress(t *testing.T) {
 	}
 }
 
-// ENVOY_LISTEN_HOST and PORT, when given beside ENVOY_LISTEN_FD, must name the socket's address.
 func TestLoadRefusesASettingThatIsNotTheInheritedSocketsAddress(t *testing.T) {
 	descriptor, addr := listeningDescriptor(t)
 	other := strconv.Itoa(addr.Port%65535 + 1)
@@ -108,8 +105,6 @@ func TestLoadLeavesAllowedHostsEmptyWhenUnset(t *testing.T) {
 	}
 }
 
-// An entry that is no host is refused by its position in the list, never its text: a made-up
-// credential in a URL's userinfo, pasted there, is the last row.
 func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 	const credential = "madeUpHostsUser0123:madeUpHostsPassword0123"
 	for _, entry := range []string{"hub.internal.example:9020", "http://hub.internal.example", "hub.internal.example/v1", "[2001:db8::1]:9020", ".", "hub.internal.example]", "::1]", "-hub.internal.example", "hub_name", "*", "192.0.2.10:9020", "192.0.2.10:", "cafe:80", "dead.beef:443", "1:2", "[192.0.2.10]", "[cafe]", "[abc.def]", "cafe:9020", "a:b", "https://" + credential + "@hub.internal.example"} {
@@ -126,8 +121,6 @@ func TestLoadRefusesAllowedHostsWithAPortSchemeOrPath(t *testing.T) {
 	}
 }
 
-// loadWith runs Load with ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE
-// as values says: a variable values lacks is unset.
 func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
@@ -177,8 +170,6 @@ func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testin
 	}
 }
 
-// Load refuses a replica count, a byte limit or a session maximum age its parser refuses, naming
-// the variable and the value.
 func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"ENVOY_NATS_REPLICAS", "6"},

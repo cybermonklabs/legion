@@ -23,7 +23,6 @@ func userFile(home string) string {
 	return filepath.Join(home, ".config", "legion", "envoy.json")
 }
 
-// checkoutFile is the checkout's envoy.json under cwd.
 func checkoutFile(cwd string) string {
 	return filepath.Join(cwd, ".envoy", "envoy.json")
 }
@@ -165,8 +164,6 @@ func TestLoadEnvironmentOverridesMergedConfig(t *testing.T) {
 	}
 }
 
-// Each refusal names the variable, and a NATS_URLS entry by its position, and holds none of the
-// value: the rows with a made-up password in a URL's userinfo fail when the value prints.
 func TestLoadRejectsInvalidEnvironmentOverrides(t *testing.T) {
 	const madeUp = "madeUpDispatchPassword"
 	withPassword := "https://legion:" + madeUp + "@dispatch.example"
@@ -236,10 +233,6 @@ func TestLoadRefusesTopLevelNatsURLs(t *testing.T) {
 	}
 }
 
-// The OpenCode-era user file is not read. While it is the only user file beside the current one's
-// directory, Load refuses, naming both paths and the move, whatever the environment overrides; once
-// the new file exists, the old one is ignored. An XDG_CONFIG_HOME naming another directory is not
-// where the old file belongs, so nothing refuses there.
 func TestLoadRefusesTheOldUserFile(t *testing.T) {
 	home := t.TempDir()
 	oldPath := filepath.Join(home, ".config", "opencode", "envoy.json")
@@ -336,8 +329,6 @@ func TestLoadReadsNatsURLsFromAnEnvoySectionThatIsOff(t *testing.T) {
 	}
 }
 
-// The OpenCode-era checkout file is not read, whatever it holds, and nothing in it is refused: while
-// the checkout has no .envoy/envoy.json, one Warning names the rename.
 func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 	cwd := t.TempDir()
 	oldPath := filepath.Join(cwd, ".opencode", "envoy.json")
@@ -419,7 +410,6 @@ func TestLoadNamesNoMoveAcrossFilesystems(t *testing.T) {
 	}
 }
 
-// A repository may hold a regular file named .envoy: no checkout file is there to read.
 func TestLoadReadsNoCheckoutFileThroughARegularFile(t *testing.T) {
 	home := t.TempDir()
 	cwd := t.TempDir()

@@ -32,15 +32,6 @@ func sign(t *testing.T, key ed25519.PrivateKey, lines []string) string {
 	return sig
 }
 
-// Each forgery a writer of the broker's tables could make is refused, naming the reason: a record
-// with no signature, one signed by another key, a genuine record copied onto another key, a
-// genuine older record read after a newer gen was accepted, another genuine record at the gen
-// already accepted, a genuine record at a higher gen signed more than SignedAtSkew before the one
-// accepted (a record of an earlier history of the tables), and a value changed after signing. A
-// genuine record verifies, the record accepted reads again at its gen, and a higher gen signed
-// within the allowance before it is accepted, so the refusals are the verifier's and not a reader
-// that refuses everything. The fork row fails on a floor that keeps the gen alone, as it did at
-// bb2b623923, and the backdated row on one that keeps no signing time, as at 4a4ebd8787.
 func TestASignedRecordRefusesForgeriesAndReplays(t *testing.T) {
 	operator, operatorKey := newKey(t)
 	_, otherKey := newKey(t)
@@ -172,8 +163,6 @@ func TestTheFloorAdmitsWithoutMovingAndKeepsTheLatestSigningTime(t *testing.T) {
 	if !errors.Is(err, signedrecord.ErrBackdated) {
 		t.Errorf("after gen 3 signed 4 minutes before gen 2, gen 4 signed 6 minutes before gen 2 was read as %v, want ErrBackdated", err)
 	} else if !strings.Contains(err.Error(), "before gen 2 signed at") || !strings.Contains(err.Error(), "12:00:00") {
-		// The refusal names the gen whose time it judged by, gen 2, not the floor's gen 3, whose time
-		// is 4 minutes earlier: fails while it prints gen 3 beside gen 2's time, as at 3d48321338.
 		t.Errorf("the refusal %q does not name gen 2 and its time, the latest signing time accepted", err)
 	}
 }
@@ -218,10 +207,6 @@ func TestAFutureSigningTimeIsJudgedByTheReadersClock(t *testing.T) {
 	}
 }
 
-// A gen judged against the reader's clock, because the latest signing time is more than the
-// allowance ahead of it, is refused naming that clock, not the far-future time and its gen, which
-// it was not compared with. Fails while the refusal prints "before gen 4 signed at" beside the
-// far-future time, as at c23c8c1b87.
 func TestARefusalJudgedByTheClockNamesTheClock(t *testing.T) {
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	err := signedrecord.NotBackdated(5, now.Add(-6*time.Minute), 4, now.Add(20*time.Minute), now)
@@ -234,14 +219,6 @@ func TestARefusalJudgedByTheClockNamesTheClock(t *testing.T) {
 	}
 }
 
-// A signature names the key that made it: Sign writes <key id>.<signature>, the key id KeyID's
-// fingerprint of the public half (the unpadded base64url of the first 8 bytes of its SHA-256),
-// which holds no key material. Verify picks the listed key by that id: a list holding the key, a
-// retired key beside it, verifies; a list without it answers *UnlistedKeyError carrying the id,
-// which is ErrBadSignature too; a listed key that did not sign these lines is ErrBadSignature
-// naming its id; and a key id that is not one is a signature that does not decode, so no text a
-// writer puts there reaches an error. Fails while Sign writes no key id, as at c23c8c1b87, or
-// Verify answers an unlisted key with a bare ErrBadSignature.
 func TestASignatureNamesItsKeyAndVerifyPicksTheListedKeyByIt(t *testing.T) {
 	operator, operatorKey := newKey(t)
 	retired, _ := newKey(t)
@@ -360,10 +337,6 @@ func TestAFieldHoldingALineBreakIsRefused(t *testing.T) {
 	}
 }
 
-// A record's digest line must be a SHA-256 digest in lowercase hex, which Record writes for a JSON
-// value: lines whose digest is anything else, built by hand, are refused by Sign and Verify
-// (ErrBadField), as a value that is not JSON is. Fails if the check reads a sentinel string at the
-// digest's position: a hand-built digest of "abc" signs.
 func TestARecordWhoseDigestIsNoSHA256IsRefused(t *testing.T) {
 	operator, operatorKey := newKey(t)
 	good := signedrecord.Record("h", "done", "hold", 1, []byte(`{}`))
@@ -404,9 +377,6 @@ func TestEachKindOpensWithItsTag(t *testing.T) {
 	}
 }
 
-// A record's delete is signed over the record's hold id, kind, key and the gen it deletes, under
-// its own tag: a delete signed over one gen does not verify over another, so an old signature
-// cannot delete a newer record, and a record write's signature does not verify as a delete.
 func TestARecordDeleteIsSignedOverTheGenItDeletes(t *testing.T) {
 	operator, operatorKey := newKey(t)
 	keys := []ed25519.PublicKey{operator}

@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// negotiated is the protocol an answer's TLS agreed, "" for an answer that came over none.
 func negotiated(answer *http.Response) string {
 	if answer.TLS == nil {
 		return ""
@@ -54,7 +53,6 @@ func negotiated(answer *http.Response) string {
 	return answer.TLS.NegotiatedProtocol
 }
 
-// noPlaceholder fails the row when any header the service received names the placeholder.
 func noPlaceholder(t *testing.T, header http.Header) {
 	t.Helper()
 	for name, values := range header {
@@ -217,7 +215,6 @@ func (g *grpcStand) record(ctx context.Context) {
 	g.seen = append(g.seen, md.Copy())
 }
 
-// calls is the metadata of every call the stand-in received, in order.
 func (g *grpcStand) calls() []metadata.MD {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -238,8 +235,6 @@ func (g *grpcStand) Check(ctx context.Context, request *grpc_health_v1.HealthChe
 	return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}, nil
 }
 
-// Watch streams three answers and ends with a trailer of its own, or, for the "long" service, one
-// answer and then nothing until its call ends.
 func (g *grpcStand) Watch(request *grpc_health_v1.HealthCheckRequest, stream grpc.ServerStreamingServer[grpc_health_v1.HealthCheckResponse]) error {
 	g.record(stream.Context())
 	serving := &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}
@@ -295,8 +290,6 @@ func grpcThrough(t *testing.T, r *rig) (*grpcStand, grpc_health_v1.HealthClient)
 	return stand, grpc_health_v1.NewHealthClient(client)
 }
 
-// connectThrough opens a tunnel to target through the proxy at addr with password as its proxy
-// password, and answers the tunnel once the proxy has answered 200.
 func connectThrough(ctx context.Context, addr, target, password string) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -461,8 +454,6 @@ func TestAGRPCStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
 	}
 }
 
-// streamStandIn makes the stand-in service answer every call with a line every few milliseconds,
-// each flushed, until the call ends, and answers the channel the error it ended with is sent on.
 func streamStandIn(r *rig) chan error {
 	ended := make(chan error, 1)
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
@@ -733,8 +724,6 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	if got := cuts[0].fields["status"]; got != int64(http.StatusForbidden) {
 		t.Errorf("the cut logged the status %v, want 403", got)
 	}
-	// A new call for the same slot is refused in those words: the open call and the new one are
-	// held to one rule.
 	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
 	if refused.StatusCode != http.StatusForbidden || !strings.Contains(body, noAcmeValue) {
 		t.Fatalf("a new call for acme's slot was answered %d %q, want 403 naming %q", refused.StatusCode, body, noAcmeValue)
@@ -780,8 +769,6 @@ type h2Conn struct {
 	next    uint32
 }
 
-// h2Through opens that connection: a CONNECT with the grant's password, a TLS handshake offering
-// h2 alone, the client preface and an empty SETTINGS frame.
 func h2Through(t *testing.T, r *rig) *h2Conn {
 	t.Helper()
 	answer, conn, reader := r.connectRaw(net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder))
@@ -808,9 +795,6 @@ func h2Through(t *testing.T, r *rig) *h2Conn {
 	return c
 }
 
-// h2Answer is what one stream was answered: its status and its body, or the code the stream was
-// reset with, and whether the HEADERS frame that carried its status ended the stream, which is how
-// an answer with no body arrives whole.
 type h2Answer struct {
 	status       string
 	body         string
@@ -819,8 +803,6 @@ type h2Answer struct {
 	headersEnded bool
 }
 
-// stream sends one stream of these header fields, its request ended with them, and reads the
-// connection until that stream ends, answered or reset.
 func (c *h2Conn) stream(fields []hpack.HeaderField) h2Answer {
 	c.t.Helper()
 	id := c.next
@@ -888,8 +870,6 @@ func (c *h2Conn) stream(fields []hpack.HeaderField) h2Answer {
 	}
 }
 
-// h2Fields is a request's header fields: the four pseudo-header fields of an ordinary request,
-// and then the rest.
 func h2Fields(method, scheme, authority, path string, rest ...hpack.HeaderField) []hpack.HeaderField {
 	return append([]hpack.HeaderField{
 		{Name: ":method", Value: method},
@@ -983,8 +963,6 @@ func TestEachStreamOfOneH2ConnectionIsDecidedOnItsOwn(t *testing.T) {
 	}
 }
 
-// send opens one stream of these header fields, its request ended with them, and answers its id;
-// the row reads the connection itself (readFrame).
 func (c *h2Conn) send(fields []hpack.HeaderField) uint32 {
 	c.t.Helper()
 	id := c.next
@@ -1001,11 +979,6 @@ func (c *h2Conn) send(fields []hpack.HeaderField) uint32 {
 	return id
 }
 
-// readFrame reads the connection's next frame that is not one of the connection's own -
-// SETTINGS, PING and WINDOW_UPDATE, answered here where they ask for an answer - waiting for it as
-// every wait of these tests waits (readDeadline), and fails the row naming what it waited for
-// when that wait gives up. A GOAWAY fails the row: no row here expects the proxy to close the
-// connection.
 func (c *h2Conn) readFrame(what string) http2.Frame {
 	c.t.Helper()
 	for {
@@ -1072,8 +1045,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		workerName: {Slots: map[string]string{requests.SlotValue: workerValue}},
 		betaName:   {Slots: map[string]string{requests.SlotValue: betaValue}},
 	})
-	// The service streams a line every few milliseconds on each path until its call ends, and
-	// says on that path's channel how it ended.
 	ended := map[string]chan error{workerPath: make(chan error, 1), betaPath: make(chan error, 1)}
 	r.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
 		done, ok := ended[seen.Path]
@@ -1096,8 +1067,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	})
 
 	c := h2Through(t, r)
-	// Every stream opens with no receive window: the command reads no byte of either answer
-	// until it says so.
 	if err := c.framer.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0}); err != nil {
 		t.Fatalf("write SETTINGS: %v", err)
 	}
@@ -1120,7 +1089,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		}
 	}
 
-	// The operator withholds the worker name and keeps beta.
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
@@ -1141,8 +1109,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 		t.Errorf("the service's worker call ended with %v, want it cancelled", err)
 	}
 
-	// Both windows open: the worker stream, reset, carries nothing, and beta reads the service's
-	// answer, which the grant still carries.
 	for _, id := range []uint32{worker, beta} {
 		if err := c.framer.WriteWindowUpdate(id, 1<<16); err != nil {
 			t.Fatalf("open stream %d's window: %v", id, err)

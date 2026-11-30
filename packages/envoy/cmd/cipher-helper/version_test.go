@@ -1,5 +1,3 @@
-// packages/envoy/cmd/cipher-helper/version_test.go
-
 package main
 
 import (

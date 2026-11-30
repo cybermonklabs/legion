@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// aVersion is a document version as Dispatch stores one: requirement blocks, checks whose
-// `serves` names blocks of an issue's primary document, of another of its documents and of a
-// project's document, pinned and unpinned, a block id that holds a character a reference
-// percent-encodes, a check repeating an earlier check's id, a check nested in a callout, and the
-// paragraphs and headings around them, which are no typed blocks.
 const aVersion = "# The design\n\n" +
 	"A paragraph before any block.\n\n" +
 	":::requirement{#r1-ancestor}\n**R1.** The first requirement.\n:::\n\n" +
@@ -27,11 +22,6 @@ const aVersion = "# The design\n\n" +
 	":::check{#k4}\nA check that serves nothing.\n:::\n\n" +
 	"A closing paragraph.\n"
 
-// A version reads as its typed blocks in document order, each with its id, its type and the
-// references its `block[]` attributes hold, each parsed into the issue or project, the document,
-// the decoded block id and the pin it names. The paragraphs and the heading are no typed blocks,
-// the check repeating k1's id is not listed (the block index takes the first holder of an id),
-// and the callout holding a check lends it none of the check's references.
 func TestReadAnswersTheTypedBlocksOfAVersionInDocumentOrder(t *testing.T) {
 	want := []Block{
 		{ID: "r1-ancestor", Type: "requirement"},
@@ -54,8 +44,6 @@ func TestReadAnswersTheTypedBlocksOfAVersionInDocumentOrder(t *testing.T) {
 	}
 }
 
-// A plan task's two `block[]` attributes are read by name, `needs` before `serves`, as the block
-// index reads them, each attribute's references in the order it holds them.
 func TestReadTakesEveryBlockAttributeByName(t *testing.T) {
 	const markdown = `:::plan_task{#t2 serves="dispatch://LEGION-1/spec#b-r1 dispatch://LEGION-1/spec#b-r2" needs="dispatch://LEGION-1/artifact/plan-md#b-t1"}` + "\n" +
 		"Build the second part.\n:::\n"
@@ -90,7 +78,6 @@ func TestReadListsNoBlockTheSchemaRefuses(t *testing.T) {
 	}
 }
 
-// A text holding no typed block, the empty text among them, answers none.
 func TestReadAnswersNoBlockForATextWithoutTypedBlocks(t *testing.T) {
 	for _, markdown := range []string{"", "Just a paragraph.\n", "# A heading\n\n- a list item\n"} {
 		if got := Read(markdown); len(got) != 0 {

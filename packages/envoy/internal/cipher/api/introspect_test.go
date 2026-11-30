@@ -1,7 +1,3 @@
-// introspect_test.go drives POST /v1/oauth/introspect against the real broker (ciphertest's rig,
-// which runs the OAuth provider): a token the broker just issued reads back live, with what the
-// broker knows about it, a string it never issued and a token it revoked read back as simply not
-// live, and a token it cannot read for a storage outage is refused 503 rather than answered.
 package api_test
 
 import (
@@ -32,8 +28,6 @@ type wireIntrospection struct {
 	Thumbprint   string   `json:"jkt"`
 }
 
-// introspect posts token to the introspection route as the listed caller does, answering the
-// status and the decoded body.
 func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, wireIntrospection) {
 	t.Helper()
 	form := url.Values{"token": {token}}
@@ -59,10 +53,6 @@ func introspect(t *testing.T, rig *ciphertest.Rig, token, bearer string) (int, w
 	return response.StatusCode, answer
 }
 
-// TestIntrospectionAnswersALiveTokenAndAnUnknownOne drives a whole machine login over the device
-// grant, introspects the access token it was issued — which must read back live, bound to the
-// machine's own key and naming the OAuth client — and then introspects a string the broker never
-// issued, which must read back as not live and disclose nothing else.
 func TestIntrospectionAnswersALiveTokenAndAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -85,8 +75,6 @@ func TestIntrospectionAnswersALiveTokenAndAnUnknownOne(t *testing.T) {
 	}
 }
 
-// TestIntrospectionAnswersARevokedTokenAsNotLive: once a person revokes the machine, its access
-// token reads back as simply not live, a 200 like an unknown token's, not as the broker's failure.
 func TestIntrospectionAnswersARevokedTokenAsNotLive(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -168,9 +156,6 @@ func TestIntrospectionAnswersAMalformedStoredClaimAsSuch(t *testing.T) {
 	}
 }
 
-// TestIntrospectionTakesOnlyAListedCallersToken pins that the route is behind the same credential
-// the routes Dispatch's server calls are: no bearer at all, and a sound ServiceAccount token of an
-// account BROKER_API_ACCOUNTS does not name, are both refused.
 func TestIntrospectionTakesOnlyAListedCallersToken(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

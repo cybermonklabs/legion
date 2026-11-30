@@ -1,6 +1,3 @@
-// unchanged_paths_test.go pins the paths a machine's own grant changes nothing about: the Legion
-// daemon's Kubernetes service login, the pod it enrols, that pod's renewal and its grant, a
-// machine session's bodyless renewal, and the refusal of a kind the broker does not serve.
 package api_test
 
 import (
@@ -10,10 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestEveryExistingEnrollmentPathBehavesAsBefore: the Legion daemon logs in with its Kubernetes
-// token, its credential enrolls a pod, the pod renews with its own projected token, gets the
-// shared agent-tier secret at once and reads its value, and a machine session's renewal with no
-// body still renews. A kind the broker does not serve is 400 INVALID_KIND.
 func TestEveryExistingEnrollmentPathBehavesAsBefore(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

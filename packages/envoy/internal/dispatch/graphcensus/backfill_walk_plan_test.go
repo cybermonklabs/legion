@@ -16,13 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// walkPlanBlocksPerDocument is how many block rows naming no node seedWalkPlan writes into each
-// document it seeds, with one block reference naming no node out of each block. Each test that
-// seeds it names its number of documents, and the measurement that set it.
 const walkPlanBlocksPerDocument = 500
 
-// walkPlanRead is one of the backfill's walks over a projected table, the index each batch must
-// read from its cursor on, and the batch's statement from the walk's start.
 type walkPlanRead struct {
 	name, table, index string
 	statement          explaintest.Statement
@@ -254,9 +249,6 @@ func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	}
 }
 
-// seedWalkPlan writes documents issues of project BWK, each with one document of
-// walkPlanBlocksPerDocument block rows naming no node and a block reference naming no node out of
-// each block, and analyzes the tables the backfill's walks plan over.
 func seedWalkPlan(t *testing.T, pool *store.Pool, documents int) {
 	t.Helper()
 	ctx := context.Background()
@@ -291,7 +283,6 @@ func seedWalkPlan(t *testing.T, pool *store.Pool, documents int) {
 	}
 }
 
-// walkKeys reads query, a select of one text column limited to $1, with backfillBatch for $1.
 func walkKeys(t *testing.T, pool *store.Pool, query string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query, backfillBatch)

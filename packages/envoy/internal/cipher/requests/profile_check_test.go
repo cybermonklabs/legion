@@ -43,10 +43,7 @@ import (
 )
 
 const (
-	// checkAudience is the broker's public URL every request object is signed for.
 	checkAudience = "broker"
-	// checkOperator is the person whose box the fixture's session runs on, and the owner and
-	// approver of every secret below; checkOutsider is a second person, who owns none of them.
 	checkOperator = "sami@example.com"
 	checkOutsider = "alice@example.com"
 )
@@ -76,8 +73,6 @@ type gitHubStand struct {
 	hook  func(w http.ResponseWriter, nth int) bool
 }
 
-// newGitHubStand starts one, answering ordinarily for the installations it is given, and closes
-// it when t ends.
 func newGitHubStand(t *testing.T, installations map[string]int64) *gitHubStand {
 	t.Helper()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -93,8 +88,6 @@ func newGitHubStand(t *testing.T, installations map[string]int64) *gitHubStand {
 	return stand
 }
 
-// answer is the stand-in's own answer, with this test's hook given each token request first: a
-// hook that answered one is the whole answer, and every other request reaches the stand-in.
 func (g *gitHubStand) answer(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
 	if isTokenRequest(seen) {
 		g.mu.Lock()
@@ -108,16 +101,12 @@ func (g *gitHubStand) answer(w http.ResponseWriter, r *http.Request, seen proxyr
 	return g.GitHubStand.Answer(w, r, seen)
 }
 
-// answersTokensWith installs that hook: it is given each token request's number, counted from
-// one, and reports whether it answered it.
 func (g *gitHubStand) answersTokensWith(hook func(w http.ResponseWriter, nth int) bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.hook = hook
 }
 
-// tokenRequests is every token request the stand-in was sent, which is what a check that reached
-// GitHub leaves behind and a check that never ran leaves none of.
 func (g *gitHubStand) tokenRequests() []proxyrulestest.Request {
 	var asked []proxyrulestest.Request
 	for _, seen := range g.service.Requests() {
@@ -147,14 +136,6 @@ func isTokenRequest(seen proxyrulestest.Request) bool {
 	return seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens")
 }
 
-// profileFixture is a broker on a database of its own, with one live box session of checkOperator
-// and the stand-in behind a real github-app minter. Its secrets are four github-app secrets of
-// one App — APP_KEY and OTHER_APP_KEY, human tier, which the policy sends to their owner and whose
-// profiles are therefore checked; AUTO_APP_KEY, agent tier, which the policy grants at once; and
-// UNLISTED_APP_KEY, which a requesters tag naming somebody else turns into a denial — beside
-// PLAIN_KEY, a stored secret of the same owner and tier, which is the request that names no GitHub
-// profile at all. Each App is served through a profile of its own name: the github block a test
-// gives it (profileFixtureOptions.github), else policytest.AppProfile's.
 type profileFixture struct {
 	*requests.Machine
 	enrollmentID string
@@ -162,11 +143,8 @@ type profileFixture struct {
 	stand        *gitHubStand
 }
 
-// appNames are the github-app secrets of every profileFixture.
 var appNames = []string{"APP_KEY", "OTHER_APP_KEY", "AUTO_APP_KEY", "UNLISTED_APP_KEY"}
 
-// newProfileFixture builds one against a stand-in installed on installations, serving each App by
-// a profile of its own name whose github block is github's entry for it, or policytest.AppProfile's.
 func newProfileFixture(t *testing.T, installations map[string]int64, github map[string]string) *profileFixture {
 	t.Helper()
 	st := storetest.Open(t)
@@ -203,8 +181,6 @@ func newProfileFixture(t *testing.T, installations map[string]int64, github map[
 	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand}
 }
 
-// standInAppValue is a github-app secret's stored value for the stand-in: the App id it answers
-// for, and a key of this test's own, which the minter signs its App JWT with.
 func standInAppValue(t *testing.T) string {
 	t.Helper()
 	_, pemText := githubapptest.Key(t)
@@ -255,8 +231,6 @@ func replayer(st *store.Store) func(context.Context, string, time.Time) (bool, e
 	}
 }
 
-// create asks for names as a session does: a request object signed with this session's own key,
-// naming no lifetime of its own.
 func (f *profileFixture) create(t *testing.T, names ...string) (requests.Request, error) {
 	t.Helper()
 	details := make([]record.AuthorizationDetail, len(names))
@@ -266,8 +240,6 @@ func (f *profileFixture) create(t *testing.T, names ...string) (requests.Request
 	return f.createWith(t, details)
 }
 
-// createTargeted is create for the one name, narrowed to the target locations name (C-4's
-// https://github.com/<account>[/<repository>] entries).
 func (f *profileFixture) createTargeted(t *testing.T, name string, locations ...string) (requests.Request, error) {
 	t.Helper()
 	return f.createWith(t, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations}})
@@ -294,8 +266,6 @@ func heldRows(t *testing.T, machine *requests.Machine) (requestRows, grants, rec
 	return requestRows, grants, records
 }
 
-// everyMintGivenBack checks that the stand-in minted at least one token for the check and that
-// the check gave back each one it minted, so the stand-in holds no token of the check's live.
 func everyMintGivenBack(t *testing.T, stand *gitHubStand) {
 	t.Helper()
 	minted := 0
@@ -485,11 +455,6 @@ func TestAPendingRequestForABareTokenOfAnAccountWithTwoInstallationsIsRefusedBef
 	}
 }
 
-// TestACheckMintGitHubServesLetsTheRequestThrough is the control of the refusals above: a profile
-// the stand-in mints writes the pending request and its record exactly as a request naming no
-// GitHub profile does, and the check that said so released no token — the one it minted it gave
-// straight back, so that string reaches nothing. A request that names no GitHub profile is not
-// checked at all.
 func TestACheckMintGitHubServesLetsTheRequestThrough(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t, map[string]int64{standInOwner: 7}, map[string]string{
@@ -521,11 +486,6 @@ func TestACheckMintGitHubServesLetsTheRequestThrough(t *testing.T) {
 	}
 }
 
-// TestAProfileOfRepositoriesOfTwoAccountsIsCheckedAndReleasedWithNoTarget: a profile naming
-// repositories of two accounts, asked for with no target, is minted for each account with that
-// account's repositories alone, by name: by the check mint before the approver is asked, and by
-// the release after the approval, which holds both accounts' tokens. Neither refuses it for want
-// of a target, which only a value-token profile of more than one account needs.
 func TestAProfileOfRepositoriesOfTwoAccountsIsCheckedAndReleasedWithNoTarget(t *testing.T) {
 	t.Parallel()
 	installations := map[string]int64{standInOwner: 7, otherOwner: 8}
@@ -629,8 +589,6 @@ func TestTheCheckMintAsksGitHubNothingForTheGrantAPersonApproved(t *testing.T) {
 	}
 }
 
-// readStandInRepository reads owner/repository at the stand-in with credential, as a caller
-// spends a released token: the status and what it answered.
 func readStandInRepository(t *testing.T, stand *gitHubStand, credential, owner, repository string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, stand.service.URL()+"/repos/"+owner+"/"+repository, nil)

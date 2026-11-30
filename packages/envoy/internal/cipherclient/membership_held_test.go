@@ -30,9 +30,6 @@ const heldDescription = "ada@example.com's credentials are held by Dispatch; the
 // sign-in, ends the hold (hold.Verdict.HeldWords).
 const directoryHeldDescription = "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does"
 
-// TestMembershipHeldIsNotPermanent: the broker's `membership_held` is not a refusal the client
-// stops on, in either of its wordings, and the wire corpus both clients replay holds one row for
-// each wording and says the same of each.
 func TestMembershipHeldIsNotPermanent(t *testing.T) {
 	for _, description := range []string{heldDescription, directoryHeldDescription} {
 		refused := &RefusedError{Status: 400, Code: "membership_held", Description: description}
@@ -71,10 +68,6 @@ func TestMembershipHeldIsNotPermanent(t *testing.T) {
 	}
 }
 
-// TestMembershipHeldKeepsTheSignInAuthority: a held person's trade is refused, and the sign-in is
-// not marked refused. The enrolment fails with the broker's words rather than falling back to
-// this machine's own identity, each later enrolment trades again, and the first after the
-// release is the person's.
 func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 	const person = "ada@example.com"
 	var held atomic.Bool
@@ -114,11 +107,6 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 	}
 }
 
-// TestARefusalNamesTheIdentityItRefused: a refusal of a machine source, through the client's real
-// trade, reads "this machine's identity", as a refusal always has, and carries no configured value
-// its Describe names: a pod's projected token prints no file path. A person's sign-in names the
-// person instead; TestMembershipHeldKeepsTheSignInAuthority asserts that through a real
-// PersonIdentity.
 func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 	const tokenFile = "/var/run/secrets/tokens/not-a-secret-path"
 	for _, tc := range []struct {

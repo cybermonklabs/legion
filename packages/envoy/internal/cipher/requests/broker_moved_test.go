@@ -29,9 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// askOfAnotherBroker is a pending request for names that enrollment enr's session made of
-// anotherBroker: its request object and its record are signed for that broker's address. m answers
-// for testAudience again before it returns, whatever the Create answered.
 func askOfAnotherBroker(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, names ...string) Request {
 	t.Helper()
 	m.Audience = anotherBroker
@@ -47,24 +44,15 @@ func askOfAnotherBroker(t *testing.T, m *Machine, enr string, key *ecdsa.Private
 // into the policy, so an ask for it beside DEEL_API_KEY waits on the one approver both have.
 const stripeKey = "STRIPE_KEY"
 
-// retagStripeKey puts stripeKey into the fixture's policy, its value stripe-v1.
 func retagStripeKey(t *testing.T, m *Machine) {
 	t.Helper()
 	retag(t, m, policytest.Secret(stripeKey, fixtureOperator, policy.TierHuman, "stripe-v1"))
 }
 
-// saysTheBrokerMoved reports whether detail says what an end of a request signed for another
-// broker address says: that the broker moved, and that the request was signed for another
-// broker address.
 func saysTheBrokerMoved(detail string) bool {
 	return strings.Contains(detail, "broker moved") && strings.Contains(detail, "another broker address")
 }
 
-// requireEndedAsBrokerMoved fails t unless request req, which was pending, was ended as a request
-// signed for another broker address: cancelled and decided by the broker, its detail saying so
-// (saysTheBrokerMoved), with one request.cancelled audit row whose actor is the broker and whose
-// reason is that detail, and a cancelled event of its record by the broker carrying the same
-// detail.
 func requireEndedAsBrokerMoved(t *testing.T, m *Machine, req Request) {
 	t.Helper()
 	ctx := context.Background()
@@ -100,8 +88,6 @@ func requireEndedAsBrokerMoved(t *testing.T, m *Machine, req Request) {
 	}
 }
 
-// requireStillPending fails t unless request req is still pending, with no audit row and no
-// record event that ended it.
 func requireStillPending(t *testing.T, m *Machine, req Request) {
 	t.Helper()
 	ctx := context.Background()
@@ -118,7 +104,6 @@ func requireStillPending(t *testing.T, m *Machine, req Request) {
 	}
 }
 
-// requireJudgedAlone fails t unless the judge was handed request id, once, and nothing else.
 func requireJudgedAlone(t *testing.T, watched *judged, id string) {
 	t.Helper()
 	if len(watched.handed) != 1 || watched.handed[0].RequestID != id {
@@ -140,7 +125,6 @@ func watchJudgeOf(t *testing.T, m *Machine, names ...string) *judged {
 	return watchJudge(m)
 }
 
-// pendingOf is the ids of the requests enrollment enr holds pending now.
 func pendingOf(t *testing.T, m *Machine, enr string) []string {
 	t.Helper()
 	var ids []string
@@ -151,11 +135,6 @@ func pendingOf(t *testing.T, m *Machine, enr string) []string {
 	return ids
 }
 
-// TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker: the session asks this broker
-// for the very names and lifetime of the request it left waiting on another broker. That request
-// is ended, with the broker's reason on its row, its audit row and its record's event, and the
-// session gets a new request of this broker, which is not coalesced onto the old one, is handed to
-// the judge, and, once the judge's hold has ended, is the one its approver's list shows here.
 func TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -178,9 +157,6 @@ func TestAskingAgainWithTheSameNamesEndsARequestSignedForAnotherBroker(t *testin
 	}
 }
 
-// TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker: an ask that overlaps the
-// request left waiting on another broker without matching it, by another lifetime or by more
-// names, was refused REQUEST_PENDING before; it ends that request and gets a new one all the same.
 func TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -214,10 +190,6 @@ func TestAskingAgainWithOverlappingNamesEndsARequestSignedForAnotherBroker(t *te
 	}
 }
 
-// TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs: the control. A request this broker
-// wrote, whose record verifies here, is the one-pending-request rule's as before: the same ask
-// coalesces onto it and is handed to no judge, an overlapping one is refused REQUEST_PENDING
-// naming it, and it stays pending, ended by nobody.
 func TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -245,9 +217,6 @@ func TestAskingAgainLeavesARequestSignedForThisBrokerAsItIs(t *testing.T) {
 	requireJudgedAlone(t, watched, own.ID)
 }
 
-// TestAskingAgainEndsEveryStaleRequestItOverlaps: one enrollment can hold two pending requests of
-// another broker for different names, when the session's box adopts what two earlier boxes held.
-// One ask that overlaps both ends both and makes one new request, the only one left pending.
 func TestAskingAgainEndsEveryStaleRequestItOverlaps(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -270,11 +239,6 @@ func TestAskingAgainEndsEveryStaleRequestItOverlaps(t *testing.T) {
 	requireJudgedAlone(t, watched, again.ID)
 }
 
-// TestAStaleRequestBeforeOneThatVerifies: one enrollment holds a request of another broker and,
-// after it, an overlapping request of this broker, which an adoption of two earlier boxes' requests
-// can make. The ask ends the stale one whichever way it then goes, and the rule applies to the one
-// that verifies: the same names and lifetime coalesce onto it, with no judge run, and another
-// lifetime is refused REQUEST_PENDING naming it, the stale request's end committed all the same.
 func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -318,10 +282,6 @@ func TestAStaleRequestBeforeOneThatVerifies(t *testing.T) {
 	}
 }
 
-// TestAStaleRequestDecidedOnTheOtherBrokerMeanwhile: the broker the request was signed for decides
-// it while Create is about to end it. That decision holds the request's row until it commits, as
-// applyDecisionAttempt does, so Create's end waits for it, then finds the request no longer pending
-// and ends nothing: the decision stands, and the session gets a new request of this broker.
 func TestAStaleRequestDecidedOnTheOtherBrokerMeanwhile(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -373,12 +333,6 @@ func TestAStaleRequestDecidedOnTheOtherBrokerMeanwhile(t *testing.T) {
 	requireJudgedAlone(t, watched, got.req.ID)
 }
 
-// staleAfterOneThatVerifies plants in enrollment enr, whose signing key is key, a pending request
-// of this broker for DEEL_API_KEY and, after it, a pending request of another broker for the same
-// name, as an adoption of two earlier boxes' requests can leave them: the one that verifies is
-// asked first, on an earlier box, the stale one second, on enr, and the earlier box's rows then
-// move to enr. So the request that verifies is the older of the two, which is the order R5 v9's
-// fourth case asks for with the stale request newer.
 func staleAfterOneThatVerifies(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) (verifies, stale Request) {
 	t.Helper()
 	earlier, earlierKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
@@ -394,13 +348,6 @@ func staleAfterOneThatVerifies(t *testing.T, m *Machine, enr string, key *ecdsa.
 	return verifies, stale
 }
 
-// TestAStaleRequestAfterOneThatVerifies: R5 v9's fourth case with the stale request newer. One
-// enrollment holds a request of this broker and, after it, an overlapping request of another
-// broker. The ask ends the stale one whatever its age, and the rule applies to the oldest request
-// that verifies: the same names and lifetime coalesce onto it, with no judge run, and another
-// lifetime is refused REQUEST_PENDING naming it, the stale request's end committed all the same.
-// A Create that stops at the oldest request because it verifies leaves the stale one pending,
-// which the parent's check A7 fails.
 func TestAStaleRequestAfterOneThatVerifies(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -453,11 +400,6 @@ var askDecidedAtOnce = []struct {
 	{"denied", "denied", func(*testing.T, *Machine) {}, []string{"DEEL_API_KEY", "SERVICE_KEY"}},
 }
 
-// TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce: R5 v9's fifth case. The session asks this
-// broker again for a name of the request it left waiting on another broker, and the policy
-// decides the new ask at once. The stale request is ended all the same, and the new request is
-// written as today, granted or denied, and handed to no judge. A Create that ends stale requests
-// only for an ask that waits for a person leaves it pending, which the parent's check A7 fails.
 func TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range askDecidedAtOnce {
@@ -482,10 +424,6 @@ func TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce(t *testing.T) {
 	}
 }
 
-// liveGrantBesideAStaleRequest is R5 v9's sixth case's enrollment: enr holds a live grant of
-// DEEL_API_KEY that this broker's approver gave, and after it a stale request of another broker
-// for DEEL_API_KEY and stripeKey, which overlaps the grant's name. It answers the grant's request
-// and the grant's id.
 func liveGrantBesideAStaleRequest(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, approver string) (granted Request, grantID string, stale Request) {
 	t.Helper()
 	ctx := context.Background()
@@ -502,11 +440,6 @@ func liveGrantBesideAStaleRequest(t *testing.T, m *Machine, enr string, key *ecd
 	return granted, dec.GrantID, stale
 }
 
-// TestAStaleRequestEndsWhenALiveGrantAnswersTheAsk: R5 v9's sixth case. The session holds a live
-// grant of DEEL_API_KEY from this broker and a stale request of another broker that overlaps it,
-// and asks for DEEL_API_KEY again. The live grant answers the ask, as today, and the stale request
-// is ended all the same. A Create that returns the reused grant before it looks at the pending
-// requests leaves the stale one pending, which the parent's check A7 fails.
 func TestAStaleRequestEndsWhenALiveGrantAnswersTheAsk(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -560,10 +493,6 @@ func TestAReuseWithNoStaleRequestWaitsOnNoWriterOfTheEnrollment(t *testing.T) {
 	}
 }
 
-// askRefusedBeforeAnyWrite is R5 v9's seventh case's asks, each overlapping a stale request for
-// DEEL_API_KEY and each refused before Create writes a request: a name the policy does not serve,
-// two approvers in one request (ErrMixedApprovers), and a request object signed for another broker
-// address, which this broker does not verify.
 var askRefusedBeforeAnyWrite = []struct {
 	name string
 	ask  func(t *testing.T, m *Machine, key *ecdsa.PrivateKey) string

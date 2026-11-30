@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow is round 5's audit duplicate on
-// cybermonklabs/legion#4135, with round 6's m-b. The judge's approval commits the grant and its
-// own request.judged row together (D11). When the COMMIT applied and only its answer was lost,
-// ApplyJudgeDecision returns ErrCommitUncertain, and the judge then writes the verdict's row on its
-// own with applied "unknown". LogJudged resolves it: when the approval's own row is there, it writes
-// nothing more, so the trail holds the one row that says what happened; when it is not, the row
-// says applied false; when the read fails, the row keeps applied "unknown". A row that says applied
-// false — an approval refused before its COMMIT — is written as given, with no read. The cut is
-// testCommitCut, run after the transaction committed.
 func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
@@ -73,13 +64,6 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		}
 	})
 
-	// The read's failure spent the run's time: the row's own transaction cannot begin, and
-	// LogJudged answers that, with no row written. It used to keep the failed Begin's nil
-	// transaction in the variable its deferred Rollback reads, and panic on it. A soak of this
-	// package's tests in parallel caught it: the read of
-	// TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow outlasted the run's last second.
-	// The hook ends the run's context as the read fails, as a deadline reached during the read
-	// ends it.
 	t.Run("the run's time ends while the read fails", func(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")

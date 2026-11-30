@@ -85,10 +85,6 @@ func holdsARunOf(text, secret string) bool {
 	return false
 }
 
-// noFederatedToken fails t when the answer or any line the proxy wrote holds a run of the real
-// federated token, and unless the answer and a line's reason hold shown, what is written in place
-// of the endpoint's bytes: the refusal line of a refusal, or the call line of a 502, which is no
-// refusal and names no code.
 func noFederatedToken(t *testing.T, r *rig, answer, shown string) {
 	t.Helper()
 	if holdsARunOf(answer, azureRealFederated) {
@@ -161,10 +157,6 @@ func TestAnExchangeWhoseEndpointsCertificateNamesTheTokenWritesNoneOfIt(t *testi
 	noFederatedToken(t, r, body, certificateNotForHost)
 }
 
-// TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt: the command's exchange, which this pod
-// makes at the endpoint with the real federated token (exchangeToken), is answered with that
-// token as a status line. The command is refused 502, and neither that answer nor any line holds
-// the token.
 func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
@@ -181,14 +173,9 @@ func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	noFederatedToken(t, r, body, logmask.PeerBytesShown)
 }
 
-// TestASecondPodsExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt: the exchange a pod makes for
-// itself, for an access placeholder another pod minted (azureAccess), is answered with the real
-// federated token as a status line. The call is refused, and neither its answer nor any line
-// holds the token.
 func TestASecondPodsExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
-	// The first pod's exchange goes to the echoing endpoint while it answers as Microsoft does.
 	r.answersMu.Lock()
 	r.answers[boundHost] = [][]netip.Addr{r.addresses[boundHost], {azureEchoAddress}}
 	r.answersMu.Unlock()

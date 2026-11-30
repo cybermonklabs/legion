@@ -49,8 +49,6 @@ func TestAPassSettlesAHeadNoWebhookReached(t *testing.T) {
 		t.Fatalf("settlement = %+v, want pr-title passing", settled)
 	}
 
-	// GitHub runs ci-ok again at the same head and it passes. The pass reads the listing again,
-	// finds an ETag it does not match, and records the newer run over the older.
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(3, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:05:00Z"),
 		checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
@@ -267,7 +265,6 @@ func TestAPassOverRecordedChecksChangesNothing(t *testing.T) {
 	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
 	settlements := h.subscribe()
 
-	// The listener's own webhooks carry the very objects GitHub's listings answer with.
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	h.post("check_suite", webhookBody("check_suite", suite), "d2")
 	settled := h.settlement(settlements, "from the webhooks alone")
@@ -291,8 +288,6 @@ func TestAPassOverRecordedChecksChangesNothing(t *testing.T) {
 	if after != before {
 		t.Fatalf("the record's revision moved from %d to %d; the pass rewrote what the webhooks recorded", before, after)
 	}
-	// The pass wrote both observations through to the store, which applied each as no change:
-	// records counts the records a pass changed, so a pass that mended nothing reports none.
 	if line := h.passLine(); number(t, line, "records") != 0 {
 		t.Fatalf("the pass line reports %d records, want 0: it changed no record: %v", number(t, line, "records"), line)
 	}
@@ -431,11 +426,6 @@ func TestThePassLineCountsWhatThePassDid(t *testing.T) {
 	h.pass()
 
 	line := h.passLine()
-	// The head's completed run and its completed suite are two observations of the one record
-	// that head has, and records counts one for each head whose record the pass changed, so the
-	// pass reports 1. One query answered the one page of the one repository, which cost one
-	// point, and the only REST read the pass made is the repository's own identity: no listing
-	// of its open pull requests, and no read of its head.
 	for field, want := range map[string]int{
 		"list_pages":         0,
 		"heads":              1,
@@ -464,8 +454,6 @@ func TestThePassLineCountsWhatThePassDid(t *testing.T) {
 		t.Errorf("the pass line has no duration: %v", line)
 	}
 
-	// Nothing has changed, so the second pass's one REST read -- the repository's identity --
-	// is answered 304, and its query reads the head again and records nothing.
 	h.pass()
 
 	line = h.passLine()
@@ -490,8 +478,6 @@ func TestThePassLineCountsWhatThePassDid(t *testing.T) {
 // completed run is the one record this pass changes.
 func TestThePassLineTellsItsPagesHeadsAndRecordsApart(t *testing.T) {
 	t.Parallel()
-	// The second project's default repository, and the two heads beside the harness's own: the
-	// one whose every observation the record holds already, and the one with a run to record.
 	const (
 		otherRow          = "acme/tools"
 		otherRepository   = "Acme/Tools"
@@ -520,9 +506,6 @@ func TestThePassLineTellsItsPagesHeadsAndRecordsApart(t *testing.T) {
 		atHead(gitHubRepository, unchangedHeadSHA, checkRun(2, "build", "completed", "success", otherApp, "2026-11-05T03:01:10Z")),
 	)
 
-	// The pass before the one this test is about is what earns the 304s: it reads both heads of
-	// the first repository and records the three observations they hold, changing each head's
-	// record, and the second repository has no open pull request yet.
 	h.pass()
 
 	if got := number(t, h.passLine(), "records"); got != 2 {
@@ -530,8 +513,6 @@ func TestThePassLineTellsItsPagesHeadsAndRecordsApart(t *testing.T) {
 			got, h.passLine())
 	}
 
-	// Since that pass, pull request 8 has been opened in the other repository, at a head
-	// carrying the one completed run this pass has to record.
 	h.github.setPullRequests(otherRepository, fakePull{number: 8, sha: changedHeadSHA})
 	h.github.setCheckRuns(otherRepository, changedHeadSHA,
 		atHead(otherRepository, changedHeadSHA, checkRun(3, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")),
@@ -542,8 +523,6 @@ func TestThePassLineTellsItsPagesHeadsAndRecordsApart(t *testing.T) {
 
 	line := h.passLine()
 	for field, want := range map[string]int{
-		// No page of open pull requests is listed over REST: every page of both repositories
-		// was answered by a query.
 		"list_pages":         0,
 		"heads":              3,
 		"heads_not_modified": 1,
@@ -650,9 +629,6 @@ func TestARateLimitedAnswerStopsThePass(t *testing.T) {
 			t.Fatalf("the pass line reports rate_limited = %v, want true: %v", line["rate_limited"], line)
 		}
 		if state, kept := h.reconciler.heads[gitHubRepository+"#"+pullNumber+"@"+headSHA]; kept {
-			// The limit cut this head's first read short, so the pass kept nothing of a head it
-			// never read whole; a head that had ETags from an earlier pass keeps them
-			// (TestAHeadCutShortKeepsItsETags).
 			t.Fatalf("the pass kept %+v of a head it never read whole", state)
 		}
 	})
@@ -717,14 +693,11 @@ func TestTheStopNamesTheScopeTheReadWasBudgetedUnder(t *testing.T) {
 	}
 }
 
-// readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
-// passes recorded them, so a test reads what a pass gave GET /healthz to answer.
 type readRecorder struct {
 	mu       sync.Mutex
 	recorded []recordedRead
 }
 
-// recordedRead is one attempt a readRecorder was handed.
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
@@ -738,7 +711,6 @@ func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeede
 	return nil
 }
 
-// take answers the attempts recorded since the last take, and forgets them.
 func (r *readRecorder) take() []recordedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -747,8 +719,6 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// recordReads makes the harness's Reconciler record each pass's attempt at reading GitHub into
-// the recorder it answers.
 func (h *harness) recordReads() *readRecorder {
 	reads := &readRecorder{}
 	h.reconciler.GitHubReads = reads.record
@@ -830,8 +800,6 @@ func TestAPassRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 		name: "a project's default repository the App is not installed on, on a pass that holds GitHub's earlier answer",
 		arrange: func(h *harness) {
 			h.seedProjectDefault(rowRepository)
-			// A pass before the one measured asks GitHub and holds its answer, so the measured pass
-			// asks GitHub nothing about the repository and must still note the fault it stands for.
 			measured := h.reconciler.GitHubReads
 			h.reconciler.GitHubReads = nil
 			h.pass()
@@ -987,13 +955,10 @@ func TestAPassRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 	}
 }
 
-// webhookBody is one GitHub webhook body carrying payload as its event, with the repository and
-// the pull request GitHub names for it: the delivery the listener would have had.
 func webhookBody(event string, payload object) string {
 	return webhookFor(event, payload, 7)
 }
 
-// webhookFor is webhookBody for a run of pull request number.
 func webhookFor(event string, payload object, number int64) string {
 	// The webhook attributes the object to its pull request as GitHub's own delivery does; a
 	// listing carries no such field, which is why the pass takes the number from the pull

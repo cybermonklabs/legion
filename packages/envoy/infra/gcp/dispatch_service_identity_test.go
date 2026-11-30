@@ -43,20 +43,16 @@ func TestDispatchPodWithServiceIdentityMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", dispatchServiceIdentityGolden)
 }
 
-// The listener's pod with natsAudience, whole: the pod of dispatch-listener-pod.golden but for the
-// same three places.
 func TestDispatchListenerPodWithServiceIdentityMatchesGolden(t *testing.T) {
 	m, err := runDispatch(t, dispatchServiceIdentityArgs(), true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod-with-service-identity.golden")
 }
 
-// registered reports whether the component registered a resource of type typ named name.
 func registered(m *pulumitest.Mocks, typ, name string) bool {
 	return slices.Contains(registrationNames(registrationsOf(m, typ)), name)
 }
 
-// podVolumes indexes a pod template's volumes by name.
 func podVolumes(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
 	volumes := map[string]any{}
@@ -121,7 +117,6 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 					"%s mounts the token read-only where NATS_SERVICE_TOKEN_FILE names it", pod.container)
 			}
 
-			// The five resources of the seed, each by its name, and the catch-all over every name.
 			seed := []struct{ typ, name string }{{secretProviderClassType, "example-dispatch-nats-seed"}}
 			for _, grant := range dispatchSeedAccessors {
 				seed = append(seed, struct{ typ, name string }{accessorType, grant})
@@ -155,8 +150,6 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 				}
 			}
 
-			// The listener's uid is read only where the seed is mounted, for its seed grant by uid
-			// and for the listenerServiceAccountUid output.
 			noUID := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch-listener")
 			err = runDispatchOnMocks(t, noUID, "example-dispatch", row.args(), newGCPProvider, newRandomProvider, newTailscaleProvider)
 			if row.token {
@@ -167,8 +160,6 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 		})
 	}
 
-	// Over the plugin's Construct, the path a consumer's program takes, natsAudience arrives as a
-	// plain string, and the app's account's uid is still the serviceAccountUid output.
 	inputs := dispatchConstructBaseInputs()
 	delete(inputs, "natsSeedSecret")
 	inputs["natsAudience"] = property.New(dispatchNatsAudience)

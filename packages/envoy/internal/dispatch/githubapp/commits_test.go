@@ -80,7 +80,6 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 			errorText: "status 500",
 		},
 		{
-			// StatusError's text ends at the status when GitHub answers no body (StatusText).
 			name:      "GitHub failed with no body",
 			status:    http.StatusInternalServerError,
 			errorText: "status 500",

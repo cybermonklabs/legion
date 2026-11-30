@@ -22,8 +22,6 @@ const serverDefaultAuthTimeout = 2
 // the README state, half a second inside the client's first PING.
 const calloutAnswerBudget = 1500 * time.Millisecond
 
-// renderedTimeout is the authorization timeout, in seconds, that text sets, or nats-server's
-// default when it sets none, as the callout block does.
 func renderedTimeout(t *testing.T, text string) int {
 	t.Helper()
 	match := regexp.MustCompile(`(?m)^  timeout: (\d+)$`).FindStringSubmatch(text)

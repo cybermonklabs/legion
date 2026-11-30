@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// fakeSeedDB answers seed-finish's queries: each count query its counts in turn (the last one
-// again once they run out), the block-index table check `indexed`, the request_keys table check
-// `keyed`. ran is every statement in order.
 type fakeSeedDB struct {
 	counts  map[string][]int64
 	indexed bool
@@ -68,7 +65,6 @@ func (db *fakeSeedDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comm
 	return pgconn.CommandTag{}, nil
 }
 
-// fakeFinisher is a seedFinisher on a fake clock that each sleep advances; it logs into logged.
 func fakeFinisher(timeout time.Duration, logged *bytes.Buffer) (*seedFinisher, *time.Time) {
 	clock := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	f := &seedFinisher{
@@ -80,7 +76,6 @@ func fakeFinisher(timeout time.Duration, logged *bytes.Buffer) (*seedFinisher, *
 	return f, &clock
 }
 
-// count is how many times sql is in ran.
 func count(ran []string, sql string) int {
 	n := 0
 	for _, s := range ran {
@@ -91,8 +86,6 @@ func count(ran []string, sql string) int {
 	return n
 }
 
-// TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigger: each wait polls
-// every 2 s until its count is 0, in the shell's order, and the phases are logged.
 func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigger(t *testing.T) {
 	var logged bytes.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
@@ -145,8 +138,6 @@ func TestSeedFinishRefusesATemplateThatStillHoldsIdempotencyKeys(t *testing.T) {
 	}
 }
 
-// TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending: each wait fails once it has waited
-// -timeout, saying which wait and how many are still pending, and nothing after it runs.
 func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 	for _, c := range []struct {
 		counts  map[string][]int64
@@ -167,7 +158,6 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 		if waited := clock.Sub(start); waited < 10*time.Second || waited > 10*time.Second+seedFinishPoll {
 			t.Errorf("%s: failed after %s of waiting, want 10 s", c.want, waited)
 		}
-		// Polls at 0, 2, ..., 10 s: six reads of the pending count.
 		if n := count(db.ran, c.pending); n != 6 {
 			t.Errorf("%s: read the count %d times, want 6", c.want, n)
 		}
@@ -177,16 +167,11 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 	}
 }
 
-// coverageStep is one answer fakeCoverage gives the embedding gate: a body, or the error a
-// non-200 answer or a body that does not decode becomes (dispatchCoverage returns both as
-// errors).
 type coverageStep struct {
 	body model.SearchCoverage
 	err  error
 }
 
-// fakeCoverage answers the gate's reads in turn, the last step again once they run out, as
-// fakeSeedDB repeats its last count; reads is how many times the gate read.
 type fakeCoverage struct {
 	steps []coverageStep
 	reads int
@@ -225,15 +210,12 @@ func coverageBody(kinds model.SearchCoverageKinds) model.SearchCoverage {
 	return model.SearchCoverage{Identity: &identity, Place: &place, Model: &name, Total: total, Kinds: kinds}
 }
 
-// fakeEmbedFinisher is fakeFinisher with the embedding gate wired to cov, its record written to
-// path (empty writes none) and bound by timeout.
 func fakeEmbedFinisher(timeout time.Duration, cov coverageReader, path string, logged *bytes.Buffer) (*seedFinisher, *time.Time) {
 	f, clock := fakeFinisher(15*time.Minute, logged)
 	f.embedTimeout, f.embedPoll, f.coverage, f.embedProgress = timeout, seedEmbedPoll, cov, path
 	return f, clock
 }
 
-// readCoverageRecord reads the record the gate wrote at path.
 func readCoverageRecord(t *testing.T, path string) coverageRecord {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -247,9 +229,6 @@ func readCoverageRecord(t *testing.T, path string) coverageRecord {
 	return record
 }
 
-// TestSeedFinishEmbeddingGateReturnsOnceEveryKindIsCovered: the gate reads coverage every
-// seedEmbedPoll and returns at the first body where no kind lacks a vector; its record holds one
-// entry per poll, with the counts and the time of that poll.
 func TestSeedFinishEmbeddingGateReturnsOnceEveryKindIsCovered(t *testing.T) {
 	var logged bytes.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
@@ -325,9 +304,6 @@ func TestSeedFinishEmbeddingGateRefusesAKindTheQueueGaveUpOn(t *testing.T) {
 	}
 }
 
-// TestSeedFinishEmbeddingGateRefusesTheBoundNamingEachLackingKind: once it has waited
-// -embed-timeout the gate fails, naming every kind still lacking vectors, how many and how long
-// its oldest has waited; it logs its progress at an interval, not once a poll.
 func TestSeedFinishEmbeddingGateRefusesTheBoundNamingEachLackingKind(t *testing.T) {
 	var logged bytes.Buffer
 	path := filepath.Join(t.TempDir(), "seedfinish.embed.json")
@@ -464,8 +440,6 @@ func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *tes
 	}
 }
 
-// coverageJSON is the body GET /api/v1/search/coverage answers, as the server writes it
-// (model.SearchCoverage): every kind, and a null oldest wait where nothing lacks.
 const coverageJSON = `{"identity":"azure:stub.invalid/embed-v-4-0","place":"azure","model":"embed-v-4-0",
  "total":{"items":10,"current":7,"lacking":3,"failed":0,"oldest_lacking_seconds":42},
  "kinds":{"issue":{"items":4,"current":4,"lacking":0,"failed":0,"oldest_lacking_seconds":null},
@@ -474,9 +448,6 @@ const coverageJSON = `{"identity":"azure:stub.invalid/embed-v-4-0","place":"azur
   "ask_part":{"items":1,"current":0,"lacking":1,"failed":0,"oldest_lacking_seconds":5},
   "message_block":{"items":1,"current":1,"lacking":0,"failed":0,"oldest_lacking_seconds":null}}}`
 
-// TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead: the reader asks for the coverage
-// path with the deployment's agent bearer and decodes that body; a non-200 answer and a body
-// that is not the report are errors, which the gate takes as transient and reads again.
 func TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead(t *testing.T) {
 	status, body := http.StatusOK, coverageJSON
 	var path, authorization string
@@ -543,8 +514,6 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	// under the run's own directory).
 	pgFile := credentialFileAt(t, "pg-url", pg+"\n")
 	tokenFile := credentialFileAt(t, "dispatch-token", token+" \t\n")
-	// bothFiles is a command line that gives each credential as a file alone; given replaces one
-	// of those files with another path.
 	bothFiles := func() []string {
 		return []string{"-pg-file", pgFile, "-url", dispatchURL, "-token-file", tokenFile}
 	}
@@ -584,8 +553,6 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 		t.Errorf("a -pg-file pgx cannot parse: refusal %v, want one naming -pg without the password", err)
 	}
 	for _, c := range []struct{ fileFlag, file string }{{"-pg-file", pgFile}, {"-token-file", tokenFile}} {
-		// A file that cannot be read, and one that holds no credential: each refused by the flag
-		// and the path, before the first connection.
 		absent := filepath.Join(t.TempDir(), "absent")
 		for _, bad := range []string{absent, credentialFileAt(t, "empty", "\n")} {
 			_, err := seedFinishResolve(t, given(c.file, bad)...)
@@ -595,8 +562,6 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 		}
 	}
 
-	// Neither form of the Postgres URL: refused naming both forms, so a caller that gave none
-	// reads which flags it has; -url with no bearer file is refused naming -token-file.
 	if _, err := seedFinishResolve(t); err == nil || !strings.Contains(err.Error(), "-pg or -pg-file is required") {
 		t.Errorf("no -pg and no -pg-file: refusal %v, want one naming both forms", err)
 	}

@@ -32,9 +32,6 @@ type awsVersion struct {
 
 type awsFailure struct{ code, message string }
 
-// fakeAWS is Secrets Manager (JSON 1.1, X-Amz-Target) and STS (query) on one endpoint, holding the
-// one secret awsSecret. It answers only the requests the store makes, each checked field by field:
-// any other request, or a field it does not expect, is recorded and fails the test that made it.
 type fakeAWS struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -125,7 +122,6 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reject records a request the store should never make and answers it with an error.
 func (f *fakeAWS) reject(w http.ResponseWriter, what string) {
 	f.unexpected = append(f.unexpected, what)
 	f.jsonError(w, awsFailure{"UnexpectedRequest", "the fake does not answer this request"}, nil)
@@ -146,7 +142,6 @@ func (f *fakeAWS) answer(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// decode reads body into v, refusing any field v does not declare.
 func decode(body []byte, v any) error {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -377,7 +372,6 @@ func (f *fakeAWS) recorded() []string {
 	return slices.Clone(f.calls)
 }
 
-// requests counts every request that reached f, expected or not.
 func (f *fakeAWS) requests() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -423,7 +417,6 @@ func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	return server
 }
 
-// runAWS runs the command with the AWS store, against f, in the test's region.
 func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
@@ -439,8 +432,6 @@ func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr 
 	return code, stdout, stderr
 }
 
-// The fake fails a test on any request the store does not make: an operation it does not answer, a
-// field it does not expect, an unsigned request, or a version listing outside generate.
 func TestTheFakeRecordsEveryRequestItDoesNotExpect(t *testing.T) {
 	listing := func() *http.Request {
 		return signed(httptest.NewRequest(http.MethodPost, "/",
@@ -462,7 +453,6 @@ func TestTheFakeRecordsEveryRequestItDoesNotExpect(t *testing.T) {
 	require.Len(t, f.unexpected, 5)
 	require.Contains(t, f.unexpected[4], "ListSecretVersionIds from check or verify")
 
-	// The same listing during a generate is answered.
 	f.unexpected, f.generating = nil, true
 	recorder := httptest.NewRecorder()
 	f.ServeHTTP(recorder, listing())

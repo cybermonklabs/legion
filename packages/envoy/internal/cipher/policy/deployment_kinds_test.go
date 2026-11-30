@@ -25,7 +25,6 @@ import (
 // profiles, which no proxy block names, are left out. It holds 18 names behind the proxy.
 const deploymentFile = "testdata/deployment-profiles-kinds.json"
 
-// deploymentOwner is the owner of every secret of the fixture's store, and its requesters.
 const deploymentOwner = "owner@example.com"
 
 // deploymentSecrets is the store behind deploymentFile, as the rollout tags it: each source of a
@@ -78,8 +77,6 @@ func deploymentSecrets(tagged bool) []memory.Secret {
 	}
 }
 
-// readDeploymentFile is deploymentFile's text, with each of edits, an old and a new text, replaced
-// once; an edit whose old text the file does not hold is a test bug.
 func readDeploymentFile(t *testing.T, edits ...[2]string) string {
 	t.Helper()
 	data, err := os.ReadFile(deploymentFile)
@@ -202,8 +199,6 @@ func TestDeploymentMainMovedToKindsServesEveryProxiedName(t *testing.T) {
 	})
 }
 
-// anthropicKinds is deploymentFile's kinds as a JSON list, for a file of other profiles under the
-// same kinds.
 func anthropicKinds(t *testing.T) string {
 	t.Helper()
 	kinds, err := json.Marshal(policytest.Profiles(t, readDeploymentFile(t), daemonService).Kinds())
@@ -213,17 +208,6 @@ func anthropicKinds(t *testing.T) string {
 	return string(kinds)
 }
 
-// TestK47AnAnthropicSecretIsBoundByItsKindAndItsProfile is k47's pair at the policy load and the
-// decision it feeds, under the anthropic kind of deploymentFile, which binds api.anthropic.com
-// alone, names Authorization, allows GET, POST and DELETE under /v1/organizations/, takes the way
-// mint, names ANTHROPIC_ADMIN_TOKEN and caps a grant at an hour. Secret K, tagged proxy=anthropic
-// with no profile and no proxy-narrowed tag, is served by its own name with the kind's allow alone;
-// secret N, also proxy-narrowed=true, is served through its one profile, which holds the three rows
-// of ANTHROPIC_ADMIN_HDO. For each, the rules the set builds forward (a)'s GET, POST and DELETE under
-// /v1/organizations/, and refuse (b) POST /v1/oauth/token, (c) POST /v1/messages and (d) PUT
-// /v1/organizations/workspaces/w1, each by the rule. Control: with the kind's allow taken away K's
-// (c) is forwarded, so K's refusals come from the kind's allow; N's is still refused, by its
-// profile's rule.
 func TestK47AnAnthropicSecretIsBoundByItsKindAndItsProfile(t *testing.T) {
 	kinds := anthropicKinds(t)
 	file := policytest.KindsFileOf(kinds, `{"name": "AIRLOCK_ANTHROPIC_NARROWED", "allow": [

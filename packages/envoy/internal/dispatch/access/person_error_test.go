@@ -17,13 +17,10 @@ import (
 
 var errDatabaseGone = errors.New("the database is not answering")
 
-// failingRow is the row of a read the database did not answer.
 type failingRow struct{}
 
 func (failingRow) Scan(...any) error { return errDatabaseGone }
 
-// failAtTx is a transaction whose statement number failAt fails as a database that stopped
-// answering fails it, and whose every other statement runs on the real transaction.
 type failAtTx struct {
 	pgx.Tx
 	failAt, seen int
@@ -63,7 +60,6 @@ const (
 	hiddenEmail  = hiddenLocal + "@" + hiddenDomain
 )
 
-// namesThePerson reports the part of hiddenEmail that text holds, or "" when it holds none.
 func namesThePerson(text string) string {
 	for _, part := range []string{hiddenEmail, hiddenLocal, hiddenDomain} {
 		if strings.Contains(strings.ToLower(text), part) {
@@ -201,7 +197,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 				t.Fatalf("roll back: %v", rollback)
 			}
 			if tx.seen < failAt {
-				// The step ended before it made statement failAt: every statement it makes has failed.
 				if err != nil {
 					t.Errorf("%s with no statement failing = %v, want it to succeed", step.name, err)
 				}

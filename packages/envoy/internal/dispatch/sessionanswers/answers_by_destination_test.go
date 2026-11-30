@@ -216,8 +216,6 @@ func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 	return true
 }
 
-// answerRows is what an answers statement answered: its columns, by name and type, and each row
-// both as the bytes the server sent and as pgx decodes them, which a failure prints.
 type answerRows struct {
 	columns []string
 	raw     [][][]byte

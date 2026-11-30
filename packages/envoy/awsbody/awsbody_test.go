@@ -216,7 +216,6 @@ func (c *heldWrite) didHold() bool {
 	return c.held
 }
 
-// written reports whether net/http reported the request's write, and what it reported.
 func (c *heldWrite) written() (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

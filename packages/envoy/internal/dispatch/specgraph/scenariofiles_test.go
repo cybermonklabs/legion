@@ -16,7 +16,6 @@ import (
 	"testing/fstest"
 )
 
-// scenarioFS is each file of the scenario at dir, by its path in the scenario.
 func scenarioFS(t *testing.T, dir string) fstest.MapFS {
 	t.Helper()
 	fsys := fstest.MapFS{}
@@ -38,8 +37,6 @@ func scenarioFS(t *testing.T, dir string) fstest.MapFS {
 	return fsys
 }
 
-// treeEdit is a writer of a JSON file of a sweep or of a base (editTree): it gives the file's new
-// tree from tree, the file's tree decoded for it alone, which it may build the new tree in.
 type treeEdit func(tree any) any
 
 // editTree is a copy of base, of its own, with the JSON file name written by edit, a writer of a
@@ -58,14 +55,6 @@ func editTree(t *testing.T, base fstest.MapFS, name string, edit treeEdit) fstes
 	return fsys
 }
 
-// filesRead fails the test unless fsys, which a writer of a sweep made from a copy of base, holds
-// what the sweep means it to hold: each file of written with its bytes, or no such file where they
-// are nil, which takes the file out; each JSON file of changed, as encoding/json/v2 decodes it into
-// any, as its meant tree (treeChange.meant), which the caller builds before the writer runs,
-// compared whole; each other file of base with the base's bytes; no other file; and each file its
-// bytes alone, with no mode, time or sys, as a file of a scenario is. So a writer that writes under
-// another file name, writes another value, writes it at another place or under another key, changes
-// another place or another file too, or makes a file a directory or a link, fails by name.
 func filesRead(t *testing.T, base, fsys fstest.MapFS, written map[string][]byte, changed map[string]meantTree) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(fsys)) {
@@ -133,8 +122,6 @@ type treeChange struct {
 	out, renamed bool
 }
 
-// meantTree is a JSON file as a sweep means a write to leave it (treeChange.meant): the tree, and the
-// JSON pointer of the place of the change, for the lines of a failure.
 type meantTree struct {
 	at   string
 	tree any
@@ -192,9 +179,6 @@ func (c treeChange) on(t *testing.T, v any) any {
 	return nil
 }
 
-// treeDiff is the first place, by the order of the names, where the JSON trees a and b differ (a
-// member that one holds and the other does not, a list of another length, a value of another type
-// or another value), and whether they differ.
 func treeDiff(a, b any, at []string) ([]string, bool) {
 	switch x := a.(type) {
 	case map[string]any:
@@ -236,24 +220,14 @@ func treeDiff(a, b any, at []string) ([]string, bool) {
 	return at, !reflect.DeepEqual(a, b)
 }
 
-// copied is a copy of c that shares no object with c: its place cloned, and its value as jsonCopy
-// gives it.
 func (c treeChange) copied(t *testing.T) treeChange {
 	t.Helper()
 	c.place, c.value = slices.Clone(c.place), jsonCopy(t, c.value)
 	return c
 }
 
-// treeWriter is a writer of a sweep's JSON file (changedFile): it gives the file's new tree from
-// tree, the file's tree, and c, the change that the sweep means. Each is the writer's own: tree is
-// decoded for it alone, and it may build its result in it; c is a copy of the sweep's change
-// (treeChange.copied). Each writer of a sweep is a function of the package.
 type treeWriter func(tree any, c treeChange) any
 
-// nullAt, leftOutAt, renamedAt and valueAt are the writers of the sweeps (treeWriter): the tree with
-// null at c's place (the whole file null at no place), with the member or the element at c's place
-// taken out, with the member at c's place under the name that c's value holds, and with c's value at
-// c's place.
 func nullAt(tree any, c treeChange) any    { return treeChanged(tree, c.place, false) }
 func leftOutAt(tree any, c treeChange) any { return treeChanged(tree, c.place, true) }
 func renamedAt(tree any, c treeChange) any { return treeRenamed(tree, c.place, c.value.(string)) }
@@ -274,8 +248,6 @@ func changedFile(t *testing.T, base fstest.MapFS, name string, want treeChange, 
 	return fsys
 }
 
-// cloneFiles is a copy of fsys that shares no object with fsys: each file a MapFile of its own, with
-// its bytes copied.
 func cloneFiles(fsys fstest.MapFS) fstest.MapFS {
 	c := make(fstest.MapFS, len(fsys))
 	for name, file := range fsys {
@@ -286,16 +258,8 @@ func cloneFiles(fsys fstest.MapFS) fstest.MapFS {
 	return c
 }
 
-// fileWriter is a writer of a sweep's files (filesWritten): it changes the files that it is handed,
-// a copy of the base of its own.
 type fileWriter func(fsys fstest.MapFS)
 
-// filesWritten is base as write, a writer of a sweep's files, leaves a copy of it of its own
-// (cloneFiles), read back against written, the bytes of each file that the sweep means the writer to
-// write, or nil to take it out, which the caller builds from base before the call (filesRead), with
-// each other file as base holds it; it gives a copy of what the writer left, which the writer does not
-// hold. Each writer is the function that a function of the package gives (takenOut, textWritten,
-// attributeOutOfFiles).
 func filesWritten(t *testing.T, base fstest.MapFS, written map[string][]byte, write fileWriter) fstest.MapFS {
 	t.Helper()
 	handed := cloneFiles(base)
@@ -304,13 +268,10 @@ func filesWritten(t *testing.T, base fstest.MapFS, written map[string][]byte, wr
 	return cloneFiles(handed)
 }
 
-// takenOut is the writer of the tree sweep that takes the file name out of the files that it is
-// handed.
 func takenOut(name string) fileWriter {
 	return func(fsys fstest.MapFS) { delete(fsys, name) }
 }
 
-// fileTree is the JSON tree of the file name of fsys, decoded anew for its caller.
 func fileTree(t *testing.T, fsys fstest.MapFS, name string) any {
 	t.Helper()
 	var tree any
@@ -320,7 +281,6 @@ func fileTree(t *testing.T, fsys fstest.MapFS, name string) any {
 	return tree
 }
 
-// placeMatches is whether the place at is the place pattern, whose "*" stands for any one name.
 func placeMatches(pattern, at []string) bool {
 	if len(pattern) != len(at) {
 		return false
@@ -333,8 +293,6 @@ func placeMatches(pattern, at []string) bool {
 	return true
 }
 
-// treeChanged is a copy of the JSON tree v with the value at place null, or, with leftOut, taken
-// out of its object or its list.
 func treeChanged(v any, place []string, leftOut bool) any {
 	if len(place) == 0 {
 		return nil
@@ -360,7 +318,6 @@ func treeChanged(v any, place []string, leftOut bool) any {
 	panic(fmt.Sprintf("no value at %q", place))
 }
 
-// treeWith is a copy of the JSON tree v with x at place.
 func treeWith(v any, place []string, x any) any {
 	if len(place) == 0 {
 		return x
@@ -379,7 +336,6 @@ func treeWith(v any, place []string, x any) any {
 	panic(fmt.Sprintf("no value at %q", place))
 }
 
-// treeAt is the value of the JSON tree v at place, and whether v holds one there.
 func treeAt(v any, place []string) (any, bool) {
 	for _, name := range place {
 		switch o := v.(type) {
@@ -402,8 +358,6 @@ func treeAt(v any, place []string) (any, bool) {
 	return v, true
 }
 
-// treeRenamed is a copy of the JSON tree v with the member at place, the last name of place, under
-// the name renamed in its object.
 func treeRenamed(v any, place []string, renamed string) any {
 	object := v
 	for _, name := range place[:len(place)-1] {
@@ -421,7 +375,6 @@ func treeRenamed(v any, place []string, renamed string) any {
 	return treeWith(v, place[:len(place)-1], c)
 }
 
-// treePointer is the JSON pointer of place.
 func treePointer(place []string) string {
 	var b strings.Builder
 	for _, name := range place {

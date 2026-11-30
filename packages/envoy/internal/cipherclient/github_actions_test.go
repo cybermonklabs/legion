@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/github_actions_test.go
-
 package cipherclient
 
 import (
@@ -21,7 +19,6 @@ import (
 // description may carry.
 const runnerRequestToken = "runner-request-bearer"
 
-// runnerAsked is one request the stand-in runner endpoint was asked.
 type runnerAsked struct{ path, apiVersion, audience, authorization string }
 
 // stubRunner is the runner's OIDC token endpoint: each request is answered by answer, numbered
@@ -48,11 +45,6 @@ func stubRunner(t *testing.T, answer func(n int, w http.ResponseWriter)) (string
 	}
 }
 
-// TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint: AGENT_SECRETS_MACHINE_IDENTITY
-// github-actions asks the runner's endpoint, with the bearer the runner gave the job, for a token
-// of AGENT_SECRETS_MACHINE_AUDIENCE at every read, and presents the answer as a workflow run's
-// token. Each variable it needs is named when it is missing, and a refusal of the endpoint names
-// the variable and never the bearer.
 func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 	url, asked := stubRunner(t, func(n int, w http.ResponseWriter) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"count": 1, "value": "job.oidc.token." + strconv.Itoa(n)})
@@ -162,9 +154,6 @@ func TestMachineIdentityGitHubActionsFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestMachineIdentityGitHubActionsReadsATokenFile: a job with no runner endpoint reads its run's
-// token from AGENT_SECRETS_MACHINE_TOKEN_FILE at every read, as a workflow run's token, and an
-// empty file is refused naming it.
 func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run-token")
 	write := func(token string) {

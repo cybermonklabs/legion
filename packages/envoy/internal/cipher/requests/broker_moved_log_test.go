@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// brokerMovedLines are the RequestEndedBrokerMovedMessage lines capture holds, each checked to be
-// at INFO, as the attributes they were written with.
 func brokerMovedLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -35,14 +33,10 @@ func brokerMovedLines(t *testing.T, capture *logtest.Recorder) []map[string]any 
 	return lines
 }
 
-// brokerMovedLine is the attributes the line for ended request req carries when Create referred
-// its session to newRequest: those four keys and no other.
 func brokerMovedLine(req Request, newRequest, enrollmentID string) map[string]any {
 	return map[string]any{"request": req.ID, "record_id": *req.RecordID, "new_request": newRequest, "enrollment": enrollmentID}
 }
 
-// requireBrokerMovedLines fails t unless capture holds exactly the RequestEndedBrokerMovedMessage
-// lines want, in any order.
 func requireBrokerMovedLines(t *testing.T, capture *logtest.Recorder, want ...map[string]any) {
 	t.Helper()
 	got := brokerMovedLines(t, capture)
@@ -64,10 +58,6 @@ func requireBrokerMovedLines(t *testing.T, capture *logtest.Recorder, want ...ma
 	}
 }
 
-// requireCancelledLine fails t unless the grant log holds one request.cancelled line for ended
-// request req that reads as the broker's end of a request signed for another broker address:
-// actor and decided_by the broker, BrokerMovedDetail as its detail and under reason in its raw
-// detail, and every attribute the same as the route's event for the audit row it stands for.
 func requireCancelledLine(t *testing.T, capture *logtest.Recorder, m *Machine, req Request, since time.Time) {
 	t.Helper()
 	line := lineFor(t, loggedLines(t, capture, store.GrantLogMessage), "request.cancelled", req.ID)
@@ -87,7 +77,6 @@ func requireCancelledLine(t *testing.T, capture *logtest.Recorder, m *Machine, r
 	}
 }
 
-// requireNoCancelledLine fails t when the grant log holds any request.cancelled line.
 func requireNoCancelledLine(t *testing.T, capture *logtest.Recorder) {
 	t.Helper()
 	for _, line := range loggedLines(t, capture, store.GrantLogMessage) {
@@ -97,9 +86,6 @@ func requireNoCancelledLine(t *testing.T, capture *logtest.Recorder) {
 	}
 }
 
-// requireNothingSecretLogged fails t when any line capture holds, in any key, holds a value of a
-// secret the fixture serves or any part of a request object one of the test's records embeds:
-// its header, its claims or its signature.
 func requireNothingSecretLogged(t *testing.T, capture *logtest.Recorder, m *Machine) {
 	t.Helper()
 	text := loggedText(capture)
@@ -138,10 +124,6 @@ func requireNothingSecretLogged(t *testing.T, capture *logtest.Recorder, m *Mach
 	}
 }
 
-// TestTheEndOfARequestSignedForAnotherBrokerIsLogged: the ask that ends a request left waiting on
-// another broker writes one INFO line naming the ended request, its record, the new request the
-// session got and the enrollment, and the grant-log line of the request.cancelled row, whose raw
-// detail holds the reason.
 func TestTheEndOfARequestSignedForAnotherBrokerIsLogged(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-moved")
@@ -157,8 +139,6 @@ func TestTheEndOfARequestSignedForAnotherBrokerIsLogged(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest: an ask that ends two requests of
-// another broker writes one line for each, both naming the one request it made.
 func TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-moved-twice")
@@ -179,9 +159,6 @@ func TestEachStaleRequestEndedIsLoggedNamingTheOneNewRequest(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestTheEndBeforeARequestThatVerifiesNamesThatRequest: when the request left after the end is one
-// of this broker, the line for the ended request names that one as new_request, the request the
-// session is referred to, whether the ask coalesced onto it or was refused for it.
 func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, c := range []struct {
@@ -222,8 +199,6 @@ func TestTheEndBeforeARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	}
 }
 
-// TestARequestSignedForThisBrokerLogsNoEnd: the control. An ask that coalesces onto a request of
-// this broker, and one refused for it, end nothing and log no end.
 func TestARequestSignedForThisBrokerLogsNoEnd(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-not-moved")
@@ -300,9 +275,6 @@ func TestACreateWhoseCommitFailsLogsNoEnd(t *testing.T) {
 	}
 }
 
-// TestARequestEndedWithNoAuditDetailLogsAnEmptyObject: an end that gives its audit row no detail
-// of its own, as Cancel and the sweep's expiry do, leaves the column's default, {}, and its
-// grant-log line carries that same {} as its raw detail, never null.
 func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-no-detail")
@@ -339,9 +311,6 @@ func TestARequestEndedWithNoAuditDetailLogsAnEmptyObject(t *testing.T) {
 	}
 }
 
-// TestTheEndAfterARequestThatVerifiesNamesThatRequest: R5 v9's fourth case with the stale request
-// newer than the request that verifies. The line for the ended request names the request that
-// verifies as new_request, whether the ask coalesced onto it or was refused for it.
 func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, c := range []struct {
@@ -375,9 +344,6 @@ func TestTheEndAfterARequestThatVerifiesNamesThatRequest(t *testing.T) {
 	}
 }
 
-// TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce: R5 v9's fifth case. The line for
-// the stale request an ask decided at once ends names the request that ask wrote, granted or
-// denied, as new_request.
 func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, c := range askDecidedAtOnce {
@@ -398,8 +364,6 @@ func TestTheEndOnAnAskDecidedAtOnceNamesTheRequestWrittenAtOnce(t *testing.T) {
 	}
 }
 
-// TestTheEndOnAReusedGrantNamesItsRequest: R5 v9's sixth case. The line for the stale request an
-// ask a live grant answers ends names the reused grant's request as new_request.
 func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-moved-reused")
@@ -415,8 +379,6 @@ func TestTheEndOnAReusedGrantNamesItsRequest(t *testing.T) {
 	requireNothingSecretLogged(t, capture, m)
 }
 
-// TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd: R5 v9's seventh case. An ask refused before
-// Create writes a request ends nothing, so it writes no end line and no request.cancelled line.
 func TestAnAskRefusedBeforeAnythingIsWrittenLogsNoEnd(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.newGrantLogFixture, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, c := range askRefusedBeforeAnyWrite {

@@ -19,8 +19,6 @@ var signInStatusReasons = []string{
 	"not_in_domain", "email_not_verified",
 }
 
-// A broker that has written none of these facts has no row at all, which reads as a status whose
-// every fact is absent rather than as an error or a row of zero times.
 func TestSignInStatusIsAbsentUntilSomethingHappens(t *testing.T) {
 	st := storetest.Open(t)
 	status, err := st.SignInStatus(context.Background())
@@ -61,7 +59,6 @@ func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 		LastDecisionAt: &decided,
 	})
 
-	// One later check: its own two columns move and nothing else does.
 	rechecked := time.Now().Truncate(time.Microsecond)
 	if err := st.RecordClientCheck(ctx, string(oidc.ClientCheckIssuerUnreachable), rechecked); err != nil {
 		t.Fatalf("RecordClientCheck again: %v", err)
@@ -73,8 +70,6 @@ func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 	})
 }
 
-// The row cannot be duplicated, whoever writes it: every writer upserts the one row its primary
-// key admits, so there is nothing to sweep and nothing to grow.
 func TestSignInStatusHoldsOneRowAndOnlyOne(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -93,7 +88,6 @@ func TestSignInStatusHoldsOneRowAndOnlyOne(t *testing.T) {
 	if rows != 1 {
 		t.Fatalf("signin_status holds %d rows after six writes, want 1", rows)
 	}
-	// A second row cannot be inserted at all: the key admits one value, and that value is taken.
 	if _, err := st.Pool.Exec(ctx, `insert into signin_status (only_row) values (true)`); !store.IsUniqueViolation(err) {
 		t.Fatalf("a second row with the same key = %v, want a unique violation", err)
 	}
@@ -129,7 +123,6 @@ func TestSignInStatusRefusesAWordOutsideItsVocabulary(t *testing.T) {
 	}
 }
 
-// requireStatus fails t unless the whole row reads as want.
 func requireStatus(t *testing.T, st *store.Store, want store.SignInStatus) {
 	t.Helper()
 	got, err := st.SignInStatus(context.Background())

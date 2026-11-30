@@ -86,7 +86,6 @@ func TestAHandlerThatPanicsBeforeWritingIsLoggedAsA500(t *testing.T) {
 	carries(t, line(t, logged), `status=500`, `aborted=true`)
 }
 
-// A request that completes carries no aborted field.
 func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
@@ -152,10 +151,6 @@ func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 // hiding is a writer layer that hides what it wraps, as api.keyedAnswer does.
 type hiding struct{ http.ResponseWriter }
 
-// A request whose own context its client ended is marked closed through every layer that unwraps
-// to the recorder, and its line reads 499 in place of the 500 its handler answered, which the
-// client is still sent. A request whose context is live, or ended at a deadline rather than by
-// its client, and a writer that hides the recorder, are not marked, and their lines keep the 500.
 func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -214,7 +209,6 @@ func (w *writerWithoutReadFrom) Header() http.Header         { return w.header }
 func (w *writerWithoutReadFrom) Write(p []byte) (int, error) { return w.body.Write(p) }
 func (w *writerWithoutReadFrom) WriteHeader(int)             {}
 
-// A body streamed with io.Copy counts its bytes even when the server's writer has no ReadFrom.
 func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	logged := capture(t)
 	w := &writerWithoutReadFrom{header: http.Header{}}
@@ -227,8 +221,6 @@ func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
-// A caller resolved on a detached context names no one, so a heartbeat that resolves only the
-// bearer's credential leaves the session the request named on the line.
 func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
 	logged := capture(t)
 	Handler("/ws/doc/{room}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +348,6 @@ func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
 	}
 }
 
-// A request that notes no search carries neither search field.
 func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).

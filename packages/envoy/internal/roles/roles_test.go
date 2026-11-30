@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// claims is a ClaimStore in memory: holder is the claim every read answers, instance the client
-// instance that claim names as the holder's process, handedBack the hand-back mark it carries,
-// revision the role bucket revision it was read at, readErr fails every read, and reads counts
-// them. It has no release and no write of any kind, as the interface it implements has none.
 type claims struct {
 	holder     string
 	instance   string
@@ -38,9 +34,6 @@ func (c *claims) RoleClaim(context.Context, string) (store.RoleClaim, error) {
 	return claim, nil
 }
 
-// sessions is a SessionLookup in memory: entries are the records it holds, remembered what it can
-// still say of a session whose record has gone, and readErr fails every read. It judges a record
-// through the windows it carries, as Buckets does.
 type sessions struct {
 	roles.Windows
 	entries    map[string]session.SessionEntry
@@ -271,8 +264,6 @@ func TestResolveHolderReportsTheHandBackMarkTheClaimCarries(t *testing.T) {
 	}
 }
 
-// No read starts once the context has ended: the answer is the context's error, naming the role,
-// as the read of the claim that did not happen.
 func TestResolveHolderStartsNoReadOnceTheContextEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

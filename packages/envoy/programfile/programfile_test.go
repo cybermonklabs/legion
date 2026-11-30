@@ -88,8 +88,6 @@ func TestWriteGivesTheModeItNamesAndOpensWithTheFlag(t *testing.T) {
 	if out, err := exec.Command(path).Output(); err != nil || string(out) != "first\n" {
 		t.Errorf("the program printed %q, %v, want first", out, err)
 	}
-	// Under umask 0377, which takes every bit but the owner's read, the mode is still the one named,
-	// as main's private-copy row asked of writeCopyFile, whose writes are now programfile.Write's.
 	masked := filepath.Join(dir, "masked")
 	umask = syscall.Umask(0o377)
 	err = programfile.Write(masked, os.O_EXCL, 0o500, strings.NewReader("#!/bin/sh\n"))

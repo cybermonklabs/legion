@@ -26,16 +26,11 @@ import (
 // there because BuildAppContext requires one.
 var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 
-// newAssetRouter is a Dispatch process serving the build at distDir, with assets behind it for a
-// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as
-// cmd/dispatch/main.go wires them after it publishes its own build.
 func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets routes.AssetStore) http.Handler {
 	t.Helper()
 	people := store.NewPgPeopleStore(pool, twoBuildsSigningKey, nil)
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	// BuildAppContext requires a document service, which the test shuts down once the router's
-	// background work has ended; nothing here reads a document.
 	documents := docs.New(docs.Deps{Events: broker, Identity: caller})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -136,12 +131,6 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 			}
 			for _, process := range processes {
 				t.Run(build.name+"'s "+path+" from "+process.name, func(t *testing.T) {
-					// What the row is for: where the file is not the serving build's own, that
-					// process's dist must not hold it, so the 200 below can only have come from
-					// the asset store - routes.staticHandler (routes/router.go) reads WebDistDir
-					// first and falls back to the AssetStore (routes/assets.go) for what it
-					// lacks. The shared runtime chunk is in both dists, and both processes read
-					// it from their own.
 					if _, own := process.files[path]; !own {
 						local := filepath.Join(process.dist, filepath.FromSlash(path))
 						if _, err := os.Stat(local); !errors.Is(err, fs.ErrNotExist) {

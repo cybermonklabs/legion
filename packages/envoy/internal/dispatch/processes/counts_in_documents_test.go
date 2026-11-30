@@ -64,9 +64,6 @@ func TestTheDocumentsStateTheCadencesThisPackageHolds(t *testing.T) {
 			Number: live, Says: "how recent a heartbeat must be for its process to count as live"},
 		{File: readme, Pattern: `counts as live until ` + number + ` seconds after its last heartbeat`,
 			Number: live, Says: "how long a left-behind row counts as live"},
-		// The one sentence that states neither cadence but their sum: a restart after a kill
-		// waits out the live window and the heartbeat that ends it, so the number a reader is
-		// given moves when either constant moves, and this entry is what says so.
 		{File: readme, Pattern: `waits up to about ` + number + ` seconds for that row to lapse`,
 			Number: live + heartbeat,
 			Says:   "the wait a restart after a kill takes, the live window and one heartbeat"},

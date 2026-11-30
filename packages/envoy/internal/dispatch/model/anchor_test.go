@@ -41,9 +41,6 @@ func TestDecodeAnchorReadsOnlyAStringArtifactID(t *testing.T) {
 	}
 }
 
-// Only artifact_id is read leniently: another field of the wrong type is still a decode error, so
-// no malformed anchor passes as a valid one. That holds whichever field the decoder reaches
-// first, so the lenient read of a number artifact_id never swallows the error beside it.
 func TestDecodeAnchorStillFailsOnAnotherMalformedField(t *testing.T) {
 	const documentID = "11111111-1111-4111-8111-111111111111"
 	for _, encoded := range []struct{ name, value string }{
@@ -60,8 +57,6 @@ func TestDecodeAnchorStillFailsOnAnotherMalformedField(t *testing.T) {
 	}
 }
 
-// An anchor encodes as it always did: artifact_id is a string on the wire, whatever a stored row
-// held.
 func TestAnchorEncodesArtifactIDAsAString(t *testing.T) {
 	encoded, err := json.Marshal(Anchor{ArtifactID: "11111111-1111-4111-8111-111111111111", MarkID: "m-1", Version: 2, Quote: "q"})
 	if err != nil {

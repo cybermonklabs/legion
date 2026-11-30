@@ -1,8 +1,3 @@
-// dispatch_signin_test.go holds a Dispatch sign-in to what it may do at the broker: the helpers
-// that open, decide and trade one; the refusals of its request and its decision; which routes its
-// credential reaches, which trades it makes, what each refresh answers, what a revoke ends; and
-// the switch that serves it, on every step. oauth_login_test.go holds its lookup, approval and
-// listing beside a machine login's device grant.
 package api_test
 
 import (
@@ -40,7 +35,6 @@ func (m *deviceMachine) dispatchSignInRequest(t *testing.T, actions []string) st
 	return m.dispatchSignInRequestFor(t, "a Dispatch session", actions)
 }
 
-// dispatchSignInRequestFor is dispatchSignInRequest signing reason as the request's reason.
 func (m *deviceMachine) dispatchSignInRequestFor(t *testing.T, reason string, actions []string) string {
 	t.Helper()
 	compact, err := record.Sign(m.key, m.rig.URL, []record.AuthorizationDetail{{
@@ -82,8 +76,6 @@ func (m *deviceMachine) requestWithEmptyActions(t *testing.T) string {
 	return compact
 }
 
-// dispatchScopes is the dispatch_scopes field of a device login's token answer, failing the test
-// when the answer carries none.
 func dispatchScopes(t *testing.T, tok *oauth2.Token) []string {
 	t.Helper()
 	value := tok.Extra(oauthwire.ExtraDispatchScopes)
@@ -101,9 +93,6 @@ func dispatchScopes(t *testing.T, tok *oauth2.Token) []string {
 	return scopes
 }
 
-// openDispatchSignIn opens a Dispatch sign-in of a new machine asking for asked, its request
-// object signing reason, and looks it up as its person's page does: the machine, its device
-// authorization and the record the lookup answers.
 func openDispatchSignIn(t *testing.T, rig *ciphertest.Rig, reason string, asked []string) (*deviceMachine, *oauth2.DeviceAuthResponse, wireRecord) {
 	t.Helper()
 	m := newDeviceMachine(t, rig)
@@ -127,7 +116,6 @@ func approvedDispatchSignIn(t *testing.T, rig *ciphertest.Rig, asked, approved [
 	return approvedDispatchSignInFor(t, rig, "a Dispatch session", asked, approved)
 }
 
-// approvedDispatchSignInFor is approvedDispatchSignIn with its request object signing reason.
 func approvedDispatchSignInFor(t *testing.T, rig *ciphertest.Rig, reason string, asked, approved []string) (*deviceMachine, *oauth2.Token, string) {
 	t.Helper()
 	m, da, looked := openDispatchSignIn(t, rig, reason, asked)
@@ -135,8 +123,6 @@ func approvedDispatchSignInFor(t *testing.T, rig *ciphertest.Rig, reason string,
 	return m, m.poll(t, da), credential
 }
 
-// approveSignIn has the rig's operator approve the sign-in recordID at base, a broker's address,
-// with scopes, failing the test unless a credential is minted, and answers its id.
 func approveSignIn(t *testing.T, rig *ciphertest.Rig, base, recordID, code string, scopes []string) string {
 	t.Helper()
 	status, body := decideAt(t, rig, base, recordID, "approve", map[string]any{"approver": rig.Operator, "code": code, "scopes": scopes})
@@ -162,8 +148,6 @@ func decideAt(t *testing.T, rig *ciphertest.Rig, base, recordID, decision string
 	return got.status, got.body
 }
 
-// at is m with its token endpoint at base, a broker's address: its polls and refreshes go there,
-// each with a DPoP proof of that address.
 func (m *deviceMachine) at(base string) *deviceMachine {
 	config := *m.config
 	config.Endpoint.TokenURL = base + "/v1/oauth/token"
@@ -183,9 +167,6 @@ func (m *deviceMachine) sessionName(t *testing.T) string {
 	return "device-session-" + m.thumbprint(t)
 }
 
-// trade trades token, a device login's access token, at base for a token of this machine's own
-// session (sessionName), with scope and header as tradeAt sends them and the machine's own DPoP
-// proof, and answers the broker's answer with its body read as a JSON object.
 func (m *deviceMachine) trade(t *testing.T, base, token, scope string, header map[string]string) (int, map[string]any) {
 	t.Helper()
 	got := tradeAt(t, base, cipherclient.NewDPoPTransport(m.key, http.DefaultTransport), token, m.sessionName(t), scope, header)
@@ -196,8 +177,6 @@ func (m *deviceMachine) trade(t *testing.T, base, token, scope string, header ma
 	return got.status, body
 }
 
-// traded trades token at the rig's own address, failing the test unless the broker mints a token,
-// and answers the token and what introspection says of it.
 func (m *deviceMachine) traded(t *testing.T, token string) (string, wireIntrospection) {
 	t.Helper()
 	status, body := m.trade(t, m.rig.URL, token, "", nil)
@@ -212,8 +191,6 @@ func (m *deviceMachine) traded(t *testing.T, token string) (string, wireIntrospe
 	return minted, answer
 }
 
-// requireConsented fails t unless answer is a live consented token for the rig's operator holding
-// exactly scope.
 func requireConsented(t *testing.T, what string, rig *ciphertest.Rig, answer wireIntrospection, scope string) {
 	t.Helper()
 	if !answer.Active || answer.ProjectScope != oauthwire.ProjectScopeConsented || answer.Scope != scope || answer.Person != rig.Operator {
@@ -221,8 +198,6 @@ func requireConsented(t *testing.T, what string, rig *ciphertest.Rig, answer wir
 	}
 }
 
-// countRows is how many rows `select count(*) from <from>` counts on rig's database, args filling
-// the clause's parameters.
 func countRows(t *testing.T, rig *ciphertest.Rig, from string, args ...any) int {
 	t.Helper()
 	var n int
@@ -245,20 +220,14 @@ func launcherRouteCall(t *testing.T, rig *ciphertest.Rig, machine *deviceMachine
 	return launcherCall(t, rig, machine.key, credential, method, path, body)
 }
 
-// TestADispatchSignInRefusesScopesOutsideItsConsent holds a sign-in's request and decision to its
-// consent at their public boundaries: each refusal answers its own code and words and mints
-// nothing, and a refused decision leaves its record pending. Each row is a permissive branch
-// away from minting a credential or a record where it must leave none.
 func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 	t.Parallel()
-	// refusedWithoutLogin fails t unless rig holds no credential and no machine-login record.
 	refusedWithoutLogin := func(t *testing.T, rig *ciphertest.Rig) {
 		t.Helper()
 		if n, m := countRows(t, rig, "launcher_credentials"), countRows(t, rig, "credential_requests"); n != 0 || m != 0 {
 			t.Fatalf("after the refusal rig holds %d credentials and %d records, want none", n, m)
 		}
 	}
-	// refusedPending fails t unless the record is still pending and no credential was minted.
 	refusedPending := func(t *testing.T, rig *ciphertest.Rig, recordID string) {
 		t.Helper()
 		if n := countRows(t, rig, "launcher_credentials"); n != 0 {
@@ -284,7 +253,6 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		refusedWithoutLogin(t, rig)
 	})
 
-	// D6: a machine login carries no actions member at all, not even the empty list.
 	for name, request := range map[string]func(m *deviceMachine) string{
 		"a machine login asking a scope":             func(m *deviceMachine) string { return m.dispatchSignInRequest(t, []string{oauthwire.ScopePerson}) },
 		"a machine login with an empty actions list": func(m *deviceMachine) string { return m.requestWithEmptyActions(t) },
@@ -295,7 +263,6 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 			_, err := m.authorize(request(m), m.thumbprint(t))
 			requestRefused(t, err, "invalid_request", "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list")
 			refusedWithoutLogin(t, rig)
-			// The control: the same broker opens a machine login whose detail names no actions.
 			newDeviceMachine(t, rig).login(t)
 		})
 	}
@@ -363,8 +330,6 @@ func TestADispatchSignInRefusesScopesOutsideItsConsent(t *testing.T) {
 		}
 	})
 
-	// A machine login's lookup answers dispatch_scopes null, and any scopes on its approval, the
-	// empty list included, are scopes it never asked for; on its denial they are a denial's.
 	for name, scopes := range map[string][]string{"scopes": {oauthwire.ScopePerson}, "an empty scope list": {}} {
 		t.Run("a machine login decided with "+name, func(t *testing.T) {
 			rig := ciphertest.NewRig(t)
@@ -417,7 +382,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 		}
 	}
 
-	// A sign-in opened where sign-ins are served, approved there, holding its first tokens.
 	m, tok, _ := approvedDispatchSignIn(t, rig, []string{oauthwire.ScopePerson}, []string{oauthwire.ScopePerson})
 
 	_, pendingCode, looked := openDispatchSignIn(t, rig, "a sign-in left pending", []string{oauthwire.ScopePerson})
@@ -429,7 +393,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 		t.Fatalf("the refused approval decided the record (%d events), want it pending", n)
 	}
 
-	// Approved where sign-ins are served, its device code is polled where they are not.
 	unpolledMachine, unpolled, unpolledRecord := openDispatchSignIn(t, rig, "a sign-in not yet polled", []string{oauthwire.ScopePerson})
 	approveSignIn(t, rig, rig.URL, unpolledRecord.RecordID, unpolled.UserCode, []string{oauthwire.ScopePerson})
 	unpolled.Interval = 1
@@ -457,8 +420,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 		t.Fatalf("the replica's denial of a pending sign-in = %d %s, want 200: a denial grants nothing", status, body)
 	}
 
-	// The controls: the replica serves a machine login whole, and the sign-in still refreshes and
-	// trades where sign-ins are served.
 	login := newDeviceMachine(t, rig)
 	da := login.login(t)
 	status, body = rig.UI(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": da.UserCode})
@@ -487,15 +448,6 @@ func TestTurningTheDispatchSignInOffStopsEveryStepButADenial(t *testing.T) {
 	}
 }
 
-// TestADispatchSignInsCredentialAuthenticatesNoLauncherRoute: a Dispatch sign-in's credential is no
-// launcher's, so a launcher proof its own key signs naming it is 401 LAUNCHER_INVALID on every route
-// the broker's table serves behind launcher authentication, read from the table itself
-// (api.LauncherRoutes), and changes nothing: no enrollment is made and no credential revoked. The
-// same calls with a machine login's credential, approved by the same person on the same broker,
-// are each answered past 401, so what refused the sign-in was its credential.
-//
-// The named revert: let AuthenticateLauncher take a credential whose dispatch_scopes is set, and
-// every row of the sign-in is answered past 401.
 func TestADispatchSignInsCredentialAuthenticatesNoLauncherRoute(t *testing.T) {
 	t.Parallel()
 	routes := api.LauncherRoutes()
@@ -563,16 +515,6 @@ func TestADispatchSignInHasNoReadTrade(t *testing.T) {
 	}
 }
 
-// TestEachRefreshOfADispatchSignInIsADispatchSignIn: the device code answer and each of two
-// refreshes after it carry the scope dispatch and the approved dispatch_scopes, and the access
-// token of each refresh trades for a consented token holding the approved scope and naming, as its
-// sign-in, the credential the approval minted, so a refresh keeps the sign-in's principal
-// (oauthwire.ConsentedPrincipal). Control: a machine login refreshed twice on the same broker
-// carries the scope machine and no dispatch_scopes.
-//
-// The named reverts: grant the scope machine on a Dispatch sign-in's approval, or leave
-// dispatch_scopes out of the refresh grant's answer, and a row fails naming the answer; answer a
-// consented token's sign_in as anything but its credential, and a refresh's row fails naming it.
 func TestEachRefreshOfADispatchSignInIsADispatchSignIn(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -615,12 +557,6 @@ func TestEachRefreshOfADispatchSignInIsADispatchSignIn(t *testing.T) {
 	}
 }
 
-// TestRevokingADispatchSignInEndsItsTokens: before its approver revokes it, a Dispatch sign-in's
-// traded token introspects live, its refresh token is answered and a refreshed access token
-// trades. Once its approver revokes it, the traded token introspects not active, the refresh
-// token is refused invalid_grant, and the access token's trade is refused and mints nothing.
-//
-// The named revert: end no OAuth token in the credential's revoke, and the traded token stays live.
 func TestRevokingADispatchSignInEndsItsTokens(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -650,12 +586,6 @@ func TestRevokingADispatchSignInEndsItsTokens(t *testing.T) {
 	}
 }
 
-// TestADispatchSignInApprovedWithNoScopeTradesForAnEmptyConsent: a person may approve a Dispatch
-// sign-in with none of the scopes it asked for. The token answer's dispatch_scopes is the empty
-// list, and the trade mints a consented token whose scope is empty, not a person-scoped one.
-//
-// The named revert: store no dispatch_scopes for an empty approval, and the trade mints a
-// person-scoped token.
 func TestADispatchSignInApprovedWithNoScopeTradesForAnEmptyConsent(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -667,15 +597,6 @@ func TestADispatchSignInApprovedWithNoScopeTradesForAnEmptyConsent(t *testing.T)
 	requireConsented(t, "the traded token", rig, answer, "")
 }
 
-// TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked: p0 is a scope a person may tick
-// for a Dispatch sign-in (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa). A
-// sign-in that asks for person and p0, approved with both, answers both as its dispatch_scopes,
-// sorted, and trades for a consented token holding both; the same sign-in approved with person
-// alone, its person leaving p0 unticked, answers and trades for person alone.
-//
-// The named reverts: take p0 out of the consentable list, and the request is refused
-// SCOPE_NOT_CONSENTABLE; grant a sign-in its asked scopes in place of its approved ones, and the
-// row approved with person alone holds p0.
 func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) {
 	t.Parallel()
 	asked := []string{oauthwire.ScopeP0, oauthwire.ScopePerson}
@@ -700,12 +621,6 @@ func TestADispatchSignInAskingP0TradesForTheScopesItsPersonTicked(t *testing.T) 
 	}
 }
 
-// TestABrokerWithTheDispatchSignInOffOpensNone: a broker started with BROKER_DISPATCH_SIGNIN unset
-// refuses a device authorization naming the scope dispatch 400 invalid_scope DISPATCH_SIGNIN_OFF
-// and records no login. Control: the same broker opens a machine login, and its person approves
-// it.
-//
-// The named revert: leave the switch out of the device login, and the Dispatch sign-in opens.
 func TestABrokerWithTheDispatchSignInOffOpensNone(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithoutDispatchSignIn())
@@ -721,14 +636,6 @@ func TestABrokerWithTheDispatchSignInOffOpensNone(t *testing.T) {
 	approvedLogin(t, rig)
 }
 
-// TestThePendingListNamesWhatADispatchSignInAsks: GET /v1/pending answers each undecided Dispatch
-// sign-in's dispatch_scopes as its lookup does, the scopes it asks for, and the empty list for
-// one asking none, and each row's reason; an undecided machine login on the same list answers
-// null. Once a sign-in is decided and its device code swept, its lookup still answers the scopes
-// it asked, since the record keeps them, and never reads as a machine login.
-//
-// The named reverts: leave dispatch_scopes off the pending rows, and both sign-ins answer null;
-// read them from the device code, and the swept sign-in's lookup answers null.
 func TestThePendingListNamesWhatADispatchSignInAsks(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -776,11 +683,6 @@ func TestThePendingListNamesWhatADispatchSignInAsks(t *testing.T) {
 	}
 }
 
-// TestTwoDispatchSignInsOfOneHostAreToldApartByTheirReasons: two Dispatch sign-ins approved on
-// one host are listed on their person's machine-login list each with the reason its request object
-// signed.
-//
-// The named revert: list no reason, and both rows answer "".
 func TestTwoDispatchSignInsOfOneHostAreToldApartByTheirReasons(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -804,11 +706,6 @@ func TestTwoDispatchSignInsOfOneHostAreToldApartByTheirReasons(t *testing.T) {
 	}
 }
 
-// TestOnlyThePersonADispatchSignInNamesDecidesIt: an approval of a Dispatch sign-in by a person
-// other than the one its request names is 403 NOT_APPROVER and mints no credential. Control: the
-// person it names approves the same login with the same code, and a credential is minted.
-//
-// The named revert: take any signed-in person's approval, and the other person's is issued.
 func TestOnlyThePersonADispatchSignInNamesDecidesIt(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)

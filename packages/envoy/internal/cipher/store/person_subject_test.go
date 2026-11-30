@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// rowAccount is the account person's sign-in on thumbprint records, the zero value for none.
 func rowAccount(t *testing.T, st *store.Store, person, thumbprint string) store.IssuerSubject {
 	t.Helper()
 	var account store.IssuerSubject
@@ -26,8 +25,6 @@ func rowAccount(t *testing.T, st *store.Store, person, thumbprint string) store.
 	return account
 }
 
-// replace records, in a transaction of its own, that subject no longer holds person's address
-// and holder does, as the subject revoke records it, carrying no session generation.
 func replace(t *testing.T, st *store.Store, person, subject, holder string) {
 	t.Helper()
 	ctx := context.Background()
@@ -47,11 +44,6 @@ func replace(t *testing.T, st *store.Store, person, subject, holder string) {
 	}
 }
 
-// TestATradeRecordsTheAccountItsPersonTokenNames: the first trade of a box key records the
-// account the person's token names; a row from before migration 0047, which records none, is
-// ended by its next trade and replaced by a row of its own, recording that trade's account, so no
-// row's account ever changes; and a trade of a box key another account signed in with is
-// ErrSignInSubjectChanged, leaving the row as it was.
 func TestATradeRecordsTheAccountItsPersonTokenNames(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -92,11 +84,6 @@ func TestATradeRecordsTheAccountItsPersonTokenNames(t *testing.T) {
 	}
 }
 
-// TestATradeOfAReplacedAccountIsRefusedOnEveryBoxKey: once an account is recorded as no longer
-// holding a person's address, its trade is ErrSubjectReplaced on a box key it never traded
-// and writes nothing, while the holder's trade goes on; the same account is no one's replaced
-// account under another address; and a later record naming it as the holder, the address coming
-// back, lets it trade again and refuses the account it replaced in turn.
 func TestATradeOfAReplacedAccountIsRefusedOnEveryBoxKey(t *testing.T) {
 	st := storetest.Open(t)
 	replaced := accountOf(signInPerson)
@@ -148,9 +135,6 @@ func guardMarker(id, subject string, local bool) string {
 	return `select set_config('` + store.ReplacedSubjectDeleteSetting + `', jsonb_build_array(` + id + `, '` + guardPerson + `', '` + signInIssuer + `', '` + subject + `')::text, ` + scope + `)`
 }
 
-// guardRefusal is one write the revoke never makes: after setup, statement is refused with
-// SQLSTATE 23514; with `alter table <table> disable trigger <trigger>` run after setup instead, it
-// passes. table is replaced_person_subjects when empty.
 type guardRefusal struct {
 	name, statement, table, trigger string
 	setup                           []string
@@ -186,18 +170,15 @@ var guardRefusals = []guardRefusal{
 		table:     "person_replacement_generations", trigger: "person_replacement_generations_guarded"},
 }
 
-// isCheckViolation reports whether err is Postgres's SQLSTATE 23514.
 func isCheckViolation(err error) bool {
 	var pgError *pgconn.PgError
 	return errors.As(err, &pgError) && pgError.Code == "23514"
 }
 
-// sameGeneration reports whether a and b are one session generation, or both none.
 func sameGeneration(a, b *int64) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-// generationText is generation by value, "none" for nil.
 func generationText(generation *int64) string {
 	if generation == nil {
 		return "none"
@@ -205,19 +186,6 @@ func generationText(generation *int64) string {
 	return strconv.FormatInt(*generation, 10)
 }
 
-// TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem holds the guards on
-// replaced_person_subjects and person_replacement_generations to the revoke's writes, one subtest
-// per write, each in a transaction of its own that is rolled back. Every write the revoke never
-// makes is refused with SQLSTATE 23514, and its control runs it again with the guard's trigger off
-// and sees it pass, so the trigger named is what refuses it: a delete without the marker or with
-// one naming another row, a truncate, a change of person, issuer or subject, a session generation
-// lowered, and a change of replaced_at; an address's applied generation deleted, truncated,
-// lowered or moved to another person; and a marker another transaction holds open, one a committed
-// transaction left on the connection (set with is_local false), and one naming the transaction
-// before on the same connection let nothing be deleted. The revoke's own writes pass, run through
-// RecordReplacedSubjectTx: the insert, a repeat that raises the session generation (and one carrying
-// a lower one, which a later replacement superseded, so it writes nothing), and the delete of the
-// holder's row.
 func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -233,7 +201,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// run runs steps in tx, failing the test on any error but the last step's, which it answers.
 	run := func(t *testing.T, tx pgx.Tx, steps ...string) error {
 		t.Helper()
 		for i, step := range steps {
@@ -247,7 +214,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 		return nil
 	}
-	// rolledBack runs steps in a transaction of its own on the pool, rolled back.
 	rolledBack := func(t *testing.T, steps ...string) error {
 		t.Helper()
 		tx, err := st.Pool.Begin(ctx)
@@ -292,10 +258,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 	})
 
-	// onOneConnection runs first in a transaction it commits and then second in a transaction it
-	// rolls back, both on one connection, answering the error of second's last step; each
-	// "<previous>" in second is the first transaction's id. The connection's setting is reset
-	// before it goes back to the pool.
 	onOneConnection := func(t *testing.T, first []string, second ...string) error {
 		t.Helper()
 		conn, err := st.Pool.Acquire(ctx)
@@ -354,7 +316,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 	})
 
-	// recorded is the session generation the row of subject holds in tx, and whether it exists.
 	recorded := func(t *testing.T, tx pgx.Tx, subject string) (*int64, bool) {
 		t.Helper()
 		var generation *int64
@@ -368,7 +329,6 @@ func TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem(t *testing.T) {
 		}
 		return generation, true
 	}
-	// revoked runs write in a transaction it rolls back, then check in that transaction.
 	revoked := func(t *testing.T, write func(tx pgx.Tx) error, check func(tx pgx.Tx)) {
 		t.Helper()
 		tx, err := st.Pool.Begin(ctx)
@@ -458,8 +418,6 @@ func TestThePersonSubjectsMigrationHoldsAnAccountWholeOrNotAtAll(t *testing.T) {
 			t.Errorf("%s was written, want Postgres to refuse it", c.name)
 		}
 	}
-	// The same rows naming a whole account, or none, are written: what the checks refuse is half
-	// an account and an empty one, and nothing else about these statements.
 	for _, c := range []struct {
 		name, statement string
 		args            []any

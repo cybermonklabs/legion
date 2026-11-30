@@ -253,11 +253,6 @@ func TestAGuardRewriteAfterAnAWSRaceSaysWhatLanded(t *testing.T) {
 	}
 }
 
-// TestALandedRetagOfASharedSecretIsNotCalledRefused: a person's retag of a shared secret whose
-// write landed and whose read-back IAM then refused (AccessDeniedException on DescribeSecret)
-// was not refused, so the retag does not add that only an administrator changes a shared secret's
-// owner and tier. It says the write landed and its read-back failed, and asks the broker to reread
-// the secret, whose tier did change.
 func TestALandedRetagOfASharedSecretIsNotCalledRefused(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal(awstest.Secret("API_KEY", policy.OwnerShared, policy.TierAgent, "v1"))
@@ -296,20 +291,13 @@ func (r sdkTags) UntagResource(ctx context.Context, in *secretsmanager.UntagReso
 	return r.sm.UntagResource(ctx, in, o...)
 }
 
-// sdkScript is, per Secrets Manager operation, what each of its attempts does in turn: apply,
-// apply-drop (apply, then close the connection with no answer), deny, notfound, validation or ise.
-// The last step repeats.
 type sdkScript map[string][]string
 
-// sdkServer is a Secrets Manager endpoint that applies tag calls to a Local as its script says,
-// counting each operation's attempts.
 type sdkServer struct {
 	mu       sync.Mutex
 	attempts map[string]int
 }
 
-// startSDKServer serves script over local and answers a real SDK client for it, with no backoff
-// between retries.
 func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secretsmanager.Client, *sdkServer) {
 	t.Helper()
 	st := &sdkServer{attempts: map[string]int{}}
@@ -400,13 +388,6 @@ func (s *sdkServer) count(op string) int {
 	return s.attempts[op]
 }
 
-// TestAnAWSTagWriteIsJudgedByItsAttempts drives retag's tag writes through a real SDK client, so
-// the backend's attempt record runs. One attempt answered with a code awsDefiniteRefusals lists is
-// a refusal: nothing changed, nothing is reread, and a shared secret's refusal names the
-// administrator. Anything else is an open outcome: a service fault the SDK retried, and an attempt
-// that applied and lost its answer before a denied retry. The retag says so, rereads once, makes no
-// second write after an open removal, and neither names the administrator nor points the person
-// at another sign-in.
 func TestAnAWSTagWriteIsJudgedByItsAttempts(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	rewrite := guarded("ada@example.com")
@@ -588,7 +569,6 @@ func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T)
 		if updates != 2 {
 			return
 		}
-		// Another writer changes the requesters tag between the rewrite's read and its write.
 		fake.Mu.Lock()
 		entry := fake.Secrets[id]
 		entry.Secret.Annotations[policy.TagRequesters] = "bob@example.com"

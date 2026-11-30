@@ -20,8 +20,6 @@ func urlDSN(password string) string {
 	return "postgres://legion:" + password + "@" + "db.invalid:5432/legion"
 }
 
-// madeUp are the parts of the made-up passwords below; no refusal and no connect error of a DSN
-// that spills holds any of them.
 var madeUp = []string{"madeuphead", "zqtail", "48213", "db.invalid"}
 
 // spilled are DSNs whose made-up password leaves part of itself after pgx's user part, each named
@@ -42,8 +40,6 @@ var spilled = map[string]string{
 	"48213/…?k=v":    urlDSN("48213/zqtailone?k=v"),
 }
 
-// Refusal refuses each spilled DSN by the setting alone, says to write the "@" as %40, and holds
-// no part of the password.
 func TestRefusalNamesTheSettingOfEachSpilledShape(t *testing.T) {
 	for shape, dsn := range spilled {
 		t.Run(shape, func(t *testing.T) {
@@ -129,12 +125,6 @@ func TestRefusalKeepsADSNWithNoAtPastItsUserPart(t *testing.T) {
 	}
 }
 
-// Every host form pgx takes loads, in a keyword DSN, in a URL's host list and in a URL's query:
-// a name, an IPv4 and an IPv6 address (with a zone too), a host list with one port or a port for
-// each, the Cloud SQL socket of a project whose ID ends in "postgres", a list mixing a socket, a
-// name and an IPv6 address, and an IPv4 or IPv6 hostaddr beside a host or alone. Each is kept by
-// the host rule, whose ":" is refused only in an entry that is no IP address or socket directory,
-// and pgx parses each.
 func TestEveryHostFormPgxTakesIsKept(t *testing.T) {
 	forms := []string{
 		"host=db.invalid port=5432 dbname=legion",
@@ -308,8 +298,6 @@ var maskedShapes = map[string]string{
 	"a quoted password with an escape":    `host=127.0.0.1 port=1 user=apppassword='made\'uphead0123' dbname=app`,
 }
 
-// Each shape Postgres or pgx would print is refused by the setting alone, and ConnectError of it
-// names "the configured Postgres", with none of the driver's text.
 func TestRefusalRefusesEachShapePostgresWouldPrint(t *testing.T) {
 	for name, row := range printedShapes {
 		t.Run(name, func(t *testing.T) {
@@ -331,7 +319,6 @@ func TestRefusalRefusesEachShapePostgresWouldPrint(t *testing.T) {
 	}
 }
 
-// echoUser is the one role the echo server knows.
 const echoUser = "legion"
 
 // serverParameterName is the shape of a parameter name a Postgres server knows: a custom setting's
@@ -365,7 +352,6 @@ func echoServer(t *testing.T) string {
 	return port
 }
 
-// serveEcho answers one client's startup as echoServer does.
 func serveEcho(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
@@ -388,7 +374,6 @@ func serveEcho(conn net.Conn) {
 	}
 }
 
-// echoOf is the FATAL error echoServer answers a startup's parameters with.
 func echoOf(parameters map[string]string) *pgproto3.ErrorResponse {
 	fatal := func(code, message string) *pgproto3.ErrorResponse {
 		return &pgproto3.ErrorResponse{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: code, Message: message}
@@ -413,7 +398,6 @@ func echoOf(parameters map[string]string) *pgproto3.ErrorResponse {
 // dateStyle is the shape of a DateStyle a server takes: words such as ISO and MDY, with commas.
 var dateStyle = regexp.MustCompile(`^[A-Za-z, ]+$`)
 
-// timeoutValue is the shape of a statement_timeout a server takes: a number and maybe a unit.
 var timeoutValue = regexp.MustCompile(`^[0-9]+ *[a-z]*$`)
 
 // startupSetting is the value a startup sets for name, as a parameter of its own or as `-c
@@ -464,7 +448,6 @@ func optionWords(options string) []string {
 	return words
 }
 
-// leaked reports whether text holds part of a made-up password of these rows.
 func leaked(text string) bool {
 	return strings.Contains(text, "uphead0123") || strings.Contains(text, "zqtailtwo")
 }
@@ -477,7 +460,6 @@ func noServerWord(name, want string) bool {
 	return want == hostWords || name == "a password of two words" || name == "jdbc:postgresql://"
 }
 
-// atPort points dsn, a row's, at port: `port=1` of a keyword DSN, `127.0.0.1:1/` of a URL.
 func atPort(dsn, port string) string {
 	dsn = strings.Replace(dsn, "port=1 ", "port="+port+" ", 1)
 	return strings.Replace(dsn, "127.0.0.1:1/", "127.0.0.1:"+port+"/", 1)
@@ -575,11 +557,6 @@ func TestConnectErrorOfAShapePgxPrintsWithNoServerPrintsNoneOfIt(t *testing.T) {
 	}
 }
 
-// Three keyword DSNs round 10 refused, which connected before it, are kept and reach the server:
-// a password beginning with "Postgres:" and a custom setting whose name holds "$" each reach the
-// echo server's answer to an admitted client (`database "legion" does not exist`), and a Cloud SQL
-// socket for a project whose ID ends in "postgres" reaches the dial of its socket, not a refusal
-// or a parse failure.
 func TestAKeywordDSNRound10RefusedReachesTheServer(t *testing.T) {
 	port := echoServer(t)
 	t.Setenv("PGSSLMODE", "disable")
@@ -726,9 +703,6 @@ var spillFaults = map[string]bool{
 	"an @ sits between the first / and the ?": true,
 }
 
-// queryValueAt names the corpus's accepted URLs holding an unencoded "@" in a query value, which
-// Refusal refuses by design (TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt).
-// The corpus holds none today.
 var queryValueAt = map[string]bool{}
 
 // Refusal holds to the corpus: every URL it marks spilled is refused, and every URL it accepts is
@@ -773,8 +747,6 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	}
 }
 
-// ConnectError of a spilled DSN names "the configured Postgres" and no detail of the driver's,
-// whose text names the host and the database, and still unwraps to the driver's error.
 func TestConnectErrorOfASpilledDSNPrintsNoPartOfThePassword(t *testing.T) {
 	for shape, dsn := range spilled {
 		t.Run(shape, func(t *testing.T) {
@@ -850,11 +822,6 @@ func TestConnectErrorKeepsTheFieldsThatMerelyMatchThePassword(t *testing.T) {
 	}
 }
 
-// The value after a password= in a driver's text is read by libpq's rules and masked whole, with
-// no DSN to name it: unquoted, a backslash taking the next character, an escaped space among them;
-// two single quotes in a row inside an unquoted value; quoted, two single quotes in a row or a
-// backslash taking the next character; and what follows a closing quote glued to it. The kept
-// text around it stays: the server's closing quote, and the fields after a space.
 func TestRedactPasswordReadsAValueByLibpqsRules(t *testing.T) {
 	for detail, want := range map[string]string{
 		`role "apppassword=zq` + `\ madeuphead0123" does not exist`:              `role "apppassword=xxxxx" does not exist`,

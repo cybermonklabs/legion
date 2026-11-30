@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 )
 
-// opener opens h through the target's context, and records the target.
 func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	return func(target routes.Target) (routes.Source, error) {
 		*opened = target
@@ -24,7 +23,6 @@ func opener(h *fakeHub, opened *routes.Target) routes.Opener {
 	}
 }
 
-// runRoutes runs `envoy-infra routes` with args over h.
 func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) {
 	var stdout, stderr bytes.Buffer
 	var opened routes.Target
@@ -32,10 +30,6 @@ func runRoutes(h *fakeHub, args ...string) (int, string, string, routes.Target) 
 	return code, stdout.String(), stderr.String(), opened
 }
 
-// `routes record` writes the record of a finished roll and `routes check` reads it back: exit 0
-// for the clean hub, 1 once another process held a route, 2 once a pod cannot be read, each with
-// its verdict's line and the findings above it. Each run opens the hub named by its flags and
-// closes it. A record of another hub is refused.
 func TestRecordThenCheck(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()
@@ -130,9 +124,6 @@ func TestCheckRefusesARecordWithAFieldOfAnotherForm(t *testing.T) {
 	}
 }
 
-// The record's context is compared by its name as well as its cluster's server: a context renamed
-// in the kubeconfig, its cluster the same, is refused, exit 2, and recording again through it is
-// the remedy. Control: the same name and server, exit 0.
 func TestCheckRefusesARecordOfARenamedContext(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "routes.json")
 	h := cleanHub()
@@ -155,8 +146,6 @@ func TestCheckRefusesARecordOfARenamedContext(t *testing.T) {
 	require.Contains(t, output, `is the record taken through context "staging" of the cluster at "https://one.example.invalid", not through context "staging-renamed" of the cluster at "https://one.example.invalid"`)
 }
 
-// A record of a roll that has not finished is not written, and record exits 2; nor is one taken
-// once a pod's route port requires authorization.
 func TestRecordRefusesAnUnfinishedRoll(t *testing.T) {
 	h := cleanHub()
 	h.atEnv()

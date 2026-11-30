@@ -74,7 +74,6 @@ func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 	const limit = 16 << 20
 	const turnovers = 60
-	// entryCharge is what each tree is charged beyond its array (displayCacheEntrySize).
 	const entryCharge = int64(unsafe.Sizeof(displayCacheKey{})) + displayCacheEntryBytes
 	// Every key is new and none is read back, so the cache holds the newest trees, and the
 	// charges of the newest puts say how many trees it holds and what their arrays are. Made
@@ -95,7 +94,6 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 				puts++
 				return charge
 			}
-			// Full at the first put that evicts; then 60 times as many trees again.
 			for charged := int64(0); charged <= limit; {
 				charged += put()
 			}
@@ -155,8 +153,6 @@ func TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry(t *test
 	}
 }
 
-// useEmptyDisplayCache stands an empty display cache of limit bytes in for the process's own
-// until the test ends.
 func useEmptyDisplayCache(t *testing.T, limit int64) {
 	t.Helper()
 	held := displayCache
@@ -164,7 +160,6 @@ func useEmptyDisplayCache(t *testing.T, limit int64) {
 	t.Cleanup(func() { displayCache = held })
 }
 
-// liveHeap is the bytes of heap still live after two collections.
 func liveHeap() int64 {
 	runtime.GC()
 	runtime.GC()

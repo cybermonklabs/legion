@@ -57,7 +57,6 @@ func TestAPeerNeverTypesIntoAProtectedParagraph(t *testing.T) {
 	}
 }
 
-// paragraphTextsLen counts the paragraph texts a peer can reach, inside one transaction.
 func paragraphTextsLen(document *crdt.Doc, fragment *crdt.YXmlFragment) int {
 	var texts int
 	document.Transact(func(*crdt.Transaction) { texts = len(paragraphTexts(fragment)) })

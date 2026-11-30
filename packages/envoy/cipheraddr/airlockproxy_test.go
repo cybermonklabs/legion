@@ -10,7 +10,6 @@ import (
 // credential in a URL to the push leak check, which refuses the push.
 const airlockProxyTestHost = "broker.internal.example:13381"
 
-// proxyURL is a proxy URL with user and password, either empty for none.
 func proxyURL(user, password string) string {
 	parsed := &url.URL{Scheme: "http", Host: airlockProxyTestHost}
 	switch {
@@ -22,10 +21,6 @@ func proxyURL(user, password string) string {
 	return parsed.String()
 }
 
-// NamesAirlockProxy holds a URL to the airlock's user alone: a proxy with no credential, one whose
-// user is another's, a user that only begins with agent-secrets, and a value that is no URL are
-// not the airlock's. cmd/cipher's TestAirlockProxyURLCarriesThePasswordAndParsesBack holds the URL
-// agent-secrets writes to NamesAirlockProxy.
 func TestNamesAirlockProxyKnowsTheAirlocksUserAlone(t *testing.T) {
 	for value, want := range map[string]bool{
 		proxyURL(AirlockProxyUser, "placeholder"):          true,

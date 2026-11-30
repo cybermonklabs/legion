@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/projects_test.go
-
 package cipherclient
 
 import (

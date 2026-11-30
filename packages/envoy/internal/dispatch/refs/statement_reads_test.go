@@ -18,16 +18,11 @@ import (
 // function sent it, text and arguments (statementRecorder), over a fixture written in bulk so the
 // planner plans it from real sizes (loadFixture), and by the plan it ran under (explainAnalyzed).
 
-// recordedStatement is one statement a statementRecorder passed on, its text and the arguments
-// it bound, as the caller sent them.
 type recordedStatement struct {
 	sql  string
 	args []any
 }
 
-// statementRecorder is a Queryer that passes every statement on to the Queryer it wraps and
-// records it, in the order it was sent, so a test can run a function's own statement again for
-// its rows or its plan.
 type statementRecorder struct {
 	Queryer
 	statements []recordedStatement
@@ -107,7 +102,6 @@ func copyTextValue(t testing.TB, value any) string {
 	return ""
 }
 
-// copyTable is one table a bulk fixture writes and the columns its rows carry.
 type copyTable struct {
 	name    string
 	columns []string

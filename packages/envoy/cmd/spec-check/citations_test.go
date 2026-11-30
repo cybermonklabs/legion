@@ -14,21 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// The check of every citations row, whose document opens at citedCheckLine of spec.yaml, and its
-// statement, each as the printer writes it (specgraph.Node.Print).
 const (
 	citedCheck     = "the-answer-is-forty-two"
 	citedStatement = "the-answer-is-known"
 )
 
-// citedSpecTop is the document of the statement that the check of every citations row serves.
 var citedSpecTop = mustPrint(specgraph.Statement{ID: citedStatement, Kind: specgraph.KindBehavior,
 	Text: "The service answers each question with the known answer."})
 
-// citedCheckLine is the line of the check's document: the one after the statement's document.
 var citedCheckLine = strings.Count(citedSpecTop, "\n") + 1
 
-// citedSpec is spec.yaml with the program check whose test part is test, nil for none.
 func citedSpec(test *specgraph.Test) string {
 	return citedSpecTop + mustPrint(specgraph.Check{ID: citedCheck, Serves: citedStatement,
 		Subject: specgraph.SubjectCode, Procedure: specgraph.ProcedureProgram, Test: test,
@@ -47,18 +42,14 @@ func mustPrint(node specgraph.Node) string {
 	return document
 }
 
-// testPart is the test part of the check: go, selector and job.
 func testPart(selector, job string) *specgraph.Test {
 	return &specgraph.Test{Runner: "go", Selector: selector, Job: job}
 }
 
-// cited is the result of a run over the spec directory dir where the one program check is cited.
 func cited(dir string) result {
 	return result{stdout: "spec-check: " + dir + ": 1 program check; each is cited\n"}
 }
 
-// refused is the result of a run over the spec directory dir where the one program check is
-// refused with detail, which begins with its rule.
 func refused(dir, detail string) result {
 	return result{code: 1, stdout: "spec-check: " + dir + ": 1 program check; 1 refused\n",
 		stderr: "spec-check: " + filepath.Join(dir, "spec.yaml") + ":" + strconv.Itoa(citedCheckLine) + ": " + citedCheck + ": " + detail + "\n"}
@@ -98,7 +89,6 @@ func packageEnd(action string) string {
 	return `{"Action":"` + action + `","Package":"example.com/citations/a","Elapsed":0.01}` + "\n"
 }
 
-// needsOf is toJSON(needs) of a run where changes succeeded and go-checks ended with result.
 func needsOf(result string) string {
 	return `{"changes":{"result":"success","outputs":{}},"go-checks":{"result":"` + result + `","outputs":{}}}`
 }
@@ -114,8 +104,6 @@ type citationRun struct {
 	extra   []string
 }
 
-// newCitationRun is the base: the check's test is TestA of package a, run by go-checks; go-checks
-// succeeded and its report holds TestA as a pass.
 func newCitationRun() citationRun {
 	return citationRun{
 		spec:    citedSpec(testPart("example.com/citations/a TestA", "go-checks")),
@@ -124,7 +112,6 @@ func newCitationRun() citationRun {
 	}
 }
 
-// citationFiles is where one run's files are.
 type citationFiles struct {
 	root, repo, dir, reports, needs, json string
 }
@@ -169,15 +156,12 @@ func (r citationRun) writeFlags(t *testing.T, root string, f citationFiles) cita
 	return f
 }
 
-// args is the command line of the run.
 func (r citationRun) args(f citationFiles, workflow string) []string {
 	args := []string{"citations", "--dir", f.dir, "--repo", f.repo, "--workflow", workflow,
 		"--reports", f.reports, "--needs", f.needs, "--json", f.json}
 	return append(args, r.extra...)
 }
 
-// copyCitationsRepo copies testdata/citations/repo to repo, with spec in its
-// .dispatch/spec/spec.yaml ("" for no spec file), and makes it a git repository with no commit.
 func copyCitationsRepo(t *testing.T, repo, spec string) {
 	t.Helper()
 	if err := os.CopyFS(repo, os.DirFS(fixture(t, "citations", "repo"))); err != nil {
@@ -193,12 +177,9 @@ func copyCitationsRepo(t *testing.T, repo, spec string) {
 	gitIn(t, repo, "init", "-q")
 }
 
-// gitEnv makes each git command, the test's own and the command under test's, read no
-// configuration of this machine and commit as ACME.
 var gitEnv = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	"GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com"}
 
-// gitIn runs git in dir, reading no configuration of this machine, and answers its output.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
@@ -416,9 +397,6 @@ func TestCitationsCommand(t *testing.T) {
 			stderr: "spec-check: " + filepath.Join(f.dir, "spec.yaml") + ":1: -: schema: node: got string, want object\n"})
 	})
 
-	// v-citations 3: a program check that names no test. The schema of a node takes this rule in
-	// the YAML files, so the reader refuses the file and citations never reads the check: the run
-	// exits 2 at the node's line, in place of citations' own no-test refusal.
 	t.Run("v-citations 3: a program check names no test", func(t *testing.T) {
 		t.Parallel()
 		r := newCitationRun()
@@ -500,10 +478,6 @@ func TestCitationsCommand(t *testing.T) {
 			stderr: "spec-check: " + other + `: specgraph: the workflow has no job "spec-citations"` + "\n"})
 	})
 
-	// --repo is the top of its git clone, where citations reads the code: a directory below the
-	// top is refused before the command reads an input (here a workflow that does not exist), with
-	// the top that git names to pass instead, and so is a directory where git finds no work tree,
-	// such as the clone's .git. The top passes, also through a link to it.
 	t.Run("a --repo that is not the top of its clone is refused before a read", func(t *testing.T) {
 		t.Parallel()
 		r := newCitationRun()

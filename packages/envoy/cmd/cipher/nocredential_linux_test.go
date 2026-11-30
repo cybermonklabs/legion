@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/nocredential_linux_test.go
 //go:build linux
 
 // A machine session on a helper that holds no launcher credential has no broker identity: a helper
@@ -27,9 +26,6 @@ import (
 
 const notLoggedInNotice = "agent-secrets: this machine's agent-secrets-helper holds no credential at the secrets broker; not an agent session (the helper: no machine credential; run: agent-secrets machine login, and have a human approve it)\n"
 
-// runInSession runs `agent-secrets register --exec -- binary args...` against the helper at sock,
-// so the command runs as a freshly registered machine session, and returns its exit code and output.
-// AGENT_SECRETS_URL is broker.
 func runInSession(t *testing.T, binary, sock, broker string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	cmd := exec.Command(binary, append([]string{"register", "--exec", "--", binary}, args...)...)
@@ -41,9 +37,6 @@ func runInSession(t *testing.T, binary, sock, broker string, args ...string) (co
 	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
 }
 
-// TestIdentityOnAHelperWithoutALauncherCredential: a registered session whose helper was never
-// logged in is not an agent session. identity exits 1 with the notice, where a helper still
-// enrolling with a credential gets exit 0 (TestIdentityWhileAHelperWithACredentialEnrolls).
 func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -123,9 +116,6 @@ func TestIdentityWhileAHelperWithACredentialEnrolls(t *testing.T) {
 	}
 }
 
-// TestCommandsOnAHelperWithoutALauncherCredentialPrintTheNotice: every command that asks the helper
-// to sign, for a proof or for a request object, fails with identity's line rather than the
-// helper's raw code.
 func TestCommandsOnAHelperWithoutALauncherCredentialPrintTheNotice(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -198,7 +188,6 @@ func TestAHelperInIdentityModeIsQuotedAndNamesNoMachineLogin(t *testing.T) {
 		"register": {OK: true, State: "enrolling", Code: helper.CodeNoCredential, Error: helperSays},
 	})
 	env := []string{"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_KEY_DIR=", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()}
-	// refused is a port this test holds that refuses each dial.
 	refused := "http://" + testport.Refused(t)
 	for _, tc := range []struct {
 		args []string

@@ -17,9 +17,6 @@ import (
 )
 
 const (
-	// pastGiveUpChildEnv has TestAConnectionAWaitMadeKeepsWorkingPastTheGiveUp run as its own
-	// child (testwait.RunChild), which connects to the server whose URL the variable holds, then
-	// publishes and flushes past the shared wait's give-up.
 	pastGiveUpChildEnv = "TESTNATS_PAST_GIVE_UP_CHILD"
 
 	// pastGiveUpGuard is the child's -timeout (testwait.RunChild): a hang guard only, which a child
@@ -30,8 +27,6 @@ const (
 	pastGiveUpGuard = 2 * time.Minute
 )
 
-// pastGiveUpDone is the line the child logs once its publish and its flush past the give-up have
-// both succeeded.
 var pastGiveUpDone = regexp.MustCompile(`published and flushed \S+ past the shared wait's give-up`)
 
 // A connection a wait made keeps working once the wait's end has passed: the end the dial sets as
@@ -73,11 +68,6 @@ func TestAConnectionAWaitMadeKeepsWorkingPastTheGiveUp(t *testing.T) {
 	}
 }
 
-// publishPastTheGiveUp is the child of TestAConnectionAWaitMadeKeepsWorkingPastTheGiveUp: it
-// connects through Connect to the real server the parent started at uri, requires the dial to have
-// given the connection the end of Connect's wait (testDeadline) as its deadline and the connect to
-// have left it no read deadline, takes the shared wait's give-up as its next step, then publishes
-// and flushes on the connection, and fails unless both succeed.
 func publishPastTheGiveUp(t *testing.T, uri string) {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {

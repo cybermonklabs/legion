@@ -25,7 +25,6 @@ type step struct {
 	event int64
 }
 
-// A tuple as the log holds it, for the check that nothing ever rewrote one.
 type loggedTuple struct {
 	seq                    int64
 	fromKind, fromID, kind string
@@ -37,10 +36,6 @@ type loggedTuple struct {
 	asserted               bool
 }
 
-// What two histories must agree on, tuple by tuple, for the two reads to be one read: every
-// field but the ones that say which fact was asked for (Kind, ToKind, ToID) and where in the log
-// it landed (Seq). A far end is set in both, holding a value in the attribute's history and an
-// address in the relation's.
 type historyShape struct {
 	fromKind, fromID string
 	at               time.Time
@@ -64,12 +59,6 @@ func shapeOf(tuple Tuple) historyShape {
 	}
 }
 
-// An attribute's history and a relation's are one read: History serves both, and a caller cannot
-// tell from the answer which of the two it asked for. The test changes one attribute of one node
-// three times and one relation of that node three times, each pair in one write, then reads both
-// histories and compares them field by field. It also holds the two rules the store rests on: the
-// node row carries the newest value of the attribute, and no statement of the run ever rewrote or
-// removed a tuple.
 func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
@@ -111,8 +100,6 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 
 	before := readTupleLog(t, ctx, pool)
 	for number, written := range steps {
-		// The first step makes the block, and writes the document_blocks row that names its node
-		// in the same transaction, as refs.IndexBlocks does; the later steps write no row.
 		projectedIn := ""
 		if number == 0 {
 			projectedIn = document
@@ -155,8 +142,6 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	}
 	for number, written := range steps {
 		value, far := attributeHistory[number], relationHistory[number]
-		// The attribute's history: three values, each with its time, its writer and the write
-		// that caused it, in the order they were written.
 		if value.ToKind != KindValue || value.ToID != written.value {
 			t.Errorf("value %d is %s/%q, want %s/%q", number+1, value.ToKind, value.ToID, KindValue, written.value)
 		}
@@ -167,9 +152,6 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 		if far.ToKind != "artifact" || far.ToID != written.far {
 			t.Errorf("far end %d is %s/%q, want artifact/%q", number+1, far.ToKind, far.ToID, written.far)
 		}
-		// The same read over the relation answers the same shape: a difference in any field but
-		// the kind asked for, the far end's address and the log position is a difference between
-		// two reads, and these are one read.
 		if valueShape, farShape := shapeOf(value), shapeOf(far); !reflect.DeepEqual(valueShape, farShape) {
 			t.Errorf("tuple %d reads back differently as an attribute and as a relation:\nattribute %+v\nrelation  %+v",
 				number+1, valueShape, farShape)
@@ -267,7 +249,6 @@ func writeStep(t *testing.T, ctx context.Context, pool *store.Pool, nodeKind, no
 	}
 }
 
-// readTupleLog answers every tuple row the store holds, oldest first.
 func readTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

@@ -20,18 +20,12 @@ import (
 // answer that read the wrong one would name the wrong end.
 const carriedWindow = 12 * time.Hour
 
-// carriedDaemons is twoDaemons with carriedWindow as its carry window, and enrol, which enrols pod
-// podUID of carryPodAccount under session by the daemon whose login cred is (enrolPod).
 func carriedDaemons(t *testing.T) (*Service, func(cred Credential, session, podUID string) Enrollment, Credential, Credential) {
 	t.Helper()
 	svc, enrol, _, acme, globex := carriedDaemonsEnrollingAs(t)
 	return svc, enrol, acme, globex
 }
 
-// carriedDaemonsEnrollingAs is carriedDaemons with enrolAs beside enrol, for a row of a pod account
-// besides carryPodAccount: enrolAs enrols pod podUID of account under session by the daemon whose
-// login cred is (podRig.enrollSession). The test binds account to the daemons' service itself
-// (Service.ServicesByAccount), as twoDaemons binds carryPodAccount, before it enrols one.
 func carriedDaemonsEnrollingAs(t *testing.T) (*Service, func(cred Credential, session, podUID string) Enrollment,
 	func(cred Credential, account, session, podUID string) Enrollment, Credential, Credential) {
 	t.Helper()
@@ -53,7 +47,6 @@ func carriedDaemonsEnrollingAs(t *testing.T) (*Service, func(cred Credential, se
 	return svc, enrol, enrolAs, acme, globex
 }
 
-// askCarried is Carried, failing t on an error.
 func askCarried(t *testing.T, svc *Service, cred Credential, sessions ...string) []CarriedEnrollment {
 	t.Helper()
 	got, err := svc.Carried(context.Background(), cred, sessions)
@@ -90,7 +83,6 @@ func carryWindowEnd(t *testing.T, svc *Service, id uuid.UUID) time.Time {
 	return since.Add(carriedWindow)
 }
 
-// describeCarried prints an answer as its rows, so a failure names what was answered.
 func describeCarried(rows []CarriedEnrollment) string {
 	parts := make([]string, len(rows))
 	for i, r := range rows {
@@ -99,7 +91,6 @@ func describeCarried(rows []CarriedEnrollment) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
-// wantCarried fails t unless got is exactly want, in order, each end the same instant.
 func wantCarried(t *testing.T, what string, got []CarriedEnrollment, want ...CarriedEnrollment) {
 	t.Helper()
 	same := len(got) == len(want)
@@ -168,9 +159,6 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 	})
 }
 
-// TestCarriedLeavesOutARowThatCanHandNothingOn: a row that holds nothing and can gain nothing is
-// not answered, since adopt takes nothing from it: a row ended for good, a dormant row whose
-// grant has been revoked since it went dormant, and a dormant row the carry sweep ended.
 func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 	const session = "ses_acme"
 	t.Run("a row ended for good", func(t *testing.T) {
@@ -189,7 +177,6 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 		row := enrol(acme, session, "acme-pod-1")
 		grant := insertLiveGrant(t, svc, row.ID)
 		endLeavingDormant(t, svc, acme, row)
-		// An operator's revoke of the grant itself, which leaves the row dormant (requests.Machine).
 		if _, err := svc.Store.Pool.Exec(context.Background(), `update grants set revoked_at=now(), revoked_by='human:ada@example.com' where id=$1`, grant); err != nil {
 			t.Fatalf("revoke grant %s: %v", grant, err)
 		}
@@ -250,9 +237,6 @@ func TestCarriedAnswersNoOtherDaemonsEnrollment(t *testing.T) {
 	}
 }
 
-// TestCarriedAnswersNoPersonsSessionOfTheSameID: a person's own session enrollment of the id a
-// daemon asks about, live and holding a grant, is another principal's (carryPrincipal), which no
-// pod adopts from, so it is not answered.
 func TestCarriedAnswersNoPersonsSessionOfTheSameID(t *testing.T) {
 	svc, _, acme, _ := carriedDaemons(t)
 	const session = "ses_person"
@@ -265,9 +249,6 @@ func TestCarriedAnswersNoPersonsSessionOfTheSameID(t *testing.T) {
 	wantCarried(t, "a person's session of the same id", askCarried(t, svc, acme, session))
 }
 
-// TestCarriedSortsItsAnswerAndAnswersAnIDOnce: the answer is sorted by session id, byte for
-// byte, then by enrollment id, and an id named twice is answered once; an id nothing names is
-// simply absent.
 func TestCarriedSortsItsAnswerAndAnswersAnIDOnce(t *testing.T) {
 	svc, enrol, acme, _ := carriedDaemons(t)
 	// "Z" sorts before "a" byte for byte, and after it in most collations, so a sort by the
@@ -284,9 +265,6 @@ func TestCarriedSortsItsAnswerAndAnswersAnIDOnce(t *testing.T) {
 		live("Z-session", z), live("a-session", a1), live("a-session", a2))
 }
 
-// TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows: a replaced daemon pod logs in under
-// a credential of its own (the per-pod schema, IssueTokenLoginTx) and enrols under the same pair
-// its predecessor did, so the rows its predecessor launched are its own to be answered.
 func TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows(t *testing.T) {
 	svc, enrol, _, _ := carriedDaemons(t)
 	storetest.PerPodLoginSchema(t, svc.Store)
@@ -303,9 +281,6 @@ func TestCarriedAnswersAReplacedDaemonPodItsPredecessorsRows(t *testing.T) {
 		CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "dormant", EndsAt: carryWindowEnd(t, svc, row.ID)})
 }
 
-// TestCarriedRefusesALoginThatProvedNoAccount: a credential a person approved carries no
-// subject, launched nothing Carried could answer for, and is refused ErrServiceLoginRequired
-// before anything is read.
 func TestCarriedRefusesALoginThatProvedNoAccount(t *testing.T) {
 	svc, _, _, _ := carriedDaemons(t)
 	for _, cred := range []Credential{
@@ -399,10 +374,6 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 		enrolAs      func(cred Credential, account, session, podUID string) Enrollment
 		acme, globex Credential
 	}
-	// pairedRow is a row of pairedWorkerPodAccount, which the deployment binds to the daemons'
-	// service, that the daemon whose login cred is enrols under session and the session is granted
-	// a secret for, with that account paired with carryPodAccount (pairAccounts) for the next
-	// enrolment, of carryPodAccount, to take the name the row's account holds.
 	pairedRow := func(t *testing.T, r rig, cred Credential, podUID string) Enrollment {
 		t.Helper()
 		r.svc.ServicesByAccount[pairedWorkerPodAccount] = "legion-daemon"

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/registry_test.go
 //go:build linux
 
 package helper
@@ -11,10 +10,6 @@ import (
 	"testing"
 )
 
-// TestEndDrainEndsOnlyTheDrainItWasStartedFor: each drain that marks the registry draining
-// starts its own bound (Server.drain), and a bound that passes ends its own drain and no later
-// one: an install that drained, undrained and drained again keeps its second drain for the whole
-// of its own bound, whatever the first bound's timer does when it fires.
 func TestEndDrainEndsOnlyTheDrainItWasStartedFor(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
@@ -78,8 +73,6 @@ func TestRootFindsSelfAndDescendantOnly(t *testing.T) {
 	}
 }
 
-// fakeTree is a parent lookup over the tree it is given (child -> parent), for a registry walk
-// that reads no /proc; a pid it does not hold has no parent it can read.
 func fakeTree(parents map[int]int) func(int) (int, error) {
 	return func(pid int) (int, error) {
 		parent, ok := parents[pid]
@@ -97,7 +90,6 @@ func fakeTree(parents map[int]int) func(int) (int, error) {
 func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
-	// 100 (outer root) -> 200 (inner root) -> 300; 150 -> 100 only.
 	reg.parent = fakeTree(map[int]int{300: 200, 200: 100, 150: 100, 100: 1})
 	outer, _ := newSession(100, 1, "h:100:1", "", nil, nil)
 	inner, _ := newSession(200, 1, "h:200:1", "", nil, nil)

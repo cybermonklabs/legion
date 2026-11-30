@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// The reads an edit makes over a tree it has already validated have one form, the method on
-// ValidDocument. What is worth holding about them is what no other code says: that the zero value,
-// which holds no tree, refuses with the words a read of a tree that is no document always gave,
-// and that a quote finder made from a validated tree answers what a finder that validates for
-// itself answers. The operations' own behaviour is held by the tests of this package that drive
-// them through a plain tree (plain_tree_test.go), and base-against-head by docs' write corpus.
-
-// validOf is tree as a ValidDocument, which every corpus document is.
 func validOf(t *testing.T, tree *Node) ValidDocument {
 	t.Helper()
 	valid, err := ValidateDocument(tree, "test")
@@ -53,9 +45,6 @@ func quoteProbes(tree *Node) []string {
 	return probes
 }
 
-// A finder over a validated tree skips the validation and answers what a finder that validates
-// answers: the same range for a quote that matches, and the same refusal, with its candidates and
-// its nearest blocks, for one that does not.
 func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
@@ -76,8 +65,6 @@ func TestValidDocumentQuoteFinderAnswersFindQuote(t *testing.T) {
 	}
 }
 
-// The zero ValidDocument holds no tree, so every read of it refuses with the words a read of a
-// tree that is no document gives, and none of them reaches a nil dereference.
 func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 	t.Parallel()
 	zero := ValidDocument{}
@@ -109,7 +96,6 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 	if _, err := zero.Splice(Range{}, &Node{Type: "doc"}); err == nil || !isSchemaRefusal(err, "invalid splice") {
 		t.Fatalf("the zero ValidDocument's Splice = %v, want the invalid-splice refusal", err)
 	}
-	// The zero value's quote finder answers FindQuote's refusal for a nil document.
 	_, wantErr := FindQuote(nil, "x", nil, nil)
 	_, gotErr := zero.QuoteFinder().Find("x", nil, nil)
 	if diff := sameAnswer(nil, nil, wantErr, gotErr); diff != "" {
@@ -117,7 +103,6 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 	}
 }
 
-// isSchemaRefusal reports whether err is this package's schema refusal carrying reason.
 func isSchemaRefusal(err error, reason string) bool {
 	return err != nil && err.Error() == fmt.Sprintf("%v: %s", ErrSchema, reason)
 }

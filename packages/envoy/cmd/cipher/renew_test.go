@@ -384,8 +384,6 @@ func TestUsageDocumentsPermanentRenewalRefusalExit(t *testing.T) {
 	}
 }
 
-// TestRenewHelpNamesTheTerminalSet: renew's help names every member of terminalRenewal, so the
-// help and the set Permanent reads cannot drift apart.
 func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
 	t.Parallel()
 	summary := strings.ReplaceAll(lookupCommand("renew").summary, "\n", " ")

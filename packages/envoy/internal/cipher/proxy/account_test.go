@@ -25,8 +25,6 @@ import (
 // transport at /{owner}/{repo}, and the API hosts serve none.
 const gitHost = "github.com"
 
-// githubRules binds the rig's one name, made a github-app name by useGitHubAppGrant, to the bound
-// host and to github.com, with no method or path rule, so every path below is decided alike.
 func githubRules() proxyrules.Rules {
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost, gitHost}, "authorization")},
@@ -34,8 +32,6 @@ func githubRules() proxyrules.Rules {
 	}
 }
 
-// serveGitHost puts a stand-in service behind github.com, signed by the authority the proxy
-// trusts upstream, and answers it.
 func (r *rig) serveGitHost() *proxyrulestest.Service {
 	r.t.Helper()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{gitHost}, Authority: r.service.Authority()})
@@ -176,7 +172,6 @@ func TestGitsPathNamesTheAccountOnGitHub(t *testing.T) {
 	}
 }
 
-// carriedSlot names the slot a placeholder of useGitHubAppGrant stands for, for a row's words.
 func carriedSlot(placeholder string) string {
 	if placeholder == githubZedHolder {
 		return githubZedSlot

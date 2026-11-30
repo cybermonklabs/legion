@@ -30,8 +30,6 @@ func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubapptest.Webhoo
 	return client, webhook
 }
 
-// The listing returns every attempt whatever its status, follows GitHub's Link cursor across
-// pages, and stops at the first attempt older than since; it returns them newest first.
 func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	base := time.Date(2026, 9, 26, 4, 0, 0, 0, time.UTC)
@@ -75,7 +73,6 @@ func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
 	}
 }
 
-// A redelivery request answered 202 succeeds; any other status is an error naming it.
 func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	now := time.Now()

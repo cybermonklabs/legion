@@ -102,8 +102,6 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 		next = append(next, commitComment(t, database, broker, textversionstest.Issue).id)
 	}
 	second.Wake()
-	// Nothing tells the standby that the hold lapsed, and its clock has not reached its next tick,
-	// so it has not taken it: only its try at that tick, below, can.
 	if live := liveHolder(t, database); live != "" || second.Logged(t, tookHoldMessage) {
 		t.Fatalf("the standby took the lapsed hold before its tick: the hold names %q live:\n%s", live, second.Log())
 	}
@@ -117,8 +115,6 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 			}
 			return fmt.Sprintf("%s; the standby's clock holds %v", holdRow(t, database), standbyClock.Armed()), false
 		})
-	// The standby took the hold at that tick's moment on its clock: the hold's loss deadline is
-	// that moment plus holdOptions.TTL - holdOptions.Margin.
 	standbyClock.AwaitArmedAt(t, "the loss deadline of the hold the standby took at its tick", tick.Add(holdOptions.TTL-holdOptions.Margin))
 	// The standby's clock does not move again, so its hold is never renewed either: its expiry is
 	// planted a day ahead, as the first's was, so the hold stays live while the standby writes.
@@ -232,8 +228,6 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 		return live, live != firstHolder
 	})
 	id := commitComment(t, database, broker, textversionstest.Issue).id
-	// Nothing has told the standby that the hold is free, nothing wakes its events, and its clock
-	// has not reached its tick, so it has not taken it: only a try at a tick, below, can.
 	if live := liveHolder(t, database); live != "" || second.Logged(t, tookHoldMessage) {
 		t.Fatalf("the standby took the hold before its tick, with no wake for the release: the hold names %q live:\n%s", live, second.Log())
 	}
@@ -265,11 +259,6 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	}
 }
 
-// TestTheFillWritesNothingUntilTheServerListens holds Serving open with events written and the
-// fill woken: Run's goroutine waits at its gate on Serving (Config.awaitingServing), and the fill
-// has written no row, no cursor row and no hold, then and after a span of 5 s (notServingWhy).
-// Once Serving closes, as it does once the server listens and is admitted to the registry of live
-// server processes, the rows come.
 func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
 	// Not parallel: it holds a span of 5 s of real time with Serving open (notServingWhy), in which
 	// a write the parallel tests' load delayed past the span would pass.
@@ -295,15 +284,11 @@ func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
 	textversionstest.AwaitRows(t, database, ids, nil)
 }
 
-// notServingWhy is why TestTheFillWritesNothingUntilTheServerListens holds a span with Serving
-// open, after the state that proves what it can.
 const notServingWhy = "the gate hook and the reads show Run's one goroutine waiting on Serving with nothing written, " +
 	"but no state reports, no clock of the test drives and no later action is ordered against a write from a goroutine " +
 	"Run starts before its gate, and synctest.Wait cannot hold the fill's real Postgres connections; " +
 	"5 s is main's window, so a write within it fails here as it failed there"
 
-// requireNothingWritten holds the fill to no keyword row, no cursor row and no hold, when names
-// the moment.
 func requireNothingWritten(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	var rows, cursors, holds int
@@ -338,9 +323,6 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 	broker := events.NewBroker()
 	tracer := &renewalsApart{}
 	fake := clocktest.New(fakeStart)
-	// waited is the fill's last report that it waits for its next pass: the wait due then, whether
-	// a wake it had not taken yet stood on its events channel, which ends that wait at once, and
-	// how many statements other than the renewals it had sent by then.
 	var waited struct {
 		sync.Mutex
 		seen, woken bool
@@ -389,9 +371,6 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 		}
 		return "the fill waits for its next pass with no timer and no wake", true
 	})
-	// The fake has not moved since the fill took its hold: it holds the hold's first renewal,
-	// holdOptions.Renew after the take, and its loss deadline, holdOptions.TTL - holdOptions.Margin
-	// after it, and no other timer.
 	renewal := fakeStart.Add(holdOptions.Renew)
 	armed := fake.AwaitArmedAt(t, "the hold's first renewal", renewal)
 	if want := []time.Time{renewal, fakeStart.Add(holdOptions.TTL - holdOptions.Margin)}; !slices.EqualFunc(armed, want, time.Time.Equal) {
@@ -461,9 +440,6 @@ type fillProcess struct {
 	serving chan struct{}
 }
 
-// startFill runs the fill on db, woken for a released hold by released, with the process serving
-// already when serving is set, and stops it once the test ends. A standby of it retries on its
-// ticker of standbyRetry, on the wall clock.
 func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving bool) *fillProcess {
 	t.Helper()
 	return startFillWith(t, db, released, serving, func(*Config) {})
@@ -541,9 +517,6 @@ func liveHolder(t *testing.T, database *store.Store) string {
 	return holder
 }
 
-// awaitLiveHolder waits, through the shared wait, until the fill's hold names a live holder, and
-// answers it; what names what the test waits for. A read that finds none reads what duty_holds
-// holds for the hold (holdRow).
 func awaitLiveHolder(t *testing.T, database *store.Store, what string) string {
 	t.Helper()
 	var holder string
@@ -556,9 +529,6 @@ func awaitLiveHolder(t *testing.T, database *store.Store, what string) string {
 	return holder
 }
 
-// holdRow says what duty_holds holds for the fill's hold: the holder its row names and how far
-// the row's expiry stands from the database's now() (below zero once it has lapsed), or that the
-// hold has no row.
 func holdRow(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var row string
@@ -594,8 +564,6 @@ type cursorHolders struct {
 	read []string
 }
 
-// sample reads the cursor row's holder and records it when it differs from the last one read. A
-// missing row, or one that names no holder, records nothing.
 func (h *cursorHolders) sample(t *testing.T, database *store.Store) {
 	t.Helper()
 	var holder string

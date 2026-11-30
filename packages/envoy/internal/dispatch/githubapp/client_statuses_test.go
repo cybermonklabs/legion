@@ -75,7 +75,6 @@ func TestRepositoryTokenWithStatusesReadsTheTokensOwnPermissions(t *testing.T) {
 		if _, statuses, err := client.RepositoryTokenWithStatuses(ctx, "acme", "web"); err != nil || statuses {
 			t.Fatalf("the token minted before the grant: statuses %v, err %v; want none, as its own mint said", statuses, err)
 		}
-		// Age the cached entry rather than the clock, as TestTokenCachesUntilNearExpiry does.
 		client.mu.Lock()
 		aged := client.tokens[4]
 		aged.expires = client.now().Add(4 * time.Minute)

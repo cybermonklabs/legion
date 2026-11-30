@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/anthropic_kind_test.go
-//
-// The anthropic kind behind the proxy, end to end in one process: a real requests.Machine whose
-// profiles file declares the kind as the spec writes it, two stored anthropic-federation secrets
-// behind it by their proxy tag, the production minter (secrets.AnthropicFederation) reading each
-// secret's Google identity token at a stand-in of IAM and trading it at a stand-in of Anthropic's
-// token exchange, and the rig's stand-in service answering as api.anthropic.com. Secret N is
-// narrowed by its one profile, which holds ANTHROPIC_ADMIN_HDO's three allow rows; secret K has no
-// profile, so only the kind's allow bounds it. What the rows read is what each layer did: the
-// policy's rules, the identity tokens IAM was asked for, the exchanges Anthropic was sent, what
-// reached the API and what the broker logged.
 package proxy
 
 import (
@@ -59,17 +48,12 @@ const anthropicKindJSON = `[{"name": "anthropic", "hosts": ["` + anthropicHost +
 // Anthropic admin profile keeps as its own and the kind's allow repeats.
 const adminRowsJSON = `[{"method": "GET", "pathPrefix": "/v1/organizations/"}, {"method": "POST", "pathPrefix": "/v1/organizations/"}, {"method": "DELETE", "pathPrefix": "/v1/organizations/"}]`
 
-// adminRows is adminRowsJSON as the policy reads it.
 var adminRows = []proxyrules.Allow{
 	{Method: http.MethodGet, PathPrefix: "/v1/organizations/"},
 	{Method: http.MethodPost, PathPrefix: "/v1/organizations/"},
 	{Method: http.MethodDelete, PathPrefix: "/v1/organizations/"},
 }
 
-// federationSecret is one stored anthropic-federation secret of the rows: its name, the Google
-// account BROKER_SERVICE_ACCOUNT_SECRETS binds to it, and the Anthropic ids of its federation rule,
-// none of them a real organization's. narrowed is whether it carries proxy-narrowed=true and has
-// its one profile.
 type federationSecret struct {
 	name, account, organization, rule, target, workspace string
 	narrowed                                             bool
@@ -87,9 +71,6 @@ var (
 	}
 )
 
-// stored is the secret as the store holds it: type anthropic-federation, of profileOperator at
-// tier human, admin, a max-grant of an hour and its owner as its one requester
-// (policytest.TypeSecret), the proxy tag anthropic, and proxy-narrowed=true for N.
 func (f federationSecret) stored() memory.Secret {
 	value, _ := json.Marshal(map[string]string{
 		"organization_id": f.organization, "federation_rule_id": f.rule, "service_account_id": f.target,
@@ -140,23 +121,18 @@ func newExchangeStand(t *testing.T) *exchangeStand {
 	return s
 }
 
-// exchanges is every exchange's body and the token answered to it, in order, as copies.
 func (s *exchangeStand) exchanges() ([]map[string]any, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]map[string]any(nil), s.asked...), append([]string(nil), s.issued...)
 }
 
-// answerLifetime makes every later exchange answer seconds as its token's expires_in.
 func (s *exchangeStand) answerLifetime(seconds int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lifetime = seconds
 }
 
-// anthropicRig is the rig with a broker behind its proxy that serves the two secrets under the
-// anthropic kind, its stand-ins, and one live session of profileOperator, who asks for both and
-// approves each grant.
 type anthropicRig struct {
 	*rig
 	st           *store.Store
@@ -212,9 +188,6 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	return k
 }
 
-// grant asks for name, approves the request as the session's person, and releases the grant at
-// once, as `agent-secrets run` does: it answers the grant's id, what the release names behind the
-// proxy, and the placeholder of the name's one value slot.
 func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, released *requests.AirlockRelease, placeholder string) {
 	t.Helper()
 	request, err := k.machine.Create(t.Context(), k.enrollmentID, k.sign(name), "")
@@ -253,27 +226,11 @@ func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, release
 	return decision.GrantID, release.Airlock, slots[requests.SlotValue]
 }
 
-// The four sets of requests of the check: (a) the Admin API's reads and writes, which both lists
-// allow, and the three the kind's allow refuses - (b) the token exchange on the same host, (c) the
-// Messages API, (d) a method of the Admin API the kind does not name.
 var (
 	adminCalls   = []struct{ method, path string }{{http.MethodGet, "/v1/organizations/workspaces"}, {http.MethodPost, "/v1/organizations/workspaces"}, {http.MethodDelete, "/v1/organizations/workspaces/w1"}}
 	refusedCalls = []struct{ method, path string }{{http.MethodPost, "/v1/oauth/token"}, {http.MethodPost, "/v1/messages"}, {http.MethodPut, "/v1/organizations/workspaces/w1"}}
 )
 
-// TestTheAnthropicKindCarriesTheAdminAPIAlone is check k47 at the proxy: the kind as the broker
-// read it; for each secret, the three Admin API calls reach the API with the exchange's token in
-// Authorization and no placeholder, and the token exchange, the Messages API and a PUT of the
-// Admin API are refused 403 naming the rule, with nothing sent - for K, with no profile, by the
-// kind's allow alone; IAM was asked for each secret's bound account's identity token for the
-// audience https://api.anthropic.com, and the exchange was sent that token with that secret's
-// own ids, once for the three calls; each call line names the way mint, each mint line holds the
-// token's SHA-256, and no line holds the token. Then a fresh grant whose exchange answers a token
-// of 3601 seconds is refused at its first call, and nothing reaches the API.
-//
-// The named reverts: decide on the profile's allow and not the kind's (drop proxyrules.check's
-// kind allowOK), and K's refused calls reach the API with the token; let the minter take any
-// lifetime (drop federationLifetimeMax's check), and the call after the 3601 answer reaches it.
 func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 	k := newAnthropicRig(t)
 
@@ -306,7 +263,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 			}
 			client := k.client(released.ProxyPassword)
 
-			// (a): one exchange of the proxy's own, whose token every call carries.
 			sent := len(k.requests())
 			_, releasedTokens := k.exchange.exchanges()
 			for _, call := range adminCalls {
@@ -338,7 +294,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// (b), (c), (d): refused by the kind's allow, nothing sent.
 			for _, call := range refusedCalls {
 				sent, refusals := len(k.requests()), len(k.logs.refusals())
 				answer, body := k.do(client, call.method, "https://"+anthropicHost+call.path, "", "Authorization", "Bearer "+placeholder)
@@ -353,8 +308,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// IAM and the exchange: the release's mint and the proxy's, each an identity token of
-			// the secret's own bound account for Anthropic, traded with the secret's own ids.
 			identities := k.iam.Requests()[askedBefore:]
 			exchanged := asked[len(exchangedBefore):]
 			if len(exchanged) != 2 || len(identities) != len(exchanged) {
@@ -375,7 +328,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// The mint lines: one for each token minted, the proxy's among them with its SHA-256.
 			var proxyMint bool
 			for _, line := range k.logs.lines(requests.MintMessage) {
 				if line.fields["secret"] != s.name {
@@ -392,7 +344,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 		})
 	}
 
-	// No line the broker wrote holds a token; the same search finds one in the API's record.
 	if !holdsText(t, k.requests(), anthropicTokenPrefix) {
 		t.Fatal("the control failed: the search finds no token in the API's record of the calls it took")
 	}

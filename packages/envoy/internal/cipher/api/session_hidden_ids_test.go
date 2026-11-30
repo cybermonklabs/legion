@@ -25,7 +25,6 @@ import (
 // project and is hidden from nobody.
 const pubReason = "PUB-3: rotate the wiki key"
 
-// privAndPubDispatch is privDispatch with PUB beside it, public and owned by testApprover.
 func privAndPubDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -50,14 +49,12 @@ func (ts *testServer) sessionAs(t *testing.T, box, operator string, projects ...
 	return enrolled{id: id, key: key}
 }
 
-// as is e's call of method path with no body, read as readAnswer reads an answer.
 func (ts *testServer) as(t *testing.T, e enrolled, method, path string) answerRead {
 	t.Helper()
 	status, body := ts.session(t, e.key, e.id, method, path, nil)
 	return answerOf(t, status, body)
 }
 
-// askWith has e ask for name with reason and fails t unless the request is in state want.
 func (ts *testServer) askWith(t *testing.T, e enrolled, reason, name, want string) wireCreateRequestResponse {
 	t.Helper()
 	status, body := ts.session(t, e.key, e.id, http.MethodPost, "/v1/requests",
@@ -69,8 +66,6 @@ func (ts *testServer) askWith(t *testing.T, e enrolled, reason, name, want strin
 	return created
 }
 
-// sessionRoute is one of the four session routes that take an id, with the answer it gives an id
-// nothing has.
 type sessionRoute struct {
 	name, method string
 	path         func(id string) string
@@ -146,7 +141,6 @@ func newSessionHiddenRig(t *testing.T) *sessionHiddenRig {
 	return r
 }
 
-// ids is the hidden id and the missing id route takes, by what each names.
 func (r *sessionHiddenRig) ids(route sessionRoute) map[string]string {
 	if route.grant {
 		return map[string]string{"the hidden grant": r.hiddenGrant, "a grant id no grant has": r.missingGrant}
@@ -154,7 +148,6 @@ func (r *sessionHiddenRig) ids(route sessionRoute) map[string]string {
 	return map[string]string{"the hidden request": r.hiddenRequest, "a request id no request has": r.missingRequest}
 }
 
-// requireUntouched fails t unless the hidden request is still pending and the hidden grant live.
 func (r *sessionHiddenRig) requireUntouched(t *testing.T) {
 	t.Helper()
 	if got := r.ts.column(t, `select state from requests where id=$1`, r.hiddenRequest); len(got) != 1 || got[0] != "pending" {
@@ -165,7 +158,6 @@ func (r *sessionHiddenRig) requireUntouched(t *testing.T) {
 	}
 }
 
-// requirePending fails t unless request id is still pending.
 func (r *sessionHiddenRig) requirePending(t *testing.T, id, what string) {
 	t.Helper()
 	if got := r.ts.column(t, `select state from requests where id=$1`, id); len(got) != 1 || got[0] != "pending" {
@@ -173,8 +165,6 @@ func (r *sessionHiddenRig) requirePending(t *testing.T, id, what string) {
 	}
 }
 
-// requireHiddenFrom fails t unless every session route answers s the hidden id exactly as it
-// answers an id nothing has, in status and body.
 func (r *sessionHiddenRig) requireHiddenFrom(t *testing.T, s enrolled, who string) {
 	t.Helper()
 	for _, route := range sessionRoutes {

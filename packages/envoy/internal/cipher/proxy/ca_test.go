@@ -19,9 +19,6 @@ import (
 	"time"
 )
 
-// TestTheAuthorityRefusesFilesItCannotSignWith: a key that is not the certificate's, a
-// certificate that is no authority at all, a file that is not there, and a chain whose second
-// certificate is no certificate, which the refusal numbers as the file holds it.
 func TestTheAuthorityRefusesFilesItCannotSignWith(t *testing.T) {
 	certFile, keyFile := writeCAFiles(t)
 	_, otherKeyFile := writeCAFiles(t)
@@ -127,7 +124,6 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 		t.Fatal("the authority signed the host again while its leaf had hours left; want the one it holds")
 	}
 
-	// Inside the last hour: signed again, and the new one lasts a leaf's life from now.
 	clock.set(began.Add(leafLifetime - leafRenewBefore/2))
 	renewed, err := authority.leaf(host)
 	if err != nil {
@@ -151,8 +147,6 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 		t.Errorf("the renewed leaf is not signed by the authority: %v", err)
 	}
 
-	// And the host that was signed again is one host still: a renewal adds nothing for the
-	// cap to evict.
 	authority.mu.Lock()
 	held, minted := len(authority.leaves), len(authority.minted)
 	authority.mu.Unlock()
@@ -160,7 +154,6 @@ func TestALeafNearingItsEndIsSignedAgain(t *testing.T) {
 		t.Errorf("the authority holds %d leaves and %d minted hosts; want one host, signed twice", held, minted)
 	}
 
-	// A day later still: the renewed leaf has had its own life, and the host is signed again.
 	clock.set(began.Add(2 * leafLifetime))
 	third, err := authority.leaf(host)
 	if err != nil {

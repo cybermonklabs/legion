@@ -172,8 +172,6 @@ func TestNothingChangedSoNothingIsReadInFull(t *testing.T) {
 				path, requests[0].ifNoneMatch, want)
 		}
 	}
-	// Every page answered 304, which is what counts the head among those GitHub had nothing new
-	// for and leaves the pass with nothing to write.
 	line := h.passLine()
 	if got := number(t, line, "heads_not_modified"); got != 1 {
 		t.Errorf("the second pass's heads_not_modified = %d, want 1: %v", got, line)
@@ -296,7 +294,6 @@ func TestAHeadWithNothingToRecordKeepsItsETags(t *testing.T) {
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.refuseChecks(gitHubRepository, headSHA)
-	// GitHub holds no check run and no check suite of this head: each listing answers empty.
 
 	h.pass()
 
@@ -364,10 +361,8 @@ func TestAListingIsReadPageByPage(t *testing.T) {
 	if !strings.Contains(requests[0].url, "page=1") || !strings.Contains(requests[1].url, "page=2") {
 		t.Fatalf("the pages were read as %s then %s, want page 1 then page 2", requests[0].url, requests[1].url)
 	}
-	// Each page keeps an ETag of its own, which the pages of the next pass are read with.
 	pages := []string{h.github.etagOf(requests[0].url), h.github.etagOf(requests[1].url)}
 
-	// GitHub runs one more check at the same head, which lands on the second page.
 	runs = append(runs, checkRun(int64(pageSize+4), "check-added", "completed", "success", otherApp, "2026-11-05T03:05:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
 	sentBefore := h.github.count()

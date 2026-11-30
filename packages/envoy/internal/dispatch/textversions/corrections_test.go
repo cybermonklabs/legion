@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestAnEditedMessageStartsAVersionOfItsNewBody writes an issue message and two edits of it, as
-// the edit route writes them (correctPost): the first changes its body, the second writes the
-// same body again. The message's create starts its first version, the first edit a version of its
-// new body, which its event carries whole, and the second edit none.
 func TestAnEditedMessageStartsAVersionOfItsNewBody(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -43,10 +39,6 @@ func TestAnEditedMessageStartsAVersionOfItsNewBody(t *testing.T) {
 	requireRowIsPostsColumn(t, database, kindMessage, message.id, edit)
 }
 
-// TestAnEditedThenDeletedPostEndsWithAnEmptyVersion writes a comment and an issue message, each
-// then edited and deleted as the routes write them (correctPost). Each post's three events start
-// three versions, the last the delete's, of the empty body from its event, whose row's vector is
-// the post's own search column after the delete, the vector of the empty body.
 func TestAnEditedThenDeletedPostEndsWithAnEmptyVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -76,12 +68,6 @@ func TestAnEditedThenDeletedPostEndsWithAnEmptyVersion(t *testing.T) {
 	}
 }
 
-// TestACutBodyIsReadWholeFromThePostsBodyHistory holds the body history as the source of a body
-// an event cut, where the post's present row no longer holds it: the body the first later edit or
-// delete of the post kept, exactly, read before revision 1 of a comment's blocks. Where a later
-// change of the post kept no history, as a build before the history wrote its edits, the history
-// gives no body, rather than the one another change kept. A post's changes are counted from its
-// create, whether an earlier batch wrote the create's row or the batch decides it too.
 func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -163,9 +149,6 @@ func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 	}
 }
 
-// requireWholeFromHistory holds the version event starts of post id of kind, whose event cut
-// body, to the whole body from the post's history, as decided and as written, with no cut body
-// in the batch and no warning.
 func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, logs *logtest.Buffer, kind, id string, event int64, body string) {
 	t.Helper()
 	v := startedBy(t, got, event)
@@ -187,8 +170,6 @@ func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, l
 	}
 }
 
-// requireRowIsPostsColumn holds the row event started of post id of kind to the post's search
-// column as it stands: the version of an unchanged item equals that column.
 func requireRowIsPostsColumn(t *testing.T, database *store.Store, kind, id string, event int64) {
 	t.Helper()
 	table := map[string]string{kindComment: "comments", kindMessage: "messages"}[kind]
@@ -204,9 +185,6 @@ func requireRowIsPostsColumn(t *testing.T, database *store.Store, kind, id strin
 	}
 }
 
-// writePost writes a post of kind, of body, on textversionstest.Issue, as the create route
-// writes one: a comment with its block index (writeComment), or an issue message
-// (writeIssueMessage).
 func writePost(t *testing.T, database *store.Store, broker *events.Broker, kind, body string) writtenComment {
 	t.Helper()
 	if kind == kindMessage {
@@ -215,9 +193,6 @@ func writePost(t *testing.T, database *store.Store, broker *events.Broker, kind,
 	return writeComment(t, database, broker, body, true)
 }
 
-// writeIssueMessage writes an issue message of body on textversionstest.Issue, with its
-// message.created event, whose body the event carries as model.EventBody cuts it, in one
-// transaction, as the create route does.
 func writeIssueMessage(t *testing.T, database *store.Store, broker *events.Broker, body string) writtenComment {
 	t.Helper()
 	var message writtenComment
@@ -234,13 +209,6 @@ func writeIssueMessage(t *testing.T, database *store.Store, broker *events.Broke
 	return message
 }
 
-// correctPost writes an edit of post id of kind to body, or with deleted its delete, in a
-// transaction of its own, as the edit and delete routes write them (api's editComment,
-// editMessage and clearDeletedPostBody): the body it replaces kept in post_body_history first
-// (postBodyHistoryStep), then the post's row, its body written with its edited_at, or emptied
-// with its deleted_at and deleted_by, and then its comment.edited, message.edited,
-// comment.deleted or message.deleted, whose id it answers. A delete's event carries the emptied
-// body, as the route builds it from the cleared post.
 func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kind, id, body string, deleted bool) int64 {
 	t.Helper()
 	table, column := "comments", "comment_id"
@@ -270,9 +238,6 @@ func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kin
 	return event
 }
 
-// appendPostEvent appends the event of type of post id on textversionstest.Issue, whose body is
-// body, through the broker, with the payload the rules read of it: its id, its issue, and its
-// body as model.EventBody cuts it, saying so where it does.
 func appendPostEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, eventType, id, body string) int64 {
 	t.Helper()
 	issue := textversionstest.Issue

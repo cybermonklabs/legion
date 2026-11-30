@@ -26,9 +26,6 @@ func TestParseValidTree(t *testing.T) {
 	}
 }
 
-// The front-matter closer is a line that is exactly `---`: an empty block is
-// defaults, CRLF files close, a horizontal rule in the body is body, and a
-// `---` inside a YAML block scalar stays inside the block.
 func TestParseFrontMatterDelimiters(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{

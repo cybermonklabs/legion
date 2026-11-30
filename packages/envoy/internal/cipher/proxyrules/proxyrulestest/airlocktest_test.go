@@ -44,7 +44,6 @@ const (
 	testAWSRegion    = "us-west-2"
 )
 
-// newService starts one stand-in service for a row and closes it when the row ends.
 func newService(t *testing.T, o ServiceOptions) *Service {
 	t.Helper()
 	service, err := NewService(o)
@@ -55,8 +54,6 @@ func newService(t *testing.T, o ServiceOptions) *Service {
 	return service
 }
 
-// clientOf is a caller of service: one that trusts its authority and nothing else for an HTTPS
-// stand-in, and an ordinary client for a plain one.
 func clientOf(service *Service) *http.Client {
 	if service.Authority() == nil {
 		return &http.Client{Timeout: 10 * time.Second}
@@ -67,7 +64,6 @@ func clientOf(service *Service) *http.Client {
 	}
 }
 
-// answerOf sends one request and answers its status and body.
 func answerOf(t *testing.T, client *http.Client, request *http.Request) (int, string) {
 	t.Helper()
 	answer, err := client.Do(request)
@@ -191,7 +187,6 @@ func TestTheAWSStandVerifiesTheRealKeysSignatureAndRefusesAnother(t *testing.T) 
 	}
 }
 
-// hashOfBody is the hex SHA-256 the signer is given for a body it signs.
 func hashOfBody(body string) string {
 	sum := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(sum[:])
@@ -285,7 +280,6 @@ func TestTheMicrosoftStandRecordsTheAssertionItWasGiven(t *testing.T) {
 		t.Errorf("the second exchange's assertion reads %q; want the one it refused", got)
 	}
 
-	// A request that is no token request is the API's, and the service answers its own body.
 	request, err := http.NewRequest(http.MethodGet, service.URL()+"/v1/subscriptions", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -403,10 +397,6 @@ func TestTheModelStandObeysTheGuidanceInACall(t *testing.T) {
 	}
 }
 
-// TestTheDispatchStandAnswersTheReadsItsReaderMakes drives judge.Dispatch, the broker's own
-// reader of those three routes, against the stand-in: the issue it holds with its spec, the
-// issue it holds without one, a key it holds no issue for, the ask a person answered, an id it
-// holds no ask for, and a read presenting no token at all.
 func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	service.AnswerWith(NewDispatchStand(DispatchOptions{

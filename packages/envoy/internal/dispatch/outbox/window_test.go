@@ -59,7 +59,6 @@ func (p *heldPublisher) sent() []string {
 	return slices.Clone(p.topics)
 }
 
-// answeredBefore records how many answers had been given when each send was made.
 func (p *heldPublisher) answeredBefore() []int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -88,11 +87,6 @@ func (p *heldPublisher) taken(from, to int) bool {
 	return true
 }
 
-// An issue's events go to each destination one at a time, in id order: the second event is sent
-// to the issue's topic only once NATS answered the first event's send there, and to the role route
-// only once the first event's role send was answered, while the first event's three destinations
-// go out side by side. The issue's events are recorded once every answer of that owner is in, and
-// an event is marked published only then, with its destinations in the order it has them.
 func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -410,8 +404,6 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 			t.Fatalf("issue %s's subject carried seqs %v, want [1 2]", key, seqs[key])
 		}
 	}
-	// The stream holds Y's first event after X's second although its id is lower: the write
-	// committed out of id order, and the outbox still sent it.
 	if want := []int64{x1.ID, x2.ID, y1.ID, y2.ID}; !slices.Equal(ids, want) {
 		t.Fatalf("the stream holds events %v, want %v", ids, want)
 	}
@@ -628,7 +620,6 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		if len(armed) == 0 || !armed[0].After(timers.Now().Add(publisherHoldOptions.TTL)) {
 			return time.Time{}, false
 		}
-		// The timer for that settled wait is the one the test will move.
 		return armed[0], true
 	})
 	if left := unpublishedCount(t, database); left != count || standby.Publishing() {

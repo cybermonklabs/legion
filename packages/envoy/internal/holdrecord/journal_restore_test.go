@@ -97,9 +97,6 @@ func prepareRestoreRows(t *testing.T) {
 	})
 }
 
-// restoreLogRows are TestTheHoldJournal's rows of a restore judged by the log: the route judges
-// only by a latest log entry that verifies, each entry carrying the row the operator signed, and a
-// released restore after a held entry only once that hold's journal shows it ended.
 func restoreLogRows(t *testing.T) {
 	ctx := context.Background()
 

@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// TestParseNamesTheFirstRefusedBlock pins the order refuseBlocks gives refusals: a document holding
-// two refused blocks is refused with the reason of the one written first, whichever kinds they are,
-// since the walk, not conversion, refuses every block.
 func TestParseNamesTheFirstRefusedBlock(t *testing.T) {
 	t.Parallel()
 	blocks := []struct{ name, markdown string }{

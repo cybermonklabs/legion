@@ -48,7 +48,6 @@ const (
 	gcpAirlockPolicy      = "policy-v1"
 )
 
-// gcpAirlockGrant is the proxy's GrantSource: the one grant above, live, for its placeholder.
 type gcpAirlockGrant struct{}
 
 func (gcpAirlockGrant) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -78,13 +77,10 @@ func (gcpAirlockGrant) AirlockAccessPlaceholder(context.Context, string, string,
 	return "", fmt.Errorf("this grant has no Azure exchange")
 }
 
-// ProxyGrantsOfEnrollment answers no grant beside the one above, which is its enrollment's only
-// one and the one every connection of the test opens.
 func (gcpAirlockGrant) ProxyGrantsOfEnrollment(context.Context, string, string, []string) ([]requests.AirlockConnection, error) {
 	return nil, nil
 }
 
-// ProxyPlaceholderGrant names the one grant above for its placeholder, and none for any other.
 func (gcpAirlockGrant) ProxyPlaceholderGrant(_ context.Context, placeholder string) (string, error) {
 	if placeholder == gcpAirlockPlaceholder {
 		return gcpAirlockGrantID, nil
@@ -116,7 +112,6 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:315).
 	binary := buildAgentSecrets(t)
 
-	// Secret Manager: the fake, behind TLS with a certificate for its real name.
 	fake := gcptest.NewFakeSecretManager()
 	held, err := fake.CreateSecret(context.Background(), &secretmanagerpb.CreateSecretRequest{
 		Parent: "projects/" + testGCPProject, SecretId: "agent-secrets-demo-deploy-token",
@@ -145,8 +140,6 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	go func() { _ = service.Serve(serviceListener) }()
 	t.Cleanup(service.Stop)
 
-	// The broker's own airlock proxy, with an authority of its own whose certificate is the
-	// only root the command trusts, dialing Secret Manager's stand-in for its name.
 	proxyAuthority, err := proxyrulestest.NewAuthority("airlock proxy test authority")
 	if err != nil {
 		t.Fatal(err)

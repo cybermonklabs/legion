@@ -38,7 +38,6 @@ const notServingAfter = 3 * servingInterval
 // measured from and cuts no lease it gives it back to at one lease past the beat.
 const outageGap = notServingAfter + time.Minute
 
-// servingStart is where the rig's fake clocks stand until a row moves them.
 var servingStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // servingRig is a Service on a store of the test's own, the serving clock beating on its store on
@@ -75,7 +74,6 @@ func (r servingRig) enroll(t *testing.T, runtimeID string) string {
 	return e.ID.String()
 }
 
-// exec runs one statement on the rig's store, failing t when it fails.
 func (r servingRig) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	if _, err := r.svc.Store.Pool.Exec(context.Background(), sql, args...); err != nil {
@@ -83,8 +81,6 @@ func (r servingRig) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// setLease sets enrollment id's lease to expr, an SQL expression whose parameters, from $2 on, are
-// args.
 func (r servingRig) setLease(t *testing.T, id, expr string, args ...any) {
 	t.Helper()
 	r.exec(t, `update enrollments set lease_expires_at = `+expr+` where id=$1`, append([]any{id}, args...)...)
@@ -99,8 +95,6 @@ func (r servingRig) lease(t *testing.T, id string) time.Time {
 	return lease
 }
 
-// servingOf reads clock's broker_serving row: when its process last served and the threshold it
-// recorded.
 func (r servingRig) servingOf(t *testing.T, clock *ServingClock) (time.Time, time.Duration) {
 	t.Helper()
 	var last time.Time
@@ -112,13 +106,11 @@ func (r servingRig) servingOf(t *testing.T, clock *ServingClock) (time.Time, tim
 	return last, threshold
 }
 
-// serving reads the rig clock's broker_serving row.
 func (r servingRig) serving(t *testing.T) (time.Time, time.Duration) {
 	t.Helper()
 	return r.servingOf(t, r.clock)
 }
 
-// latest reads the latest broker_serving row's last_serving_at, when any broker last served.
 func (r servingRig) latest(t *testing.T) time.Time {
 	t.Helper()
 	var last time.Time
@@ -128,7 +120,6 @@ func (r servingRig) latest(t *testing.T) time.Time {
 	return last
 }
 
-// processes answers the process of every broker_serving row, in order.
 func (r servingRig) processes(t *testing.T) []string {
 	t.Helper()
 	var processes []string
@@ -148,8 +139,6 @@ func (r servingRig) now(t *testing.T) time.Time {
 	return now
 }
 
-// beat runs one Beat of the rig clock and answers the database's clock just before and just after
-// it, the bounds of the time it read.
 func (r servingRig) beat(t *testing.T) (before, after time.Time) {
 	t.Helper()
 	before = r.now(t)
@@ -168,7 +157,6 @@ func (r servingRig) live(t *testing.T, id string) bool {
 	return live
 }
 
-// endLapsed runs EndLapsed and answers the ids it ended.
 func (r servingRig) endLapsed(t *testing.T) []string {
 	t.Helper()
 	ended, err := r.svc.EndLapsed(context.Background())
@@ -182,7 +170,6 @@ func (r servingRig) endLapsed(t *testing.T) []string {
 	return ids
 }
 
-// within fails t unless got lies in [low, high].
 func within(t *testing.T, what string, got, low, high time.Time) {
 	t.Helper()
 	if got.Before(low) || got.After(high) {
@@ -193,7 +180,6 @@ func within(t *testing.T, what string, got, low, high time.Time) {
 // logBuffer is a log destination safe to write from several goroutines and read from the test.
 type logBuffer = logtest.Buffer
 
-// captureSlog sends slog's default logger to a buffer until t ends, and answers the buffer.
 func captureSlog(t *testing.T) *logBuffer {
 	t.Helper()
 	logged := &logBuffer{}
@@ -201,8 +187,6 @@ func captureSlog(t *testing.T) *logBuffer {
 	return logged
 }
 
-// Until a broker has beaten, broker_serving is empty, so a lease is live exactly while it has not
-// run out: a lapsed lease is refused and swept.
 func TestBeforeAnyBeatALapsedLeaseIsLapsed(t *testing.T) {
 	r := newServingRig(t)
 	id := r.enroll(t, "box-unbeaten")
@@ -219,8 +203,6 @@ func TestBeforeAnyBeatALapsedLeaseIsLapsed(t *testing.T) {
 	}
 }
 
-// A gap after the latest beat no longer than the threshold is a broker still serving: a lease that
-// ran out inside it is lapsed, and the next beat moves only the clock.
 func TestABeatAfterAGapWithinTheThresholdMovesNoLease(t *testing.T) {
 	r := newServingRig(t)
 	r.beat(t)
@@ -369,8 +351,6 @@ func TestTwoBeatsAtOnceGiveTheTimeBackOnce(t *testing.T) {
 	}
 }
 
-// The clock never moves backward: a beat that finds its row's last_serving_at ahead of its own
-// time leaves it there, and records its own threshold.
 func TestABeatNeverMovesTheClockBackward(t *testing.T) {
 	r := newServingRig(t)
 	r.exec(t, `insert into broker_serving (process, last_serving_at, not_serving_after) values ($1, now() + interval '1 hour', interval '1 second')`, r.clock.processID())
@@ -381,8 +361,6 @@ func TestABeatNeverMovesTheClockBackward(t *testing.T) {
 	}
 }
 
-// With every row gone a lease is live exactly while it has not run out, and the next beat writes
-// its process's row as of its own time.
 func TestABeatRecreatesADeletedRow(t *testing.T) {
 	r := newServingRig(t)
 	r.beat(t)
@@ -420,7 +398,6 @@ func TestABeatPrunesRowsAnHourBehindTheLatest(t *testing.T) {
 	}
 }
 
-// sortedCopy answers a sorted copy of s.
 func sortedCopy(s []string) []string {
 	s = slices.Clone(s)
 	slices.Sort(s)

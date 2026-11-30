@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The operations deriveDispatchPlan gives a resource, named after the engine's steps.
 const (
 	stepSame    = "same"
 	stepChanged = "changed"
@@ -27,7 +26,6 @@ const (
 )
 
 const (
-	// dispatchURN is the component's URN, the parent of every resource a transition table names.
 	dispatchURN = "urn:pulumi:s::p::" + dispatchType + "::example-dispatch"
 	// The types of the resources the transition tables and the tests of the three inputs name,
 	// beside networkType and randomPasswordType.
@@ -46,18 +44,13 @@ const (
 // its type, its name and its parent's URN, which together make its URN.
 type dispatchPlanKey struct{ typ, name, parent string }
 
-// dispatchPlanStep is the operation derived for one resource, one of stepSame, stepChanged,
-// stepCreate and stepDelete, and for stepChanged the fields of its registration that differ.
 type dispatchPlanStep struct {
 	op     string
 	differ []string
 }
 
-// dispatchPlan is the operation derived for every resource either of two runs registers.
 type dispatchPlan map[dispatchPlanKey]dispatchPlanStep
 
-// lines renders the plan one line per resource, in the order of its type, name and parent: the
-// operation, the resource, and for a changed one the fields that differ.
 func (plan dispatchPlan) lines() []string {
 	keys := slices.SortedFunc(maps.Keys(plan), func(a, b dispatchPlanKey) int {
 		return cmp.Or(strings.Compare(a.typ, b.typ), strings.Compare(a.name, b.name), strings.Compare(a.parent, b.parent))
@@ -96,9 +89,6 @@ func deriveDispatchPlan(t *testing.T, before, after *gcp.DispatchArgs) dispatchP
 	return dispatchPlanBetween(t, runDispatchForPlan(t, before), runDispatchForPlan(t, after))
 }
 
-// runDispatchForPlan runs args on fresh newMocks with the providers a program in its mode
-// declares: the gcp provider alone for clusterOnly, as runDispatchClusterOnly does, and otherwise
-// the three runDispatch declares. The run must succeed.
 func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
 	t.Helper()
 	var (
@@ -114,24 +104,11 @@ func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks 
 	return m
 }
 
-// dispatchPlanBetween is deriveDispatchPlan's derivation on two runs already made, before and
-// after. Every registration of either run is keyed, the program's own providers included. Two
-// registrations are equal when their inputs are, decoded from each register request with unknowns
-// and secrets kept and compared with DeepEquals, so a secret compares as a secret and by its
-// element, and an unknown as unknown; when their dependencies are, compared as a set, and their
-// property dependencies, key by key with each list as a set; and when every other field of the
-// request is, which compares provider, protect, retainOnDelete, deleteBeforeReplace,
-// ignoreChanges, replaceOnChanges, aliases and aliasSpecs, customTimeouts, deletedWith,
-// additionalSecretOutputs, version and pluginDownloadURL among them. Only the fields
-// dispatchPlanFieldsApart names are not compared there. A read, which none of the fixtures here
-// makes, fails the test: it is no registration this derivation plans.
 func dispatchPlanBetween(t *testing.T, before, after *pulumitest.Mocks) dispatchPlan {
 	t.Helper()
 	return dispatchPlanOf(t, dispatchPlanRequests(t, before), dispatchPlanRequests(t, after))
 }
 
-// dispatchPlanOf is dispatchPlanBetween's derivation on two runs' register requests by key
-// (dispatchPlanRequests).
 func dispatchPlanOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest) dispatchPlan {
 	t.Helper()
 	plan := dispatchPlan{}
@@ -176,10 +153,6 @@ func dispatchPlanRequests(t *testing.T, m *pulumitest.Mocks) map[dispatchPlanKey
 // registration in the program's source and stack and are no input or option of the resource.
 var dispatchPlanFieldsApart = []string{"object", "dependencies", "propertyDependencies", "sourcePosition", "stackTrace", "parentStackTraceHandle"}
 
-// dispatchRegistrationDifferences names every field in which two register requests of one
-// resource differ: inputs.<name> for each input, dependencies, propertyDependencies.<name> for
-// each input's dependencies, and every other field by its name; nil when they are equal as
-// dispatchPlanBetween says.
 func dispatchRegistrationDifferences(t *testing.T, before, after *pulumirpc.RegisterResourceRequest) []string {
 	t.Helper()
 	var differ []string
@@ -227,7 +200,6 @@ func dispatchRegistrationInputs(t *testing.T, request *pulumirpc.RegisterResourc
 	return inputs
 }
 
-// sortedUnionKeys is every key of a or b, once each, sorted.
 func sortedUnionKeys[M ~map[K]V, K cmp.Ordered, V any](a, b M) []K {
 	keys := slices.Collect(maps.Keys(a))
 	for key := range b {
@@ -239,15 +211,10 @@ func sortedUnionKeys[M ~map[K]V, K cmp.Ordered, V any](a, b M) []K {
 	return keys
 }
 
-// urnSet is urns sorted, each once.
 func urnSet(urns []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(urns)))
 }
 
-// requireDispatchPlan logs plan, one line per resource (dispatchPlan.lines), and fails unless
-// every resource of want, a child of the component, is planned the operation want gives it,
-// printing the plan with the failure. A resource neither run registers has no operation, which no
-// row gives, so a resource renamed or reparented in both runs fails its row too.
 func requireDispatchPlan(t *testing.T, plan dispatchPlan, want map[dispatchResourceName]string) {
 	t.Helper()
 	lines := plan.lines()
@@ -325,9 +292,6 @@ func TestDispatchNetworkPlanOwnInstanceToExistingInstance(t *testing.T) {
 	})
 }
 
-// A stack that ran Dispatch on the component's own cluster and instance names existingCluster and
-// existingDatabaseInstance in one apply. The table holds the network half same, and the
-// component's own Cluster, DatabaseInstance, Database and User delete.
 func TestDispatchNetworkPlanOwnClusterAndInstanceToExistingOnes(t *testing.T) {
 	args := existingClusterArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)

@@ -25,7 +25,6 @@ import (
 // a slow machine.
 const seedLockWait = 20 * time.Second
 
-// The project and the issue every comment of the lock order test belongs to.
 const (
 	seedLockProject = "SEEDLOCK"
 	seedLockIssue   = "SEEDLOCK-1"
@@ -177,8 +176,6 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 	})
 }
 
-// --- the fixture ------------------------------------------------------------------------
-
 // seedLockFixture is the database the lock order test writes and the seed run that writes it.
 // The run is given a pool of one connection, so the backend every one of its statements runs on
 // is one the test can name and watch; the holders and every read go through the database's own
@@ -245,9 +242,6 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	}
 }
 
-// nextBatch plans the next batch: two comments on the issue, listed with the one whose id sorts
-// higher first, so a batch that took its nodes in the order it lists them would take the upper
-// one first. It answers the two comments' nodes as the batch writes them, lower first.
 func (f *seedLockFixture) nextBatch() (lower, upper graphstore.Node) {
 	f.batches++
 	at := baseTime.Add(time.Duration(f.batches) * time.Hour)
@@ -310,9 +304,6 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 	}
 }
 
-// requireUnblocked holds the batch to committing while holder holds held, without ever queueing
-// behind it. A batch that does queue fails with the statement it waits at and the tables it has
-// locked, which say how far into its steps it got before it took the held row.
 func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint32, done chan error, held, why string) {
 	t.Helper()
 	ctx := context.Background()
@@ -341,8 +332,6 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 	}
 }
 
-// requireWritten holds a batch to what it writes: each comment's row naming the comment's own
-// node, and the authored_by tuple from that node to the seed's author.
 func (f *seedLockFixture) requireWritten(t *testing.T, nodes ...graphstore.Node) {
 	t.Helper()
 	ids := make([]string, len(nodes))
@@ -364,8 +353,6 @@ func (f *seedLockFixture) requireWritten(t *testing.T, nodes ...graphstore.Node)
 		t.Errorf("the batch wrote %d of its %d comments as a row naming its node with an authored_by tuple to %s", written, len(nodes), f.author)
 	}
 }
-
-// --- the holders ------------------------------------------------------------------------
 
 // beginSeedLockHolder opens a transaction that holds rows for the batch to queue behind, and the
 // call that lets it go. The release is registered as a cleanup too, so a failed assertion never
@@ -416,7 +403,6 @@ func holdSeedLockNodeRow(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	}
 }
 
-// holdSeedLockTuple inserts a tuple in holder and leaves it uncommitted.
 func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	t.Helper()
 	who, err := json.Marshal(tuple.Who)
@@ -432,7 +418,6 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	}
 }
 
-// requireSeedLockCommitted holds the batch to finishing once its holders have let go.
 func requireSeedLockCommitted(t *testing.T, done chan error) {
 	t.Helper()
 	select {
@@ -445,9 +430,6 @@ func requireSeedLockCommitted(t *testing.T, done chan error) {
 	}
 }
 
-// --- what the backend is doing ------------------------------------------------------------
-
-// seedLockSpaces is a run of whitespace, which a statement is read with as one space.
 var seedLockSpaces = regexp.MustCompile(`\s+`)
 
 // seedLockStatement is the statement one backend is running, as one lower-case line: for a

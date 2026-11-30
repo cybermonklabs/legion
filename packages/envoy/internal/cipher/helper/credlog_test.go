@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/credlog_test.go
 //go:build linux
 
 package helper

@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/relogin_linux_test.go
 //go:build linux
 
 // The weekly re-login runs while the helper still holds the credential the last login issued. A
@@ -27,14 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestLoginStatusFollowsTheCredentialTheHelperHolds: an approved machine login, then a re-login
-// the operator denies. The denied `machine login` exits 1 naming the denial, while login-status
-// reads issued and exits 0, since the helper still holds the first login's credential, and says on
-// stderr that the most recent login was denied. While the credential is held, login-status ends
-// with the expiry the broker minted it with, a week out, and a box the helper enrolls with it
-// reads its grants through `agent-secrets self` and an agent-tier secret's value through the client's
-// grant values. Once the broker refuses that credential, login-status exits 1 saying so, and a
-// re-login denied while the helper holds no credential reads denied and exits 1.
 func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
@@ -46,7 +37,6 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 	}
 	const prefix = "agent-secrets machine login-status: "
 
-	// --- an approved login: the helper holds its credential ---
 	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
 		t.Fatalf("approved machine login (code %s): exit %d, stderr %q; want 0", code, exit, stderr)
 	}
@@ -105,14 +95,12 @@ func TestLoginStatusFollowsTheCredentialTheHelperHolds(t *testing.T) {
 		t.Fatalf("login-status after a denied re-login: exit %d, stdout %q, stderr %q; want 0, %q, %q…%q", exit, stdout, stderr, "issued\n", want, expiryEnd)
 	}
 
-	// --- the broker refuses the held credential ---
 	refuseTheHeldCredential(t, rig, srv, sock)
 	want = prefix + "the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); run: agent-secrets machine login, and have a human approve it\n"
 	if stdout, stderr, exit := loginStatus(); exit != 1 || stdout != "expired\n" || stderr != want {
 		t.Fatalf("login-status after the broker refused the credential: exit %d, stdout %q, stderr %q; want 1, %q, %q", exit, stdout, stderr, "expired\n", want)
 	}
 
-	// --- a re-login denied while the helper holds no credential ---
 	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "deny", nil); exit != 1 {
 		t.Fatalf("denied machine login (code %s): exit %d, stderr %q; want 1", code, exit, stderr)
 	}

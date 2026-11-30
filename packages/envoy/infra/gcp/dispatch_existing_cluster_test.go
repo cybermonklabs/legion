@@ -26,21 +26,16 @@ const (
 	clusterURNPart = "$" + clusterType + "::"
 )
 
-// exampleExistingCluster is existingCluster naming the example existing cluster newMocks answers
-// getCluster for.
 func exampleExistingCluster() *gcp.DispatchClusterArgs {
 	return &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-central1"}
 }
 
-// existingClusterArgs is dispatchArgs with existingCluster naming the example existing cluster.
 func existingClusterArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.ExistingCluster = exampleExistingCluster()
 	return args
 }
 
-// existingClusterConstructInput is exampleExistingCluster as a consumer's SDK sends it to the
-// plugin: an object holding the cluster's name and location.
 func existingClusterConstructInput() property.Value {
 	return property.New(property.NewMap(map[string]property.Value{
 		"name":     property.New("example-existing"),
@@ -48,8 +43,6 @@ func existingClusterConstructInput() property.Value {
 	}))
 }
 
-// existingClusterKubeconfig is the kubeconfig the component renders for the example existing
-// cluster, from the endpoint and the CA certificate newMocks' getCluster answers.
 func existingClusterKubeconfig() string {
 	return gcp.DispatchKubeconfig("example-existing-endpoint", "ZXhhbXBsZS1leGlzdGluZy1jYQ==", "example-existing")
 }
@@ -73,18 +66,11 @@ func existingClusterMocks(answer func(cluster resource.PropertyMap) error) *pulu
 	return m
 }
 
-// runExistingClusterOnMocks runs existingClusterArgs on m with the three providers a Dispatch
-// program with a front door declares.
 func runExistingClusterOnMocks(t *testing.T, m *pulumitest.Mocks) error {
 	t.Helper()
 	return runDispatchOnMocks(t, m, "example-dispatch", existingClusterArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
 }
 
-// With existingCluster the component registers exactly what the default inputs register, less its
-// own Cluster: the network half, the database half and every Kubernetes object keep the names and
-// parents the default gives them (TestDispatchRegistrationsMatchTheGolden pins those). The
-// comparison is of the whole registration set, so a Cluster registered while one is named, or any
-// resource the default does not register, is a line it does not hold.
 func TestDispatchExistingClusterRegistersNoClusterOfItsOwn(t *testing.T) {
 	m, err := runDispatch(t, existingClusterArgs(), true)
 	require.NoError(t, err)
@@ -154,16 +140,13 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	require.Equal(t, existingClusterPrincipal, member(m, "example-dispatch-nats-seed-accessor"))
 	require.Equal(t, member(defaults, "example-dispatch-nats-seed-accessor"), member(m, "example-dispatch-nats-seed-accessor"),
 		"the seed's grant names the principal the component's own cluster gives")
-	// The listener's own account, <hostname>-listener, is granted the seed from the same pool.
 	require.Equal(t, existingClusterPrincipal+"-listener", member(m, "example-dispatch-listener-nats-seed-accessor"))
 	require.Equal(t, member(defaults, "example-dispatch-listener-nats-seed-accessor"), member(m, "example-dispatch-listener-nats-seed-accessor"),
 		"the listener's seed grant names the principal the component's own cluster gives it")
-	// The grants by uid take the same pool, and each account's own uid.
 	for accessor, account := range dispatchSeedGrantsByUID {
 		require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), member(m, accessor),
 			"%s names ServiceAccount %s by its uid, in the pool the looked-up cluster reports", accessor, account)
 	}
-	// No seed grant waits on a Cluster: none is registered here.
 	for _, accessor := range dispatchSeedAccessors {
 		for _, dependency := range m.Named(t, accessorType, accessor).RPC.GetDependencies() {
 			require.NotContains(t, dependency, clusterURNPart, "%s waits on a Cluster", accessor)
@@ -205,9 +188,6 @@ func TestDispatchExistingClusterIssuerTakesTheClustersLocationNotTheRegion(t *te
 	}
 }
 
-// existingCluster's name and location are refused by the resolver, before anything registers and
-// before the lookup asks for them, when they do not have the shape GKE gives them, each refusal a
-// core.InputError naming the field's path. The shapes GKE does give resolve.
 func TestDispatchResolverRefusesAnExistingClusterGKECannotName(t *testing.T) {
 	const (
 		nameRule     = " must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters"
@@ -326,14 +306,6 @@ func TestDispatchRefusesAnExistingClusterDispatchCannotRunIn(t *testing.T) {
 	}
 }
 
-// With natsAudience nothing of the NATS seed is classed, mounted or granted, so the lookup's two
-// refusals that named the seed name what is left of them: a cluster with no Workload Identity pool
-// is refused for the pods' principal alone, and one with the Secret Manager add-on off is refused
-// only where the app's pod still mounts a Secret Manager secret through the add-on's CSI driver,
-// azureEmbedKeySecret or chatTokenSecret, naming each it mounts. A cluster with the add-on off is
-// taken where no pod mounts one, the keyless Azure sign-in's projected token included, and the
-// component then registers no SecretProviderClass at all. Each refusal leaves nothing of the
-// component registered, as TestDispatchRefusesAnExistingClusterDispatchCannotRunIn's do.
 func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *testing.T) {
 	none := resource.NewArrayProperty([]resource.PropertyValue{})
 	addOnOff := func(c resource.PropertyMap) error {

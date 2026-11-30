@@ -25,15 +25,12 @@ const (
 	answersAsker  = "session-asker"
 )
 
-// noiseSession is the nth of the 20 sessions that hold the deliveries of the other sessions'
-// topics.
 func noiseSession(n int) string { return fmt.Sprintf("session-noise-%02d", n) }
 
 // personWordTypes are the event types that carry a person's words to a session: the types the
 // read's events arm reads, which the predicate of its index holds.
 var personWordTypes = []string{"ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved"}
 
-// The people and the agents that write the fixture's items.
 var (
 	alice  = model.Actor{Kind: "user", ID: "alice"}
 	bob    = model.Actor{Kind: "user", ID: "bob"}
@@ -65,8 +62,6 @@ type answersFixture struct {
 	items answersItems
 }
 
-// fixtureEvent is what the fixture wrote of one event: its type, who wrote it, its time and the
-// topics the outbox recorded that it published it to.
 type fixtureEvent struct {
 	eventType string
 	actor     model.Actor
@@ -86,7 +81,6 @@ func issueOwner(key string) eventOwner {
 	return eventOwner{issueKey: &key, key: key, topicStem: contracts.DispatchIssueTopicPrefix + key + "."}
 }
 
-// fixtureDocument is a document of project AN, which owns the comments and asks written on it.
 type fixtureDocument struct {
 	id, slug, name string
 }
@@ -218,7 +212,6 @@ func (f *answersFixture) writeItems() answersItems {
 	return items
 }
 
-// writeNoise writes the events the read must not read, with the items they name.
 func (f *answersFixture) writeNoise() {
 	// Events delivered to the reader in the window that the read leaves out: an agent's replies
 	// in the thread of an ask the reader follows, which a follower route delivers whoever wrote
@@ -233,8 +226,6 @@ func (f *answersFixture) writeNoise() {
 			at.Add(time.Minute), agentTopic(answersReader))
 	}
 
-	// 800 person events of each of the five types in the window, on AN-3, each delivered to one
-	// of the 20 other sessions: 4,000 events.
 	for i := range 800 {
 		session := model.Actor{Kind: "session", ID: noiseSession(i % 20)}
 		at := f.now.Add(-time.Duration(i+1) * 5 * time.Minute)
@@ -297,7 +288,6 @@ func (f *answersFixture) send() {
 	f.batch = &pgx.Batch{}
 }
 
-// encode is value as the JSON that a jsonb column stores.
 func (f *answersFixture) encode(value any) []byte {
 	f.t.Helper()
 	encoded, err := json.Marshal(value)
@@ -307,7 +297,6 @@ func (f *answersFixture) encode(value any) []byte {
 	return encoded
 }
 
-// issue writes an issue of project AN, routed to route, and claimed by claimant where it is set.
 func (f *answersFixture) issue(key string, number int, title string, route *string, claimant *model.Actor) {
 	var claim []byte
 	var claimedAt *time.Time
@@ -321,8 +310,6 @@ func (f *answersFixture) issue(key string, number int, title string, route *stri
 	`, key, number, title, route, f.encode(alice), fmt.Sprintf("U%d", number), claim, claimedAt)
 }
 
-// document writes a document of project AN that session created: the primary document of the
-// issue issueKey names, or a document of the project where issueKey is nil.
 func (f *answersFixture) document(issueKey *string, slug, name, session string) fixtureDocument {
 	document := fixtureDocument{id: uuid.NewString(), slug: slug, name: name}
 	f.exec(`
@@ -356,7 +343,6 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 	f.events = append(f.events, fixtureEvent{eventType: eventType, actor: actor, at: at, topics: destinations})
 }
 
-// fixtureAsk is an ask the fixture wrote, with the owner of its events.
 type fixtureAsk struct {
 	model.Ask
 	owner eventOwner
@@ -378,7 +364,6 @@ func (f *answersFixture) ask(owner eventOwner, author model.Actor, question stri
 	return ask
 }
 
-// follow makes session a follower of ask.
 func (f *answersFixture) follow(ask *fixtureAsk, session string) {
 	f.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, $2, $3)`, ask.ID, session, ask.CreatedAt)
 }
@@ -409,8 +394,6 @@ func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note strin
 	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}), at, topics...)
 }
 
-// fixtureComment is a comment the fixture writes: on the issue it names, or on document; in the
-// thread of replyTo or of ask; anchored where anchor is set.
 type fixtureComment struct {
 	issue    string
 	document *fixtureDocument
@@ -422,8 +405,6 @@ type fixtureComment struct {
 	at       time.Time
 }
 
-// writtenComment is a comment the fixture wrote, with the owner of its events, and the ask and
-// the document its event's payload names.
 type writtenComment struct {
 	model.Comment
 	owner    eventOwner
@@ -431,7 +412,6 @@ type writtenComment struct {
 	document *fixtureDocument
 }
 
-// comment writes the comment c describes.
 func (f *answersFixture) comment(c fixtureComment) *writtenComment {
 	written := &writtenComment{ask: c.ask, document: c.document, Comment: model.Comment{
 		ID: uuid.NewString(), Author: c.author, Body: c.body, Anchor: c.anchor, CreatedAt: c.at,
@@ -470,7 +450,6 @@ func (f *answersFixture) commentCreated(c *writtenComment, topics ...string) {
 	f.event(c.owner, "comment.created", c.Author, f.commentPayload(c), c.CreatedAt, topics...)
 }
 
-// commentPayload is the payload of c's events.
 func (f *answersFixture) commentPayload(c *writtenComment) model.CommentEventPayload {
 	payload := model.CommentEventPayload{Comment: c.Comment}
 	if c.document != nil {
@@ -482,8 +461,6 @@ func (f *answersFixture) commentPayload(c *writtenComment) model.CommentEventPay
 	return payload
 }
 
-// fixtureMessage is a message the fixture writes: on the issue it names, or on none (a direct
-// message); aimed at target where it is set; a reply to inReplyTo where that is set.
 type fixtureMessage struct {
 	issue     string
 	author    model.Actor
@@ -493,15 +470,12 @@ type fixtureMessage struct {
 	at        time.Time
 }
 
-// writtenMessage is a message the fixture wrote, with the owner of its event and the body of
-// the message it replies to.
 type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
 }
 
-// message writes the message m describes.
 func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 	written := &writtenMessage{Message: model.Message{
 		ID: uuid.NewString(), Author: m.author, Body: m.body, Target: m.target, CreatedAt: m.at,
@@ -568,25 +542,18 @@ func (f *answersFixture) deleteComment(c *writtenComment, at time.Time, topics .
 	f.event(c.owner, "comment.deleted", c.Author, f.commentPayload(c), at, topics...)
 }
 
-// editMessage writes its author's edit of m to body at time at, as the message edit route writes
-// it: the row's body and edited_at, and a message.edited event, delivered to topics.
 func (f *answersFixture) editMessage(m *writtenMessage, body string, at time.Time, topics ...string) {
 	m.Body, m.EditedAt = body, &at
 	f.exec(`update messages set body = $2, edited_at = $3 where id = $1`, m.ID, body, at)
 	f.event(m.owner, "message.edited", m.Author, model.MessageEventPayload{Message: m.Message, ReplyBody: m.replyBody}, at, topics...)
 }
 
-// deleteMessage writes its author's delete of m at time at, as the message delete route writes
-// it: the row's body cleared, its deleted_at and deleted_by, and a message.deleted event,
-// delivered to topics.
 func (f *answersFixture) deleteMessage(m *writtenMessage, at time.Time, topics ...string) {
 	m.Body, m.DeletedAt, m.DeletedBy = "", &at, &m.Author
 	f.exec(`update messages set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, m.ID, at, f.encode(m.Author))
 	f.event(m.owner, "message.deleted", m.Author, model.MessageEventPayload{Message: m.Message}, at, topics...)
 }
 
-// rewordAsk writes its author's new wording of ask, question, at time at: the row's question and
-// edited_at, and an ask.edited event, delivered to topics.
 func (f *answersFixture) rewordAsk(ask *fixtureAsk, question string, at time.Time, topics ...string) {
 	ask.Question = question
 	ask.EditedAt = new(at.Format(time.RFC3339Nano))

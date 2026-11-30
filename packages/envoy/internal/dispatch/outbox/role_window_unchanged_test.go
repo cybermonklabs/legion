@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingDepsJudgedBy is countingDeps with the role-route holders judged by windows
-// (depsJudgedBy), so a row can judge one holder's record at a clock moved past the live window.
 func (r *roleRig) countingDepsJudgedBy(windows roles.Windows) (Deps, *metrics.Registry) {
 	registry := metrics.New()
 	deps := r.depsJudgedBy(windows)
@@ -75,10 +73,6 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	roleTopic, holderSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(holder)
 
-	// The holder's process: its relay subscriber, answering a connection probe as a plugin
-	// answers one, and its registration in consumer mode with its claim of the role. Then the
-	// process stops as a crash stops it: the subscriber's connection closes and it registers no
-	// more, so its record stays as it last wrote it.
 	relay := testnats.Connect(t, rig.url)
 	if _, err := relay.Subscribe(bus.DeliverSubject(holder), func(msg *natsgo.Msg) {
 		_ = msg.Respond([]byte("done"))

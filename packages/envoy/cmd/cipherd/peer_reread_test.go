@@ -57,8 +57,6 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 		name string
 		// cut is the call whose caller goes away.
 		cut string
-		// ran is whether peerReread answers the reread as one that ran (nil), with the tags it
-		// read in force, and so with the new version of the value it lists.
 		ran bool
 		// dropped is what the reread drops from the airlock proxy's cache.
 		dropped []string

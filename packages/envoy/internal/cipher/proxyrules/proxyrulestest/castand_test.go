@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/castand_test.go
-// The certificate authority stand-in's rows: it answers the one request a broker pod sends
-// Certificate Authority Service, under its policy and not the request's, and it can be told to
-// fail every request and to answer again.
 package proxyrulestest
 
 import (
@@ -65,7 +61,6 @@ func caRequest(t *testing.T, names []string, lifetime string) (*ecdsa.PrivateKey
 	return key, body
 }
 
-// startCAStand serves a CA stand on a plain Service, as cmd/dev-proxy-stands serves it.
 func startCAStand(t *testing.T, o CAOptions) (*CAStand, *Service) {
 	t.Helper()
 	stand, err := NewCAStand(o)
@@ -171,9 +166,6 @@ func TestTheCAStandIssuesUnderItsPolicy(t *testing.T) {
 	}
 }
 
-// TestTheCAStandTakesTheRequestsNamesWithNoPolicyNames: a policy that names none issues the
-// names the request asked for, and a shorter lifetime than the policy's is kept, from the
-// backdated start.
 func TestTheCAStandTakesTheRequestsNamesWithNoPolicyNames(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	_, service := startCAStand(t, CAOptions{Now: func() time.Time { return now }})
@@ -191,9 +183,6 @@ func TestTheCAStandTakesTheRequestsNamesWithNoPolicyNames(t *testing.T) {
 	}
 }
 
-// TestTheCAStandFailsUntilToldToAnswer: POST /fail makes every request fail 503 with
-// Google's error shape and issues nothing, POST /answer ends it, and POST /policy replaces
-// the names the next certificate carries.
 func TestTheCAStandFailsUntilToldToAnswer(t *testing.T) {
 	stand, service := startCAStand(t, CAOptions{Names: []string{"s.airlock.test"}})
 	control := func(path, body string) {

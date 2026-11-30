@@ -1,8 +1,3 @@
-// project_repositories_test.go drives GET /v1/project-repositories, the broker's relay to an edge
-// listener of Dispatch's answer to "which repositories do a project's issues resolve to", against
-// a stand-in of Dispatch's access routes (projectaccesstest) and the real broker otherwise: the
-// edge listeners are the ones config.ParseNATSServices reads from a BROKER_NATS_SERVICES value, as
-// cmd/cipherd hands them on.
 package api_test
 
 import (
@@ -82,7 +77,6 @@ func askRepositories(base, bearer, project string) (int, []byte, error) {
 	return askRepositoriesQuery(base, bearer, "project="+url.QueryEscape(project))
 }
 
-// askRepositoriesQuery is askRepositories with the query written as given.
 func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
 	request, err := http.NewRequest(http.MethodGet, base+repositoriesPath+"?"+query, nil)
 	if err != nil {
@@ -100,8 +94,6 @@ func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
 	return response.StatusCode, body, err
 }
 
-// repositories asks for project's repositories as account, presenting that account's own
-// projected ServiceAccount token.
 func (ts *testServer) repositories(t *testing.T, account, project string) (int, []byte) {
 	t.Helper()
 	status, body, err := askRepositories(ts.URL, ts.accountToken(t, account, "", time.Hour), project)
@@ -111,8 +103,6 @@ func (ts *testServer) repositories(t *testing.T, account, project string) (int, 
 	return status, body
 }
 
-// requireRepositories fails unless the answer is 200 with project's list want, in the wire's own
-// fields, an empty list written as [].
 func requireRepositories(t *testing.T, status int, body []byte, project string, want []string) {
 	t.Helper()
 	if status != http.StatusOK {
@@ -131,7 +121,6 @@ func requireRepositories(t *testing.T, status int, body []byte, project string, 
 	}
 }
 
-// requireRefused fails unless the answer is status with code, naming no repository.
 func requireRefused(t *testing.T, status int, body []byte, wantStatus int, wantCode string) {
 	t.Helper()
 	var refusal struct{ Code, Error string }
@@ -146,10 +135,6 @@ func requireRefused(t *testing.T, status int, body []byte, wantStatus int, wantC
 	}
 }
 
-// TestTheBrokerRelaysAFreshRepositoryAnswer: the edge listener whose entry lists PRIV is answered
-// PRIV's list as Dispatch answers it, read from Dispatch on every call: a list Dispatch changed
-// between two calls is the second call's answer, one call each, and a project none of whose
-// issues resolves to a repository is [].
 func TestTheBrokerRelaysAFreshRepositoryAnswer(t *testing.T) {
 	t.Parallel()
 	dispatch := repositoriesDispatch(t)
@@ -279,7 +264,6 @@ func newHeldReader(held string) *heldReader {
 	return &heldReader{held: held, reached: make(chan string, 64), release: make(chan struct{})}
 }
 
-// let answers every held call and every later one; it may be called more than once.
 func (h *heldReader) let() { h.once.Do(func() { close(h.release) }) }
 
 func (h *heldReader) Repositories(ctx context.Context, project string) ([]string, error) {
@@ -355,9 +339,6 @@ func TestTheSeventeenthRepositoryCallInFlightIsBusy(t *testing.T) {
 	requireRepositories(t, status, body, "PRIV", []string{"acme/priv"})
 }
 
-// TestAGoogleEdgeListenerIsAnsweredItsProjectsRepositories: an edge listener on a machine holding a
-// Google identity token is looked up by the account its email claim names, as a listed caller of
-// that kind is, and held to its entry's projects the same way.
 func TestAGoogleEdgeListenerIsAnsweredItsProjectsRepositories(t *testing.T) {
 	t.Parallel()
 	ts, _, token := googleEdgeServer(t, "edge-listener/edge-g/PRIV=google:"+edgeGoogleAccount)

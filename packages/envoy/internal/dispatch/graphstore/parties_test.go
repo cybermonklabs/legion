@@ -23,8 +23,6 @@ import (
 // The control of both tests is the refusal taken out of PartiesValue: the join then answers
 // "session:a b" as the two parties "session:a" and "b", and every case below fails.
 
-// badParties are the parties PartiesValue refuses: white space of each class strings.TrimSpace
-// knows, at the end and inside, and the empty party.
 var badParties = []string{"session:a b", "session:a\tb", "session:a\u00a0b", " session:a", ""}
 
 // TestPartiesValueRefusesAPartyThatHoldsWhiteSpace is the join itself and the one caller that
@@ -49,8 +47,6 @@ func TestPartiesValueRefusesAPartyThatHoldsWhiteSpace(t *testing.T) {
 	}
 }
 
-// TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing is the writers that bind parties into a
-// statement of their own, against the store: each refuses, and no row of the node is written.
 func TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

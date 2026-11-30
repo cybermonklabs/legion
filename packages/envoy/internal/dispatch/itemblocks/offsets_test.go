@@ -9,10 +9,8 @@ func TestOffsetsCountUTF16Units(t *testing.T) {
 		bytes []int // byte offsets between characters
 		units []int // the same offsets in UTF-16 units
 	}{
-		// The emoji is outside the Basic Multilingual Plane: four bytes, two units.
 		{"an astral character", "a😀b", []int{0, 1, 5, 6}, []int{0, 1, 3, 4}},
 		{"a two-byte character", "é.", []int{0, 2, 3}, []int{0, 1, 2}},
-		// A CR LF is two bytes and two units: the offsets are into the body as stored.
 		{"a CR LF body", "a\r\n\r\nb", []int{0, 1, 2, 3, 5, 6}, []int{0, 1, 2, 3, 5, 6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -29,7 +27,6 @@ func TestOffsetsCountUTF16Units(t *testing.T) {
 		})
 	}
 
-	// An offset inside a character, or past either end, is refused.
 	body := "a😀é"
 	for _, byteOffset := range []int{2, 3, 4, 6, -1, 8} {
 		if units, err := UTF16Offset(body, byteOffset); err == nil {

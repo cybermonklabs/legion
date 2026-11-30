@@ -118,9 +118,6 @@ func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
 	return held - idle.live
 }
 
-// coldEditLiveHeap is coldEdit read by the server's live heap (liveHeapAboveIdle) rather than its
-// resident memory: it sends edit to a document on a server that has not loaded it, fails the test
-// unless it is taken, and logs and returns the most heap the server held live above idle.
 func (h *memoryHarness) coldEditLiveHeap(t *testing.T, name, artifactID string, edit map[string]any) int64 {
 	t.Helper()
 	env := h.env

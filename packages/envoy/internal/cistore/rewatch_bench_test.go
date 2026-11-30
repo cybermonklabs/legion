@@ -76,9 +76,6 @@ func benchProcessCPU(b *testing.B) time.Duration {
 	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
-// benchRecord is the i-th benchmark commit's record as this listener writes it (encodeRecord):
-// a pull request's head with rewatchBenchChecks completed checks and one suite, stored under the
-// key its identity builds, so the store's apply decodes and caches it.
 func benchRecord(b *testing.B, i int) (string, []byte) {
 	b.Helper()
 	st := State{

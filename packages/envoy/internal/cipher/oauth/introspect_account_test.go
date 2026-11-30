@@ -11,18 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// The Google account the credential behind a token naming a person records is part of what an
-// introspection answers (oauthwire.Introspection's AccountIssuer and AccountSubject), read from the
-// row the broker keeps for that credential, so a resource server can tell which account the token
-// is. The cases below run the trades the exchange answers on the fixture's own database and read
-// each token back.
-
 // approverSubject is the `sub` of the account a machine login's approval names in these cases.
 const approverSubject = "109ada-approver"
 
-// approvedCredential inserts the launcher credential a machine login's approval for ada mints,
-// recording the approving account issuer and subject, and answers its id. Both empty is an
-// approval that named no account, as one an older Dispatch relayed: both columns are left null.
 func (f *fixture) approvedCredential(t *testing.T, issuer, subject string) string {
 	t.Helper()
 	id := uuid.NewString()

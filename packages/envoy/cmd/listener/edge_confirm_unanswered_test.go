@@ -139,9 +139,6 @@ func TestAnEdgeConfirmationThatDoesNotAnswerNamesNoSession(t *testing.T) {
 	}
 }
 
-// requireBodyNamesNone fails the test unless body, the whole answer to asked, names none of names:
-// requireNamesNone for an object, which also reads its holder fields, and the text alone for any
-// other answer, a list among them.
 func requireBodyNamesNone(t *testing.T, asked, body string, names ...string) {
 	t.Helper()
 	if strings.HasPrefix(strings.TrimSpace(body), "{") {

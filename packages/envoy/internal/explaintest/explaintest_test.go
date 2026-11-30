@@ -174,10 +174,6 @@ const filteredJoinPlan = `[
   }
 ]`
 
-// Nodes reads each node's "Rows Removed by Filter" and "Rows Removed by Join Filter" as the plan
-// prints them, and 0 for a node that prints neither: the join removed 84 pairs by its Join Filter
-// and 15 joined rows by its Filter, the scan of owners one row by its name, and the Materialize and
-// the scan of pets under it removed nothing, carrying no filter.
 func TestNodesReadTheRowsEachFilterRemoved(t *testing.T) {
 	type removed struct {
 		node               string
@@ -205,9 +201,6 @@ func TestNodesReadTheRowsEachFilterRemoved(t *testing.T) {
 	}
 }
 
-// A check that fails a control's plan is the control failing, as it must, and RequireControlFails
-// fails nothing; a check that passes it is one that cannot fail, and RequireControlFails fails
-// that, naming the plan, the control and what the check cannot tell apart.
 func TestRequireControlFailsFailsACheckThatCannotFail(t *testing.T) {
 	plan := json.RawMessage(`{"Node Type": "Result"}`)
 	failing := &controlFailures{TB: t}

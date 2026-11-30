@@ -30,8 +30,6 @@ const (
 	attributionRule = "20261105070440_pull_request_heads_attribution_rule.up.sql"
 )
 
-// editedFile is one migration nextRelease edits: N's file as N's runner loads it (pgmigrate.Load),
-// and N+1's text of it.
 type editedFile struct {
 	release pgmigrate.Migration
 	edited  []byte
@@ -86,9 +84,6 @@ func accepts(m pgmigrate.Migration, checksum string) bool {
 	return checksum == m.Checksum || slices.ContainsFunc(m.Replaces, func(replaced pgmigrate.Identity) bool { return replaced.Checksum == checksum })
 }
 
-// appliedTextRefusal is how m's runner refuses a row of m's version that records m's first identity
-// (Migration.RecordedIdentity) and the applied text whose sha256 is applied, a text m does not
-// accept: the sentence names the row, m's own identity and each replaces line m has.
 func appliedTextRefusal(m pgmigrate.Migration, applied string) string {
 	declared := ""
 	if len(m.Replaces) > 0 {
@@ -102,8 +97,6 @@ func appliedTextRefusal(m pgmigrate.Migration, applied string) string {
 	return "version " + version + " is recorded as " + m.RecordedIdentity().String() + ", which this build's file of version " + version + ", " + m.Identity().String() + declared + ", accepts, but the text applied under it has sha256 " + applied
 }
 
-// refusedBoot starts binary on the database url names and requires it to refuse to start: exit 1,
-// with want in its output.
 func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 	t.Helper()
 	options := b.options(nil)

@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// The valid tree holds a top statement with two children, a leaf with three checks (a normal
-// case, a boundary and a failure), a structure statement about an interface, a program check
-// that names its runner, selector and job, a query check of the graph and an agent check with
-// no test part, and a term. Validate finds no problem in it.
 func TestValidTreesHaveNoProblem(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/trees/valid")
@@ -24,8 +20,6 @@ func TestValidTreesHaveNoProblem(t *testing.T) {
 	}
 }
 
-// A program check whose test part names a runner, a selector and a job is valid (v-tree: a
-// checker that refuses that tree fails).
 func TestAProgramCheckWithItsTestPartIsValid(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/trees/program-check-test-part")
@@ -71,9 +65,6 @@ var plantedFaults = []struct {
 	{dir: "bad-id", want: Problem{Pos: Position{"spec.yaml", 1}, Node: "step-3", Rule: "bad-id", Detail: `bad-id: "step-3" is not an id: words of lower-case ASCII letters and digits joined by single hyphens, with no word that states a position`}},
 }
 
-// Each planted fault fails the checker, which names its node, its rule and the line of its node's
-// document, and finds no other problem in the tree: the reader's problems and Validate's together,
-// as spec-check tree reads them.
 func TestEachPlantedFaultIsNamed(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir("testdata/trees")
@@ -100,8 +91,6 @@ func TestEachPlantedFaultIsNamed(t *testing.T) {
 	}
 }
 
-// Without its retired list, the retired-id tree is valid: the rule reads only the ids the
-// approved spec removed, and Options.Retired nil checks none.
 func TestNoRetiredListChecksNoID(t *testing.T) {
 	t.Parallel()
 	if problems := Validate(parseDir(t, "testdata/trees/retired-id"), Options{}); len(problems) != 0 {
@@ -109,8 +98,6 @@ func TestNoRetiredListChecksNoID(t *testing.T) {
 	}
 }
 
-// The rules that no fixture tree of the approved checks plants, over trees built in memory: each
-// row adds one fault to a valid leaf and its check, and wants exactly the one problem.
 func TestTheOtherRules(t *testing.T) {
 	t.Parallel()
 	pos := func(line int) Position { return Position{File: "x.yaml", Line: line} }
@@ -132,7 +119,6 @@ func TestTheOtherRules(t *testing.T) {
 		}
 		return c
 	}
-	// program makes the check a program check of a go test, with procedure as its procedure.
 	program := func(procedure string) func(*Check) {
 		return func(c *Check) {
 			c.Procedure, c.ProcedureText = ProcedureProgram, procedure
@@ -146,7 +132,6 @@ func TestTheOtherRules(t *testing.T) {
 		}
 		return c
 	}
-	// says makes the leaf's text text.
 	says := func(text string) func(*Statement) { return func(s *Statement) { s.Text = text } }
 	for _, row := range []struct {
 		name string
@@ -369,8 +354,6 @@ func TestTheOtherRules(t *testing.T) {
 	}
 }
 
-// A purpose of one sentence is valid, also on two lines and with a dot inside a word: the controls
-// of the two-sentence rows of TestTheOtherRules.
 func TestAPurposeOfOneSentenceIsValid(t *testing.T) {
 	t.Parallel()
 	for _, purpose := range []string{
@@ -409,9 +392,6 @@ func TestEachWhiteSpaceThatSteLintSplitsAtEndsASentence(t *testing.T) {
 	}
 }
 
-// R5: "A statement that other statements support still has checks of its own." With a check of
-// its own, the served statement of servedTree is valid: the control of the supported-without-check
-// row of TestTheOtherRules.
 func TestAServedStatementWithACheckOfItsOwnIsValid(t *testing.T) {
 	t.Parallel()
 	if problems := Validate(servedTree(true), Options{}); len(problems) != 0 {
@@ -419,8 +399,6 @@ func TestAServedStatementWithACheckOfItsOwnIsValid(t *testing.T) {
 	}
 }
 
-// servedTree is a statement with one child and a statement that serves it, each leaf with a check,
-// and a check of the served statement's own when checked is true.
 func servedTree(checked bool) Tree {
 	pos := func(line int) Position { return Position{File: "x.yaml", Line: line} }
 	check := func(id, serves string, line int) Check {
@@ -443,8 +421,6 @@ func servedTree(checked bool) Tree {
 	return tree
 }
 
-// A program check of another runner than go keeps its selector as its runner writes it: the go
-// selector rule judges a go check alone.
 func TestAnotherRunnersSelectorIsItsOwn(t *testing.T) {
 	t.Parallel()
 	tree := Tree{
@@ -460,7 +436,6 @@ func TestAnotherRunnersSelectorIsItsOwn(t *testing.T) {
 	}
 }
 
-// Validate sorts its problems by file, line, node and rule, whatever order the rules find them in.
 func TestValidateSortsItsProblems(t *testing.T) {
 	t.Parallel()
 	tree, parseProblems := Parse(map[string][]byte{
@@ -481,11 +456,6 @@ func TestValidateSortsItsProblems(t *testing.T) {
 	}
 }
 
-// Judge reads the files as Parse does and judges the tree as Validate does, with the problems of
-// both in one list in Validate's order: a file with no document and a key the node does not take
-// are Parse's, and the leaf that statement leaves without a check is Validate's. The tree is the
-// one Parse reads, the statement the schema refused in it, since such a document still gives its
-// node.
 func TestJudgeHoldsTheProblemsOfParseAndOfValidate(t *testing.T) {
 	t.Parallel()
 	tree, problems := Judge(map[string][]byte{
@@ -505,8 +475,6 @@ func TestJudgeHoldsTheProblemsOfParseAndOfValidate(t *testing.T) {
 	}
 }
 
-// A claim of one sentence is valid, also with a dot inside a word and with no stop at its end: the
-// controls of the bad-claim row of TestTheOtherRules.
 func TestAClaimOfOneSentenceIsValid(t *testing.T) {
 	t.Parallel()
 	for _, claim := range []string{
@@ -537,10 +505,6 @@ func parseDir(t *testing.T, dir string) Tree {
 	return tree
 }
 
-// A required text with no letter and no digit is a missing one, in each place where a rule of
-// Validate asks for a text: a statement's text, a check's claim, procedure and failing example, a
-// component's name and purpose, and a term's name and definition. Each row gives the one problem
-// that an empty text gives, for each of three empty shapes.
 func TestATextWithNoLetterOrDigitIsMissing(t *testing.T) {
 	t.Parallel()
 	pos := Position{File: "x.yaml", Line: 1}

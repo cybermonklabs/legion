@@ -41,16 +41,10 @@ func storedTokens(t *testing.T, permissions map[string]string, accounts ...strin
 	return string(value)
 }
 
-// readPermissions is what TOKENS_READ asks for: contents and metadata at read.
 var readPermissions = map[string]string{"contents": "read", "metadata": "read"}
 
-// tokensRead is the profiles file of TOKENS_READ, a bare token of acme or ada at read, served from
-// APP_TOKENS.
 var tokensRead = policytest.ProfilesFile(`{"name": "TOKENS_READ", "source": "APP_TOKENS", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
 
-// mintedFixture is newAppFixture serving APP_TOKENS, a github-installations secret of tier
-// holding value, through the profiles of file, with the broker's own github-installations minter
-// and no other: a release that asked GitHub for a token would find no minter to ask.
 func mintedFixture(t *testing.T, tier, value, file string) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enrollmentID, key, _ := newAppFixture(t)
@@ -60,7 +54,6 @@ func mintedFixture(t *testing.T, tier, value, file string) (*Machine, string, *e
 	return m, enrollmentID, key
 }
 
-// requestRows counts the request rows and credential-request records m holds.
 func requestRows(t *testing.T, m *Machine) (rows, records int) {
 	t.Helper()
 	if err := m.Store.Pool.QueryRow(t.Context(), `select (select count(*) from requests), (select count(*) from credential_requests)`).Scan(&rows, &records); err != nil {

@@ -37,8 +37,6 @@ func TestEventBodyCarriesABodyAtTheBoundWhole(t *testing.T) {
 	}
 }
 
-// A longer body is cut at the last blank line inside the bound, so the event carries whole
-// paragraphs: three 15,000-unit paragraphs leave the first two.
 func TestEventBodyCutsAtTheLastBlankLineInsideTheBound(t *testing.T) {
 	const paragraph = 15_000
 	first, second, third := strings.Repeat("a", paragraph), strings.Repeat("b", paragraph), strings.Repeat("c", paragraph)
@@ -53,8 +51,6 @@ func TestEventBodyCutsAtTheLastBlankLineInsideTheBound(t *testing.T) {
 	}
 }
 
-// With no blank line inside the bound the cut falls at the last line break, and with neither at
-// the last character boundary. Every cut leaves at most the bound.
 func TestEventBodyCutsAtALineBreakThenAtACharacter(t *testing.T) {
 	line := strings.Repeat("a", 12_000) + "\n"
 	lines := strings.Repeat(line, 4)
@@ -117,8 +113,6 @@ func TestEveryCutBodyIsWithinTheBound(t *testing.T) {
 	}
 }
 
-// A blank line at the very start names no text to carry, so the cut falls through to the rules
-// after it rather than leaving an event with an empty body.
 func TestEventBodyNeverCutsToNothing(t *testing.T) {
 	body := "\n\n" + strings.Repeat("z", contracts.DispatchEventBodyMax+10)
 	carried, truncated := EventBody(body)

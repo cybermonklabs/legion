@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/target_test.go
-//
-// The exec form's --target: the GitHub target that narrows the run's one profile, which the
-// client checks and signs into the request object as its one detail's locations
-// (record.TargetLocations). Every refusal of a target exits 2 before the broker is asked anything,
-// and a release that does not answer that target as its locations exits 2 and runs nothing.
 package main
 
 import (
@@ -74,8 +68,6 @@ func TestTargetIsSentAsLocations(t *testing.T) {
 	}
 }
 
-// requireNothingAsked fails t unless the run exited 2 with stderr exactly line and nothing run,
-// and the broker received no call at all.
 func requireNothingAsked(t *testing.T, b *commandBroker, args []string, stdout, stderr string, exit int, line string) {
 	t.Helper()
 	if exit != 2 || stdout != "" || stderr != line {
@@ -128,8 +120,6 @@ func TestATargetTheBrokerDoesNotConfirmRunsNothing(t *testing.T) {
 	}
 }
 
-// TestTargetWithTwoNamesIsRefused: a target narrows one profile, so a run of two names that gives
-// one exits 2, naming the rule and the names, and the broker is asked nothing.
 func TestTargetWithTwoNamesIsRefused(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -143,8 +133,6 @@ func TestTargetWithTwoNamesIsRefused(t *testing.T) {
 	}
 }
 
-// TestTargetsOfTwoAccountsAreRefused: every target of one run names one account, compared once
-// each is lowercased, so targets naming two exit 2, naming both, and the broker is asked nothing.
 func TestTargetsOfTwoAccountsAreRefused(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

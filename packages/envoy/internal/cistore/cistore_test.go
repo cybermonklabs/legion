@@ -105,8 +105,6 @@ func assertCheckRuns(t *testing.T, runs []CheckRunRef, want map[string]uint64) {
 	}
 }
 
-// maxCheckRunID is the highest id in a settlement's attempt set, for tests
-// whose subject is a genuinely higher global maximum.
 func maxCheckRunID(runs []CheckRunRef) uint64 {
 	var max uint64
 	for _, run := range runs {

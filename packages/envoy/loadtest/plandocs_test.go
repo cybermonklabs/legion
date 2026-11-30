@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
-// comment ids every event kind needs, and its own spec document.
 func planFixtureSeed(n int) seedFile {
 	sf := seedFile{Projects: []string{"LGA"}}
 	for i := range n {
@@ -73,9 +71,6 @@ func runPlannerCounts(cfg runConfig, sf seedFile) map[string]docVersions {
 	return counts
 }
 
-// TestPlanDocsGivesTheRunsOwnCounts: plan-docs' edit and upload counts are the ones the run's
-// event generator plans for the same inputs, and it prints them most versions first, ties by
-// artifact id.
 func TestPlanDocsGivesTheRunsOwnCounts(t *testing.T) {
 	sf := planFixtureSeed(20)
 	cfg := planFixtureConfig()
@@ -104,8 +99,6 @@ func TestPlanDocsGivesTheRunsOwnCounts(t *testing.T) {
 		t.Errorf("plan-docs' documents are not most versions first, ties by id: %+v", got)
 	}
 
-	// The plan is a pure function of the inputs: the same flags give the same plan, another seed
-	// another one, and a step with no events plans nothing.
 	if again := planVersionDocs(cfg, sf); !slices.Equal(again, got) {
 		t.Error("the same flags gave two plans")
 	}
@@ -177,8 +170,6 @@ func plannedVersionCount(docs []docVersions) int {
 	return n
 }
 
-// TestPlanDocsCommandPrintsTheTopDocuments: the command reads the seed file, cuts the plan to
-// -top, prints one artifact id per line and, with -json, each document's counts.
 func TestPlanDocsCommandPrintsTheTopDocuments(t *testing.T) {
 	sf := planFixtureSeed(20)
 	cfg := planFixtureConfig()
@@ -218,7 +209,6 @@ func TestPlanDocsCommandPrintsTheTopDocuments(t *testing.T) {
 	}
 }
 
-// planDocsOutput is what runPlanDocs prints for args.
 func planDocsOutput(t *testing.T, args []string) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -245,7 +235,6 @@ func planDocsOutput(t *testing.T, args []string) string {
 	return string(out)
 }
 
-// TestPlanDocsRefusals: the flags a step's plan needs, each refusal naming its input.
 func TestPlanDocsRefusals(t *testing.T) {
 	dir := t.TempDir()
 	seedPath := filepath.Join(dir, "seed.json")

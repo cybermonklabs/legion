@@ -45,7 +45,6 @@ type commandBroker struct {
 	confirmed []string
 }
 
-// releaseBodyFields is which fields of the release body a fake broker reads.
 type releaseBodyFields int
 
 const (
@@ -155,8 +154,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 	return b
 }
 
-// answers makes each release from here on answer values, by name, in place of "<NAME>-v1", and
-// leftOut as its github_left_out, none for nil.
 func (b *commandBroker) answers(values map[string]string, leftOut map[string]map[string][]string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -171,8 +168,6 @@ func (b *commandBroker) confirmsTarget(locations []string) {
 	b.confirms, b.confirmed = true, locations
 }
 
-// take returns the release bodies the broker recorded since the last take, each without its
-// trailing line ending, and forgets them.
 func (b *commandBroker) take() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -184,9 +179,6 @@ func (b *commandBroker) take() []string {
 	return bodies
 }
 
-// takeRequests returns how many calls the broker received on any route, each POST /v1/requests
-// body, and each request object those bodies signed, since the last takeRequests, and forgets
-// them.
 func (b *commandBroker) takeRequests() (calls int, bodies []map[string]any, objects []record.RequestObject) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -303,12 +295,6 @@ func TestExecReleasesACommandOverTheBodyCap(t *testing.T) {
 	}
 }
 
-// TestLeftOutPermissionsAreNamedOnStderr: a release whose values answer carries github_left_out
-// writes one line on stderr for each account it names, the accounts in order, each naming the
-// profile, the account and every entry left out since the installation does not hold it. The
-// command runs with the value the release carries, a GitHub profile's JSON object of
-// installations exactly as it came, and no line on stderr holds any part of its token. A release
-// that leaves nothing out writes no such line.
 func TestLeftOutPermissionsAreNamedOnStderr(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

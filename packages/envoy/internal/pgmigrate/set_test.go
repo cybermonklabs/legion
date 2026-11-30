@@ -60,7 +60,6 @@ func TestLoadAcceptsAVersionPastTheIntegerColumn(t *testing.T) {
 	}
 }
 
-// unreadable is a set in which one file is listed but cannot be read.
 type unreadable struct {
 	fstest.MapFS
 	name string
@@ -120,8 +119,6 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 			want: []string{"migration +3_signed.up.sql: its name does not begin with a version"},
 		},
 		{
-			// pgmigratetest.CheckEmbedsEveryFile says why the stores' runners are given such a name;
-			// it is refused here rather than skipped.
 			name: "a name beginning with an underscore",
 			set:  fstest.MapFS{"migrations/_0053_hidden.up.sql": file("select 53")},
 			want: []string{"migration _0053_hidden.up.sql: its name does not begin with a version"},
@@ -281,8 +278,6 @@ func TestLoadCollisionRemedyMatchesTheSet(t *testing.T) {
 	}
 }
 
-// A census file beside its migration is read onto that migration, and a migration without one
-// carries none.
 func TestLoadReadsACensusBesideItsMigration(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -444,8 +439,6 @@ func TestLoadRefusesACensusWithNoMigrationOneThatIsNotASelectAndOneThatCallsAFor
 	}
 }
 
-// A forbidden name or a U& inside a comment or a string literal is not a call: comments, nested
-// ones included, and literals in each quoting Postgres reads are passed over.
 func TestLoadAcceptsACensusWhoseCommentOrStringLiteralNamesAForbiddenFunction(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{

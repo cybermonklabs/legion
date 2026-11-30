@@ -46,9 +46,6 @@ type processSlots struct {
 	byTest map[string]*testSlots
 }
 
-// testSlots are the slots one test holds: reserved, taken all at once by reserve and held until
-// the test ends, of which inUse serve a running process; and held, each taken by one start and
-// given back when its process exits.
 type testSlots struct{ reserved, inUse, held int }
 
 func newProcessSlots(size int) *processSlots {
@@ -120,10 +117,6 @@ func (s *processSlots) take(t testing.TB) (release func()) {
 	return s.releaseLater(t, func() { own.held-- }, 1)
 }
 
-// poolSlot takes a slot of the pool for a process of t, which already runs running processes of
-// its own or of tests above it, or answers why it cannot. A first process waits for its slot. A
-// further process of a test that runs alone takes a free slot at once, and of a parallel test is
-// refused: it would wait for a slot while its test holds one.
 func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	if running == 0 {
 		return s.pool.take(1)
@@ -142,8 +135,6 @@ func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	return nil
 }
 
-// releaseLater answers the call that runs forget under s.mu and gives n slots back to the pool,
-// once, and has t's cleanup run it too.
 func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	var once sync.Once
 	release := func() {
@@ -158,11 +149,6 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	return release
 }
 
-// reserve takes n slots for t, all of them before it returns, and holds them until t ends (less
-// any parallelHoldingItsProcesses gives back). A parallel test that runs n Dispatch processes at
-// once calls it before its first start, and each start of it or of its subtests then takes a
-// reserved slot without waiting (take). It takes the n at once, in its turn, and neither t nor a
-// test above it holds a slot while it waits.
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
@@ -262,14 +248,11 @@ type slotPool struct {
 	queue              []*slotTaker
 }
 
-// slotTaker is one queued take: how many slots it needs, and the channel closed once it has them.
 type slotTaker struct {
 	n     int
 	ready chan struct{}
 }
 
-// take waits until n slots are this caller's, behind every taker that queued before it, or answers
-// at once why it cannot: n is more than the slots no paused test holds.
 func (p *slotPool) take(n int) error {
 	p.mu.Lock()
 	if n > p.size-p.paused {
@@ -303,7 +286,6 @@ func (p *slotPool) takeFree(n int) bool {
 	return true
 }
 
-// give hands n slots back, to the queued takers in turn.
 func (p *slotPool) give(n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -315,8 +297,6 @@ func (p *slotPool) give(n int) {
 	}
 }
 
-// pause counts n held slots as held across a pause at t.Parallel, or answers why not: a queued
-// take would then need more than the slots no paused test holds.
 func (p *slotPool) pause(n int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -330,14 +310,12 @@ func (p *slotPool) pause(n int) error {
 	return nil
 }
 
-// resume takes back pause's count of n slots, once the paused test runs again.
 func (p *slotPool) resume(n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.paused -= n
 }
 
-// pausedNow is how many slots tests paused at t.Parallel hold.
 func (p *slotPool) pausedNow() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

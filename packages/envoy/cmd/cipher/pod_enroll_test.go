@@ -1,11 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_enroll_test.go
-//
-// `enroll --pod` against a projected token file and a fake broker: what the pod reads, what it
-// sends the broker, what it writes, and what it says when the file, the token or the broker
-// refuses it. The broker here is servePodBroker (pod_broker_test.go), which records the token
-// login, the enrollment and the renewal this mode makes.
 package main
 
 import (
@@ -175,8 +169,6 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	if renew.body["pod_token"] != token {
 		t.Fatalf("renewal pod_token = %q, want the projected token", renew.body["pod_token"])
 	}
-	// The renewal is the session key's own proof, naming the enrollment; the launcher key signs
-	// nothing after the enrollment.
 	renewal, err := verifier.Verify(context.Background(), renew.proof, http.MethodPost, broker.URL+"/v1/enrollments/enrollment-of-the-pod/renew", time.Now())
 	if err != nil {
 		t.Fatalf("verify the renewal's session proof: %v", err)
@@ -206,8 +198,6 @@ func TestPodUsageRefusals(t *testing.T) {
 		{"--pod with no token file", []string{"--pod", "--service", testPodService, "--pod-token-file", ""}, nil, "--pod-token-file"},
 		{"--pod with no key dir", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_KEY_DIR": ""}, "--out"},
 		{"--pod with no broker URL", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_URL": ""}, brokerURLVar},
-		// --helper's three, each refused by name rather than silently ignored, as --helper
-		// itself is beside --pod.
 		{"--pod with --runtime-id", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--runtime-id", "pod-1"}, nil, "--runtime-id is --helper's"},
 		{"--pod with --thumbprint", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--thumbprint", "tp"}, nil, "--thumbprint is --helper's"},
 		{"--pod with --session-id", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--session-id", "s-1"}, nil, "--session-id is --helper's"},
@@ -425,7 +415,6 @@ func TestARefusedEnrolmentLeavesTheRefusalBesideTheKey(t *testing.T) {
 		t.Fatalf("%s holds the pod's token", enrollmentErrorFile)
 	}
 
-	// What a later call now says: the broker's refusal, not a missing file.
 	if _, _, err := buildSigner(io.Discard); err == nil ||
 		!strings.Contains(err.Error(), enrollmentErrorFile) || !strings.Contains(err.Error(), "POD_SELF_ENROLL_ONLY") {
 		t.Fatalf("a later call after a refused enrolment = %v; want it to name %s and what the broker said", err, enrollmentErrorFile)
@@ -486,8 +475,6 @@ func TestTwoRunsOnOneDirectoryTakeTurns(t *testing.T) {
 	if id, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || id != "enrollment-of-the-pod" {
 		t.Fatalf("the enrollment file = %q (%v), want the one id", id, err)
 	}
-	// One key, so the enrollment every run got back is the one that key holds: the first run
-	// wrote it and the rest reused it rather than writing their own.
 	thumbprints := map[string]bool{}
 	for _, call := range calls() {
 		if call.path == "/v1/enrollments" {

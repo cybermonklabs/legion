@@ -28,7 +28,6 @@ import (
 // user name, its password, its query and its fragment. All are made up.
 var credentialMarkers = []string{"demouser7q", "demopass9z-not-a-secret", "demoquery4k", "demofrag8w"}
 
-// credentialed is base with each place an address can carry a credential filled in turn.
 func credentialed(base string) map[string]string {
 	return map[string]string{
 		"a user name and password": strings.Replace(base, "://", "://demouser7q:demopass9z-not-a-secret@", 1),
@@ -37,7 +36,6 @@ func credentialed(base string) map[string]string {
 	}
 }
 
-// leakedMarker is the first credential marker text holds, or "" when it holds none.
 func leakedMarker(text string) string {
 	for _, marker := range credentialMarkers {
 		if strings.Contains(text, marker) {
@@ -78,7 +76,6 @@ func tradeOnce(t *testing.T, address string, httpClient *http.Client) (string, e
 // and neither does the renewal loop's line about it, even where the answer repeats it. Each
 // trade reaches the broker, so none of this passes on a request that was never made.
 func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
-	// repeated is every marker, as an answer that repeats the credential writes them.
 	repeated := strings.Join(credentialMarkers, " ")
 	for _, answer := range []struct {
 		name   string

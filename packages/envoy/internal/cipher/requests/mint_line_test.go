@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// mintLines are the attributes of each MintMessage line capture holds, each checked to be at INFO.
 func mintLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -28,7 +27,6 @@ func mintLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	return lines
 }
 
-// sha256Hex is the hex SHA-256 of token, as a MintMessage line's sha256 field writes it.
 func sha256Hex(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -83,7 +81,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		},
 	}
 
-	// Stored values alone: no line.
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")
 	if _, err := m.Values(t.Context(), stored, enr, ReleaseCall{}); err != nil {
 		t.Fatalf("Values(SECOND_TOKEN): %v", err)
@@ -143,15 +140,12 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			t.Errorf("the log holds a minted token whole: %q", token)
 		}
 	}
-	// The control: the same search, over the same capture, finds a token once one is logged.
 	slog.Info("a line that holds a token, written on purpose", "token", acmeToken)
 	if !strings.Contains(loggedText(capture), acmeToken) {
 		t.Fatal("the search finds no token in a log that holds one, so its finding none above says nothing")
 	}
 }
 
-// equalFields reports whether a logged line's attributes are fields exactly, each value as the
-// line holds it in text.
 func equalFields(line, fields map[string]any) bool {
 	if len(line) != len(fields) {
 		return false

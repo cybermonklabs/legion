@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// publishedLine is the github published line of a push of sharedDelivery on topic, from the App
-// targetID, with the stream's answer result to a publish that was not sent again. The delivery,
-// the key and the hook target's id are logged quoted (%q).
 func publishedLine(topic, targetID, result string) string {
 	return fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=%s resent=false",
 		sharedDelivery, topic, "github."+sharedDelivery, targetID, result)
@@ -98,11 +95,6 @@ func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	}
 }
 
-// A repository GitHub renamed is published a second time under its former name, through the
-// rename publisher the listener publishes every webhook through (ghrename.Publishing), and each of
-// the two topics logs its own github published line with its own answer. Here the push was first
-// delivered before the rename was configured, so the current name's copy is a duplicate and the
-// former name's is stored (a real NATS server).
 func TestGitHubPublishedLineNamesEachTopicTheRenamePublisherPublishes(t *testing.T) {
 	logged := captureLog(t)
 	client := githubStream(t)
@@ -151,8 +143,6 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	}
 }
 
-// captureLog sends the standard logger to a buffer with no date or time until the test ends, and
-// answers the buffer.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var logged bytes.Buffer
@@ -163,7 +153,6 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &logged
 }
 
-// linesStarting are the lines of logged that start with prefix, in order.
 func linesStarting(logged string, prefix string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
@@ -174,8 +163,6 @@ func linesStarting(logged string, prefix string) []string {
 	return lines
 }
 
-// logFields splits a log line into its key=value fields as a reader of the listener's log does:
-// at spaces outside a double-quoted value, a quoted value's backslash escaping the next byte.
 func logFields(line string) []string {
 	var fields []string
 	var field strings.Builder
@@ -198,7 +185,6 @@ func logFields(line string) []string {
 	return append(fields, field.String())
 }
 
-// fieldCount is how many of fields have key.
 func fieldCount(fields []string, key string) int {
 	n := 0
 	for _, field := range fields {
@@ -246,8 +232,6 @@ func TestAForgedHookTargetHeaderAddsNoFieldToTheGitHubLines(t *testing.T) {
 		if n := fieldCount(fields, "target_id"); n != 1 || !slices.Contains(fields, "target_id="+strconv.Quote(forgedTarget)) {
 			t.Errorf("a reader of %q finds %d target_id= fields, want one holding %q whole", line, n, forgedTarget)
 		}
-		// A published line writes one result= of its own, and a key built from the delivery; the
-		// sender line writes neither.
 		want := 0
 		if strings.HasPrefix(line, "github published ") {
 			want = 1

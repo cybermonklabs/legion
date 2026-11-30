@@ -42,13 +42,6 @@ func TestASecretWithNoValueIsRefusedBeforeAnyoneApprovesIt(t *testing.T) {
 	}
 }
 
-// TestAGrantStopsWhileItsSecretHasNoValueAndResumesOnceItHasOne pins what a live grant does while
-// one of its secrets has no current value: the policy leaves that secret out, so the whole grant
-// releases nothing, refused ErrGrantNotLive naming the secret, rather than failing on the missing
-// value at read; and once the value is back and the policy reloads, the same grant releases again,
-// whether the namespace is otherwise as it was when the grant was decided (the policy version is
-// the decided one again) or changed meanwhile (stillAllowed re-checks every name under the new
-// version).
 func TestAGrantStopsWhileItsSecretHasNoValueAndResumesOnceItHasOne(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {

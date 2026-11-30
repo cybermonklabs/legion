@@ -72,7 +72,6 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 		t.Fatalf("AirlockAccessPlaceholder minted a %q slot; want a refusal", SlotValue)
 	}
 
-	// And it ends with the grant, as every placeholder of it does.
 	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}

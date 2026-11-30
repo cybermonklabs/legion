@@ -18,7 +18,6 @@ import (
 // regular expression - to the same list.
 const goSpaceFixturePath = "../../../../contracts/fixtures/go-unicode-isspace.json"
 
-// goSpaceCodePoints writes scalars as a reader meets them in a Unicode table: U+0085, U+200A.
 func goSpaceCodePoints(scalars []rune) string {
 	written := make([]string, len(scalars))
 	for index, scalar := range scalars {

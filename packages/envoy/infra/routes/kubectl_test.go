@@ -42,8 +42,6 @@ const (
 	otherCA   = "-----BEGIN CERTIFICATE-----\nb3RoZXIgY2x1c3RlciBDQSwgREVSIHN0YW5kLWlu\n-----END CERTIFICATE-----\n"
 )
 
-// caDigests is the sorted SHA-256, in hex, of each certificate's DER in a PEM bundle, as a record
-// holds them: nil for none.
 func caDigests(bundle string) []string {
 	var digests []string
 	for rest := []byte(bundle); ; {
@@ -108,9 +106,6 @@ echo "unexpected: $args" >&2
 exit 3
 `
 
-// kubePod is a pod as `kubectl get pod --output json` prints it, of what the Source reads: its
-// revision, the StatefulSet's update revision; its nats container's route variables; its Ready
-// condition; and the nats container's restart count and running start beside the reloader's.
 func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time) map[string]any {
 	status := "False"
 	if ready {
@@ -187,9 +182,6 @@ func fakeKubeHub(t *testing.T, h *fakeHub) (routes.Source, string) {
 	return src, dir
 }
 
-// routePort listens on a local port that sends each connection pod's route port INFO from h, as it
-// stands when the connection comes, then answers a CONNECT and its PING with h's answer to that
-// login, and closes the connection; and returns the port.
 func routePort(t *testing.T, h *fakeHub, pod string) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -226,14 +218,6 @@ func routePort(t *testing.T, h *fakeHub, pod string) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// OpenKubectl's Source reads a live hub's pods as the operator's Role allows, each by name, its
-// monitoring port and its route port through one port-forward each per pod for the whole pass, and
-// its nats container's log, each command under the given context and namespace; Close stops every
-// forward. Over the clean hub its check is Clean. Controls: a pod whose nats container is not
-// running is not Ready, so Take refuses; a pod whose monitoring port-forward exits before it
-// listens leaves that pod's /varz unread, so the check is Unknown; a route port whose INFO lacks
-// auth_required, and one that takes the route user with no password, make it Unknown, and a log
-// rotated past the start makes it PasswordRead, each read through kubectl as the clean one was.
 func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	h := cleanHub()
 	src, dir := fakeKubeHub(t, h)
@@ -338,10 +322,6 @@ func TestKubectlReadsTheHubThroughKubectl(t *testing.T) {
 	})
 }
 
-// A fake forward's PID file is there once the Source has read the forward's port, as
-// TestKubectlReadsTheHubThroughKubectl reads it then, even with 0.2 s between the PID and the
-// port. Control: the order before, the port printed first and the PID written after, fails this
-// test every time with the same wait, and failed that test 1 run in 600 under load.
 func TestKubectlForwardWritesItsPIDBeforeItListens(t *testing.T) {
 	t.Setenv("FAKE_KUBECTL_FORWARD_DELAY", "0.2")
 	h := cleanHub()
@@ -406,8 +386,6 @@ func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {
 	kubectl := filepath.Join(dir, "kubectl")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
-	// A pod whose ServiceAccount holds no CA: the record holds none, and compares the context and
-	// server alone (TestCheckKnowsTheClusterByItsCA holds one).
 	routes.SetServiceAccountCA(t, filepath.Join(t.TempDir(), "no-ca.crt"))
 	open := func(context string) routes.Source {
 		t.Helper()
@@ -463,7 +441,6 @@ func TestCheckKnowsTheClusterByItsCA(t *testing.T) {
 		inPod bool
 		ca    string // the PEM the client holds; "" for none
 	}
-	// The two other-cluster rows record exampleCA and check against otherCA.
 	otherCluster := []string{
 		"is the record of a cluster whose CA certificates have the SHA-256 " + strings.Join(caDigests(exampleCA), ", ") + "; the cluster read now",
 		"has " + strings.Join(caDigests(otherCA), ", ") + ", and they share none, so it is another cluster",
@@ -707,7 +684,6 @@ func TestKubectlRefusesAServerWithACredential(t *testing.T) {
 			require.NoError(t, err)
 			require.NotContains(t, string(calls), " get ", "record reads no object of the cluster through such a server")
 
-			// A record taken through a clean server, checked once the server carries the value.
 			clean, err := json.Marshal(map[string]any{"current-context": "example-context",
 				"clusters": []any{map[string]any{"name": "example", "cluster": map[string]any{"server": "https://example-context.example.invalid"}}}})
 			require.NoError(t, err)
@@ -828,7 +804,6 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 	}
 }
 
-// OpenKubectl refuses a kubectl it cannot find, naming it, before it runs anything.
 func TestOpenKubectlNeedsKubectl(t *testing.T) {
 	_, err := routes.OpenKubectl(routes.Target{Kubectl: filepath.Join(t.TempDir(), "no-kubectl")})
 	require.Error(t, err)

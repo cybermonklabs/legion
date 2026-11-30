@@ -99,7 +99,6 @@ type tokenRepresentationNode struct {
 	Marks   []tokenMark                `json:"marks,omitempty"`
 }
 
-// tokenRepresentation is the representation TokenJSON encodes, built whole.
 func tokenRepresentation(n *Node) *tokenRepresentationNode {
 	out := &tokenRepresentationNode{Type: n.Type, Attrs: tokenAttrs(n.Type, n.Attrs), Text: n.Text}
 	for _, mark := range n.Marks {

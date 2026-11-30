@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/session_identity_test.go
 //go:build linux
 
 // A session's broker identity outliving its process (dispatch://INFRA-1167).
@@ -43,9 +42,6 @@ func seedEnrollment(f *fakeBroker, id, thumbprint, runtimeID string) {
 	f.leaseExpiry[id] = time.Now().Add(15 * time.Minute)
 }
 
-// recordNamed writes the records file a helper would have left for a named session enrolled as
-// id: pid and its start ticks (0 and an impossible pid for one whose process is gone), the
-// session id, and the key, which is what makes the identity recoverable. It returns the key.
 func recordNamed(t *testing.T, state string, pid int, ticks uint64, sessionID, id string) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -65,7 +61,6 @@ func recordNamed(t *testing.T, state string, pid int, ticks uint64, sessionID, i
 	return key
 }
 
-// writeRecords puts recs back at state, for a test that damages one.
 func writeRecords(t *testing.T, state string, recs []Record) {
 	t.Helper()
 	data, err := json.MarshalIndent(recs, "", "  ")
@@ -156,8 +151,6 @@ func TestTheEnrolmentOfANamedSessionStatesItsSessionID(t *testing.T) {
 	}
 }
 
-// TestAnUnnamedSessionIsUnchanged: a launcher that names no session gets exactly what it got
-// before — a pid-derived runtime id, and no key in the records file.
 func TestAnUnnamedSessionIsUnchanged(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -180,11 +173,6 @@ func TestAnUnnamedSessionIsUnchanged(t *testing.T) {
 	}
 }
 
-// TestARestartKeepsANamedSessionsEnrollment: the helper restarts while the session's process
-// lives. The session is re-pinned with the key its record holds, keeps the enrollment it had,
-// and nothing is revoked — so the requests it has pending and the grants it has been given are
-// still its own. Before this, Recover minted a fresh key and lapsed the old enrollment, which
-// cancelled both.
 func TestARestartKeepsANamedSessionsEnrollment(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -305,8 +293,6 @@ func TestASessionThatDoesNotComeBackLosesItsGrants(t *testing.T) {
 	}
 }
 
-// TestASecondProcessMayNotTakeALiveSessionsIdentity: the identity is handed back to a session
-// that has come BACK, never shared with a second process while the first is signing with it.
 func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -328,7 +314,6 @@ func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
 	if resp.OK || resp.Code != CodeBadRequest || resp.Error != held {
 		t.Fatalf("a second process taking a live session's identity: %+v, want BAD_REQUEST %q", resp, held)
 	}
-	// And the same refusal for a second root that registered unnamed and then asks for the name.
 	third := sleeper(t)
 	r.callerPID.Store(int64(third.Process.Pid))
 	unnamed := r.call(t, Request{Op: "register", WaitSeconds: 10})
@@ -364,22 +349,17 @@ func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {
 	if sess == nil || sess.SessionID() != testSessionID {
 		t.Fatalf("the session did not take its name: %+v", sess)
 	}
-	// The enrollment it held for those few seconds is revoked, never carried over, and the
-	// session enrols afresh under its name.
 	waitFor(t, func() bool { return slices.Contains(r.revokes(t), first.EnrollmentID) })
 	waitFor(t, func() bool {
 		cur := sess.identity().EnrollmentID
 		return cur != "" && cur != first.EnrollmentID
 	})
-	// And a session that is already named is not another caller's to rename.
 	otherID := "99999999-2222-4333-8444-555555555555"
 	if resp := r.call(t, Request{Op: "register", SessionID: &otherID}); resp.OK || resp.Code != CodeBadRequest {
 		t.Fatalf("renaming a named session: %+v, want BAD_REQUEST", resp)
 	}
 }
 
-// TestAnUnnamedSessionIsStillRevokedWhenItEnds: a session with no id cannot be claimed by
-// anything, so its enrollment ends the moment its process does, exactly as before.
 func TestAnUnnamedSessionIsStillRevokedWhenItEnds(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")

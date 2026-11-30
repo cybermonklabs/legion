@@ -16,28 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// privateProfiles is the profiles file of these rows: PRIV_READ, a profile of PRIV_KEY; TEAM_READ,
-// one of TEAM_TOKEN, both behind the example kind; and SLACK_POST, one of SLACK_TOKEN, behind the
-// slack kind. Each is behind the proxy, as a stored value's profile must be, and each source is
-// served only through its profile.
 var privateProfiles = policytest.KindsFile(
 	`{"name": "PRIV_READ", "source": "PRIV_KEY", "proxy": "example"}`,
 	`{"name": "TEAM_READ", "source": "TEAM_TOKEN", "proxy": "example"}`,
 	`{"name": "SLACK_POST", "source": "SLACK_TOKEN", "proxy": "slack"}`,
 )
 
-// newPrivateProfileFixture is newProfiledProjectFixture serving privateProfiles.
 func newPrivateProfileFixture(t *testing.T, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enrollmentID, key, _ = newProfiledProjectFixture(t, privateProfiles, team)
 	return m, enrollmentID, key
 }
 
-// TestAProfileOfAPrivateProjectsSecretGoesOnlyToASessionThatNamesIt: PRIV_READ, a profile of
-// PRIV's secret, is denied project-not-named to a session naming no project, as PRIV_KEY is
-// (TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied); granted and released to the
-// same session once it names PRIV; and its grant ends for good at the release after the session
-// no longer names PRIV.
 func TestAProfileOfAPrivateProjectsSecretGoesOnlyToASessionThatNamesIt(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newPrivateProfileFixture(t, publicTeam)
@@ -58,10 +48,6 @@ func TestAProfileOfAPrivateProjectsSecretGoesOnlyToASessionThatNamesIt(t *testin
 	}
 }
 
-// TestTheAirlockRefusesAConnectionOfAProfileOfALostProject: a proxy connection of a grant of
-// TEAM_READ, a profile of TEAM's secret, opens while TEAM is public; once TEAM is private and the
-// session does not name it, the next connection is refused ErrGrantNotLive and the grant ended, as
-// for TEAM_TOKEN itself (TestTheAirlockRefusesAConnectionOfALostProject).
 func TestTheAirlockRefusesAConnectionOfAProfileOfALostProject(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newPrivateProfileFixture(t, publicTeam)
@@ -107,9 +93,6 @@ func TestAGrantOfAPrivateProjectsProfileIsHiddenFromASessionOutsideIt(t *testing
 	}
 }
 
-// TestTheJudgeLeavesAPrivateProjectsProfileToAPerson: the model judge decides no private
-// project's request, and a request for PRIV_READ is one, though PRIV_READ names no project of its
-// own: JudgeProject answers true for it, as for PRIV_KEY, and false for an untagged secret.
 func TestTheJudgeLeavesAPrivateProjectsProfileToAPerson(t *testing.T) {
 	t.Parallel()
 	m, enr, _ := newPrivateProfileFixture(t, publicTeam)

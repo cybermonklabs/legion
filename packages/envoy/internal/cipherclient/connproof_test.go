@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The proof the client signs for a NATS connection is the one the auth service checks: it verifies
-// with the server's nonce, the token it was signed beside and the key's thumbprint, and with no
-// other nonce or token.
 func TestConnectionProofIsTheOneTheServiceChecks(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)
@@ -48,9 +45,6 @@ func TestConnectionProofIsTheOneTheServiceChecks(t *testing.T) {
 	require.NotEqual(t, jti(signed), jti(again), "each proof names a 'jti' of its own")
 }
 
-// A server that sends no nonce leaves a session's proof nothing to sign, so a caller that chose a
-// session's credential for it is told that, as ErrNoNonce, which a caller that knows what else it
-// could present tests for.
 func TestConnectionProofNamesAHubWithNoAuthService(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ownerChanges counts project key's project.access_changed events and the server's records of them
-// (project_access_changes), and reads the project's owner.
 func ownerChanges(t *testing.T, database *store.Store, key string) (appended, records int, owner string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -25,7 +23,6 @@ func ownerChanges(t *testing.T, database *store.Store, key string) (appended, re
 	return appended, records, owner
 }
 
-// committed runs write in one transaction of database and fails the test unless it commits.
 func committed(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) {
 	t.Helper()
 	if err := inTx(t, database, write); err != nil {

@@ -56,8 +56,6 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const testnatsTestParallelism = 16
 
-// TestMain sets the package's default -parallel and removes the NATS server the package's tests
-// share (Main).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(testnatsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -88,17 +86,6 @@ func TestWaitForJetStreamRetriesTheOperationUntilItIsReady(t *testing.T) {
 // begins, and less than a minute, so testDeadline is halfway to it.
 const shortDeadline = 4 * time.Second
 
-// The waits on a server's own fact keep main's end (testDeadline): with less than a minute of the
-// test binary's deadline left they wait halfway to it, where the shared wait has given up 30 s
-// before it (testwait.GiveUpAt) and asks once. The row gives each wait a deadline of its own,
-// shortDeadline away. until returns a fact that holds 100 ms in. receive takes a value that a
-// sender armed just before it sends 100 ms later, so the value comes while receive waits (unless
-// the machine holds the goroutine 100 ms between the two), and a receive whose end had passed, as
-// the shared give-up has, would find none and fail. The span a request of MaxWait or
-// RequestTimeout waits (left) is about half of what is left, where the shared give-up would leave
-// a millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
-// where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
-// the deadline and not before, naming what it waited for and testDeadline.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
 	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
@@ -155,7 +142,6 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	}
 }
 
-// noDeadline is t as testwait sees a test binary run under -timeout 0: with no deadline.
 type noDeadline struct{ testing.TB }
 
 func (noDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
@@ -317,8 +303,6 @@ func TestABurstLeftInFlightDoesNotReachTheNextTest(t *testing.T) {
 	}
 }
 
-// openConnections is how many connections the shared server still holds open under cid, read from
-// the server object in this process.
 func openConnections(t *testing.T, cid uint64) int {
 	t.Helper()
 	srv := shared.srv.natsServer()
@@ -386,7 +370,6 @@ func TestATestGetsOneAccountAndEachSubtestItsOwn(t *testing.T) {
 	})
 }
 
-// namedTB is a test under another name, so one test can ask a server for accounts as many tests.
 type namedTB struct {
 	testing.TB
 	name string
@@ -495,9 +478,6 @@ func reloadByHandOuts(t *testing.T, server *accountServer, reloads int, before f
 	}
 }
 
-// reloadReaders is how many goroutines
-// TestAServerOutOfAccountsReloadsUnderAnotherAccountsDirectGetsWithNoDataRace reads the holder's
-// bucket on.
 const reloadReaders = 4
 
 // A server out of accounts declares more by a reload while another test's account on it reads a
@@ -711,8 +691,6 @@ func TestTerminateEndsTheServerAndGivesUpItsPort(t *testing.T) {
 	}
 }
 
-// MonitorURL is where the server's /varz and /connz are, which a test reads to see what the server
-// makes of its own state.
 func TestTheMonitorURLAnswersVarz(t *testing.T) {
 	t.Parallel()
 	server, _ := Start(t)
@@ -1129,9 +1107,6 @@ func TestAJetStreamRequestOfATestsContextOutwaitsNatsGosFiveSeconds(t *testing.T
 	}
 }
 
-// Two freezes may overlap, and each thaw may be called more than once: neither ends the test
-// binary (a second close of one gate panicked it once), a thaw left over from an earlier freeze
-// does not end a later one, and the traffic resumes once every thaw has run.
 func TestOverlappingFreezesThawInEitherOrderWithoutPanicking(t *testing.T) {
 	t.Parallel()
 	for _, secondFirst := range []bool{false, true} {
@@ -1194,9 +1169,6 @@ func TestFrozenRepliesKeepAPublishAndHoldItsAcknowledgement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("publish while the relay holds the server's replies: %v", err)
 	}
-	// The acknowledgement can reach the client only through the relay, which holds it, so each
-	// read of the store, the one that finds the publish stored among them, finds it unanswered on a
-	// connection that is still CONNECTED.
 	ctx := Context(t)
 	testwait.Until(t, "the server to store the publish whose acknowledgement the relay holds", func() (uint64, bool) {
 		stored := server.StoredOn(t, ctx, "held", "held.kept")

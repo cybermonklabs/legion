@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 )
 
-// podLogin is one pod of daemonAccount logging its service in with its own projected token and
-// its own key (POST /v1/launcher-credentials/token), which is the call that moves the account's
-// one launcher_credentials row onto that pod: its key_thumbprint and its pod_uid. It answers the
-// credential's id, the same id for every pod of the account on the schema this release ships
-// (IssueTokenLoginTx's subject-only conflict target).
 func (ts *testServer) podLogin(t *testing.T, key *ecdsa.PrivateKey, podUID string) string {
 	t.Helper()
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, podUID, time.Hour), ts.daemonRequest(t, key))
@@ -47,8 +42,6 @@ func (ts *testServer) podLogin(t *testing.T, key *ecdsa.PrivateKey, podUID strin
 // and the sibling's enrollment stays live and renews.
 func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	t.Parallel()
-	// armed is false for every proof of the setup below and true for the one request this test
-	// turns on, so the sibling logs in once and at that one moment.
 	var armed atomic.Bool
 	siblingLoggedIn := make(chan error, 1)
 	var siblingLogin func() error
@@ -118,8 +111,6 @@ func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	if status != http.StatusUnauthorized || decode[wireError](t, body).Code != "LAUNCHER_INVALID" {
 		t.Fatalf("DELETE /v1/enrollments/{id} by a key the row no longer holds = %d %s, want 401 LAUNCHER_INVALID", status, body)
 	}
-	// The race did happen: the row the caller's id names is the sibling's again, which is the
-	// identity the old read by id alone would have handed the handler.
 	if rows := ts.column(t, `select pod_uid from launcher_credentials where id=$1`, credentialID); !slices.Equal(rows, []string{siblingUID}) {
 		t.Fatalf("the shared row's pod uid = %v, want the sibling's %s: the login mid-request did not move it", rows, siblingUID)
 	}

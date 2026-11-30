@@ -79,7 +79,6 @@ func readSigned(body io.Reader, sign bool) ([]byte, bool) {
 	return data, true
 }
 
-// routeNamed is the route under test called name.
 func routeNamed(t *testing.T, name string) route {
 	t.Helper()
 	for _, r := range routes {
@@ -127,7 +126,6 @@ func TestARouteBuiltWithNoSecretRefusesEveryBodyUnparsed(t *testing.T) {
 	}
 }
 
-// signEmpty signs req's body with the empty key, as route name's sender would with no secret.
 func signEmpty(name string, req *http.Request, body []byte) {
 	switch name {
 	case "slack":
@@ -138,13 +136,6 @@ func signEmpty(name string, req *http.Request, body []byte) {
 	req.Body = io.NopCloser(bytes.NewReader(body))
 }
 
-// Slack bodies draw from the one budget GitHub bodies draw from, on the terms
-// TestGitHubHandlerServesADeliveryBehindSlowSenders holds the GitHub route to: a body is charged as
-// it arrives, at most twice what it has sent, and given back when its handler returns. Here three
-// trickling GitHub senders and one that sent only headers hold their part of the budget when a
-// Slack event arrives on a slow link, pausing after 4 KiB: it adds twice what it sent to the same
-// budget, is served once it resumes, gives its part back, and a signed GitHub push is still served
-// at once.
 func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 	const (
 		secret = "s"

@@ -117,18 +117,12 @@ func TestHoldStalledWriteHoldsTheLockWithAWriteTheSocketsCloseEnds(t *testing.T)
 				receive(t, boundOf(t), "a read of the status once the socket under HoldStalledWrite's write closed", read)
 				return
 			}
-			// The control's absence: a read that waits on a lock the row holds says so by nothing,
-			// nats.go's lock has no observer the test could read, and no later action is ordered
-			// after the read; the span is main's.
 			testwait.Quiet(t, "a read of the status while HoldWriteLock holds the lock after the socket closed", read, 10*time.Second,
 				"a read blocked on nats.go's connection lock changes no state the test can read, the lock has no observer, and no later action is ordered after the read")
 		})
 	}
 }
 
-// socketDialer dials as endDial's dialer does (endDialer), so the socket carries the end of the
-// row's wait as its deadline until the connect returns, and keeps the last socket it handed out:
-// once the row's wait has ended, the socket of the connect that succeeded, the last it made.
 type socketDialer struct {
 	endDialer
 	last atomic.Pointer[net.Conn]
@@ -142,13 +136,8 @@ func (d *socketDialer) Dial(network, address string) (net.Conn, error) {
 	return conn, err
 }
 
-// holdChildEnv tells the re-executed test binary to run TestTakeWriteLockOnAHooksGoroutineChild,
-// which skips in an ordinary run, and holds the URL of the shared server the parent started, which
-// the child's handshake hold relays to.
 const holdChildEnv = "TESTNATS_HOLD_CHILD"
 
-// hookWentOn is the line the child logs once a TakeWriteLock called on a goroutine of its own has
-// returned there.
 const hookWentOn = "the hook's goroutine went on after TakeWriteLock"
 
 // holdChildGuard is the -timeout of TestTakeWriteLockOnAHooksGoroutineChild (testwait.RunChild): a
@@ -194,11 +183,6 @@ func TestTakeWriteLockOnAHooksGoroutineFailsByNameAndReturns(t *testing.T) {
 	}
 }
 
-// TestTakeWriteLockOnAHooksGoroutineChild is the child of
-// TestTakeWriteLockOnAHooksGoroutineFailsByNameAndReturns. It holds the connection's lock itself,
-// and its setup ends there: the give-up is its next step (testwait.SetUpDone), so the TakeWriteLock
-// its hook calls gives up at its first question. It runs only when the parent re-executes this
-// binary.
 func TestTakeWriteLockOnAHooksGoroutineChild(t *testing.T) {
 	t.Parallel()
 	uri := os.Getenv(holdChildEnv)
@@ -345,7 +329,6 @@ func rawHoldClient(t *testing.T, hold *HandshakeHold) (net.Conn, <-chan string) 
 	return conn, lines
 }
 
-// writeRaw writes text, NATS protocol lines, on conn, failing the test when the write fails.
 func writeRaw(t *testing.T, conn net.Conn, text string) {
 	t.Helper()
 	if _, err := conn.Write([]byte(text)); err != nil {

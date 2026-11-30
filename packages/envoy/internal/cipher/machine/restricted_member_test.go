@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// TestARestrictedMemberDeniesNoServicesLogin: a service's login a broker from before token logins
-// opened, still pending, is denied by anyone signed in (TestAPendingServiceLoginIsNeverApprovedButMayBeDenied),
-// but not by a person Dispatch calls a restricted member, who is no approver of a secret: their
-// deny is refused record.ErrNotApprover and the login stays pending, while a full member's deny,
-// the control, denies it. So is their deny of such a login whose request names the broker's
-// address with a trailing slash, the same origin, which the decision reads as this broker's
-// (record.VerifyStoredRequestObject). While Dispatch cannot say what kind of member the denying
-// person is, the deny is refused *projectaccess.MemberKindUncheckable naming them, and the login
-// stays pending; a read Dispatch does not answer at all ends before Dispatch stops waiting for the
-// route it relays, and the deny is refused the same way. A restricted member's own machine login
-// is theirs alone to decide: they deny it, asking Dispatch nothing.
 func TestARestrictedMemberDeniesNoServicesLogin(t *testing.T) {
 	const (
 		guest  = "guest@outside.example"
@@ -68,7 +57,6 @@ func TestARestrictedMemberDeniesNoServicesLogin(t *testing.T) {
 		if n := decisions(t, svc, recordID); n != 0 {
 			t.Fatalf("the refused deny wrote %d decisions; want none, the login still pending", n)
 		}
-		// The control: the same login is a service's to everyone else, and a full member denies it.
 		if state, _, err := svc.ApplyDecision(ctx, recordID, false, member, code, store.IssuerSubject{}, nil, nil); err != nil || state != "denied" {
 			t.Fatalf("ApplyDecision(deny) by %s of the same login = %q, %v; want denied", member, state, err)
 		}
@@ -145,10 +133,6 @@ func TestARestrictedMemberDeniesNoServicesLogin(t *testing.T) {
 // must end before it, or the route answers nobody.
 const dispatchRelayWait = 5 * time.Second
 
-// stalledKind is a projectaccess.Access whose member-kind reads Dispatch never answers: each waits
-// until its caller's context ends, and records how long that context had left. A read whose
-// context has no deadline would wait as long as its caller, so it is answered at once with an
-// error and counted as unbounded, which the row reads as the fault. It answers no project.
 type stalledKind struct {
 	mu        sync.Mutex
 	unbounded int
@@ -177,8 +161,6 @@ func (s *stalledKind) MemberKind(ctx context.Context, _ string) (string, error) 
 	return "", ctx.Err()
 }
 
-// requireBounded fails t unless s was asked at least one member-kind read, and every read had a
-// deadline short of dispatchRelayWait.
 func (s *stalledKind) requireBounded(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()

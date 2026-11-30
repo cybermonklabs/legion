@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// AgentTextHolds takes the agent text a step record names as the daemon reads it - a claim's agent
-// name, a session id, a `<provider>/<model>` id - and refuses any text with a space, a control
-// character or a letter outside printable ASCII, the empty text, and text over 128 characters.
 func TestAgentTextHoldsTakesAgentTextAndRefusesTextOutsideTheForm(t *testing.T) {
 	bound := "openrouter/vendor/model-4.1:beta_"
 	bound += strings.Repeat("x", 128-len(bound))
@@ -33,8 +30,6 @@ func TestAgentTextHoldsTakesAgentTextAndRefusesTextOutsideTheForm(t *testing.T) 
 	}
 }
 
-// A step stands at a place from 1, a retro and a merge at the place 0, and a kind that is none of
-// the three at no place at all.
 func TestPlaceHoldsTheStepFromOneAndTheRetroAndTheMergeAtZero(t *testing.T) {
 	for _, tc := range []struct {
 		kind  string

@@ -84,8 +84,6 @@ func mintCredential(t *testing.T, svc *Service, operator, service *string, host 
 	return mintCredentialFrom(t, svc, operator, service, host, "")
 }
 
-// mintCredentialFrom is mintCredential minting from credential-request record recordID ("" for
-// none).
 func mintCredentialFrom(t *testing.T, svc *Service, operator, service *string, host, recordID string) Credential {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -110,10 +108,6 @@ func mintCredentialFrom(t *testing.T, svc *Service, operator, service *string, h
 	return Credential{ID: id, Operator: operator, Service: service, Host: host}
 }
 
-// TestAnOperatorCredentialEnrollsItsOwnOperator: a personal launcher credential's operator is the
-// email of the person who approved its machine login, and every enrollment it makes records that
-// person. A stated operator must name the same person, in any casing; one that names anyone else is
-// refused; an enrollment that states none is that person's all the same.
 func TestAnOperatorCredentialEnrollsItsOwnOperator(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -149,9 +143,6 @@ func TestAnOperatorCredentialEnrollsItsOwnOperator(t *testing.T) {
 	}
 }
 
-// TestOperatorCredentialRefusesPodEnrollment is the regression for review finding 2: an operator
-// credential enrols boxes and machine sessions only, per Create's doc comment. Matching operator and
-// an otherwise-valid pod token must still be refused for kind: pod.
 func TestOperatorCredentialRefusesPodEnrollment(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -176,13 +167,11 @@ func TestServiceCredentialEnrolsPodOnlyWithNoOperator(t *testing.T) {
 		t.Fatalf("service credential has operator %v, want nil", *cred.Operator)
 	}
 
-	// Refuses kind: session even with a nil operator.
 	_, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-1"})
 	if !errors.Is(err, ErrOperatorMismatch) {
 		t.Fatalf("Create(service cred, kind session) = %v, want ErrOperatorMismatch", err)
 	}
 
-	// Refuses any non-nil operator, even for kind: pod.
 	_, err = svc.Create(ctx, cred, Enrollment{
 		Kind: "pod", RuntimeID: "pod-uid-1", Operator: str("ada@example.com"),
 		Thumbprint: "tp-1", PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-uid-1"),
@@ -191,7 +180,6 @@ func TestServiceCredentialEnrolsPodOnlyWithNoOperator(t *testing.T) {
 		t.Fatalf("Create(service cred, kind pod, operator set) = %v, want ErrOperatorMismatch", err)
 	}
 
-	// Accepts kind: pod with operator nil and a token whose pod UID matches RuntimeID.
 	enr, err := svc.Create(ctx, cred, Enrollment{
 		Kind: "pod", RuntimeID: "pod-uid-2", Thumbprint: "tp-2",
 		PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-uid-2"),
@@ -272,8 +260,6 @@ func TestRevokeThenLookupReportsNotLive(t *testing.T) {
 	}
 }
 
-// TestRevokeNonexistentEnrollmentReturnsErrNotLive is the regression for review finding 1a:
-// revoking an id with no enrollment row must not proceed to write an audit row.
 func TestRevokeNonexistentEnrollmentReturnsErrNotLive(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -292,8 +278,6 @@ func TestRevokeNonexistentEnrollmentReturnsErrNotLive(t *testing.T) {
 	}
 }
 
-// TestRevokeTwiceReturnsErrNotLive is the regression for review finding 1b: revoking an
-// already-revoked enrollment a second time must not write a second audit row.
 func TestRevokeTwiceReturnsErrNotLive(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -411,9 +395,6 @@ func TestOnlyTheCredentialThatEnrolledAPodEndsItsEnrollment(t *testing.T) {
 	}
 }
 
-// TestRevokeRefusesOperatorCredentialForPodEnrollment mirrors Create's own refusal
-// (TestOperatorCredentialRefusesPodEnrollment): an operator credential may not revoke a pod
-// enrollment, symmetrically with being unable to create one.
 func TestRevokeRefusesOperatorCredentialForPodEnrollment(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -491,13 +472,11 @@ func TestPodEnrollmentRejectsBadOrMismatchedToken(t *testing.T) {
 	issuer, key := withPodVerifier(t, svc)
 	cred := mintCredential(t, svc, nil, str("legion-daemon"), "cluster")
 
-	// A token that isn't even a valid JWT.
 	_, err := svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: "pod-bad-1", Thumbprint: "tp-bad", PodToken: "not-a-jwt"})
 	if !errors.Is(err, ErrPodIdentity) {
 		t.Fatalf("Create(garbage pod token) = %v, want ErrPodIdentity", err)
 	}
 
-	// A validly-signed token whose bound pod UID does not match the claimed RuntimeID.
 	mismatched := mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-actual-uid")
 	_, err = svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: "pod-claimed-uid", Thumbprint: "tp-mismatch", PodToken: mismatched})
 	if !errors.Is(err, ErrPodIdentity) {
@@ -599,9 +578,6 @@ func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	}
 }
 
-// TestSessionID covers enroll.Service.SessionID's three answers: a live enrollment's own
-// session_id, a live enrollment with none (null), and an id with no live row at all (revoked or
-// never existed) — every case answers ("", nil) except the first.
 func TestSessionID(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -635,9 +611,6 @@ func TestSessionID(t *testing.T) {
 	}
 }
 
-// insertPendingRequest writes a pending request row under enrollmentID and its credential-request
-// record, linked as requests.Machine.createPending links them, so these tests can watch what
-// ending an enrollment does to both.
 func insertPendingRequest(t *testing.T, svc *Service, enrollmentID uuid.UUID) string {
 	t.Helper()
 	ctx := context.Background()
@@ -654,9 +627,6 @@ func insertPendingRequest(t *testing.T, svc *Service, enrollmentID uuid.UUID) st
 	return id
 }
 
-// requestState reads what ending an enrollment left on request id: its state and who decided it,
-// its request.cancelled audit rows, and its record's terminal event as "<event> by <actor>" (""
-// for none).
 func requestState(t *testing.T, svc *Service, id string) (state, decidedBy string, audits int, recordEvent string) {
 	t.Helper()
 	ctx := context.Background()
@@ -694,11 +664,6 @@ func TestRevokeCancelsPendingRequests(t *testing.T) {
 	}
 }
 
-// TestLapsedLeaseReleasesTheRuntimeID pins that an enrollment whose lease lapsed without a revoke
-// is dead to Create: re-enrolling the same key mints a fresh enrollment (never the dead one back
-// as Existing), re-enrolling a different key is not refused as already enrolled, and the lapsed
-// enrollment is ended — revoked with an enrollment.expired audit row and its pending requests
-// cancelled, each with a cancelled event on its record.
 func TestLapsedLeaseReleasesTheRuntimeID(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -751,9 +716,6 @@ func TestLapsedLeaseReleasesTheRuntimeID(t *testing.T) {
 	}
 }
 
-// TestEndLapsedEndsEveryLapsedEnrollmentAcrossBatches pins that one EndLapsed call ends every
-// lapsed enrollment however many there are (more than one batch's worth here), leaves a live one
-// alone, and that a second call finds nothing left to end.
 func TestEndLapsedEndsEveryLapsedEnrollmentAcrossBatches(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -794,8 +756,6 @@ func TestEndLapsedEndsEveryLapsedEnrollmentAcrossBatches(t *testing.T) {
 	}
 }
 
-// TestPodEnrollmentRecordsTheVerifiedSubject pins that a pod enrollment stores the service-account
-// subject its projected token proved, and a box enrollment stores none.
 func TestPodEnrollmentRecordsTheVerifiedSubject(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
@@ -818,11 +778,6 @@ func TestPodEnrollmentRecordsTheVerifiedSubject(t *testing.T) {
 	}
 }
 
-// TestEachSlotOfAPodIsAnEnrollmentOfItsOwn pins per-slot uniqueness: two roles in one pod, and two
-// generations of one role, are distinct live enrollments under one launcher credential and one pod
-// UID; a retry in a slot with its own key gets that slot's enrollment back, a different key in a
-// live slot is refused, the slotless enrollment of the same pod is a third identity, and revoking
-// one slot leaves the others live.
 func TestEachSlotOfAPodIsAnEnrollmentOfItsOwn(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
@@ -881,9 +836,6 @@ func TestEachSlotOfAPodIsAnEnrollmentOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestASlotIsRefusedOffAPodAndWhenMalformed pins the slot's validation: a slot on a session
-// enrollment, or one that does not match record.ValidSlot, is ErrInvalidSlot and writes no row;
-// and a pod's runtime id stays the pod UID its token proves, never a UID composed with a role.
 func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)

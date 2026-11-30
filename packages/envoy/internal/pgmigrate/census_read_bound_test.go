@@ -61,11 +61,6 @@ func (s *spyTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return s.Tx.QueryRow(ctx, sql, args...)
 }
 
-// spySavepoint is a savepoint of a spyTx. It counts the set_config statements of
-// statement_timeout sent in it (bounds), and just before its first rollback, the statement that
-// ends it, it reads current_setting('statement_timeout') and keeps it in atEnd. With plant set,
-// that first rollback sends plant first, and returns plant's error without ending the savepoint
-// when plant fails; the rollback after it, censusTable's deferred one, ends the savepoint.
 type spySavepoint struct {
 	pgx.Tx
 	plant   string
@@ -96,9 +91,6 @@ func (s *spySavepoint) Rollback(ctx context.Context) error {
 	return s.Tx.Rollback(ctx)
 }
 
-// readBoundTx is a read-only transaction on a database of the test's own (fixtureDatabase),
-// holding a table things with a row, under the settings locking's Census gives its own
-// transaction (censusSettings); the zero Locking's are production's.
 func readBoundTx(t *testing.T, ctx context.Context, locking Locking) pgx.Tx {
 	t.Helper()
 	conn := fixtureDatabase(t, ctx, "pgmigrate_read_bound", "read-bound tests", "create table things (id integer); insert into things values (1)")
@@ -114,9 +106,6 @@ func readBoundTx(t *testing.T, ctx context.Context, locking Locking) pgx.Tx {
 	return tx
 }
 
-// readBoundOptions are the three options censusTable reads (TableLimit, LongTransaction and
-// TableReadTimeout), filled as Census fills them, with tableLimit and a TableReadTimeout of
-// readTimeout.
 func readBoundOptions(tableLimit int64, readTimeout time.Duration) CensusOptions {
 	return CensusOptions{TableLimit: tableLimit, LongTransaction: CensusLongTransaction, TableReadTimeout: readTimeout}
 }
@@ -231,7 +220,6 @@ func TestCensusTableFailsByNameWhenTheEndOfItsReadsOutlastsTheReadBound(t *testi
 			t.Parallel()
 			ctx := context.Background()
 			tx := readBoundTx(t, ctx, locking)
-			// A second session on the test's own database, which holds the lock the plant waits for.
 			holder := connect(t, ctx, tx.Conn().Config().ConnString())
 			if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", readBoundPlantKey); err != nil {
 				t.Fatalf("take the plant's advisory lock: %v", err)
