@@ -1,7 +1,15 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
-import { focusVisibleRing, hasFocusVisibleRing, inputClasses, kbdHint } from "../theme/classes";
+import {
+  bgTransparent,
+  borderTransparent,
+  focusVisibleRing,
+  focusWithinBorder,
+  hasFocusVisibleRing,
+  inputClasses,
+  kbdHint,
+} from "../theme/classes";
 import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
 
 export interface SearchBoxProps {
@@ -95,7 +103,7 @@ export function SearchBox({
   const wrapped = inBar || hint !== undefined;
   const hintRoom = hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`;
   const boxClass = inBar
-    ? `bar-search-input block border border-transparent bg-transparent text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
+    ? `bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
     : wrapped
       ? `${own} w-full${hintRoom}`
       : `${own}${className === undefined ? "" : ` ${className}`}`;
@@ -121,7 +129,7 @@ export function SearchBox({
   );
   if (!wrapped) return box;
   const frame = inBar
-    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 focus-within:border-sky-600 dark:focus-within:border-sky-400 ${inputClasses(true)} ${hasFocusVisibleRing}`
+    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}`
     : "relative block min-w-0";
   return (
     <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>

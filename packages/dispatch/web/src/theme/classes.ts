@@ -151,6 +151,8 @@ export const borderStrong = "border-slate-300 dark:border-slate-700";
  * e.g. an inline title showing its editability on hover without a persistent outline. */
 export const borderStrongHover = "hover:border-slate-300 dark:hover:border-slate-700";
 export const focusBorder = "focus:border-sky-600 dark:focus:border-sky-400";
+/** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
+export const focusWithinBorder = "focus-within:border-sky-600 dark:focus-within:border-sky-400";
 export const focusRing = "focus:ring-sky-600 dark:focus:ring-sky-400";
 export const focusVisibleRing = "focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400";
 /** `focusVisibleRing` for a wrapper whose focusable control is invisible inside it (e.g. a
