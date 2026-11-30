@@ -1104,9 +1104,9 @@ function PaletteDialog({
               data-testid="search-degraded"
               role="status"
             >
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
-                ? "Searching words only: meaning search timed out, so a hit that uses other words may be missing."
-                : "Searching words only: meaning search is not running, so a hit that uses other words may be missing."}
+              Searching words only: meaning search{" "}
+              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
+              hit that uses other words may be missing.
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

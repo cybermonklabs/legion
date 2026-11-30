@@ -367,6 +367,24 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			requireNoQueryOnTheLine(t, line, shape.query)
 		})
 	}
+
+	t.Run("keyword fallback after a meaning timeout", func(t *testing.T) {
+		endSearchStatementsAt(t, 100*time.Millisecond)
+		release := holdMeaningStatements(t, database)
+		defer release()
+		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
+		line, key := sendSearch(t, handler, logged, "/api/v1/search", query, false)
+		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+			t.Errorf("the request line lost the original meaning statement's shape: %s", line)
+		}
+		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
+			t.Errorf("the request line did not record the keyword fallback: %s", line)
+		}
+		if !strings.Contains(logged.String(), "search_key="+key) || !strings.Contains(logged.String(), "SQLSTATE 57014") {
+			t.Error("the search did not log its PostgreSQL cancellation")
+		}
+		requireNoQueryOnTheLine(t, line, query)
+	})
 }
 
 // requireNoQueryOnTheLine fails the test when line, a search's request line, carries the query

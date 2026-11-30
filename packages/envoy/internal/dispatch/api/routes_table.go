@@ -474,6 +474,10 @@ func searchDescription(declares string) string {
 		contracts.SearchKindDepth, searchBroadenWords, declares, contracts.SearchQueryMax, searchStatementBound)
 }
 
+const searchTimeoutDescription = "Each keyword and meaning statement has a %s bound. " +
+	"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
+	"Otherwise a statement timeout answers 503 SEARCH_TIMEOUT. Try again later or narrow the query."
+
 // searchDeclaresFour is the paragraph of GET /api/v1/search: six of the ten members this
 // handler reads, and as_of, are declared elsewhere, and a client sends them elsewhere.
 const searchDeclaresFour = "This route declares ?q=, ?project=, ?limit= and ?offset= alone, and GET /api/v1/search/results declares all ten and as_of: a client sends a search carrying ?number_project=, ?status=, ?author=, ?updated_since= or ?keywords_only= there, because a build released before those five answers this route 200 with the member dropped, which is unnarrowed rows under the filters a person chose, where it answers that path 404 no route. ?kind= is younger than that path, so a build serving it but released before ?kind= answers either route 200 with ?kind= dropped, which is every kind's rows where one kind's were asked for: sending ?kind= there buys no refusal, and a client that must know the rows are narrowed reads each result's own kind. A client sends a search at a past time (as_of) there too. This route still reads all ten and as_of, so a page served by an earlier release that sends one of the six here is still answered narrowed."

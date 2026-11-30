@@ -1,4 +1,4 @@
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS, SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
 import {
   CancelledError,
   type DefaultError,
@@ -86,8 +86,8 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
 }
 
 /**
- * Whether `query`'s last answer was a search that ran past the server's bound (`503
- * SEARCH_TIMEOUT`, `isSearchTimeout`). Such a search is never sent again on its own. It gets no
+ * Whether the last search answer reported a statement timeout, as `503 SEARCH_TIMEOUT` or
+ * as marked keyword fallback results. Neither answer is sent again automatically. An error gets no
  * retry (`queryRetry`). Its `refetchOnWindowFocus`, `refetchOnReconnect` and `refetchInterval`
  * answer `false` (`defaultQueryOptions`), so no focus, reconnect or interval fetches it.
  * `DispatchQueryClient.refetchQueries`, and through it every invalidation, passes it by whether
@@ -96,17 +96,25 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
  * failed fetch marks a query invalidated (TanStack's `error` action), so the query is stale and
  * what the reader does still asks: the bar's Retry, the palette opened again and the words typed,
  * which bring a new observer to the query, and the same words typed again, which bring the
- * observer back to it. New words or filters are another query. The last answer is TanStack's
- * `fetchFailureReason`: a fetch's start and its success clear it, and a write of the answer the
- * query keeps leaves it, as a post's correction does, which the live feed writes into each search
- * answer that holds a copy of the post (`markCorrectedPost`), unless that write cancels a read out
- * of a query something shows (`replaceQueryData`). Such a write also marks the query fresh, so
- * where it leaves the last answer, `replaceQueryData` marks the query stale again.
+ * observer back to it. New words or filters are another query. A post correction can write
+ * a new copy of cached results without changing the last search outcome (`replaceQueryData`).
+ * The correction keeps a held query stale so that a later deliberate search can fetch again.
  */
 export function heldAfterSearchTimeout(query: {
-  readonly state: { readonly fetchFailureReason: unknown };
+  readonly state: { readonly fetchFailureReason: unknown; readonly data?: unknown };
 }): boolean {
-  return isSearchTimeout(query.state.fetchFailureReason);
+  return (
+    isSearchTimeout(query.state.fetchFailureReason) || isMeaningTimeoutResult(query.state.data)
+  );
+}
+
+function isMeaningTimeoutResult(data: unknown): boolean {
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    "degraded" in data &&
+    data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
+  );
 }
 
 /** `option`, a query's `refetchOnWindowFocus`, `refetchOnReconnect` or `refetchInterval`, as
@@ -459,6 +467,12 @@ export function replaceQueryData<T>(
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (fetchStatus !== "idle") {
     if (query?.isActive() && heldAfterSearchTimeout(query)) {
+      // A reader already asked for the read the write canceled. Repeat that read without
+      // clearing the fallback notice or allowing an automatic refresh of a held result.
+      if (isMeaningTimeoutResult(query.state.data)) {
+        void query.fetch().catch(() => undefined);
+        return written;
+      }
       query.setState({ fetchFailureReason: null });
     }
     void client.invalidateQueries({ exact: true, queryKey, refetchType: "active" });

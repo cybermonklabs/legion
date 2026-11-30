@@ -881,14 +881,8 @@ var searchKeywordScan = []string{
 // endSearchStatementsAt shortens the bound in timeout tests.
 var searchStatementBound = 15 * time.Second
 
-// Allow one short keyword read after the meaning statement times out. The matched
-// production keyword probe took 84 ms. A second full statement allowance would
-// double the wait and add load while search is already slow.
+// The fallback uses a short budget so a slow meaning search cannot consume two full allowances.
 const searchTimeoutFallbackBudget = time.Second
-
-const searchTimeoutDescription = "Each keyword and meaning statement has a %s bound. " +
-	"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
-	"Otherwise a statement timeout answers 503 SEARCH_TIMEOUT."
 
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
@@ -1834,27 +1828,36 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	return response, nil
 }
 
+// runMeaningSearchWithFallback tries one bounded keyword read after PostgreSQL cancels
+// a meaning statement while the caller still waits. It returns the original error
+// if the fallback cannot return a nonempty page.
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, vector)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) {
 		return response, err
-	}
-	slog.WarnContext(ctx, "dispatch search: meaning statement timed out", "error", pgErr)
-	if ctx.Err() != nil {
-		return model.SearchResponse{}, err
 	}
 
 	fallbackCtx, cancel := context.WithTimeout(ctx, searchTimeoutFallbackBudget)
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)
+	fallback := ""
+	if bound >= time.Millisecond {
+		fallback = searchShapeKeyword
+	}
+	shape := ""
+	if parameters.logKey != "" {
+		shape = accesslog.NoteSearchFallback(ctx, fallback)
+	}
+	slog.WarnContext(ctx, "dispatch search: meaning statement ended", "error", err, "search_key", parameters.logKey, "search_shape", shape)
 	if bound < time.Millisecond {
 		return model.SearchResponse{}, err
 	}
-	parameters.noteShape(ctx, searchShapeKeywordDegraded)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
+	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
+		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
+	}
 	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
 		return model.SearchResponse{}, err
 	}
@@ -1935,7 +1938,7 @@ func (s *server) stampSearchPostMarks(ctx context.Context, results []model.Searc
 // before ever reaching here. It names its shape on the request line first (noteShape).
 func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeywordDegraded)
-	response, err := s.runFusedSearchQuery(ctx, parameters)
+	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
@@ -1946,29 +1949,16 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 // (keywords_only), naming that shape on the request line first (noteShape).
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.runFusedSearchQuery(ctx, parameters)
-}
-
-// runFusedSearchQuery runs the keyword statement of the kinds asked for (searchKinds.statements),
-// or at a cut searchAsOfQuery for whether this search ranks first
-// (searchParameters.ranksFirstAtACut) over those same kinds, assuming nodes > 0 or an issue named
-// by key already, which its callers (runKeywordOnlyDegraded, and runKeywordsOnly for a request
-// that asked for keywords only, both after runSearch's checks) must have established first. The
-// text is assumed already validated (length, non-empty after trimming); an empty project searches
-// every project, several take the several form, a search naming the date window's end the Until
-// form of either (searchWindow), an empty filter narrows nothing, and the kinds leave at least one
-// kind in. A search at a cut names one project or none and no end to the window.
-//
-// It runs in a read transaction of its own (beginKeywordScan), whose settings hold the statement
-// to the server's bound and check that its client is still connected, at a cut as at the
-// present. A statement the server ends at that bound comes back here as the error it is, and
-// runSearch answers it errSearchTimedOut. The rollback runs on a context the caller's cancel
-// does not end, so a caller that leaves once the rows are read still hands its connection back
-// to the pool.
-func (s *server) runFusedSearchQuery(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 	return s.runKeywordSearch(ctx, parameters, searchStatementBound)
 }
 
+// runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
+// At a cut it uses searchAsOfQuery. The caller has already checked the query text or resolved
+// its issue key. The text is trimmed and nonempty.
+//
+// The read transaction enforces bound and checks that its client is still connected.
+// A statement cancellation comes back as PostgreSQL's error, which runSearch classifies.
+// Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
 	started := time.Now()
 	tx, err := s.beginKeywordScan(ctx, bound)
@@ -2003,10 +1993,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	return response, nil
 }
 
-// runMeaningSearch is runFusedSearchQuery's counterpart once a query embedding exists: same row
-// shape, one of the three meaning statements in place of searchQuery. Its only caller, runSearch,
-// has already run the numnode check before ever reaching here (so it never pays for an
-// embedding it would throw away).
+// runMeaningSearch runs the combined statement once a validated search has a query embedding.
+// Its result shape matches runKeywordSearch.
 //
 // Which of the three is meaningStatementFor's, over the project the caller named and the one
 // row that says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and

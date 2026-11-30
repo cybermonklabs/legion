@@ -136,13 +136,14 @@ test("events during a fetch give exactly one more fetch, once it settles", async
 // own (`heldAfterSearchTimeout`). A refresh that arrives while the search is out is owed all the
 // same, since the search's start cleared its last answer; once the search answers `503
 // SEARCH_TIMEOUT` the debt is dropped, not paid, while a search refused for another reason pays it.
-test("a refresh during a search that answers 503 SEARCH_TIMEOUT fetches nothing more, and one during a search refused otherwise fetches once more", async () => {
+test("a refresh during a search timeout does not repeat the meaning statement", async () => {
   const starts: Record<string, readonly number[]> = {};
-  for (const code of ["SEARCH_TIMEOUT", "DATABASE_BUSY"]) {
+  for (const code of ["SEARCH_TIMEOUT", "DATABASE_BUSY", "meaning_timeout"]) {
     const queryClient = newClient();
-    const refusal = new ApiError(503, { code, error: "the search was refused" });
     const search = servedQuery(queryClient, ["search", "astrolabe"], 400, () =>
-      Promise.reject(refusal)
+      code === "meaning_timeout"
+        ? { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 }
+        : Promise.reject(new ApiError(503, { code, error: "the search was refused" }))
     );
     try {
       // The search is out from 0 to 400 ms; the refresh arrives at 100 ms.
@@ -154,7 +155,11 @@ test("a refresh during a search that answers 503 SEARCH_TIMEOUT fetches nothing 
       search.stop();
     }
   }
-  expect(starts).toEqual({ DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS], SEARCH_TIMEOUT: [0] });
+  expect(starts).toEqual({
+    DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
+    SEARCH_TIMEOUT: [0],
+    meaning_timeout: [0],
+  });
 });
 
 test("a fetch slower than a second is fetched again the moment it settles", async () => {

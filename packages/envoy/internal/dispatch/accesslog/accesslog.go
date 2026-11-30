@@ -90,8 +90,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards kind, id, credential, searchKey and searchShape: Note and NoteSearch may run on
-	// another goroutine than the handler's while the handler is still writing.
+	// mu guards caller and search fields, which can be recorded from another goroutine.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -101,10 +100,11 @@ type recorder struct {
 	credential string
 	// searchKey and searchShape are a search's keyed hash and the shape of the statement it chose
 	// (NoteSearch), empty on every other request.
-	searchKey   string
-	searchShape string
-	status      int
-	written     int64
+	searchKey      string
+	searchShape    string
+	searchFallback string
+	status         int
+	written        int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -330,6 +330,19 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteSearchFallback records a second statement without replacing the primary shape.
+// It returns the primary shape so the error log can name it too.
+func NoteSearchFallback(ctx context.Context, fallback string) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.searchFallback = fallback
+	return rec.searchShape
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -365,7 +378,7 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape := rec.searchKey, rec.searchShape
+	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -410,6 +423,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchShape != "" {
 		attrs = append(attrs, "search_shape", searchShape)
+	}
+	if searchFallback != "" {
+		attrs = append(attrs, "search_fallback", searchFallback)
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

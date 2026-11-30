@@ -39,11 +39,8 @@ import (
 // TestEverySearchStatementRunsInsideItsBoundedTransaction and
 // TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction among them. Swapping them is safe
 // only because every test that writes one - this helper's callers
-// (TestSearchReportsAMeaningStatementTheServerEnded,
-// TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAStatementAtACutTheServerEnded,
-// TestASearchWhoseClientLeftIsNotATimeout and
-// TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout), which write the bound, and
-// TestMeaningScanRollsBackWhenASettingFails, which writes searchMeaningScan - calls no
+// (including the search fallback and access-log tests), which change the bound, and
+// TestMeaningScanRollsBackWhenASettingFails, which changes searchMeaningScan, calls no
 // t.Parallel: Go runs the part of a top-level test after its t.Parallel only once every
 // top-level test that does not call it has returned and put the variables back, so no reader
 // sees a shortened bound or a replaced list. A writer that called t.Parallel would race every one
@@ -238,11 +235,8 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	}
 }
 
-// The search route reports a meaning statement the server ended as what it is - 503
-// SEARCH_TIMEOUT, naming the bound in force - and never as an answer. runSearch keeps its
-// keyword-only answer for a query whose embedding could not be had; papering a cut-off search
-// over as a degraded result would serve a caller a page of keyword hits as though meaning search
-// had run.
+// A meaning statement timeout returns 503 SEARCH_TIMEOUT and names the bound when the
+// keyword fallback finds no matches.
 //
 // It holds for a search naming no kind, which runs searchQueryMeaning, and for one naming the
 // issue's kind, which runs the meaning statement of its own set of kinds (searchKinds.statements)
@@ -287,6 +281,7 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	}
 }
 
+// A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	const title, query = "Celestial navigation device maintenance", "navigation"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}

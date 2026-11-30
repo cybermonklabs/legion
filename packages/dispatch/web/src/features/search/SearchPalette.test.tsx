@@ -1955,11 +1955,14 @@ test("the operator forms are offered, and the answer says which the query uses",
   }
 });
 
-test("says meaning search is not running, and still shows the hits", async () => {
+test.each([
+  [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
+  ["meaning_timeout", "timed out"],
+])("shows hits with a notice after %s", async (degraded, message) => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
     ...searchAnswer(results),
-    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    degraded,
   });
   const view = renderPalette();
 
@@ -1967,9 +1970,7 @@ test("says meaning search is not running, and still shows the hits", async () =>
     await searchFor(user, "astrolabe");
     const line = await screen.findByTestId("search-degraded");
 
-    expect(line.textContent).toBe(
-      "Searching words only: meaning search is not running, so a hit that uses other words may be missing."
-    );
+    expect(line.textContent).toContain(`meaning search ${message}`);
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();

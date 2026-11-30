@@ -964,9 +964,9 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
 // hold is the client's own test: a search answered `503 SEARCH_TIMEOUT` that nothing renders, as
 // once the palette is closed, is sent by neither `refetchQueries` nor an invalidation of every
 // query, while a search refused for another reason is sent by each.
-test("a search answered 503 SEARCH_TIMEOUT that nothing renders is sent again by neither refetchQueries nor an invalidation of every query", async () => {
+test("refetch and invalidation skip searches that timed out even if keyword fallback found hits", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const asked = { busy: 0, timedOut: 0 };
+  const asked = { busy: 0, fallback: 0, timedOut: 0 };
   try {
     await queryClient
       .fetchQuery({
@@ -986,13 +986,20 @@ test("a search answered 503 SEARCH_TIMEOUT that nothing renders is sent again by
         queryKey: ["search", "sextant"],
       })
       .catch(() => undefined);
-    expect(asked).toEqual({ busy: 1, timedOut: 1 });
+    await queryClient.fetchQuery({
+      queryFn: async () => {
+        asked.fallback += 1;
+        return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 };
+      },
+      queryKey: ["search", "navigation"],
+    });
+    expect(asked).toEqual({ busy: 1, fallback: 1, timedOut: 1 });
 
     await queryClient.refetchQueries();
-    expect(asked).toEqual({ busy: 2, timedOut: 1 });
+    expect(asked).toEqual({ busy: 2, fallback: 1, timedOut: 1 });
 
     await queryClient.invalidateQueries({ refetchType: "all" });
-    expect(asked).toEqual({ busy: 3, timedOut: 1 });
+    expect(asked).toEqual({ busy: 3, fallback: 1, timedOut: 1 });
   } finally {
     queryClient.clear();
   }
