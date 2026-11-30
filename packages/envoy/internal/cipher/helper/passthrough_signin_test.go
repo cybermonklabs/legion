@@ -15,16 +15,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,17 +56,73 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	issuer.EnableDeviceFlow(issuer.PublishKey(t, "google-key"), clientID, deviceClientWord)
 	issuer.SignInByDefault(map[string]any{"sub": signedInPerson, "email": signedInPerson, "email_verified": true})
 	flow := &cipherclient.DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: deviceClientWord}
-	authorization, err := flow.Start(context.Background())
+	setupCtx := testwait.Context(t)
+	authorization, err := flow.Start(setupCtx)
 	if err != nil {
 		t.Fatalf("start the sign-in: %v", err)
 	}
 	if err := issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
 		t.Fatalf("type the code in: %v", err)
 	}
-	authorization.Interval = 1
-	granted, err := flow.Wait(context.Background(), authorization)
+	// The code is already approved, so the fixture redeems it with one token request rather than
+	// DeviceFlow.Wait, which waits the code's poll interval before its first poll.
+	// Config.Exchange sends the device poll's form through the round trip and decoder
+	// Config.DeviceAccessToken uses (x/oauth2's retrieveToken), so every answer Wait's poll
+	// refuses is refused here, and the checks after it are DeviceFlow.signIn's. Its deadline is
+	// the one Wait gives its poll: the end of the bounded code (cipherclient.BoundDeviceAuth).
+	req, err := http.NewRequestWithContext(setupCtx, http.MethodGet, issuer.URL()+"/.well-known/openid-configuration", nil)
 	if err != nil {
-		t.Fatalf("the sign-in: %v", err)
+		t.Fatalf("make the issuer discovery request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("read the issuer discovery document: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read the issuer discovery document: HTTP %d", resp.StatusCode)
+	}
+	var discovery struct {
+		TokenURL string `json:"token_endpoint"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&discovery); err != nil {
+		t.Fatalf("decode the issuer discovery document: %v", err)
+	}
+	if discovery.TokenURL == "" {
+		t.Fatal("the issuer discovery document names no token_endpoint")
+	}
+	config := oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: deviceClientWord,
+		Endpoint:     oauth2.Endpoint{TokenURL: discovery.TokenURL, AuthStyle: oauth2.AuthStyleInParams},
+		Scopes:       cipherclient.SignInScopes,
+	}
+	bounded := *authorization
+	cipherclient.BoundDeviceAuth(&bounded, time.Now())
+	ctx, cancel := context.WithDeadline(testwait.Context(t), bounded.Expiry)
+	defer cancel()
+	token, err := config.Exchange(ctx, "",
+		oauth2.SetAuthURLParam("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+		oauth2.SetAuthURLParam("device_code", authorization.DeviceCode),
+		oauth2.SetAuthURLParam("scope", strings.Join(config.Scopes, " ")),
+	)
+	if err != nil {
+		t.Fatalf("redeem the approved device code: %v", redact.Class(err))
+	}
+	idToken, _ := token.Extra("id_token").(string)
+	if idToken == "" {
+		t.Fatal("the device token response lacked a non-empty id_token")
+	}
+	if token.RefreshToken == "" {
+		t.Fatal("the device token response lacked a refresh_token")
+	}
+	if person, err := cipherclient.PersonOf(idToken); err != nil || person != signedInPerson {
+		t.Fatalf("the device token response lacked an id_token for %s", signedInPerson)
+	}
+	// One request, its client's secret in the form, as DeviceFlow's config sends it
+	// (oauth2.AuthStyleInParams).
+	if got := issuer.TokenRequests(); !slices.Equal(got, []string{"client_secret_post"}) {
+		t.Fatalf("the issuer received the token requests %q, want one, authenticated client_secret_post", got)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -74,7 +134,7 @@ func signedInBox(t *testing.T, tokenURL string) *cipherclient.SignInAuthority {
 	}
 	store := cipherclient.SignInStore{Dir: filepath.Join(t.TempDir(), "signins")}
 	if err := store.Write(cipherclient.SignInRecord{
-		Person: signedInPerson, Issuer: flow.Issuer, ClientID: clientID, RefreshToken: granted.RefreshToken,
+		Person: signedInPerson, Issuer: flow.Issuer, ClientID: clientID, RefreshToken: token.RefreshToken,
 		BoxKey:     string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
 		Thumbprint: "thumbprint-of-" + signedInPerson, SignedInAt: time.Now().UTC(),
 	}); err != nil {
