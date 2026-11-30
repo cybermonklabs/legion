@@ -10,7 +10,6 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from itertools import pairwise
@@ -20,13 +19,13 @@ from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, write_artifact
 from quality_gate import compare as compare_gate
 from quality_gate import aimed_classes, gate_history, print_aims, print_comparison, save_record, start_check
-from quality_judge import (add_judge_arguments, check_judge_family, grade_runs, kappa_text, load_prompt, pool_grades,
-                           read_known_grades, sample_grades)
+from quality_judge import (add_judge_arguments, check_judge_family, check_second_judge_family, grade_runs, kappa_text,
+                           load_prompt, pool_grades, read_known_grades, sample_grades)
 from quality_outcome import baseline_label, date_exclusions, later_label, report_outcome
-from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set, standing_request
-from quality_score import (TOP, ScoreRefused, UngradedItems, failure_summary, format_failed_counts, group_failure_counts,
-                           merge_candidate, paired_differences, prepare_rankings, score_runs, validate_run_queries)
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, item_key, read_set
+from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set
+from quality_score import (ScoreRefused, UngradedItems, format_failed_counts, group_failure_counts, merge_candidate,
+                           paired_differences, prepare_rankings, query_half_summary, score_runs, validate_run_queries)
+from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, read_set
 
 
 def _print_counts(query_set):
@@ -109,39 +108,28 @@ def _ranked_candidates(query_set, groups, items, removed_owners, remove_items):
     return candidates
 
 
-def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), remove_items=(), groups=None):
+def _grade_runs(args, query_set, artifacts, items, *, groups, baseline_runs=(), removed_owners=(), remove_items=()):
     path = getattr(args, "judgments", None)
     extra = path.read_bytes() if path else b""
-    if groups is None:
-        groups = (runs,)
     if args.no_judge:
         set_model = query_set.meta["judge_model"]
         model = args.judge_model or set_model
         if args.model_under_test or (args.judge_model and (artifacts is not None or model != set_model)):
-            check_judge_family(model, args.model_under_test)
+            family, tested = check_judge_family(model, args.model_under_test)
         if artifacts is None and model != set_model:
             raise ScoreRefused("--no-judge with a local set requires the set's judge")
         judged = read_known_grades(query_set, artifacts, model, extra)
-        if not judged.refused:
+        if args.model_under_test and judged.second_model:
+            check_second_judge_family(model, family, judged.second_model, tested)
+        if not (judged.refused or judged.unjudged):
             return judged
         candidates = _ranked_candidates(query_set, groups, items, removed_owners, remove_items)
-        return replace(judged, refused={pair: reason for pair, reason in judged.refused.items()
-                                        if pair[1:] in candidates})
+        return replace(judged,
+                       refused={pair: reason for pair, reason in judged.refused.items() if pair[1:] in candidates},
+                       unjudged={pair: reason for pair, reason in judged.unjudged.items() if pair[1:] in candidates})
     _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     candidates = _ranked_candidates(query_set, groups, items, removed_owners, remove_items)
-    if args.judge_model and args.judge_model != query_set.meta["judge_model"]:
-        # A different judge also grades the raw baseline top tens. For date-filtered
-        # later runs, only the results that make it into the scored ranks are needed.
-        for label, run in runs.items():
-            if isinstance(remove_items, Mapping) and label in remove_items:
-                continue
-            for line in run.lines:
-                if standing_request(line) is None:
-                    continue
-                for hit in line["results"][:TOP]:
-                    pair = line["id"], item_key(hit["kind"], hit["id"])
-                    merge_candidate(candidates, pair, hit)
-    return grade_runs(query_set, artifacts, items, candidates, model=args.judge_model,
+    return grade_runs(query_set, artifacts, items, candidates, baseline_runs=baseline_runs, model=args.judge_model,
                       models_under_test=args.model_under_test, gateway_url=args.gateway_url,
                       gateway_key_env=args.gateway_key_env, workers=args.judge_workers,
                       extra_judgments=extra)
@@ -169,12 +157,12 @@ def _score(args):
             raise ScoreRefused(f"duplicate run label: {label}")
         paths[label] = Path(path)
     runs = {label: read_saved_run(path) for label, path in paths.items()}
-    if args.baseline:
-        for mode, run in read_baseline_answers(args.baseline).items():
-            label = f"baseline-{mode}"
-            if label in runs:
-                raise ScoreRefused(f"duplicate run label: {label}")
-            runs[label] = run
+    baseline = read_baseline_answers(args.baseline) if args.baseline else {}
+    for mode, run in baseline.items():
+        label = baseline_label(mode)
+        if label in runs:
+            raise ScoreRefused(f"duplicate run label: {label}")
+        runs[label] = run
     if not runs:
         raise ScoreRefused("give at least one --run or --baseline")
     if args.compare and (args.compare[0] == args.compare[1] or any(label not in runs for label in args.compare)):
@@ -196,8 +184,8 @@ def _score(args):
     selected = {label: runs[label] for label in args.compare or ()}
     groups = [selected] if selected else []
     groups.extend({label: run} for label, run in runs.items() if label not in selected)
-    judged = _grade_runs(args, query_set, artifacts, items, runs, removed_owners=options["removed_owners"],
-                         groups=groups)
+    judged = _grade_runs(args, query_set, artifacts, items, groups=groups, baseline_runs=baseline.values(),
+                         removed_owners=options["removed_owners"])
     judge_id, grades = judged.judge_id, judged.grades
     scored = {}
     missing = set()
@@ -214,7 +202,7 @@ def _score(args):
     for label in runs:
         side = scored[label]
         print(f"{label}: degraded {side.degraded}, failed {side.failed}")
-        failures = failure_summary(query_set, side.failed_queries)
+        failures = query_half_summary(query_set, side.failed_queries.keys())
         print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
         print(f"  Failed queries, held-out: {failures['held_out']}")
         for field, (relevant, total) in side.agreement.items():
@@ -273,8 +261,8 @@ def _report_outcome(args, query_set, later, artifacts, client, scratch):
     late, unknown = date_exclusions(later, items, removed_owners)
     remove_items = {later_label(mode): late for mode in MODES}
     offline = args.set_file and args.no_judge and not args.judge_model
-    computed = _grade_runs(args, grading_set, None if offline else artifacts, items, runs,
-                           removed_owners=removed_owners, remove_items=remove_items, groups=groups)
+    computed = _grade_runs(args, grading_set, None if offline else artifacts, items, groups=groups,
+                           baseline_runs=baseline.values(), removed_owners=removed_owners, remove_items=remove_items)
     report_outcome(query_set, version_one, runs, computed.judge_id, computed.grades, removed_owners=removed_owners,
                    remove_items=remove_items, owner_of=items.owner, seed=args.seed)
     computed.report(query_set, production=True)
@@ -414,8 +402,7 @@ def _gate(args):
     if (args.no_judge and args.set_issue != REFERENCE_SET_ISSUE
             and query_set.meta["judge_prompt"] not in artifacts.documents):
         grading_artifacts = None
-    judged = _grade_runs(args, query_set, grading_artifacts, items, runs, removed_owners=removed_owners,
-                         groups=groups)
+    judged = _grade_runs(args, query_set, grading_artifacts, items, groups=groups, removed_owners=removed_owners)
 
     def comparisons(pairs):
         return {mode: compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
@@ -537,6 +524,13 @@ def main(argv=None):
     check.add_argument("--aim", action="append", choices=CLASSES, default=[])
 
     args = parser.parse_args(argv)
+    if hasattr(args, "model_under_test"):
+        if not args.model_under_test:
+            parser.error("specify --model-under-test at least once. Use --model-under-test none if testing no model.")
+        if "none" in args.model_under_test:
+            if any(model != "none" for model in args.model_under_test):
+                parser.error("do not combine --model-under-test none with a model name")
+            args.model_under_test = ()
     try:
         if args.command == "gate":
             return _gate(args)

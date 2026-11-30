@@ -8,8 +8,8 @@ from urllib.parse import quote
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
-from quality_score import (Estimate, ScoreRefused, failure_summary, format_failed_counts, group_failure_counts,
-                           paired_differences, score_runs)
+from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts, paired_differences,
+                           query_half_summary, score_runs)
 from quality_set import CLASSES
 
 GATE_RECORD = "search-gate-record.json"
@@ -105,7 +105,7 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs."""
     sides = score_runs(query_set, runs, judge_id, grades, **options)
     main, change = sides["main"], sides["change"]
-    failures = {side: failure_summary(query_set, scored.failed_queries) for side, scored in sides.items()}
+    failures = {side: query_half_summary(query_set, scored.failed_queries.keys()) for side, scored in sides.items()}
     counts = {side: group_failure_counts(query_set, scored.failed_queries) for side, scored in sides.items()}
     failed_queries = main.failed_queries.keys() | change.failed_queries.keys()
     readings = {}
@@ -121,17 +121,13 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
             estimate["failed"] = {side: groups[part, query_class, "held-out"] for side, groups in counts.items()}
         readings[name] = reading
     passed = all(reading["verdict"] == "pass" for reading in readings.values())
-    tuning, held_out = [], 0
-    for query in query_set.queries:
-        before = main.first_relevant_rank[query.id]
-        after = change.first_relevant_rank[query.id]
+    lost = set()
+    for qid, before in main.first_relevant_rank.items():
+        after = change.first_relevant_rank[qid]
         if before is not None and (after is None or after > before):
-            if query.held_out:
-                held_out += 1
-            else:
-                tuning.append(query.id)
+            lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
-            "lost_first_relevant_hit": {"tuning": tuning, "held_out": held_out}}
+            "lost_first_relevant_hit": query_half_summary(query_set, lost)}
 
 
 def print_comparison(numbers):

@@ -19,21 +19,18 @@ from urllib.request import Request, build_opener
 
 from dispatch_read import NoRedirect
 from quality_dispatch import jsonl_object_lines, write_artifact
-from quality_score import ScoreRefused, weighted_kappa
+from quality_run import standing_request
+from quality_score import TOP, ScoreRefused, merge_candidate, query_half_summary, weighted_kappa
+from quality_set import item_key
 
 DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
 _FIELDS = re.compile(r"\{(query|project|context|item_text)\}")
-# The waits before each new try of a judge call the gateway throttled, failed or did not answer.
-# They add up to about eight minutes: on 2026-11-30 the gateway answered 429 for two minutes and
-# more at a time, and a schedule of 112 s ended the second production run's outcome after its
-# searches had run for an hour and three quarters.
+# The gateway can throttle for minutes. The waits add up to about eight minutes.
 _GATEWAY_WAITS = (2, 5, 15, 30, 60, 120, 240)
-# The judge's answer budget. The gateway's Claude models think before they answer, and the thinking
-# counts against max_tokens: at 300, 33 of 936 calls of the production run of 2026-11-30 ended at
-# the budget with no answer or a cut one, and a few thousand leaves room for both.
+# The gateway's Claude models think before they answer, and the thinking counts against max_tokens.
 _MAX_TOKENS = 4096
 
 
@@ -50,13 +47,23 @@ _FAMILIES = (
     ("voyage", ("voyage",)),
     ("alibaba", ("qwen",)),
 )
+_FAMILY_NAMES = {family for family, _ in _FAMILIES}
 
 
 def model_family(model):
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)?", model):
         name = model.lower()
         if "/" in name:
-            return name.split("/", 1)[0]
+            prefix, name = name.split("/", 1)
+            if prefix in _FAMILY_NAMES:
+                return prefix
+            if prefix == "bedrock":
+                provider, dot, _ = name.partition(".")
+                if dot and provider in _FAMILY_NAMES:
+                    return provider
+                raise ScoreRefused(f"unknown Bedrock provider in model name: {model}")
+            if prefix != "vertex_ai":
+                raise ScoreRefused(f"unknown model route: {prefix} in {model}")
         for family, prefixes in _FAMILIES:
             if name.startswith(prefixes):
                 return family
@@ -73,9 +80,18 @@ def check_judge_family(model, models_under_test, *, workers=None):
     return family, tested_families
 
 
+def check_second_judge_family(model, family, second_model, tested_families):
+    second_family = model_family(second_model)
+    if second_family == family:
+        raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {model}")
+    if second_family in tested_families:
+        raise ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test")
+
+
 def add_judge_arguments(parser):
     parser.add_argument("--judge-model", help="use this model instead of the set's judge")
-    parser.add_argument("--model-under-test", action="append", default=[], metavar="MODEL")
+    parser.add_argument("--model-under-test", action="append", metavar="MODEL",
+                        help="required: repeat for each model under test, or use none when testing no model")
     parser.add_argument("--gateway-url", help="default: ANTHROPIC_BASE_URL")
     parser.add_argument("--gateway-key-env", default=DEFAULT_KEY_ENV, metavar="NAME")
     parser.add_argument("--judge-workers", type=int, default=DEFAULT_WORKERS)
@@ -288,17 +304,21 @@ class JudgingResult:
     agreement: str = ""
 
     def report(self, query_set, *, production=False):
-        queries = {query.id: query for query in query_set.queries}
-        refused = {pair: reason for pair, reason in self.refused.items() if pair[1] in queries}
+        query_ids = {query.id for query in query_set.queries}
+        reasons = {
+            label: {pair: reason for pair, reason in rows.items() if pair[1] in query_ids}
+            for label, rows in (("unjudged", self.unjudged), ("refused", self.refused))
+        }
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "
-              f"{len(self.unjudged)} unjudged pairs; {len(refused)} refused pairs")
-        for (model, qid, key), reason in sorted(self.unjudged.items()):
-            print(f"  {model} {qid} {key}: {reason}")
-        if not production:
-            held_out = sum(queries[qid].held_out for _, qid, _ in refused)
-            print(f"  refused pairs, held-out: {held_out}")
-        for (model, qid, key), reason in sorted(refused.items()):
-            if production or not queries[qid].held_out:
+              f"{len(reasons['unjudged'])} unjudged pairs; {len(reasons['refused'])} refused pairs")
+        for label, rows in reasons.items():
+            if not production:
+                tuning = set(query_half_summary(query_set, {pair[1] for pair in rows})["tuning"])
+                visible = {pair: reason for pair, reason in rows.items() if pair[1] in tuning}
+                print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
+            else:
+                visible = rows
+            for (model, qid, key), reason in sorted(visible.items()):
                 print(f"  {model} {qid} {key}: {reason}")
         if self.second_model:
             print(f"second judge {self.second_model}: {self.agreement}")
@@ -390,9 +410,9 @@ def read_known_grades(query_set, artifacts, model, extra):
     return JudgingResult(judge_id, grades, 0, unjudged, refused)
 
 
-def grade_runs(query_set, artifacts, items, candidates, *, model=None, models_under_test=(),
+def grade_runs(query_set, artifacts, items, candidates, *, baseline_runs=(), model=None, models_under_test=(),
                gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS, extra_judgments=b""):
-    """Grade missing candidates and measure the judge's agreement with another family."""
+    """Grade scored candidates, plus the full stored pool and raw baseline top 10 for a new judge."""
     set_model = query_set.meta["judge_model"]
     model = model or set_model
     family, tested_families = check_judge_family(model, models_under_test, workers=workers)
@@ -401,17 +421,19 @@ def grade_runs(query_set, artifacts, items, candidates, *, model=None, models_un
     original = pool_grades(query_set)
     sample_model, sample = sample_grades(artifacts.read_sample(query_set) if use_stored else None)
     second_model = sample_model or (OPENAI_SECOND_JUDGE if family == "openai" else SECOND_JUDGE)
-    second_family = model_family(second_model)
-    if second_family == family:
-        raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {model}")
-    if second_family in tested_families:
-        raise ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test")
+    check_second_judge_family(model, family, second_model, tested_families)
 
     prompt = load_prompt(query_set, artifacts)
     judge = Judge(model, prompt)
     queries = {query.id: query for query in query_set.queries}
     if not use_stored:
         candidates = dict.fromkeys(original) | candidates
+        for run in baseline_runs:
+            for line in run.lines:
+                if standing_request(line) is not None:
+                    for hit in line["results"][:TOP]:
+                        pair = line["id"], item_key(hit["kind"], hit["id"])
+                        merge_candidate(candidates, pair, hit)
     grades, calls, unjudged, refused = _grade(judge, artifacts, items, queries, candidates,
                                              original if use_stored else {}, gateway_url, gateway_key_env, workers,
                                              extra=extra_judgments)

@@ -220,8 +220,7 @@ class ItemReads:
     def _load(self, key):
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
-        # Older caches for messages may contain their thread root's metadata.
-        target = self._cache_path("message-metadata-v2", key) if kind == "message" else self._cache_path(key)
+        target = self._cache_path("metadata", key)
         try:
             cached = json.loads(target.read_text(encoding="utf-8"))
             return ItemMetadata(cached["owner"], cached["created_at"])
@@ -264,8 +263,7 @@ class ItemReads:
         """Return rubric text, or None when neither Dispatch nor a seed has it."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
-        text_version = "judge-text-v2" if kind == "message" else "judge-text-v1"
-        target = self._cache_path(text_version, key, (block_id or "") if kind == "doc" else "")
+        target = self._cache_path("judge-text", key, (block_id or "") if kind == "doc" else "")
         try:
             text = json.loads(target.read_text(encoding="utf-8"))
         except FileNotFoundError:

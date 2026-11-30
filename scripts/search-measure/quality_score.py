@@ -53,15 +53,16 @@ class ScoredSide:
         return _summarize(query_set, self.per_query, self.seed)
 
 
-def failure_summary(query_set, failed_queries):
+def query_half_summary(query_set, query_ids):
+    """List tuning IDs in order and count held-out IDs without naming them."""
     tuning, held_out = [], 0
     for query in query_set.queries:
-        if query.id in failed_queries:
+        if query.id in query_ids:
             if query.held_out:
                 held_out += 1
             else:
                 tuning.append(query.id)
-    return {"tuning": tuning, "held_out": held_out}
+    return {"tuning": sorted(tuning), "held_out": held_out}
 
 
 def group_failure_counts(query_set, failed_queries):
@@ -220,7 +221,7 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
                 continue
             grade = judgments[pair]
             if grade is None:
-                continue
+                grade = 0
             if type(grade) is not int or not 0 <= grade <= 3:
                 raise ScoreRefused(f"{qid} {key}: expected a grade from 0 to 3")
             grades[key] = grade
@@ -248,7 +249,7 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
             if request is None:
                 failed_queries[qid] = line["requests"]
             degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
-            keys = [key for key, _ in ranked[label][qid] if key in pools[qid]]
+            keys = [key for key, _ in ranked[label][qid]]
             grades = [pools[qid][key] for key in keys]
             rank = next((i for i, grade in enumerate(grades, 1) if grade >= 2), None)
             ranks[qid] = rank

@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 from dispatch_read import DispatchRefused
 from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check
+from quality_judge import Judge, JudgePrompt
+from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, write_saved_run
 from quality_score import Estimate, boot_ci
 from quality_score_test import answer, request
@@ -63,6 +65,8 @@ def artifact_path(issue, name):
 
 
 class DispatchFixture:
+    base = "https://example.invalid"
+
     def __init__(self, rows):
         self.records = {}
         self.reads = []
@@ -143,7 +147,7 @@ class GateCommandTest(unittest.TestCase):
     def gate(self, *extras, status=0, aim="short", options=None):
         options = self.options if options is None else options
         args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE,
-                "--cache", str(self.root / "cache"), "--no-judge"]
+                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--no-judge"]
         if aim is not None:
             args.extend(["--aim", aim])
         return self.invoke([*args, *(word for pair in options.items() for word in pair), *extras], status)
@@ -167,6 +171,29 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(scores["full"]["verdict"], "pass")
         self.assertEqual(scores["keywords_only"]["verdict"], "fail")
         self.assertEqual(scores["keywords_only"]["lost_first_relevant_hit"], {"tuning": [self.tuning], "held_out": 1})
+
+    def test_new_judge_does_not_grade_excluded_hits_from_main(self):
+        excluded = "issue:ACME-4"
+        self.client.routes[f"/api/v1/issues/{REFERENCE_SET_ISSUE}"]["children"] = [{"key": "ACME-4"}]
+        for key in (ITEM, BAD, excluded):
+            issue = key.split(":", 1)[1]
+            self.client.routes[f"/api/v1/issues/{issue}"] = {
+                "children": [], "status": "todo", "title": f"Parcel {issue}",
+            }
+        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
+        options = self.options | {
+            "--main-full": self.write_run("main-with-excluded", "full", {self.held[0]: (excluded, ITEM)}),
+        }
+        args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE, "--aim", "short",
+                "--cache", str(self.root / "cache"), "--model-under-test", "none", "--judge-model", OTHER_MODEL]
+        with patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)):
+            out, _ = self.invoke([*args, *(word for pair in options.items() for word in pair)])
+        self.assertIn("Gate verdict: pass", out)
+        judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))
+        [artifact] = self.client.records[artifact_path(ISSUE, judge.filename)]
+        self.assertEqual({json.loads(line)["item"] for line in artifact.splitlines()}, {ITEM, BAD})
 
     def test_the_verdict_holds_only_both_with_failed_queries_as_misses_and_left_out(self):
         # SC2 and SC7 of INFRA-6680's spec v11 and cs-gate of its Verification v10. main's full search

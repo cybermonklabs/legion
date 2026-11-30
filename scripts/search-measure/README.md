@@ -130,6 +130,21 @@ The error gives the query ID and failure class and, when available, the HTTP sta
 
 - `gate-check` reads the change's first aimed classes and gate run count without scoring or writing a record.
 
+`score`, `outcome`, `production`, and `gate` require at least one `--model-under-test`, including with `--no-judge`.
+Repeat `--model-under-test MODEL` for each model under test.
+If the run tests no model, pass `--model-under-test none`. Do not combine `none` with a model name.
+Neither judge can share a family with any model under test.
+
+```bash
+python3 scripts/search-measure/score_set.py score --run trial=trial.jsonl.gz --model-under-test none
+python3 scripts/search-measure/score_set.py outcome --later-full full.jsonl.gz \
+  --later-keywords keywords.jsonl.gz --model-under-test none
+python3 scripts/search-measure/score_set.py production --model-under-test none
+python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD_COMMIT" --aim short \
+  --main-full main-full.jsonl.gz --main-keywords main-keywords.jsonl.gz \
+  --change-full change-full.jsonl.gz --change-keywords change-keywords.jsonl.gz --model-under-test none
+```
+
 The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judgments-<model>-<prompt-hash>.jsonl` for each judge.
 `run` saves answers to the local path given by `--out`.
 `score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
@@ -153,7 +168,9 @@ The judge records a `content_filter` response as a refusal and never asks the sa
 A refusal counts as grade 0 in the ranking and the pool.
 The run counts refusals and lists refused pairs under the same naming rule as failed searches.
 A malformed answer is retried once.
-If it is still malformed, the pair stays unjudged, is omitted from the metrics, and can be retried in a later run.
+If the answer is still malformed, or no read gives the item text, the pair stays unjudged.
+It stays at its rank with grade 0 in all scores and can be retried in a later run.
+The run counts and names unjudged pairs under the same rules as refused pairs.
 
 ## A run, end to end
 

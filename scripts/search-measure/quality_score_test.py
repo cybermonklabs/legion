@@ -270,7 +270,8 @@ class ScoreCommandTest(unittest.TestCase):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
         client = FixtureReads({})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
-                     "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory), "--no-judge"]
+                     "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory),
+                     "--model-under-test", "none", "--no-judge"]
         with (patch("score_set.ReadOnlyDispatch", return_value=client),
               patch("score_set.reference_tree", return_value={"ACME-40"}) as tree,
               patch("score_set.write_artifact") as upload):
@@ -318,7 +319,7 @@ class ScoreCommandTest(unittest.TestCase):
               redirect_stdout(stdout), redirect_stderr(io.StringIO())):
             self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
                                    "--run", f"trial={run_path}", "--cache", str(directory),
-                                   "--no-judge", "--no-save"]), 0)
+                                   "--model-under-test", "none", "--no-judge", "--no-save"]), 0)
         out = stdout.getvalue()
         self.assertRegex(out, r"\bA003\b", "the failed tuning-half query is not named")
         self.assertNotRegex(out, r"\bA002\b", "the failed held-out query is named")
@@ -348,7 +349,8 @@ class ScoreCommandTest(unittest.TestCase):
               patch("score_set.reference_tree", return_value=set()),
               redirect_stdout(stdout), redirect_stderr(stderr)):
             status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
-                           "--run", f"trial={run_path}", "--cache", str(directory), "--no-judge", "--no-save"])
+                           "--run", f"trial={run_path}", "--cache", str(directory),
+                           "--model-under-test", "none", "--no-judge", "--no-save"])
         out = stdout.getvalue() + stderr.getvalue()
         self.assertRegex(out, r"\bA003\b", "the query with no answer is neither refused nor named")
         if status == 0:
@@ -374,8 +376,8 @@ class ScoreCommandTest(unittest.TestCase):
                       patch("score_set.reference_tree", return_value=set()),
                       redirect_stdout(stdout), redirect_stderr(stderr)):
                     status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
-                                   "--run", f"trial={run_path}", "--cache", str(directory), "--no-judge",
-                                   "--no-save"])
+                                   "--run", f"trial={run_path}", "--cache", str(directory),
+                                   "--model-under-test", "none", "--no-judge", "--no-save"])
                 self.assertEqual(status, 1, stdout.getvalue())
                 self.assertRegex(stderr.getvalue(), r"\bA003\b")
 
@@ -393,7 +395,8 @@ class ScoreCommandTest(unittest.TestCase):
               patch("score_set.reference_tree", return_value=set()),
               redirect_stdout(stdout), redirect_stderr(stderr)):
             status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
-                           "--run", f"trial={run_path}", "--cache", str(directory), "--no-judge", "--no-save"])
+                           "--run", f"trial={run_path}", "--cache", str(directory),
+                           "--model-under-test", "none", "--no-judge", "--no-save"])
         self.assertEqual(status, 1, stdout.getvalue())
         for qid in ids[1:]:
             with self.subTest(qid=qid):

@@ -89,7 +89,7 @@ class OutcomeTest(unittest.TestCase):
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, full)
         args = ["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
                 "--later-full", str(self.later["full"]), "--later-keywords", str(self.later["keywords_only"]),
-                "--cache", str(self.directory / "cache"), *extra]
+                "--cache", str(self.directory / "cache"), "--model-under-test", "none", *extra]
         if local_baseline:
             args.extend(["--baseline", str(self.baseline)])
         if not judge:
@@ -131,7 +131,7 @@ class OutcomeTest(unittest.TestCase):
             out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
                                     "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
                                     "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
-                                    "--judgments", str(self.grades)], expected=1)
+                                    "--model-under-test", "none", "--judgments", str(self.grades)], expected=1)
         self.assertEqual(out, "")
         for qid in missing:
             self.assertRegex(err, rf"\b{qid}\b")
@@ -253,7 +253,7 @@ class OutcomeTest(unittest.TestCase):
                 patch("score_set.ReadOnlyDispatch", return_value=self.client), \
                 patch("score_set.write_artifact", side_effect=upload):
             out, _ = self.invoke(["production", "--set-issue", ISSUE, "--baseline", str(baseline),
-                                  "--cache", str(self.directory / "cache"), "--no-judge"])
+                                  "--cache", str(self.directory / "cache"), "--model-under-test", "none", "--no-judge"])
         first, last = server.requests
         self.assertNotIn("keywords_only", first[2])
         self.assertEqual(last[2]["keywords_only"], ["true"])
