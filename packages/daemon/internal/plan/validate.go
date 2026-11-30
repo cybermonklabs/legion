@@ -80,15 +80,16 @@ const notYet = " This release of Legion does not carry it out yet."
 type cause int
 
 // The kinds, in the order the checks find them. Some give one reason in a plan at most (the plan's
-// tasks, its tasks that no task needs, no task block); the others give one for each item.
+// tasks, its tasks that no task needs, its tasks that merge, no task block); the others give one
+// for each item.
 const (
 	manyTasks cause = iota
 	manySinks
+	manyMerges
 	roleBlock
 	taskNeeds
 	taskOwner
 	taskPartOf
-	taskMerges
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -108,11 +109,11 @@ const (
 var causeWords = [causes]string{
 	manyTasks:              "plans of more than one task",
 	manySinks:              "plans of more than one task that no task needs",
+	manyMerges:             "plans in which more than one task merges",
 	roleBlock:              "roles the plan defines",
 	taskNeeds:              "tasks that need other tasks",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
-	taskMerges:             "tasks that name merges",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key",
 	roleTwice:              "roles a task names at two steps",
@@ -241,7 +242,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {
-			if _, ok := d.Roles[step.Role]; ok || defined[step.Role] || refused[step.Role] {
+			if d.Defines(step.Role) || defined[step.Role] || refused[step.Role] {
 				continue
 			}
 			refused[step.Role] = true
@@ -446,16 +447,14 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 }
 
 // Supported is what this release does not carry out yet: more than one task, more than one
-// task that no task needs (Sinks, over the task ids FromBlocks reads), whose work would each
-// merge by itself where this release merges an issue's work as one change, a role block, and,
-// for each task, `needs`, `owner`, a task that is a part of another (Places) and `merges`, each
-// key but the owner's on acceptance, acceptance with no key, a role named at two steps, no
-// implementer, and each step of a role that reads the implementer's pull request with no
-// implementer step before it. Its steps stand in any other order: the planner at any place, and
-// the tester, the reviewer and the acceptance in any order after the implementer. A task that
-// names no steps runs the project's default steps, which the configuration loader holds to these
-// same checks, so none of its step causes apply. Its reasons are bounded as reasons bounds each
-// kind.
+// task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
+// for each task, `needs`, `owner`, a task that is a part of another (Places), each key but the
+// owner's on acceptance, acceptance with no key, a role named at two steps, no implementer,
+// and each step of a role that reads the implementer's pull request with no implementer step
+// before it. Its steps stand in any other order: the planner at any place, and the tester, the
+// reviewer and the acceptance in any order after the implementer. A task that names no steps
+// runs the project's default steps, which the configuration loader holds to these same checks,
+// so none of its step causes apply. Its reasons are bounded as reasons bounds each kind.
 func Supported(p Plan) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
@@ -469,7 +468,12 @@ func Supported(p Plan) []Refusal {
 	}
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and the work of each would merge by itself.", len(sinks), listed(sinks))
+			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
+		})
+	}
+	if merging := Merging(p.Tasks); len(merging) > 1 {
+		found.yet(manyMerges, "", func() string {
+			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
 	for _, role := range p.RoleBlocks {
@@ -492,9 +496,6 @@ func taskReasons(t Task, found *reasons) {
 	}
 	if t.PartOf != "" {
 		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
-	}
-	if t.Merges {
-		found.yet(taskMerges, t.ID, func() string { return fmt.Sprintf("task %s names merges.", t.ID) })
 	}
 	if t.NamesSteps() {
 		stepReasons(t, found)

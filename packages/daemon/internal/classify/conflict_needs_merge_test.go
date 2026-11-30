@@ -16,8 +16,7 @@ import (
 // before merging (MergeComesNext) - retro, or accepting where no step of the task follows the
 // acceptance, which on the default steps is every accepting, or held from one of them - nothing is
 // acted on, whatever the rules: the conflict waits for merging, where the merger merges the base
-// forward (cybermonklabs/legion#4979). On a task whose acceptance a step follows, accepting is
-// decided as testing and reviewing are, and its retro waits for merging as every retro does. A
+// forward. Testing and active review do not request a merge for any rule. A
 // required context is green by a check run on the head that succeeded, or by a success status the
 // record keeps for the head once a settlement stands for it; a failed run, a run or a status of
 // another head, and a status kept while no settlement stands for the head are not green. Each
@@ -69,26 +68,30 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 			[]phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}, green, nil, record.ConflictRulesUnread},
 		{"retro of a task whose acceptance a step follows, under a strict ruleset", issueIn(phase.Retro), reviewedAfter, green, strict, ""},
 		{"merging of a task whose acceptance a step follows", issueIn(phase.Merging), reviewedAfter, green, requires("ci"), record.ConflictMergeNext},
-		{"testing, no rules read", issueIn(phase.Testing), phase.Order, green, nil, record.ConflictRulesUnread},
+		{"testing, no rules read", issueIn(phase.Testing), phase.Order, green, nil, ""},
 		{"reviewing, the read failed under what would be a strict ruleset", issueIn(phase.Reviewing), phase.Order, green,
-			&record.BaseRules{Required: []string{"ci"}, Strict: true, Unread: "HTTP 502"}, record.ConflictRulesUnread},
+			&record.BaseRules{Required: []string{"ci"}, Strict: true, Unread: "HTTP 502"}, ""},
 		{"implementing, a strict ruleset with every check green", issueIn(phase.Implementing), phase.Order, green, strict, record.ConflictRequiresCurrent},
-		{"testing, a required check with no run", issueIn(phase.Testing), phase.Order, settled(nil), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a required check whose run failed", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{failed}), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, one of two required checks green", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{passed("ci", head)}), requires("ci", "pr-title"), record.ConflictCheckNotGreen},
-		{"testing, a required check that passed on another head", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{passed("ci", other)}), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a required status kept for another head", issueIn(phase.Testing), phase.Order,
+		{"testing, a required check with no run", issueIn(phase.Testing), phase.Order, settled(nil), requires("ci"), ""},
+		{"testing, a required check whose run failed", issueIn(phase.Testing), phase.Order, settled([]record.AttemptRun{failed}), requires("ci"), ""},
+		{"held from testing, a required check with no run", heldFrom(phase.Testing), phase.Order, settled(nil), requires("ci"), ""},
+		{"testing, a required check with no run under a strict ruleset", issueIn(phase.Testing), phase.Order, settled(nil), strict, ""},
+		{"reviewing, a required check with no run", issueIn(phase.Reviewing), phase.Order, settled(nil), requires("ci"), ""},
+		{"reviewing, a required check whose run failed", issueIn(phase.Reviewing), phase.Order, settled([]record.AttemptRun{failed}), requires("ci"), ""},
+		{"implementing, one of two required checks green", issueIn(phase.Implementing), phase.Order, settled([]record.AttemptRun{passed("ci", head)}), requires("ci", "pr-title"), record.ConflictCheckNotGreen},
+		{"implementing, a required check that passed on another head", issueIn(phase.Implementing), phase.Order, settled([]record.AttemptRun{passed("ci", other)}), requires("ci"), record.ConflictCheckNotGreen},
+		{"implementing, a required status kept for another head", issueIn(phase.Implementing), phase.Order,
 			settled(nil, keptStatus("ci", record.CommitStatusSuccess, 1, other)), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a required status that failed", issueIn(phase.Testing), phase.Order,
+		{"implementing, a required status that failed", issueIn(phase.Implementing), phase.Order,
 			settled(nil, keptStatus("ci", record.CommitStatusFailure, 1, head)), requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, a success status while no settlement stands for the head", issueIn(phase.Testing), phase.Order, unsettled, requires("ci"), record.ConflictCheckNotGreen},
-		{"testing, every required check green by a run", issueIn(phase.Testing), phase.Order, green, requires("ci", "pr-title"), ""},
-		{"reviewing, a required check green by a success status of the settled head", issueIn(phase.Reviewing), phase.Order,
+		{"implementing, a success status while no settlement stands for the head", issueIn(phase.Implementing), phase.Order, unsettled, requires("ci"), record.ConflictCheckNotGreen},
+		{"implementing, every required check green by a run", issueIn(phase.Implementing), phase.Order, green, requires("ci", "pr-title"), ""},
+		{"implementing, a required check green by a success status of the settled head", issueIn(phase.Implementing), phase.Order,
 			settled([]record.AttemptRun{passed("pr-title", head)}, keptStatus("ci", record.CommitStatusSuccess, 1, head)), requires("ci", "pr-title"), ""},
 		{"implementing, a plan with no rulesets: nothing is required", issueIn(phase.Implementing), phase.Order, settled(nil), &record.BaseRules{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ConflictNeedsMerge(tc.issue, tc.line, tc.rules, GreenContexts(tc.pr))
+			got := ConflictNeedsMerge(tc.issue, tc.line, &tc.pr, nil, tc.rules, GreenContexts(tc.pr))
 			if got != tc.want {
 				t.Fatalf("ConflictNeedsMerge = %q, want %q", got, tc.want)
 			}
@@ -103,4 +106,43 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing.T) {
+	const head = "h2"
+	issue := record.Issue{Phase: phase.Reviewing}
+	reviewer := record.PhaseRow{HandoffRecord: "review", HandoffCommit: head}
+	requiresCI := &record.BaseRules{Required: []string{"ci"}, Strict: true}
+	for _, tc := range []struct {
+		name   string
+		checks record.HeadChecks
+		runs   []record.AttemptRun
+		rules  *record.BaseRules
+		want   record.ConflictWhy
+	}{
+		{name: "required check missing", checks: record.HeadChecksConcluded, rules: requiresCI, want: record.ConflictCheckNotGreen},
+		{name: "other check running", checks: record.HeadChecksRunning, rules: requiresCI},
+		{name: "rollup unread", checks: record.HeadChecksUnread, rules: requiresCI},
+		{name: "required check failed", checks: record.HeadChecksConcluded, runs: []record.AttemptRun{{Name: "ci", Head: head, Conclusion: record.RunFailed}}, rules: requiresCI},
+		{name: "required check ran on old head", checks: record.HeadChecksConcluded, runs: []record.AttemptRun{{Name: "ci", Head: "h1"}}, rules: requiresCI, want: record.ConflictCheckNotGreen},
+		{name: "rules unread", checks: record.HeadChecksConcluded, want: record.ConflictRulesUnread},
+		{name: "rules unread while a check runs", checks: record.HeadChecksRunning},
+		{name: "strict rules alone", checks: record.HeadChecksConcluded, rules: &record.BaseRules{Strict: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head,
+				HeadChecks: tc.checks, CheckRuns: tc.runs}
+			if got := ConflictNeedsMerge(issue, phase.Order, &pr, &reviewer, tc.rules, GreenContexts(pr)); got != tc.want {
+				t.Errorf("ConflictNeedsMerge = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// Held from reviewing is no technical handoff: the reviewer's round defers the conflict.
+	t.Run("held from reviewing", func(t *testing.T) {
+		held := record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Reviewing}}
+		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head}
+		if got := ConflictNeedsMerge(held, phase.Order, &pr, &reviewer, nil, nil); got != "" {
+			t.Errorf("ConflictNeedsMerge = %q, want none", got)
+		}
+	})
 }

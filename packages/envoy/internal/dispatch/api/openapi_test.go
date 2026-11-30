@@ -348,6 +348,7 @@ func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 // no route. So a client sends every other member, as_of among them, to the second path
 // (everyBuildReadsSearch in packages/contracts), and the second path declares as_of.
 func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
+	t.Parallel()
 	type parameter struct {
 		Name string `json:"name"`
 		In   string `json:"in"`
@@ -675,6 +676,7 @@ func openAPITaggedRequired(goType reflect.Type) []string {
 // opened_event_id is required on every ask shape, and each transition body (PUT …/state) is a
 // union keyed by state.
 func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
+	t.Parallel()
 	documents, err := openAPIDocuments()
 	if err != nil {
 		t.Fatalf("emit the documents: %v", err)
@@ -929,6 +931,7 @@ func openAPIAt(node map[string]any, path ...string) map[string]any {
 // only /api/v1 answers is no code of the list. Each operation's own list is drawn from it, at the
 // same statuses.
 func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
+	t.Parallel()
 	var document openAPIDocumentForTest
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
@@ -992,6 +995,7 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 // or with a member the list's item
 // does not hold, fails here.
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
+	t.Parallel()
 	var document map[string]any
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)

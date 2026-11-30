@@ -17,9 +17,9 @@ name: CI job test
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh), the Bun suites of
-# scripts/ and the live proofs' libraries. Its `test` output is held back on a pull request without
-# the label full-ci or lane:test, so it runs in the merge queue
+# script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
+# the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
+# pull request without the label full-ci or lane:test, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
@@ -159,8 +159,8 @@ jobs:
       # prints each one's log. A
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
-      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh and
-      # check-go-work-sum.test.sh after setup-go.
+      # go-cache-working-set.test.sh, testcontainers_links.test.sh, go-legs.test.sh,
+      # check-go-work-sum.test.sh and red-at-base.test.sh after setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -270,6 +270,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_private_names_keys_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
 
+      - name: Test changelog fragment warnings
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_changelog_fragments_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-changelog-fragments.test.sh .github/scripts/check-changelog-fragments.test.sh
+
       - name: Test the plugin-name check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_plugin_names_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
@@ -334,9 +338,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"merge_group_cancels_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
 
-      - name: Test the cancel-started act's read of the run list (a stand-in gh)
+      - name: Test the merge queue's cancel acts and their report (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"cancel_started_act_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
+
+      - name: Test the check and the masks of the CI results secret (placeholder values)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_results_private_forms_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
 
       - name: Test the main bypass check's decision
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"main_bypass_check_test"')
@@ -458,7 +466,8 @@ jobs:
       # a scratch pair of modules, the build-cache prune's builds of a scratch module, the
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
       # a scratch module, the go.work.sum check's download of the root workspace, its harness's
-      # downloads over fixture workspaces from a file proxy and the build-tag lister, none of which
+      # downloads over fixture workspaces from a file proxy, the build-tag lister and the go test
+      # runs of the red-at-base harness's scratch repository, none of which
       # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
       # three modules that a job without one of its own reads.
       - id: setup-go
@@ -468,6 +477,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+
+      # After setup-go: its scratch repository runs go test, and bun test, at a base commit.
+      - name: Test the red-at-base tool (a scratch repository)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"red_at_base_test"')
+        run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
 
       # The filters this run's changes job computed, which no file of the repository holds: one
       # case of the check below holds them to what this repository's Bun jobs compile and read, and
@@ -725,9 +739,11 @@ jobs:
 
       # scripts/e2e/lib is no workspace either. Its tsconfig.json takes every TypeScript file under
       # the directory (`**/*.ts`): the read tools and the step models comparator, and every other
-      # script, fixture and test there. The answers of the plan ratings read and the step records
-      # read are typed to the contract. The root package pins their TypeScript and Bun types. The
-      # tests themselves run in the test job's bun test of scripts/e2e/lib.
+      # script, fixture and test there. It takes the TypeScript drivers beside it in scripts/e2e
+      # too (`../*.ts`), which the live proofs run and no other program compiles. The answers of
+      # the plan ratings read and the step records read are typed to the contract. The root
+      # package pins their TypeScript and Bun types. The tests themselves run in the test job's
+      # bun test of scripts/e2e/lib.
       - name: Typecheck the e2e scripts and their tests
         run: bunx tsc --noEmit -p scripts/e2e/lib
 
