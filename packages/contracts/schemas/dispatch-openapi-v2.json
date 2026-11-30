@@ -38063,25 +38063,13 @@
       "PassCounts": {
         "additionalProperties": false,
         "properties": {
-          "graphql_points": {
-            "type": "integer"
-          },
-          "graphql_queries": {
-            "type": "integer"
-          },
           "heads": {
             "type": "integer"
           },
           "heads_known": {
             "type": "integer"
           },
-          "heads_over_rest": {
-            "type": "integer"
-          },
           "records": {
-            "type": "integer"
-          },
-          "rest_not_modified": {
             "type": "integer"
           },
           "rest_requests": {
@@ -38089,44 +38077,10 @@
           }
         },
         "required": [
-          "graphql_queries",
-          "graphql_points",
           "rest_requests",
-          "rest_not_modified",
-          "heads_over_rest",
           "records",
           "heads",
           "heads_known"
-        ],
-        "type": "object"
-      },
-      "PassCursor": {
-        "additionalProperties": false,
-        "properties": {
-          "counted": {
-            "type": "boolean"
-          },
-          "from": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "number": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "repository": {
-            "type": "string"
-          },
-          "rest": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "repository",
-          "from",
-          "number",
-          "rest",
-          "counted"
         ],
         "type": "object"
       },
@@ -38137,16 +38091,6 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PassCounts"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "cursor": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PassCursor"
               },
               {
                 "type": "null"
@@ -38181,8 +38125,7 @@
           "started_at",
           "ended_at",
           "state",
-          "counts",
-          "cursor"
+          "counts"
         ],
         "type": "object"
       },
