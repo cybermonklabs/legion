@@ -394,11 +394,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
 		// overlay mount the configuration gained after it was created, and a start naming either
 		// would refuse to run and never register — never working in a pod kept until its release,
-		// nor answering a round over drift that breaks the pod (INFRA-484). So the role is told the
-		// overlays the pod was made with that it can be shown to hold (keptOverlays). Where the
-		// stored template says nothing the daemon can read, it cannot tell what the pod carries, and
-		// the launch replaces the pod where it stands, which is what every launch into a drifted pod
-		// did before the round existed.
+		// nor answering a round over drift that breaks the pod. So the role is told the overlays
+		// the pod was made with that it can be shown to hold (keptOverlays). Where the stored
+		// template says nothing the daemon can read, it cannot tell what the pod carries, and the
+		// launch replaces the pod where it stands, which is what every launch into a drifted pod did
+		// before the round existed.
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
 			replace = true
@@ -604,11 +604,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// A launch that keeps a pod lacking an entry a launch building the pod now would tell its role
 	// says so once its start is sent, in one line naming every entry it left out, whatever its
-	// source (keptPod.leftOut): the role runs without them until the pod's idle release. A launch
+	// source (keptPod.leftOut): the role runs without them until the pod is replaced. A launch
 	// that builds its pod, or leaves nothing out, writes no such line, and nor does one that fails
 	// before its start.
 	if l.kept != nil && len(l.kept.leftOut) > 0 {
-		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod's idle release",
+		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
 			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.overlaysRecord)
 	}
@@ -745,8 +745,8 @@ const (
 	recordedOverlaySource = "recorded"
 	// overlayNotRecorded is why a launch that keeps a pod with a record leaves out an entry the
 	// configuration names and the record does not: the role is told the entries the pod was made
-	// for until the pod's idle release, so the entry is not told even where the pod holds a file
-	// at it.
+	// for until the pod is replaced, so the entry is not told even where the pod holds a file at
+	// it.
 	overlayNotRecorded = "not in the pod's record"
 )
 

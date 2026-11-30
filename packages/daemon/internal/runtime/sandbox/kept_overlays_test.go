@@ -35,7 +35,7 @@ const notRecordedReason = "not in the pod's record"
 
 // leavesOutMessage is the line a launch that keeps a pod writes once it has sent its role's start,
 // where it leaves out an entry a launch building the pod now would tell that role (relaunch).
-const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod's idle release"
+const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced"
 
 // leftOutLines are the lines of logs a launch that kept its pod wrote for the entries it left out
 // (leavesOutMessage).
@@ -225,7 +225,7 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 		shown overlayAnswer
 	}{
 		{"added-entry-the-pod-holds", heldEntry, overlayAnswer{hold: overlayHeld, volume: "dir"}},
-		{"added-image-entry", imageOverlay, overlayAnswer{hold: overlayUnseen, noPodMount: true, noConfiguredMount: true}},
+		{"added-image-entry", imageOverlay, overlayAnswer{hold: overlayImageFile}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(directory(builtEntry)))

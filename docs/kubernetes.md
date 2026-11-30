@@ -11647,7 +11647,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
   (beside the block's other volumes and mounts).
   The example mounts the whole ConfigMap as a directory with no `items`, so a kept pod's template does not show which of its files the pod holds:
-  a pod made with the settings overlays record tells its roles the recorded files under that mount, and a pod made before the record tells none of them until its idle release ("A kept pod with no record" below).
+  a pod made with the settings overlays record tells its roles the recorded files under that mount, and a pod made before the record tells none of them until it is replaced ("A kept pod with no record" below).
   A ConfigMap or Secret volume whose `items` list each file, mounted as a directory or by `sub_path`, is one whose files the template shows ("Which files a kept pod holds" below).
 
 - Both runtimes name a role's own files right after the operator's overlays, so each outranks them, and Legion names no overlay of its own anywhere in the list: it writes none.
@@ -11686,7 +11686,7 @@ each issue's pod (every role of it alike) and the image probe's.
   that list replaces the `pod.env` value, so a role told none of them is told an empty `PI_CONFIG_FILES`, or no such variable where `pod.env` sets none.
   It has to be:
   Oh My Pi refuses to start on an entry whose file is not there, so a role told the configuration's current list could name a file its pod was made too early to hold, and would never start.
-  Three things follow until the pod's idle release, when the issue's next pod is made from the configuration as it then reads.
+  Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
   A recorded entry under a mount whose files the template does not show is told even after its key left the ConfigMap or Secret, and Oh My Pi then refuses to start, as it did before the record existed.
@@ -11711,14 +11711,14 @@ each issue's pod (every role of it alike) and the image probe's.
   A launch keeps such a pod as it keeps any pod whose drift only drains, and tells its role the configuration's current entries that the pod holds, in the configuration's order, then the files of its unit's arms that the pod holds.
   No update round opens over a pod for its missing record, and none for a change of an overlay's mount, its volume or the list of entries alone:
   no reading of drift reads the record, and a role's overlays are drift that drains.
-  Until its idle release such a pod tells its role no entry under a mount whose files the template does not show (a ConfigMap or Secret with no `items` or an optional one, a claim, an NFS export, an `emptyDir`), since no record says the pod was made with it.
+  Such a pod, until it is replaced, tells its role no entry under a mount whose files the template does not show (a ConfigMap or Secret with no `items` or an optional one, a claim, an NFS export, an `emptyDir`), since no record says the pod was made with it.
   Two more limits hold until then.
   An overlay the configuration renamed is told under its new path alone, so the role runs without that overlay unless the pod holds a file at the new path.
   A change of the entries' order reaches the pod.
 
 - **The line a kept launch writes for what it leaves out.**
   A launch that keeps a pod and leaves out any entry writes one warning, once the role's start is sent (`relaunch`, `internal/runtime/sandbox/relaunch.go`):
-  `sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod's idle release`.
+  `sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced`.
   An entry is left out where the pod is not shown to hold it, whether it is a recorded entry, a configured one of a pod with no record or a file of the unit's arms, and where a launch building a pod now would tell it to the role and the pod's record does not hold it.
   Its fields are `issue`, `role`, `generation`, `pod` (the pod's UID), `leftOut`, `notCarried` and `record`.
   `leftOut` names each entry left out once, as `<source> <file>: <why>`.

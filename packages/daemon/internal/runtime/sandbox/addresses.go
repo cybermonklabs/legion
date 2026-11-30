@@ -897,7 +897,8 @@ func holderMount(mounts []corev1.VolumeMount, file string) *corev1.VolumeMount {
 }
 
 // overlayHold is what a kept pod's stored template shows of one overlay entry (overlayHolding):
-// that the pod holds a file there, that it holds none, or that the template cannot say.
+// that the pod holds a file there, that it holds none, or that the template cannot say; and, for
+// an entry no mount of the pod is at or above, whether the configuration mounts it.
 type overlayHold int
 
 const (
@@ -911,21 +912,23 @@ const (
 	// overlayAbsent is an entry the pod surely holds no file at: the volume that holds the path
 	// writes nothing there, or is a directory there.
 	overlayAbsent
+	// overlayImageFile is an entry no mount of the pod is at or above, and none of the operator's
+	// mounts (runtime.kubernetes.pod volume_mounts) either: a file of the image, which neither the
+	// pod nor the configuration mounts.
+	overlayImageFile
+	// overlayMountedSince is an entry no mount of the pod is at or above while one of the
+	// operator's mounts is: the configuration mounts it and the pod does not, so it was mounted
+	// since the pod was made.
+	overlayMountedSince
 )
 
 // overlayAnswer is the held test's answer for one overlay entry of a kept pod (overlayHolding),
 // and what told decides from. volume is the volume the deepest mount of the pod at or above the
 // entry names, which the reason an absent entry is left out names; "" where no mount of the pod
-// is at or above it. noPodMount is whether none is. noConfiguredMount is set beside noPodMount
-// alone, and is whether none of the operator's mounts (runtime.kubernetes.pod volume_mounts) is at
-// or above the entry either: such an entry is a file of the image, which neither the pod nor the
-// configuration mounts, while an entry the configuration mounts and the pod does not was mounted
-// since the pod was made.
+// is at or above it (overlayImageFile, overlayMountedSince).
 type overlayAnswer struct {
-	hold              overlayHold
-	volume            string
-	noPodMount        bool
-	noConfiguredMount bool
+	hold   overlayHold
+	volume string
 }
 
 // overlayHolding is the held test: whether a kept pod whose container's mounts are seen, as a role
@@ -934,7 +937,7 @@ type overlayAnswer struct {
 // call: the configuration may have changed since the pod was made, and a ConfigMap or Secret as
 // the cluster holds it now says nothing of what the kubelet found when it set the pod up. The
 // operator's mounts are read only where no mount of the pod is at or above the entry, to tell a
-// file of the image from an entry mounted since (overlayAnswer).
+// file of the image from an entry mounted since (overlayImageFile, overlayMountedSince).
 //
 // The deepest mount of the pod at or above the entry decides, as the kernel resolves the path
 // (holderMount): a deeper mount hides a shallower one, and a mount below the entry holds nothing
@@ -954,7 +957,10 @@ func (r *Runtime) overlayHolding(seen []corev1.VolumeMount, volumes []corev1.Vol
 	file = path.Clean(file)
 	mount := holderMount(seen, file)
 	if mount == nil {
-		return overlayAnswer{noPodMount: true, noConfiguredMount: holderMount(r.pod.VolumeMounts, file) == nil}
+		if holderMount(r.pod.VolumeMounts, file) == nil {
+			return overlayAnswer{hold: overlayImageFile}
+		}
+		return overlayAnswer{hold: overlayMountedSince}
 	}
 	answer := overlayAnswer{volume: mount.Name}
 	at := slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
@@ -1090,22 +1096,25 @@ func sourceHolds(source corev1.VolumeProjection, at string) overlayHold {
 // told is whether a role started in the kept pod is told the overlay entry this answer is for, in
 // its PI_CONFIG_FILES, given whether the pod's record holds the entry (inRecord), and why where it
 // is left out. Oh My Pi refuses to start on an entry that is not there, so a role is told only what
-// the pod can be shown to hold: a held entry always, and an absent one never. An unseen entry is
-// told only where the pod's record says the pod was made with it, save one: an entry no mount
-// holds, in the pod or in the configuration, is a file of the image, which this daemon has no
-// mount to read it by, and it is told as written, as an operator's own entries always were.
+// the pod can be shown to hold: a held entry always, and an absent one never. An unseen entry, and
+// one mounted since the pod was made, is told only where the pod's record says the pod was made
+// with it. A file of the image is one this daemon has no mount to read it by, and it is told as
+// written, as a launch that builds its pod tells it.
 func (a overlayAnswer) told(inRecord bool) (told bool, why string) {
-	switch {
-	case a.hold == overlayHeld:
+	switch a.hold {
+	case overlayHeld, overlayImageFile:
 		return true, ""
-	case a.hold == overlayAbsent:
+	case overlayAbsent:
 		return false, "volume " + a.volume + " projects no item at it"
-	case a.noPodMount && a.noConfiguredMount, inRecord:
-		return true, ""
-	case a.noPodMount:
-		return false, "no mount of the pod holds it, while the configuration mounts it"
+	case overlayMountedSince:
+		why = "no mount of the pod holds it, while the configuration mounts it"
+	default:
+		why = "the daemon cannot see it and the pod's record does not hold it"
 	}
-	return false, "the daemon cannot see it and the pod's record does not hold it"
+	if inRecord {
+		return true, ""
+	}
+	return false, why
 }
 
 // volumeFillName names what the volume called name among volumes is filled from, by the fields

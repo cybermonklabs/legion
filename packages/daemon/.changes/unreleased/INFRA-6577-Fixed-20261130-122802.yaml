@@ -12,16 +12,16 @@ body: |-
     template alone, and a file under a mount whose files the template does not show (a ConfigMap
     or Secret with no `items` or an optional one, a claim, NFS, an `emptyDir`) is told only where
     the record names it. An entry the operator drops keeps reaching a kept pod made with it until
-    the pod's idle release, or until the controller replaces the pod with `replace_pod`. A pod made
-    before this release carries no record: until its idle release it is told the configuration's
-    current entries that it can be shown to hold, in the configuration's order, so it leaves out
-    every file under such a mount, and an overlay renamed since reaches it without its old file. No
-    update round opens over it for that. A launch that keeps a pod and leaves out any entry writes
-    one warning once its start is sent, `sandbox runtime: the pod this launch keeps cannot be shown
-    to hold these settings overlays, so its role starts without them until the pod's idle
-    release`, with `issue`, `role`, `generation`, `pod`, `leftOut`, `notCarried` and `record`. It
-    replaces the warning a launch wrote for each arm whose files a kept pod lacked, so an exposure
-    analysis now counts a unit out of an arm by `notCarried`. A launch spec that sets
+    the pod is replaced, as an issue pod is at its idle release or when the controller replaces it
+    with `replace_pod`. A pod made before this release carries no record: until it is replaced it is
+    told the configuration's current entries that it can be shown to hold, in the configuration's
+    order, so it leaves out every file under such a mount, and an overlay renamed since reaches it
+    without its old file. No update round opens over it for that. A launch that keeps a pod and
+    leaves out any entry writes one warning once its start is sent, `sandbox runtime: the pod this
+    launch keeps cannot be shown to hold these settings overlays, so its role starts without them
+    until the pod is replaced`, with `issue`, `role`, `generation`, `pod`, `leftOut`, `notCarried`
+    and `record`. It replaces the warning a launch wrote for each arm whose files a kept pod lacked,
+    so an exposure analysis now counts a unit out of an arm by `notCarried`. A launch spec that sets
     `PI_CONFIG_FILES` is now refused (`Env sets PI_CONFIG_FILES, which the runtime sets itself`).
 time: 2026-11-30T12:28:02Z
 custom:

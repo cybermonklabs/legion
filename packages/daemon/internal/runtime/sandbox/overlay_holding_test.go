@@ -106,11 +106,14 @@ func toldName(told bool, why string) string {
 
 // describeAnswer names every field of the held test's answer.
 func describeAnswer(a overlayAnswer) string {
-	hold := map[overlayHold]string{overlayHeld: "held", overlayAbsent: "absent", overlayUnseen: "unseen"}[a.hold]
+	hold := map[overlayHold]string{
+		overlayHeld: "held", overlayAbsent: "absent", overlayUnseen: "unseen",
+		overlayImageFile: "a file of the image", overlayMountedSince: "mounted since the pod was made",
+	}[a.hold]
 	if hold == "" {
 		hold = fmt.Sprintf("hold %d", a.hold)
 	}
-	return fmt.Sprintf("%s (volume %q, no mount of the pod %v, no mount of the configuration %v)", hold, a.volume, a.noPodMount, a.noConfiguredMount)
+	return fmt.Sprintf("%s (volume %q)", hold, a.volume)
 }
 
 func item(key, path string) corev1.KeyToPath { return corev1.KeyToPath{Key: key, Path: path} }
@@ -184,11 +187,10 @@ func acmeConfiguration() Pod {
 // A kept pod's held test reads the pod's own stored template, and nothing else, to say whether the
 // pod holds a file at an overlay entry: the deepest mount at or above the entry, as the kernel
 // resolves the path, decides, and the volume that mount names answers by its kind, its items, its
-// optional flag and the shape of the mount (each row is the approved table's key). The
-// configuration is read only to tell a file of the image from an entry mounted since the pod was
-// made; no configured volume, item or subPath, and no object the API server holds, moves an
-// answer. Each row checks the answer and what a role started in the pod is told of the entry, with
-// a record of the pod holding it and without one.
+// optional flag and the shape of the mount. The configuration is read only to tell a file of the
+// image from an entry mounted since the pod was made; no configured volume, item or subPath, and
+// no object the API server holds, moves an answer. Each row checks the answer and what a role
+// started in the pod is told of the entry, with a record of the pod holding it and without one.
 func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 	t.Parallel()
 	r := runtimeWithOptions(t, func(o *Options) { o.Pod = acmeConfiguration() })
@@ -202,10 +204,10 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		cases   []heldCase
 	}{
 		{"k1-image-file", elsewhere, []corev1.Volume{scratch}, []heldCase{
-			{"/usr/share/acme/overlay.yml", overlayAnswer{hold: overlayUnseen, noPodMount: true, noConfiguredMount: true}, "", ""},
+			{"/usr/share/acme/overlay.yml", overlayAnswer{hold: overlayImageFile}, "", ""},
 		}},
 		{"k2-mount-added-since", elsewhere, []corev1.Volume{scratch}, []heldCase{
-			{"/etc/acme/added.yml", overlayAnswer{hold: overlayUnseen, noPodMount: true}, "", addedSinceReason},
+			{"/etc/acme/added.yml", overlayAnswer{hold: overlayMountedSince}, "", addedSinceReason},
 		}},
 		{"k3-subpath-item", []corev1.VolumeMount{
 			fileMount("overlays", "/etc/acme/role.yml", "role.yml"),
@@ -639,7 +641,7 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 			heldAt(ompAgentDir+"/models.yml", "operator-route"),
 			heldAt(ompAgentDir+"/lsp.yml", "operator-lsp"),
 			heldAt("/var/run/secrets/transcript-store/token", "transcript-store-token"),
-			heldCase{project, overlayAnswer{hold: overlayUnseen, noPodMount: true}, "", addedSinceReason},
+			heldCase{project, overlayAnswer{hold: overlayMountedSince}, "", addedSinceReason},
 		) {
 			checkHeld(t, "captured-infra-template", configured, pod, c)
 		}
@@ -655,8 +657,8 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		}{
 			{"held", overlayAnswer{hold: overlayHeld, volume: "overlays"}, "", ""},
 			{"absent", overlayAnswer{hold: overlayAbsent, volume: "overlays"}, noItemReason("overlays"), noItemReason("overlays")},
-			{"unseen, a file of the image", overlayAnswer{hold: overlayUnseen, noPodMount: true, noConfiguredMount: true}, "", ""},
-			{"unseen, mounted since the pod was made", overlayAnswer{hold: overlayUnseen, noPodMount: true}, "", addedSinceReason},
+			{"a file of the image", overlayAnswer{hold: overlayImageFile}, "", ""},
+			{"mounted since the pod was made", overlayAnswer{hold: overlayMountedSince}, "", addedSinceReason},
 			{"unseen under a mount of the pod", overlayAnswer{hold: overlayUnseen, volume: "share"}, "", unseenReason},
 		} {
 			checkTold(t, "told-rule "+tc.name, "the entry", tc.answer, tc.recorded, tc.unrecorded)

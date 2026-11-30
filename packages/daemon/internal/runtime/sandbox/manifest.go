@@ -163,18 +163,22 @@ var runtimeOwned = func() map[string]bool {
 	return owned
 }()
 
-// composed are the main container's variables neither side sets alone: the operator's pod env may
-// set one, the runtime composes the value the launch's role is told (roleOperatorEnv), and a
-// launch spec may not set one (Runtime.specOwned, which refuses it as `Env sets <name>, which the
-// runtime sets itself`). A spec's own pair would be a second pair of that name in the process's
-// environment, where the C library's lookup answers with the first, so the value the runtime
-// composed could go unread — and for the spend attributes the runtime's pairs are written last on
-// purpose (runtime.SpendAttributesVariable). The settings overlays are the operator's value with
-// the role's own files and its arms' after it for a launch that builds its pod, and for a launch
-// that keeps one the entries that pod was made with and can be shown to hold, in place of the
-// operator's value (keptPod.told): Oh My Pi refuses to start on an entry whose file is not there,
-// so a spec's own value could start a role on a file its pod lacks.
-var composed = map[string]bool{settingsOverlays: true, runtime.SpendAttributesVariable: true}
+// composed are the main container's variables neither side sets alone, each with the text
+// podVariables names its setter by, which CheckPod's refusal of a provider key of that name prints:
+// the operator's pod env may set one, the runtime composes the value the launch's role is told
+// (roleOperatorEnv), and a launch spec may not set one (Runtime.specOwned, which refuses it as
+// `Env sets <name>, which the runtime sets itself`). A spec's own pair would be a second pair of
+// that name in the process's environment, where the C library's lookup answers with the first, so
+// the value the runtime composed could go unread — and for the spend attributes the runtime's
+// pairs are written last on purpose (runtime.SpendAttributesVariable). The settings overlays are
+// the operator's value with the role's own files and its arms' after it for a launch that builds
+// its pod, and for a launch that keeps one the entries that pod was made with and can be shown to
+// hold, in place of the operator's value (keptPod.told): Oh My Pi refuses to start on an entry
+// whose file is not there, so a spec's own value could start a role on a file its pod lacks.
+var composed = map[string]string{
+	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+}
 
 // runtimeOwnedOrComposed is every variable a launch spec may not set where the deployment names no
 // exchange audience (Runtime.specOwned): the runtime's own and the composed ones together, since
@@ -182,7 +186,9 @@ var composed = map[string]bool{settingsOverlays: true, runtime.SpendAttributesVa
 // the union is built once here rather than per launch.
 var runtimeOwnedOrComposed = func() map[string]bool {
 	names := maps.Clone(runtimeOwned)
-	maps.Copy(names, composed)
+	for name := range composed {
+		names[name] = true
+	}
 	return names
 }()
 
@@ -439,9 +445,9 @@ type launch struct {
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
 // it: the facets of the pod the role's own start command names, which a pod cannot be changed to
-// carry (INFRA-484). A pod that has drifted from the configuration is not replaced by the launch
-// that finds it: an update round replaces it for a drift that breaks, first asking every role in
-// it to do the steps of its update message (supervise.UpdateTask) and answer, and a release of it
+// carry. A pod that has drifted from the configuration is not replaced by the launch that finds
+// it: an update round replaces it for a drift that breaks, first asking every role in it to do the
+// steps of its update message (supervise.UpdateTask) and answer, and a release of it
 // (its idle release, a close) for a drift that drains. So the launch starts its role as that pod
 // was built, and the role runs degraded — without the secrets broker, without an overlay the pod
 // was not made with or cannot be shown to hold — until the pod is replaced. It can still do those
@@ -700,7 +706,7 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // read of the pod when the launch began (keptPod.told, keptPod.carried), the entries the pod's
 // record holds, or for a pod with no record the configuration's, then the files of the unit's
 // arms, each where the pod can be shown to hold it. They may be fewer than the configuration now
-// names, and a role started without one works without it until the pod's idle release, where a
+// names, and a role started without one works without it until the pod is replaced, where a
 // role told an entry that is not there would not start at all. An arm the pod holds only some of
 // is not carried, though the launch still names the files of it that the pod holds.
 //
@@ -1695,7 +1701,7 @@ const settingsOverlays = "PI_CONFIG_FILES"
 // told that value would never start in the pod its launch keeps. Where nothing is told, a role
 // whose operator sets the variable is told an empty value, never the operator's, and a role whose
 // operator sets none is told no variable. The role runs without each entry left out
-// (keptPod.leftOut) until the pod's idle release.
+// (keptPod.leftOut) until the pod is replaced.
 //
 // runtime.SpendAttributesVariable carries the launch's issue, its role and the arms it runs in
 // after the operator's own attributes (runtime.SpendResourceAttributes), so a pod's resource

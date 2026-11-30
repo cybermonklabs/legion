@@ -220,14 +220,14 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 	}
 }
 
-// A launch over a pod built before an arm's mount was added is told none of that arm's overlays —
-// the degrade a kept pod has always had — and its reading of the pod says so (keptPod): the arm's
-// file is among the entries the launch leaves out, with why, and the arm among those it does not
-// carry. The other arm, whose mount the pod does hold and whose files the pod's record lists,
-// still reaches the role. The launch's spend attributes name only that other arm in legion.arms,
-// so each model call of the generation records that it ran outside the arm it was drawn into; a
-// launch that builds its own pod, the control, names both arms there.
-func TestAKeptPodMissingOneArmsMountDropsThatArmAndLogsIt(t *testing.T) {
+// A launch over a pod built before an arm's mount was added is told none of that arm's overlays,
+// and its reading of the pod says so (keptPod): the arm's file is among the entries the launch
+// leaves out, with why, and the arm among those it does not carry. The other arm, whose mount the
+// pod does hold and whose files the pod's record lists, still reaches the role. The launch's spend
+// attributes name only that other arm in legion.arms, so each model call of the generation records
+// that it ran outside the arm it was drawn into; a launch that builds its own pod, the control,
+// names both arms there.
+func TestAKeptPodMissingOneArmsMountDropsThatArmAndLeavesItOut(t *testing.T) {
 	t.Parallel()
 	before := runtimeWithOptions(t, func(o *Options) {
 		mountExperiments(o, alphaDir)

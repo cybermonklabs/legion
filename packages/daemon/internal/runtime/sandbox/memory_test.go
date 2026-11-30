@@ -114,11 +114,11 @@ func TestTheMemoryInstructionsAreTheLastFragmentOfTheSystemPrompt(t *testing.T) 
 
 // A pod created before the memory ConfigMap was mounted holds none of the memory overlays, so the
 // launch that keeps it tells its memory-group role the operator's and the role's own alone: Oh My
-// Pi refuses to start on an entry that is not there, and a role that never starts never answers
-// the update round that is to replace its pod. The launch's reading of that pod names each memory
-// overlay as left out, under the key the operator wrote them, and the memory arm as not carried.
-// A pod built with the mount records the memory overlays among the arms' files it was made to
-// hold, and its role is told the whole list.
+// Pi refuses to start on an entry that is not there, and a role that never starts does no work in
+// the pod its launch keeps. The launch's reading of that pod names each memory overlay as left
+// out, under the key the operator wrote them, and the memory arm as not carried. A pod built with
+// the mount records the memory overlays among the arms' files it was made to hold, and its role is
+// told the whole list.
 func TestAKeptPodBuiltBeforeTheMemoryMountIsToldNoMemoryOverlay(t *testing.T) {
 	t.Parallel()
 	before := runtimeWithOptions(t, func(o *Options) { o.RoleConfigFiles = roleFiles })
