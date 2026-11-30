@@ -1511,6 +1511,7 @@ What the two processes share, and what each keeps to itself:
 
 - Each build's dashboard assets are in the database.
   Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (Routes, below), so a page of one build served by one process is served its chunks by a process of another build.
+  The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
   A process that cannot publish (the database refuses the write, or the build holds a file over 8 MiB, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first) exits before it is ready, so a rolling update keeps the processes it would have replaced.
   A restart on a build already stored writes no bytes.
   The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
@@ -1734,8 +1735,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  It reads and creates `plan_task`'s `parent`, which version 7 reads and version 8 creates.
-  It reads `plan_task`'s `owner` from version 8 and creates it from version 9, so it refuses a write that adds `owner` to a document not already holding it.
+  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8) and `owner` (read from 8, created from 9).
+  It reads `plan_task`'s `merges` from version 11 and creates it from version 12, so it refuses a write that adds `merges` to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1960,22 +1961,12 @@ The four that run passes (`duty.RunWoken`) start two passes no closer together t
   the triggers of migration `20261109051232` notify `dispatch_block_schema`.
   A type is data, so a type added by a migration reaches a running server without a restart;
   a read that fails is tried again 30 s later and leaves the schema in use where it is, and so does a value the install refuses; `schemanodes.Installer` makes both checks, the read's (`schemanodes.Read`) and the install's (`pmdoc.Install`).
-  Migration `20261113230000` is the first type change after `20261109051232` seeded the types: it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declares.
-  Migration `20261123080000` adds `plan_task`'s `steps` attribute node and moves every block type to version 5, the version `pmdoc/schema/blocks.json` declares since #4611.
-  It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (below): literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
-  Migration `20261125125701` adds `check`'s `subject` and `program` attribute nodes.
-  It sorts below `20261125125703_btree_gin` on purpose: a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
-  Each is read from version 6 and created from version 7.
-  It moves every block type to version 6, which `pmdoc/schema/blocks.json` declares.
-  Like `20261123080000`, it uses bounded writes alone.
-  Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7, the version `pmdoc/schema/blocks.json` declares, in the same shape.
-  It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
-  Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8, the version `pmdoc/schema/blocks.json` declares, in the same shape; it sorts above `btree_gin` too, and needs it applied as `20261127114415` does.
   Each read runs in one read-only transaction at repeatable read, so a migration that commits while it reads is read whole by the next read, never half.
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.
   A read that moved the schema the process serves first writes the numbers it serves now into its registry row (`processes.Registration.RefreshSchema`), then closes every document socket it holds (`docs.Service.CloseDocumentSockets`); the browser connects again presenting the schema its own build compiled, and that admission decides against the schema installed now.
   The subcommands that parse or write documents (`backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`) install the store's schema too, after their migration run, so they hold documents to the store's types and not to the file this binary embeds.
   `backfill-files` moves file bytes and parses no document, so it installs no schema.
+  Each type change is a migration of its own, which Database migrations lists (The type migrations of the block schema, below).
 
 - The record of GitHub reads, which `/healthz` answers as `github` (Routes, below), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
   the table's row trigger notifies `dispatch_github_read_attempts` (`20261118020802`) with the read's name, and each of the four loops that read GitHub under a lease (the delivery reconcile, the architecture import, the webhook redelivery sweep and the CI reconcile, below) writes its read's row at the end of each pass that asked GitHub anything or met a failure, unless this process's shutdown cut the pass short.
@@ -3465,8 +3456,9 @@ Stored merges sort by `merged_at`, newest first, then number (`delivery.Attribut
 The results reader fills missing times before choosing a merge.
 If a needed time remains unknown, the merged set stays unordered.
 `event_at` records an attribution update, not a merge time.
-`delivery.AttributionRuleVersion` is 8, so reconciliation offers each stored merged row once more.
-Rule 8 breaks a tie between candidates by issue key in byte order, so the reconcile judges each merged row stored before rule 8 once more.
+`delivery.AttributionRuleVersion` is 10, so reconciliation offers each stored merged row once more.
+Rule 8 breaks a tie between candidates by issue key in byte order.
+Rule 10 stops the attribution at the first source that names an issue, so a merged row a later source credited before rule 10 is judged once more.
 Each pass offers at most `delivery.RejudgedHeadsPerPass` rows, whose refresh reads both columns from GitHub.
 `pull_request_heads_merged_head_ref` indexes `(lower(repo), head_ref)` for merged rows.
 It finds merged pull requests whose head was an integration branch, so the reader can follow its recorded landing.
@@ -3496,14 +3488,36 @@ This build refuses writes introducing either attribute to a document without it.
 It backfills nothing.
 The rename pass writes `commit_holds.repo` and `deploys.repo` (below).
 New columns have constant defaults or none, so they rewrite no rows.
-Each ALTER holds ACCESS EXCLUSIVE for its catalog write alone.
-Each index on an existing table holds SHARE while reading it inside the migration transaction.
+Each ALTER takes ACCESS EXCLUSIVE and each index on an existing table SHARE while it reads the table, and the migration transaction holds both until it commits.
 The previous release names insert columns and ignores these fields, so both builds can run together.
 Its census answers `0`.
 An image rollback leaves these tables and columns intact.
 `20261125125702_after_merge_states.down.sql` removes them by hand, with no process of this release serving.
 It loses stored holds, deploys, merge commits, merge times and marks.
 It deletes the migration's version row, so the next boot of this release applies it again.
+
+Migration `20261128154633_delivery_pull_requests_trailer_keys` adds `delivery_pull_requests.attribution_body_trailer_keys` and `attribution_commit_trailer_keys`, nullable `text[]`: the keys a pull request's `Dispatch:` trailer lines name in its body and in its commit messages, which the attribution ranks above every key the same text only mentions (`dispatchTrailer` in `delivery/attribution.go`).
+They are read from GitHub with the other four attribution inputs, so `AttributePullRequests` judges a stored row by the same rule as its head row.
+A row stored before the migration holds null in both, and so does a row whose inputs the previous release stores while both builds run, or after an image rollback, since its writes name neither column.
+The attribution reads null as no trailer, so such a row would be judged by its mentions alone while its head row is judged by its trailer: two rows of one pull request disagreeing for good.
+So the backfill reads it from GitHub once more (`ListUnreadAttributionPullRequests`, `StoreAttributionInputs`): it takes a complete row whose title keys or body trailer keys are null, where it took one whose title keys are null alone, newest merge first and within its call budget, about 58 rows a pass (`attributionBackfillCalls`).
+Every write of this build stores all six inputs or none, so the body trailer keys stand for both.
+The same migration adds `attribution_inputs_stale`, `boolean not null default false`, which an `edited` envelope of a merged pull request sets (`delivery.ForgetAttributionInputs`): the backfill reads such a row again too, and its stored inputs stay until that read replaces them.
+Only a read that began after the edit's forget ends the mark: the forget moves the row's `updated_at`, and the backfill stores only while the row holds the `updated_at` it listed (`delivery.StoreAttributionInputs`), so a read already in flight when the edit arrived stores nothing and the next pass reads the edited text.
+A backfill read that GitHub answers gone (404, or no installation) marks only a row whose inputs were never read unfetchable (`MarkPullRequestUnfetchable`); a row with stored inputs stores them back under the same `updated_at` guard, an empty array in place of a null trailer column, which ends the stale mark (`delivery.StoreAttributionInputs`), so the timeline's metrics keep reading a complete row and the backfill does not ask again.
+The migration replaces `delivery_pull_requests_attribution_unread` (`0085`) to follow that condition.
+The release before this one keeps working across the drop: its backfill's condition is `attribution_title_keys is null and not partial and unfetchable_at is null`, which implies the new predicate, so the new index serves it with the test on the title keys left to the recheck, and an index decides a plan and never an answer.
+The two nullable columns with no default are a catalog write alone and rewrite no row.
+The ALTER takes `ACCESS EXCLUSIVE` on `delivery_pull_requests`, and the runner's one transaction holds it until the commit, so every read and write of the table waits through the `drop index` and the build of the new index over the delivery population's merged pull requests; the new index's predicate names the new columns, so it cannot be built before the ALTER.
+Its census answers `0`.
+The previous release names its insert columns and ignores these, so both builds can run together, and an image rollback leaves them in place.
+
+Migration `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, where `20261111060005` made it partial on `issue_key is null` as well.
+The reconcile's merged arm now takes a merged row no read has reached since its last write whatever its issue (`delivery.ListStalePullRequestHeads`), since an incomplete write keeps the row's issue and leaves the row unread (`delivery.UpsertPullRequestHead`): a merge whose envelope carried a cut body or named no head repository kept an earlier read's issue, and the time of that read, so the arm never offered it again.
+The release before this one keeps working across the drop: its unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies the new predicate, so the new index serves it with the test on `issue_key` left to the recheck, and an index decides a plan and never an answer.
+`drop index` takes `pull_request_heads` in `ACCESS EXCLUSIVE` first and the runner's one transaction holds it until the commit, so every read and write of the table waits through the build of the new index, over a table that holds a row per pull request Dispatch has seen an event for.
+The new index is not built first under a name of its own: that order holds `SHARE` and then asks for `ACCESS EXCLUSIVE`, and a head write that records an attribution move holds `ROW SHARE` from its `for no key update` read while its insert waits behind the `SHARE`, which is a deadlock Postgres breaks by aborting one side, and the runner does not retry a migration aborted that way.
+Its census answers `0`.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
@@ -3594,23 +3608,28 @@ This is not `delivery_pull_requests`, which keeps the merged pull requests of th
 this table holds open ones too, by any author and in any repository, one row per pull request.
 A row names the `repo` and `number`, the repository under the canonical name it is called today (`refs.Renames.Canonical`, over the rename pairs the server read at boot), so one repository stored under two names keeps one row and one attribution (`20261105075455_repo_projects_renamed_to`, below);
 then the `head_sha` (on a merge, the final head of the merged work), the `head_ref` and `base_ref`, the `state` (`open`, `closed` or `merged`), the `issue_key` Dispatch's attribution picks and which of its five sources named it, the title and URL, the pull request's `updated_at` as the event reported it, and when the reconcile or a read-through last read it through the App.
-That key is the first issue the five sources name that resolves to the repository the pull request is in, not the first key they name (`attributionCandidates`, `attributionHeld` in `delivery/attribution.go`):
-a pull request titled after another repository's issue therefore keeps its own, and one no candidate of which resolves to its repository is attributed to nobody, with the source `none`, as is one whose head branch is in another repository (`headInOwnRepository`).
-The hold is the server's own repository-resolution rule spliced into the statement that reads the candidates (`refs.IssueRepoTerms`, `attributionCandidatesQuery`), so the attribution and the issue page cannot disagree, and a pull request's best 25 candidates are the ones read (`attributionCandidateBound`).
+That key comes from the first of the five sources that names an issue Dispatch holds: of that source's issues, the first that resolves to the repository the pull request is in (`attributionCandidates`, which answers that source's issues alone, `firstHeldCandidate` and `attributionHeld` in `delivery/attribution.go`).
+A key that names no issue Dispatch holds names nothing, so the walk goes on past it to the next source.
+Within the title and body, and within the commit messages, a key on a `Dispatch:` trailer line ranks above every key the same text only mentions (`dispatchTrailer`), so a trailer that names an issue stops the walk before a mention is reached: a body whose trailer names another repository's issue is attributed to nobody, not to an issue of its own repository its prose mentions.
+A commit message's trailer lines are read below its subject line alone (`commitTrailerKeys`): a subject is the commit's title, so a commit titled `dispatch: keep the rows` declares no issue, and the keys its subject names are mentions.
+A pull request with no trailer, titled after another repository's issue and then its own, therefore keeps its own, since both keys are in one source.
+A pull request whose first naming source names no issue of its repository is attributed to nobody, with the source `none`, rather than to an issue a later source mentions, and the commit messages are read only where no earlier source names an issue.
+A pull request whose head branch is in another repository is attributed to nobody as well (`headInOwnRepository`).
+The hold is the server's own repository-resolution rule spliced into the statement that reads the candidates (`refs.IssueRepoTerms`, `attributionCandidatesQuery`), so the attribution and the issue page cannot disagree, and of a pull request's first naming source the best 25 candidates are the ones read (`attributionCandidateBound`).
 One rule picks both attributions: this row's `issue_key` (`headAttribution`) and the issue of a `delivery_pull_requests` row, which the reconcile resolves again from the database alone (`AttributePullRequests`).
-Raising `delivery.AttributionRuleVersion` is how a change to that rule reaches the merged head rows already stored, as rule 8's tie-break does.
+That row's inputs are read from GitHub at the merge, and again after each `edited` envelope of the merged pull request, which marks them stale for the attribution backfill (`delivery.ForgetAttributionInputs`, before the head write and under the repository's canonical name, so a failure of it hands the envelope back as a failed head write does): an edit of a merged pull request's title or body moves both rows, where it moved the head row alone before.
+Raising `delivery.AttributionRuleVersion` is how a change to that rule reaches the merged head rows already stored, as rule 10's stop at the first naming source does.
 An older event arriving after a newer one leaves the row as it is, and the reconcile re-reads an open row older than 4.5 minutes (`delivery.PullRequestHeadStaleAfter`).
 That head pass runs whether or not the deployment has delivery settings, and before the deploy repository's permission check (`Reconcile.runOnce`):
 a recorded result is compared with those heads in every deployment, and behind the settings the pass never ran in one that had none, so a result recorded at a head a later push replaced went on standing at it for ever.
 A failed head pass is logged, and named in `delivery_settings.last_error` beside the other steps' failures when the pass reached them.
-The head pass also takes every merged row credited to nobody that the rule the running build judges by has not judged
-— one no read of GitHub has reached, and one an older rule judged
-— and offers such a row once per rule version (`delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below):
-a `pull_request` envelope naming no head repository attributes nobody, a pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis for good.
+The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below):
+three writes leave a row unread without deciding its issue, and each keeps the issue the row held (`delivery.UpsertPullRequestHead`): a `pull_request` envelope naming no head repository, one carrying a body the listener cut, and an envelope whose read of the commit messages GitHub refused or rate-limited, or a read-through whose read of them GitHub refused.
+A pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis, or at the head of an issue the pull request no longer names, for good.
 The row is written outside the reconcile by the `pull_request` envelope, and by the read-through made for a commit that heads no pull request Dispatch knows (`delivery.Attributor.ReadThroughCommitPulls`):
 a recorded result makes one, and so does the read of an issue's results, which spends at most one such read per repository and commit every `delivery.CommitPullReadStaleAfter` (`GET /api/v1/issues/{key}/results`, Routes below).
 `pull_request_heads_issue_head` answers the heads one issue's checks are compared with, `pull_request_heads_open_stale` the reconcile's open batch, `pull_request_heads_merged_unread` and `pull_request_heads_merged_rule` its merged arm
-— the first partial on `state`, `issue_key` and `checked_at`, the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
+— the first partial on `state = 'merged' and checked_at is null` (`20261128191029_pull_request_heads_merged_unread_any_issue`), the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
 — and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it reads GitHub:
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above; its census answers `0`.
@@ -3685,9 +3704,9 @@ The migration replaces `pull_request_heads_merged_unread` to follow the arm it s
 `20261111060005_pull_request_heads_merged_rule` restores the third once the arm widens again, and gives the merged rows an older rule judged an index of their own.
 The release before this one keeps working across that drop:
 its query is partial on all three columns, so every row that query wants is in the new index, which serves it with the one test on `checked_at` left to the recheck, and an index decides a plan and never an answer, so that release answers the query correctly from a sequential scan too.
-Adding a column with a constant default writes the catalog alone, so the statement holds `pull_request_heads` in `ACCESS EXCLUSIVE` for milliseconds and rewrites no row, `not null` included;
+Adding a column with a constant default writes the catalog alone and rewrites no row, `not null` included;
 that release neither reads nor writes the column and names its columns in every insert, so it keeps writing heads while it still serves.
-`drop index` holds `ACCESS EXCLUSIVE` for the instant it unlinks the index and `create index` `SHARE` while it builds, both inside the runner's one transaction, over a table that holds a row per pull request Dispatch has seen an event for.
+The ALTER takes `pull_request_heads` in `ACCESS EXCLUSIVE` and the runner's one transaction holds it until the commit, so every read and write of the table waits through the `drop index` and the `create index` that follow, over a table that holds a row per pull request Dispatch has seen an event for.
 Its census answers `0`.
 
 Migration `20261105075455_repo_projects_renamed_to` gives `repo_projects` a nullable `renamed_to`, the full `owner/name` that mapping's repository is called today, null for one that was never renamed, which is every row the migration leaves.
@@ -4520,6 +4539,26 @@ It is safe to run again at any time, after a rollback as well: every pass walks 
 The pointer pass skips a link whose block's node the store does not hold or holds `gone`, read off `graph_nodes` and not off the block's `document_blocks` row, which is `graph_edges`' own test of the tuple arm: a link stamped against a gone node would answer from neither arm.
 So a run interrupted anywhere carries on from where it stopped, and a run over tables whose every row names its node writes no node, no tuple and no node column (`TestASecondBackfillWritesNothingOverMarkedRows`).
 It migrates the database first, as the other backfills do, and exits 1 when it skipped a row or left one naming no node.
+
+### The type migrations of the block schema
+
+`20261109051232` seeds the types, and each later change to a type is a migration of its own, which the store applies in this order:
+Migration `20261113230000` is the first type change after `20261109051232` seeded the types: it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declared at the time.
+Migration `20261115130000` gives each type and attribute node the element versions of the manifest, `since` and `creatable_since`, which reach a store only as a migration.
+Migration `20261123080000` adds `plan_task`'s `steps` attribute node and moves every block type to version 5, the version `pmdoc/schema/blocks.json` declared at the time.
+It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (`boundedWrites`, Pre-deploy census, above): literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
+Migration `20261125125701` adds `check`'s `subject` and `program` attribute nodes.
+It sorts below `20261125125703_btree_gin` on purpose: a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
+Each is read from version 6 and created from version 7.
+It moves every block type to version 6, the version `pmdoc/schema/blocks.json` declared at the time.
+Like `20261123080000`, it uses bounded writes alone.
+Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7 in the same shape.
+It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
+Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8.
+It requires `btree_gin` to be applied first, as `20261127114415` does.
+Migration `20261129030553` requires `20261128205540` to be applied first.
+It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
+This makes `owner` creatable without changing its node.
 
 ### The view over the store
 
@@ -5615,6 +5654,9 @@ An unknown path under `/api`, `/v1`, `/auth`, `/ws`, or `/healthz`, outside `/ap
 Every server process publishes its dashboard build's assets into the database at boot (Running more than one process, above), so a missing local file under `/assets/` is read whole from the database under the same key (`assets/<file>`) before Dispatch answers, through a cache of at most 64 MiB the process's requests share;
 it never reads `index.html` or a non-asset path from there.
 A path no build published remains `404 {"error":"not found"}` and any other read failure is a 502 with no cache header.
+A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Content-Encoding: br`) to a request whose `Accept-Encoding` takes `br`, else in gzip to one that takes `gzip`, else as it is: the web build writes the `.br` and `.gz` copy beside the file, and Dispatch sends the copy with the file's own `Content-Type`.
+Every JavaScript, CSS and SVG answer under `/assets/` carries `Vary: Accept-Encoding`, the smaller files that have no copy among them.
+A file of another build is read the same way, with one store read that names its accepted copies and then the file, best first, so a build published before the web build wrote copies is sent as it is, after that one read; the cache keeps the answer under that list of keys.
 The dashboard's pages (`index.html` and the shell served for a browser route) carry `Cache-Control: no-cache` and an `ETag` of their bytes, no `Last-Modified`, and its hashed `/assets` files `public, max-age=31536000, immutable`, so a browser keeps no page from another build.
 
 
@@ -5696,16 +5738,37 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/github/rest/...` (GET; cookie or trusted header)
 
   Read GitHub as the GitHub App installation that covers the repository:
-  a pull request (`repos/{o}/{r}/pulls/{n}`), an issue (`repos/{o}/{r}/issues/{n}`), a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
+  a pull request (`repos/{o}/{r}/pulls/{n}`) or an issue (`repos/{o}/{r}/issues/{n}`), with no query, a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`, the query at most a numeric `per_page` and `page`, each once) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
   the checks pill joins each check run to its workflow run for the workflow name and event, keeping the newest run of each check as GitHub's merge does and dropping the runs of an event GitHub does not evaluate for a pull request (only `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` and `deployment_status` count).
-  A workflow-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser;
-  a body that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through unchanged.
   The pill needs the App's Actions: read, which the delivery reconcile already needs: without it `actions/runs` answers `403` and the pill disappears.
   Every person shares the App's credential, which reads far more of a repository than that, so any other method is `405 METHOD_NOT_ALLOWED`;
-  any other path, a workflow-runs read with any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
+  any other path, any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is answered as any failure is, since a client that only half-closed its side reads the answer.
+
+  - A check-runs or workflow-runs answer of `200` keeps only the members the web app reads.
+    A workflow-runs answer keeps `total_count` and, per run in GitHub's order, `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser.
+    A check-runs answer keeps, per run in GitHub's order, `id`, `name`, `status`, `conclusion`, `app` and `check_suite`, each of the last two only its `id` (or `null`), so a page of 100 runs is about 15 KB rather than the about 350 KB GitHub sends.
+    Such a read may be up to 16 MiB as GitHub sends it, and any other read 1 MiB;
+    a body of either that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through as GitHub sent it.
+
+  - Each process keeps successful answers for every signed-in person, by GitHub path and query, since every person reads the same App data, and starts with none.
+    An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
+    After that window, the next read sends the kept ETag in `If-None-Match`; a `304 Not Modified` renews the kept answer and costs no rate-limit point, while a `200` replaces it.
+    Concurrent reads of the same path share one upstream request, and a fresh kept answer is served without asking GitHub; an answer the cache does not keep is asked of GitHub again by the next read that finds no request out.
+    The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request answers the others and the cache.
+    It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
+    A `200` that changes a commit's check runs makes the kept workflow runs of that commit stale, and a read of them still out keeps its answer stale too, so their next read asks GitHub, with their ETag, rather than answering runs older than the checks the pill joins them to.
+    The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and keeps at most 256 KiB of a body; a larger answer passes through without being kept.
+    It keeps the trimmed check-runs and workflow-runs JSON, and never keeps a refusal, a rate limit or a failed read.
+    A repository whose installation lookup finds no installation is answered `503 GITHUB_TOKEN_UNAVAILABLE` for a minute with no other lookup, since each lookup spends the App's own rate limit; at most 256 such repositories are remembered.
+    The method, path and repository token checks run before any kept answer is served.
+
+  - The web app keeps these GitHub answers fresh for 30 seconds, the page's default, and leaves them out of the whole-cache refresh after a reconnect whose replay is incomplete, since no Dispatch event changes GitHub's answer; a window focus reads a stale one again.
+    A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
+    A link or card of a repository the App is not installed on (`503 GITHUB_TOKEN_UNAVAILABLE`) reads once: neither its interval nor a retry asks again.
 
 - `/healthz` (GET; none)
 
@@ -5783,7 +5846,7 @@ Each item below names a path with its method and identity, then its purpose.
     One failed request can be noted twice, once by the client and once by the loop, and the cause is the first noted.
 
   - These are no failure, and an attempt that meets only them stays `succeeded`:
-    an answer a loop takes as data about one object and goes on, which is a delivery GitHub no longer has (a 404 to the redelivery request, marked `Expired`), a pull request or a workflow run that GitHub says is gone or whose repository no installation covers (404, 410 or `ErrNoInstallation`, marked unfetchable by `completePartialPullRequest`, the attribution read and the run jobs read), a pull request head GitHub no longer has or of a repository the App cannot read (`repositoryUnreadable`, stamped read), an architecture source's directory that GitHub answers `404` for at the commit, read as an empty model (`Dir`), a repository only an issue names that the App is not installed on (the CI reconcile's `appAbsent`, counted in `repositories_without_app`), and a `304`;
+    an answer a loop takes as data about one object and goes on, which is a delivery GitHub no longer has (a 404 to the redelivery request, marked `Expired`), a pull request or a workflow run that GitHub says is gone or whose repository no installation covers (404, 410 or `ErrNoInstallation`: marked unfetchable by `completePartialPullRequest` and the run jobs read, and by the attribution read where the row's inputs were never read, while a row with stored inputs keeps them and its read ends), a pull request head GitHub no longer has or of a repository the App cannot read (`repositoryUnreadable`, stamped read), an architecture source's directory that GitHub answers `404` for at the commit, read as an empty model (`Dir`), a repository only an issue names that the App is not installed on (the CI reconcile's `appAbsent`, counted in `repositories_without_app`), and a `304`;
     a page the delivery reconcile asks for again after a 502, a 504 or a timeout (`retryGitHubPage`, at most three tries) and then reads, and a CI reconcile query whose repository the REST listing then reads, since each try and each query runs in a held scope of the attempt (`githubreads.Hold`), whose notes are dropped when the next try reads what it asked for and kept when it does not, so a page that fails every try counts by its last;
     a try of an architecture source's sync that another sync or a settings save superseded (`errSuperseded`), once a later try of the flight, which runs it again, reaches GitHub (`githubreads.Held.Reached`: it sends a request, or meets a failure that holds one unsent, a limit already recorded), since each try runs in a held scope whose notes are dropped then, and kept when the flight ends with no later try that reached GitHub (a retry that fails at its load of the row on the flight's spent deadline or on a database error), so the last try that reached GitHub counts;
     and an error outside the points above: of the database or NATS, which `db` and `nats` report (the sweep before NATS connects, the CI reconcile's check of a head's CI record), of the delivery reconcile's steps that read no GitHub (attributing stored pull requests, recording `issue.deployed` events), and of what an architecture source's files say (a note over `notes.MaxFileSize`, which `DirFiles` refuses by its listed size before any blob read or by a blob's decoded size, `notes.Parse`, a refused projection), which `architecture_sources.last_error` records.
@@ -5914,6 +5977,12 @@ Each item below names a path with its method and identity, then its purpose.
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+
+  - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
+    When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
+    An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
+    Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
+    Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
 
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -6088,7 +6157,8 @@ Each item below names a path with its method and identity, then its purpose.
   `slot` is the index of the slot that the issue holds, or `null`.
   `waiting_line` is `{place, length}`, where `place` counts from 1 in the daemon's waiting line, or `null` when that line does not name the issue.
   `blocked_by` lists the issues that block the issue, in the order the daemon stored them, and is `[]` when no issue blocks it; for a parent in `awaiting_children` it names the open children that the daemon lists it as blocked on, not blocker links.
-  `waiting_on` is the daemon's object exactly as stored, or `null`.
+  `waiting_on` is what the issue waits on from a person, `{kind, ask, artifact_id, gate_version, since, answered_at, answered_by}`: the daemon's `waitingOn` under these names, each member but `kind` absent where the daemon wrote none, and no member of another name.
+  It is `null` when the issue waits on nothing, and when the daemon's stored object does not decode or names no `kind`, which Dispatch logs with the issue's key.
   `read` is the newest read of the daemon, `{at, ok, error}`, or `null` when no read was recorded.
   `runs_revision` counts the tuples of the issue's runs: it is `0` for an issue with no run.
   Each write of a run that stores something new makes it larger, and a write sent again leaves it.
@@ -6190,8 +6260,12 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
   Which dashboard builds are served: `{serving, live}`, `serving` the entry chunk (`/assets/index-*.js`) of the build this process serves (`""` when it serves none), `live` the distinct entry chunks of the builds the live server processes serve (the registry of live server processes joined to `dashboard_builds` on the build id), sorted.
-  The dashboard offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so no tab is told to reload while a rolling update or a rollback still runs two builds.
+  The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
+  An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
+  Dismissing the notice keeps later unknown events from opening it again in that page.
+  The tab never reloads automatically for an unknown event and keeps unsent work.
+  While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
@@ -7178,6 +7252,18 @@ Each item below names a path with its method and identity, then its purpose.
 
   List the issue's handoffs, newest first, without their bodies; a closed issue's read too.
 
+- `/api/v1/issues/{key}/handoffs/bodies` (GET; cookie, trusted header, or bearer)
+
+  The bodies of up to `contracts.HandoffBodiesMaxIDs` handoffs of the issue in one answer, each named by its whole uuid in `?ids=<id>,<id>`: `{bodies: [{id, body}], left: [<id>]}`.
+  `bodies` holds one entry for each id answered, in the order asked: `body` is the text as stored, or `null` for an id that is no handoff of this issue, another issue's handoff included.
+  The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`, `>` and `&` six bytes as the encoder writes them, and its `field_trees` where the answer carries them.
+  It stops before the first entry that would take the count past `contracts.HandoffBodiesMaxBytes`, and `left` names that id and each id after it, in the order asked, for a later request.
+  The first id asked is always answered, so one body made mostly of escaped characters can pass the limit alone.
+  With `Dispatch-Trees: 1` each entry also carries `field_trees`, as `GET /api/v1/handoffs/{id}` does, and they count in the limit; a first entry whose body and trees together pass it is sent with its body and no trees, and the page reads that one text itself.
+  The refusals, in this order: `ids` absent, empty or given twice, an empty id, or an id asked twice, `400 INVALID_QUERY`; more than `contracts.HandoffBodiesMaxIDs` ids, `400 INVALID_QUERY`; an id that is not a uuid, `400 HANDOFF_ID_INPUT`; a key that names no issue, `404 NOT_FOUND`, as `GET /api/v1/issues/{key}` answers it.
+  Before its handler runs, the route refuses as every row of kind no history does: a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, and `as_of` with `400 AS_OF_NOT_SERVED`.
+  The route writes nothing, reads the issue and the bodies in one read-only transaction, and reads a closed issue's handoffs too.
+
 - `/api/v1/issues/{key}/handoffs/{phase}/latest` (GET; cookie, trusted header, or bearer)
 
   The phase's newest handoff with its body, byte for byte as written; `404 HANDOFF_NOT_FOUND` when it has none.
@@ -7234,9 +7320,11 @@ Each item below names a path with its method and identity, then its purpose.
     The claim write queues the publication in its own transaction in the daemon's store, so the change and its publication commit together or not at all.
     An end whose claim write failed with an error that the daemon owes, such as a lost connection, is published when the daemon makes that write again at the claim's next decision, and not before: until then the store still holds the claim live.
     The session of an ended claim keeps its role until the next publication lands, and in that time a process whose stop failed can still write with the pane's Dispatch bearer.
-    An end whose claim write failed and is not owed leaves the daemon's memory ended and its store live, and the set follows the store (dispatch://INFRA-4099).
-    A later decision of that claim, such as a second stop, makes that write again only while the claim still holds a pending task that the decision retires, such as the task of a turn that is over, because the retirement writes the claim with it; otherwise the session stays listed until another write of that claim lands, and the daemon's next start takes the claim up from its row as live.
-    Such ends include a suspension, a stop or a failure whose claim write the database refused, and a stop whose retirement of its round's ask failed.
+    An end whose claim write the store refused is not made, whatever the end is: a suspension, a stop, a failure, or a stop's retirement of its round's ask.
+    The daemon reads the claim again from the store and builds its memory of the claim again over that row.
+    So its memory and its store both hold the claim live, the set follows them, and the session stays listed.
+    The daemon logs such a refusal at Error (`supervise: a claim write the store refused`) and waits one probe interval before it writes that claim again.
+    It tells the issue's architect and the project's controller of the refusal once.
     The boot publishes each issue with a claim that holds its role or a claim that changed in the last seven days, for the claims that an earlier release changed and did not publish.
     The daemon ends a publication that this route refuses with `400`, and logs one ERROR line with the issue and the code; the next ready, end or other change of a claim on the issue queues a fresh publication of the set.
     A claim that holds its role and whose session this route refuses stops each publication of its issue in that way, with one ERROR line each time, until that claim ends.

@@ -37,36 +37,34 @@ func keepAll(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy 
 	return held
 }
 
-// dropAtHourEnd keeps items on role's kept lane of rig, runs rig's sweeps with the clock past the
-// copies' hour, and waits until the walk has passed the last copy and reported a drop line for
-// each, and returns the copies the lane held. rig's sweeps must not have started.
+// dropAtHourEnd keeps items on role's kept lane of rig, makes a sweep pass on each listener
+// after the copies' hour, and returns the copies after the walk has ended and reported each one.
 func dropAtHourEnd(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
 	rig.t.Helper()
 	held := keepAll(rig, role, items...)
-	rig.startSweeps()
 	rig.moveClock(time.Hour + time.Minute)
+	rig.settle(role)
+	rig.sweep()
 	rig.waitPassed(role, held[len(held)-1].sequence)
 	rig.waitReported(role, hourDropLine, len(held))
-	rig.letSweepsRun()
 	return held
 }
 
 // dropForDeliveryMode keeps items on role's kept lane of rig, each with the delivery mode steer,
 // has a live holder that takes btw alone claim the role, and waits until the walk for that holder
 // has passed the last copy and reported a delivery mode line for each, inside the copies' hour,
-// and returns the copies the lane held. rig's sweeps must not have started.
+// and returns the copies the lane held.
 func dropForDeliveryMode(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
 	rig.t.Helper()
 	for i := range items {
 		items[i].Payload = `{"delivery":{"mode":"steer"}}`
 	}
 	held := keepAll(rig, role, items...)
-	rig.startSweeps()
 	rig.claim(rig.listeners[1], "ses_unaccounted_mode_holder", role,
 		session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 	rig.waitPassed(role, held[len(held)-1].sequence)
 	rig.waitReported(role, hourModeLine, len(held))
-	rig.letSweepsRun()
+	rig.settle(role)
 	return held
 }
 
@@ -131,10 +129,10 @@ func TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError(t *testing.T) {
 		held := rig.keep(role, unanswered)
 		rig.writeForwardClaim(role, held.sequence)
 		rig.moveClock(time.Hour + time.Minute)
-		rig.startSweeps()
+		rig.settle(role)
+		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDropLine, 1)
-		rig.letSweepsRun()
 		drops := rig.lines(hourDropLine, map[string]any{"role": role, "event_id": held.item.EventID})
 		if len(drops) != 1 || drops[0]["level"] != "ERROR" || drops[0]["forward_unconfirmed"] != true {
 			t.Fatalf("the drop lines of event %s are %v, want one at ERROR naming forward_unconfirmed true", held.item.EventID, drops)

@@ -23,7 +23,6 @@ func TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch(t *testing.T) {
 	// The walk ends the copies in lane order, each with its notice stored before its cursor moves
 	// on, so the delivery copy's notice line, the last copy's, comes after the outbox copy's notice.
 	rig.waitReported(role, expiryNoticeLine, 1)
-	rig.letSweepsRun()
 	droppedBy := rig.now()
 	noticesOf := func(eventID string) []storedNotice {
 		var found []storedNotice
