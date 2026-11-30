@@ -1172,6 +1172,13 @@ browser against the answers `bun run e2e:stub:record` recorded under `e2e/__reco
 no Go server, Postgres or fake in the run. Each such file declares its `test` with
 `stubbed(seed)` (`e2e/stub/stub-test.ts`).
 
+A replay answers each request from the recording by its whole URL, and aborts any other, with one
+exception: a names read (`GET /api/v1/reference-targets?leading_blocks=true`) is answered address
+by address from the members every recorded names read holds. The dashboard gathers its labels'
+addresses into one read until 150 ms pass with none new, so which addresses share a read follows
+when each label mounts, and a replay, which answers at once, batches them otherwise than the record
+run did. A names read asking an address no recorded one answered is aborted as before.
+
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition

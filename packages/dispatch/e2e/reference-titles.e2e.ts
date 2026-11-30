@@ -59,6 +59,28 @@ interface Missing {
   readonly address: string;
   /** Whether `response` is that read's answer. */
   readonly answers: (response: Response) => Promise<boolean>;
+  /** The read of its own record a label of it made before INFRA-6706, which no label makes now:
+   *  the page's names read answers it gone. */
+  readonly record: string;
+}
+
+/** Whether `response` is a names read that answers `address` gone: a label names its target from
+ *  that read, and reads no record of its own (INFRA-6706). */
+function answeredGone(address: string): (response: Response) => Promise<boolean> {
+  return async (response) => {
+    const url = new URL(response.url());
+    if (
+      url.pathname !== "/api/v1/reference-targets" ||
+      !url.searchParams.getAll("ref").includes(address) ||
+      response.status() !== 200
+    ) {
+      return false;
+    }
+    const { targets } = (await response.json()) as {
+      targets: readonly { readonly gone: boolean; readonly ref: string }[] | null;
+    };
+    return (targets ?? []).some((target) => target.ref === address && target.gone);
+  };
 }
 
 /** Where one reference text was written: a thread the Inbox lists as a Reply row, whose reply
@@ -106,31 +128,15 @@ async function seedTitles(): Promise<Seeded> {
   const missing: Missing[] = [
     {
       address: `dispatch://${missingIssue}`,
-      // The issue's summary read, which answers 404.
-      answers: async (response) =>
-        new URL(response.url()).pathname === `/api/v1/issues/${missingIssue}/summary` &&
-        response.status() === 404,
+      answers: answeredGone(`dispatch://${missingIssue}`),
       label: "Missing issue",
+      record: `/api/v1/issues/${missingIssue}/summary`,
     },
     {
       address: missingQuestion,
-      // The page's names read that names the ask, which answers it gone: a label names an ask
-      // from that read, and reads no ask whole (INFRA-6706).
-      answers: async (response) => {
-        const url = new URL(response.url());
-        if (
-          url.pathname !== "/api/v1/reference-targets" ||
-          !url.searchParams.getAll("ref").includes(missingQuestion) ||
-          response.status() !== 200
-        ) {
-          return false;
-        }
-        const { targets } = (await response.json()) as {
-          targets: readonly { readonly gone: boolean; readonly ref: string }[] | null;
-        };
-        return (targets ?? []).some((target) => target.ref === missingQuestion && target.gone);
-      },
+      answers: answeredGone(missingQuestion),
       label: "Missing question",
+      record: `/api/v1/asks/${MISSING_ASK}`,
     },
   ];
   // The host's spec already opens with the anchor a margin thread quotes, so these lines are
@@ -322,6 +328,16 @@ test("a link its author worded keeps its words in the document, and an address w
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
+    // Every read of a missing target's own record while the page draws labels alone - the live
+    // editor, the margin's preview and the comment's card: none, since the names read answers
+    // each address gone. A reply that is nothing but the address unfurls a card on the Inbox,
+    // and a card reads its record whole at its draw, so the count stops before it.
+    const recordReads: string[] = [];
+    const records = new Set(seeded.missing.map(({ record }) => record));
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() === "GET" && records.has(pathname)) recordReads.push(pathname);
+    });
     const answered = missingAnswered(page, seeded);
     await openSpec(page, world.host.key, ANCHOR);
     await answered;
@@ -347,6 +363,7 @@ test("a link its author worded keeps its words in the document, and an address w
     for (const { address } of seeded.missing) {
       await expectWordsWithNoLink(card, address);
     }
+    expect(recordReads, "reads of a missing target's own record by a label").toEqual([]);
 
     // A reply that is nothing but the address, where a reader meets it on the Inbox: the same
     // words with no link, while a reply naming a present target links.

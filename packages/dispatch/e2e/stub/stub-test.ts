@@ -92,6 +92,49 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
   });
 }
 
+/** Whether `url` is a page's names read: `GET /api/v1/reference-targets?leading_blocks=true`,
+ *  which every reference label's name is read through (`referenceNameQuery`). */
+function isNamesRead(url: URL): boolean {
+  return (
+    url.pathname === "/api/v1/reference-targets" &&
+    url.searchParams.get("leading_blocks") === "true"
+  );
+}
+
+/** Answers each names read from the members the recording holds for the addresses it asks,
+ *  whichever recorded read answered each one.
+ *
+ *  The dashboard gathers into one names read every address its labels ask for until 150 ms pass
+ *  with none new, and sends it at most 1,000 ms after the first (`referenceNameQuery`,
+ *  `web/src/api/queries.ts`). Which addresses share a read therefore depends on when each label
+ *  mounts, and a replay, whose every answer comes at once, does not repeat the record run's
+ *  timing: it asks the same addresses in other batches, and the HAR router, which matches a
+ *  request by its whole URL, aborts each batch the record run did not send. The labels of that
+ *  batch then draw their written words in place of their names. A read that asks an address no
+ *  recorded names read answered still falls through to the HAR router, which aborts it. */
+async function answerTheNamesRead(page: Page, har: Har): Promise<void> {
+  const members = new Map<string, unknown>();
+  for (const { request, response } of har.log.entries) {
+    const text = response.content.text;
+    if (request.method !== "GET" || response.status !== 200 || text === undefined) continue;
+    if (!isNamesRead(new URL(request.url))) continue;
+    const body = response.content.encoding === "base64" ? Buffer.from(text, "base64") : text;
+    const answer = JSON.parse(body.toString()) as {
+      targets?: readonly { readonly ref: string }[] | null;
+    };
+    for (const member of answer.targets ?? []) members.set(member.ref, member);
+  }
+  if (members.size === 0) return;
+  await page.route(isNamesRead, async (route) => {
+    const refs = new URL(route.request().url()).searchParams.getAll("ref");
+    if (route.request().method() !== "GET" || refs.some((ref) => !members.has(ref))) {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({ json: { targets: refs.map((ref) => members.get(ref)) } });
+  });
+}
+
 /** The `test` of one stubbed spec file, with the `scene` its rows read.
  *
  *  `seed` is the API seeding the rows need, run against the real harness in record mode and never
@@ -176,9 +219,11 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         });
         // After the HAR router, deliberately: Playwright runs the last registered handler
         // first (`page.route` unshifts, playwright-core 1.64.1 coreBundle.js:63255), and the
-        // HAR router with `notFound: "abort"` never falls through. Registered before it, this
-        // handler would never run and the build poll would be aborted rather than answered.
+        // HAR router with `notFound: "abort"` never falls through. Registered before it, these
+        // handlers would never run: the build poll would be aborted rather than answered, and a
+        // names read batched otherwise than the record run batched it would be aborted too.
         await answerTheBuildPoll(page);
+        await answerTheNamesRead(page, JSON.parse(readFileSync(retargetedHar, "utf8")) as Har);
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         return;
       }
