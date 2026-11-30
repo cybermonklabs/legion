@@ -3828,8 +3828,9 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
     //ci: lines closure applies. A gate holds a read when it reads every file of held_files(read)
     through go list alone: closure without the RULES of any file, so the package directories of
     each `go list -deps`, the files they embed and the testdata of each package a test run tests,
-    with every Go file and every file under a Go module's directory for a gate with a go command
-    this check does not reduce. A line of another test's file is no answer for this one: taking it
+    with, for each go command of the gate that this check does not reduce, every Go file and every
+    file under a Go module's directory less the modules that command leaves out (modules_left_out),
+    as gate_read_sets counts it. A line of another test's file is no answer for this one: taking it
     out would leave this read in no filter. Only a gate that compiles such a file walks its closure
     again, and the problems that walk raises were reported when gate_read_sets walked it first."""
     if not inside:
@@ -3838,7 +3839,8 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
               for path in files for read, source in inside.get(path, ())}
     missed: dict = {key: [] for key in needed}
     walked: dict = {}  # a Run -> the files its closure reads through go list alone
-    fallback = None
+    fallback: dict = {}  # the modules left out -> what a command that leaves them out counts as reading
+    own_modules = own_workspace_modules(files)
     before = len(session.problems)
     for g in data.GATES:
         compiled = set()
@@ -3861,10 +3863,11 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
             if r not in walked:
                 walked[r] = set().union(*(read_files(read, expander) for read in closure(session, {}, r, set())))
             held |= walked[r]
-        if unreduced.get(g.filter):
-            if fallback is None:
-                fallback = set(module_trees_and_go_files(files))
-            held |= fallback
+        for r, command, _, moves in unreduced.get(g.filter, []):
+            left_out = modules_left_out(files, own_modules, r.workdir, f"{command}\n{moves}")
+            if left_out not in fallback:
+                fallback[left_out] = set(module_trees_and_go_files(files, left_out))
+            held |= fallback[left_out]
         for key in asked:
             if not needed[key] <= held:
                 missed[key].append(g.job + (f' step "{g.step}"' if g.step else ""))
