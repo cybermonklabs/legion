@@ -26,10 +26,10 @@ import (
 // inbound edge. Every item kind holds a block that is no longer current, carrying a link of its
 // own and pointed at by a mention, an ask's part and a message's block by a reply as well, so
 // each place the view filters a removed block out is a place a count that kept it answers high.
-// The store's own arm holds a block's link stated twice and a link stated and then retracted, so
-// a count that read every tuple rather than each relation's newest answers high there too. The
-// three tests below read it, so a count, its plan and the view's own shape are all held to the
-// same rows.
+// The store's own arm holds a block's link stated twice, a link stated and then retracted, and a
+// block's membership of its document, which is the store's alone, stated twice, so a count that
+// read every tuple rather than each relation's newest answers high there too. The three tests
+// below read it, so a count, its plan and the view's own shape are all held to the same rows.
 type backlinkFixture struct {
 	database *store.Store
 	// manyArms is the issue several arms of the view point at - a child issue, a blocking
@@ -343,6 +343,21 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
 		`, specID, link.block, node, link.toKind, link.toID)
+	}
+	// Spec block b2's row names its node, so its membership of the spec is the store's tuple
+	// alone: the artifact's part_of arm counts a document_blocks row only while it names no node,
+	// and reads the block's in_document tuple through tupleSQL only while it does. The membership
+	// is stated twice, which is one edge, so a count that read every tuple rather than each
+	// relation's newest answers the spec's part_of one too many.
+	execFixture(t, tx, "name spec block b2's node on its row", `
+		update document_blocks set node_kind = 'block', node_address = node_id
+		where artifact_id = $1::uuid and block_id = 'b2'
+	`, specID)
+	for _, asserted := range []bool{true, true} {
+		execFixture(t, tx, "state spec block b2's membership of the spec", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
+		`, specRef+"#b2", TupleInDocument, specRef, asserted)
 	}
 
 	// A comment the store holds as a node, whose row names that node, so its anchor and its owner
