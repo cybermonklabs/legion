@@ -108,7 +108,7 @@ var settings = []setting{
 	{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
 	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
-		Description: "Comma-separated owner/name repositories that run a merge window. Dispatch writes a nonempty `merge_after` only for an issue whose repository is listed here and whose window's rules observation shows the order enforced, and refuses it elsewhere with 409 MERGE_ORDER_UNAVAILABLE; until a build wires that observation, every nonempty `merge_after` is refused. Empty lists none. An invalid repository refuses startup."},
+		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Dispatch also writes a nonempty `merge_after` only for an issue whose repository is listed here and whose window's rules observation shows the order enforced, and refuses it elsewhere with 409 MERGE_ORDER_UNAVAILABLE; until a build wires that observation, every nonempty `merge_after` is refused. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
 		Description: "Base URL of the Envoy listener Dispatch delivers mentions and messages through and reads live sessions from: an absolute http(s) URL. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "ENVOY_TOKEN", Required: "no",
@@ -402,13 +402,16 @@ func writeSettings(w io.Writer) error {
 
 // mergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS as the boot takes it: each `owner/name`
 // lowercased, once, in the order given, and none when the value is empty. A name
-// refs.SplitGitHubRepo refuses refuses the start. The API's merge-order check is its one reader
-// (api.Deps.MergeWindowRepos), which needs no NATS, so the list stands beside
-// DISPATCH_NATS_DISABLED=1.
-func mergeWindowRepos(env settingValues) ([]string, error) {
+// refs.SplitGitHubRepo refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
+// the window's facts come through NATS. The API's merge-order check reads the same list
+// (api.Deps.MergeWindowRepos).
+func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 	if raw == "" {
 		return nil, nil
+	}
+	if natsDisabled {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	var repos []string
 	seen := map[string]bool{}

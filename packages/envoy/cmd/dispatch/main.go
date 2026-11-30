@@ -134,10 +134,10 @@ type bootConfig struct {
 	// App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
 	// means the pass records every App's completed suite.
 	VerdictAppID string
-	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories that run a merge window
-	// (mergeWindowRepos); empty lists none. Its one reader is the API's merge-order check, which
-	// writes a merge order only for an issue of one of them whose window enforces it
-	// (api.Deps.MergeWindowRepos).
+	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
+	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
+	// the window off. The API's merge-order check reads it too, and writes a merge order only for
+	// an issue of one of them whose window enforces it (api.Deps.MergeWindowRepos).
 	MergeWindowRepos []string
 	IdentityHeader   string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
@@ -914,6 +914,7 @@ func main() {
 	// same in every configuration.
 	redeliverLeases := reserve("webhook redelivery")
 	ciReconcileLeases := reserve("CI reconcile")
+	windowReconcileLeases := reserve("merge window reconcile")
 	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
 	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
 	// requests to answer holds another under its own lease.
@@ -1104,6 +1105,10 @@ func main() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
+	}
+	var windowRefreshWake <-chan struct{}
+	if len(boot.MergeWindowRepos) != 0 && appCtx.GitHub() != nil {
+		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1322,6 +1327,15 @@ func main() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	switch {
+	case len(boot.MergeWindowRepos) == 0:
+	case appCtx.GitHub() == nil:
+		slog.Info("dispatch: merge window reconcile off: it needs the GitHub App private key", "repositories", boot.MergeWindowRepos)
+	default:
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
+			WithHeads(attributor, broker)
+		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
@@ -1384,7 +1398,7 @@ func main() {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -1946,7 +1960,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.MergeWindowRepos, err = mergeWindowRepos(env); err != nil {
+	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
 	}
 	for _, setting := range []struct {

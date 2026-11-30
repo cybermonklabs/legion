@@ -7,11 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty names no repository; each name is
+// DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty turns the window off; each name is
 // trimmed, lowercased and taken once, in the order given; a name that is not owner/name refuses
-// the start. The list is what the API's merge-order check reads (api.Deps.MergeWindowRepos), and
-// nothing at this head reads a fact of the window through NATS, so the list stands beside
-// DISPATCH_NATS_DISABLED=1, as a local run sets it. The router is handed the same list.
+// the start, and so does any list beside DISPATCH_NATS_DISABLED=1, since the facts come through
+// NATS. The API's merge-order check reads the same list (api.Deps.MergeWindowRepos), and the
+// router is handed it.
 func TestMergeWindowRepositoriesSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -23,8 +23,8 @@ func TestMergeWindowRepositoriesSetting(t *testing.T) {
 		{name: "off"},
 		{name: "repositories", value: " acme/widgets, Acme/Other ,acme/widgets", want: []string{"acme/widgets", "acme/other"}},
 		{name: "not owner/name", value: "acme/widgets,not a repository", wantError: true},
-		{name: "NATS off", value: "acme/widgets", natsOff: true, want: []string{"acme/widgets"}},
-		{name: "NATS off and no repository", natsOff: true},
+		{name: "NATS off", value: "acme/widgets", natsOff: true, wantError: true},
+		{name: "NATS off and the window off", natsOff: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			values := map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": row.value}
