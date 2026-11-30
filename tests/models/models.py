@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Validate or list the repository's formal models, or install pinned Quint tools."""
+"""Check the repository's formal models with pinned tools."""
 
 import argparse
+from collections import defaultdict
+from contextlib import contextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from decimal import Decimal, localcontext
+from functools import cache
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import stat
 import sys
@@ -16,6 +21,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'tests/models/manifest.json'
 INSTALLER = '.github/actions/install-model-tools/install.sh'
+ELAN_INSTALLER = '.github/actions/install-elan/install.sh'
+FETCH_HELPER = '.github/scripts/ci-tools.sh'
+TOOL_ROWS = '.github/ci-tools.yaml'
+GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py', TOOL_ROWS, FETCH_HELPER,
+                '.github/actions/install-model-tools', '.github/actions/install-elan',
+                '.github/actions/go-test-events-upload', '.github/workflows/ci.yaml')
+STAGES = {'quint': ('typecheck', 'test', 'go-tests'), 'lean': ('build', 'axioms', 'go-tests')}
+PIPELINE_BACKEND = 'pipeline schema 1'
+DEFAULT_QUINT_TEST_BOUNDS = {'seed': '0x51a7', 'samples': 10000}
+CHECK_TIMEOUT = 600
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
 LEAN_THEOREM = r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)'
 DURATION_PART = r'([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)'
@@ -30,6 +45,10 @@ DEEP_JOB_TIMEOUT_MINUTES = 350
 
 class UsageError(ValueError):
     pass
+
+
+def one_line(text):
+    return ' '.join(str(text).split())
 
 
 def matches(pattern, value):
@@ -340,7 +359,7 @@ class Validator:
             except (OSError, ValueError, subprocess.TimeoutExpired) as err:
                 raise self.error(field + '.patch', str(err)) from err
             self.require(check.returncode == 0, field + '.patch',
-                         'patch does not apply: ' + ' '.join(check.stderr.split()))
+                         'patch does not apply: ' + one_line(check.stderr))
 
         self.fields(model['depths'], 'depths', 'ci deep')
         for name, depth in model['depths'].items():
@@ -440,6 +459,644 @@ def load_manifest(root):
     return data
 
 
+@dataclass
+class Output:
+    text: str
+    code: int | None = 0
+    problem: str = ''
+    stderr: str = ''
+
+    def incomplete(self):
+        return bool(self.problem) or self.code is None or self.code < 0
+
+
+def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
+    # A checker can leave a child holding its output descriptors after it exits.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        problem = ''
+        try:
+            with subprocess.Popen(args, cwd=cwd, env=env, stdout=stdout, start_new_session=True,
+                                  stderr=stderr if split_stderr else subprocess.STDOUT) as proc:
+                try:
+                    proc.wait(timeout=timeout)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt) as err:
+                    with suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    if isinstance(err, KeyboardInterrupt):
+                        raise
+                    problem = f'timed out after {timeout:g}s'
+                code = proc.wait()
+        except OSError as err:
+            return Output('', None, str(err))
+        stdout.seek(0)
+        stderr.seek(0)
+        try:
+            return Output(stdout.read().decode(), code, problem, stderr.read().decode())
+        except UnicodeError:
+            return Output('', code, 'checker output is not UTF-8')
+
+
+@dataclass
+class Verdict:
+    status: str
+    detail: str
+    trace: str = ''
+    counterexample: bool = False
+
+
+def noresult(output, detail):
+    return Verdict('NORESULT', output.problem or detail, output.text + output.stderr)
+
+
+def quint_problem(output):
+    if re.search(r'^\s*Fetching Rust evaluator\b', output.text, re.M):
+        return Verdict('NORESULT', 'Quint tried to fetch Rust evaluator')
+    if output.incomplete():
+        return noresult(output, 'Quint did not complete')
+    return None
+
+
+def typecheck_verdict(output, result_file):
+    if problem := quint_problem(output):
+        return problem
+    try:
+        result = json.loads(result_file.read_text())
+    except (OSError, ValueError):
+        return noresult(output, 'Quint did not write a typecheck result')
+    if isinstance(result, dict):
+        if result.get('errors'):
+            return Verdict('FAIL', 'Quint reported errors', json.dumps(result['errors'], indent=2))
+        if result.get('stage') == 'typechecking' and result.get('modules') and 'types' in result:
+            return Verdict('PASS', 'Quint checked types and effects')
+    return noresult(output, 'Quint did not write a typecheck result')
+
+
+def quint_test_verdict(output):
+    if problem := quint_problem(output):
+        return problem
+    text = output.text
+    if re.search(r'^\s*[1-9][0-9]* failed\s*$', text, re.M):
+        return Verdict('FAIL', 'Quint tests failed', text)
+    if re.search(r'^\s*[1-9][0-9]* passing \([0-9]+ms\)', text, re.M):
+        return Verdict('PASS', 'Quint tests passed')
+    return noresult(output, 'Quint reported no completed tests')
+
+
+def lean_build_verdict(output, proofs, directory, theorem=None):
+    if output.incomplete():
+        return noresult(output, 'lake build did not complete')
+    errors = re.findall(r'^error: ([^:\n]+):(\d+):', output.text, re.M)
+    if errors:
+        names = set()
+        for file, line in errors:
+            if (directory / file).resolve() != (directory / proofs).resolve():
+                return noresult(output, f'build error outside {proofs}: {file}:{line}')
+        declarations = []
+        for i, line in enumerate((directory / proofs).read_text().splitlines(), 1):
+            if match := re.match(LEAN_THEOREM, line):
+                declarations.append((i, match[1]))
+        for _, line in errors:
+            name = next((name for start, name in reversed(declarations) if start <= int(line)), None)
+            if name is None:
+                return noresult(output, f'build error before any theorem: {proofs}:{line}')
+            names.add(name)
+        if theorem and theorem.rsplit('.', 1)[-1] in names:
+            return Verdict('FAIL', f'lake build failed in {theorem}', output.text)
+        return noresult(output, 'build failed in ' + ', '.join(sorted(names)))
+    if output.code == 0 and re.search(r'^Build completed successfully(?: \(\d+ jobs?\))?\.$', output.text, re.M):
+        return Verdict('PASS', 'lake build completed successfully')
+    return noresult(output, 'lake did not report a completed build')
+
+
+def axioms_verdict(output, theorem):
+    if output.incomplete():
+        return noresult(output, 'axioms script did not complete')
+    if re.search(r'^lake env lean .+ exited [1-9]\d*\b', output.text + output.stderr, re.M):
+        return noresult(output, 'Lean did not complete the axioms check')
+    lines = re.findall(rf"^'{re.escape(theorem)}' (depends on axioms: \[([^\]\n]*)\]|does not depend on any axioms)\.?$",
+                       output.text, re.M)
+    if len(lines) != 1:
+        return noresult(output, f'expected one axioms line for {theorem}')
+    axioms = set(lines[0][1].split(', ')) - {''}
+    extra = axioms - {'propext', 'Classical.choice', 'Quot.sound'}
+    if extra:
+        return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)),
+                       output.text + output.stderr)
+    return Verdict('PASS', f"{theorem} axioms: {', '.join(sorted(axioms)) or 'none'}")
+
+
+def axioms_verdicts(output, theorems):
+    verdicts = [axioms_verdict(output, prop['theorem']) for prop in theorems]
+    if any(verdict.status != 'PASS' for verdict in verdicts):
+        return verdicts
+    # The script checks every theorem in Axioms.lean and writes its diagnostics to stderr.
+    errors = re.findall(r'^(?:error:|.+:\d+:\d+: error:).*$', output.text, re.M) + output.stderr.splitlines()
+    if not output.code and not errors:
+        return verdicts
+    detail = '; '.join(map(repr, errors)) or 'no error lines'
+    return [Verdict('FAIL', f'axioms script failed (exit {output.code}): {detail}') for _ in verdicts]
+
+
+def go_verdict(output, expected, import_path):
+    """Read top-level end events and their frames, not a build failure or a test's own text."""
+    raw_events, events = [], []
+    malformed = False
+    for line in output.text.splitlines():
+        try:
+            event = json.loads(line)
+            if (not isinstance(event, dict) or not event.get('Action') or
+                    any(not isinstance(event[key], str) for key in
+                        ('Action', 'Package', 'Test', 'Output', 'OutputType') if key in event)):
+                raise ValueError('not a go test event')
+        except ValueError:
+            malformed = True
+            continue
+        raw_events.append(line)
+        events.append(event)
+    result = _go_verdict(output, events, expected, import_path, malformed)
+    return result, raw_events
+
+
+def _go_verdict(output, events, expected, import_path, malformed):
+    if output.incomplete() or malformed:
+        return noresult(output, 'Go did not complete a readable test run')
+    if not expected:
+        return noresult(output, 'the run pattern names no tests')
+    events = [e for e in events if e.get('Package') == import_path]
+    ends = {'pass', 'fail', 'skip'}
+    if (not events or events[0]['Action'] != 'start' or events[-1]['Action'] not in ends
+            or events[-1].get('Test')):
+        return noresult(output, 'Go did not report a complete package run (build or test process failed)')
+    failed = []
+    for name in sorted(expected):
+        test = [e for e in events if e.get('Test') == name]
+        terminal = [e['Action'] for e in test if e['Action'] in ends]
+        if not test or test[0]['Action'] != 'run' or len(terminal) != 1 or terminal[0] == 'skip':
+            return noresult(output, f'{name} skipped, did not run or did not complete')
+        action = terminal[0]
+        frame = f'--- {action.upper()}: {name} ('
+        frames = ''.join(e.get('Output', '') for e in test[:-1] if e.get('OutputType') == 'frame')
+        if test[-1]['Action'] != action or not any(line.startswith(frame) for line in frames.splitlines()):
+            return noresult(output, f'{name} has no completed Go test frame')
+        if action == 'fail':
+            failed.append(name)
+    if failed and events[-1]['Action'] == 'fail':
+        trace = ''.join(e.get('Output', '') for e in events) + output.stderr
+        if re.search(r'model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
+            return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
+        children = [e['Test'] for e in events if e['Action'] == 'fail' and
+                    any(e.get('Test', '').startswith(name + '/') for name in failed)]
+        return Verdict('FAIL', f'Go tests failed: {", ".join(children or failed)}', trace, True)
+    if not failed and events[-1]['Action'] == 'pass':
+        trace = ''.join(e.get('Output', '') for e in events if e.get('Test', '').partition('/')[0] in expected)
+        return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)), trace)
+    return noresult(output, 'package failed without a failure of a selected test')
+
+
+def prepend_path(env, directory):
+    env['PATH'] = str(directory) + os.pathsep + env.get('PATH', os.defpath)
+
+
+def install_lake(root, env):
+    if shutil.which('lake', path=env.get('PATH')):
+        return
+    home = Path(env.get('ELAN_HOME') or tools_dir() / 'elan').resolve()
+    lake = home / 'bin/lake'
+    if not lake.is_file():
+        output = capture(['bash', str(root / ELAN_INSTALLER), str(home)], root, env, timeout=1800)
+        if output.text:
+            print(output.text, end='', file=sys.stderr)
+        if output.incomplete() or output.code != 0 or not lake.is_file():
+            raise RuntimeError(output.problem or 'installation of elan did not provide lake')
+    env['ELAN_HOME'] = str(home)
+    prepend_path(env, lake.parent)
+
+
+def paths_of(model):
+    return [model['dir'], *model['code'], *(f['patch'] for f in model['faults']),
+            *(i['path'] for i in model['inputs']),
+            *([model['lean']['axioms_script']] if model['kind'] == 'lean' else []),
+            *(str(Path(t['module']) / pin) for t in model.get('go_tests', []) for pin in ('go.mod', 'go.sum')),
+            *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', []))]
+
+
+def go_package(package):
+    package = Path(package).as_posix()
+    return package if package == '.' else './' + package
+
+
+def go_tags(tags):
+    return ['-tags', ','.join(tags)] if tags else []
+
+
+def go_test_packages(root, test):
+    """Map the test's same-module package directories to the files they embed."""
+    return _go_test_packages(root.resolve(), test['module'], test['package'], tuple(test.get('tags', ())))
+
+
+@cache
+def _go_test_packages(root, module_path, package, tags):
+    module = (root / module_path).resolve()
+    template = ('{{if not .Standard}}{{.Dir}}'
+                '{{range .EmbedFiles}}{{"\t"}}{{.}}{{end}}'
+                '{{range .TestEmbedFiles}}{{"\t"}}{{.}}{{end}}'
+                '{{range .XTestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{end}}')
+    listed = subprocess.run(['go', 'list', *go_tags(tags), '-deps', '-test', '-f', template, go_package(package)],
+                            cwd=module, env=dict(os.environ, GOWORK='off'), capture_output=True, text=True,
+                            timeout=300)
+    if listed.returncode:
+        raise RuntimeError(one_line(listed.stderr) or f'go list exited {listed.returncode}')
+    packages = defaultdict(set)
+    for line in listed.stdout.splitlines():
+        if not line:
+            continue
+        path, *embedded = line.split('\t')
+        directory = Path(path).resolve()
+        if directory == module or module in directory.parents:
+            packages[directory.relative_to(root)].update(embedded)
+    if not packages:
+        raise RuntimeError(f"go list named no package of {module_path} for {package}")
+    return packages
+
+
+def go_test_changed(root, test, changed, parents):
+    if not any(path.is_relative_to(test['module']) for path in changed):
+        return False
+    packages = go_test_packages(root, test)
+    return (not parents.isdisjoint(packages)
+            or any(directory / name in changed for directory, embedded in packages.items() for name in embedded))
+
+
+def select_changed(models, changed, root=ROOT):
+    changed = set(map(Path, changed))
+    if not changed:
+        return []
+    if any(path.is_relative_to(key) for path in changed for key in GLOBAL_PATHS):
+        return models
+    parents = {path.parent for path in changed}
+    selected = []
+    for model in models:
+        keys = list(map(Path, paths_of(model)))
+        if any(path.is_relative_to(key) or key.is_relative_to(path) for path in changed for key in keys):
+            selected.append(model)
+            continue
+        try:
+            if any(go_test_changed(root, test, changed, parents) for test in model.get('go_tests', [])):
+                selected.append(model)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f"Selecting {model['id']}: the Go packages its tests compile are unknown: "
+                  f"{one_line(err)}", file=sys.stderr)
+            selected.append(model)
+    return selected
+
+
+def git_output(root, *args):
+    check = subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, timeout=30)
+    if check.returncode:
+        raise UsageError('git: ' + one_line(check.stderr))
+    return check.stdout
+
+
+def changed_paths(root, rev):
+    base = git_output(root, 'rev-parse', '--verify', '--end-of-options', rev + '^{commit}').strip()
+    return [path for path in git_output(root, 'diff', '--name-only', '-z', '--no-renames',
+                                       base, 'HEAD', '--').split('\0') if path]
+
+
+def copy_paths(source, target, paths):
+    paths = sorted({Path(p).as_posix() for p in paths}, key=lambda p: (p.count('/'), p))
+    copied_dirs = []
+    ignore = shutil.ignore_patterns('.git', '.jj', '__pycache__', '.lake')
+    for name in paths:
+        if any(Path(name).is_relative_to(parent) for parent in copied_dirs):
+            continue
+        src, dst = source / name, target / name
+        if src.is_dir():
+            shutil.copytree(src, dst, ignore=ignore, dirs_exist_ok=True)
+            copied_dirs.append(name)
+        elif src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
+@dataclass
+class Result:
+    model: str
+    property: str | None
+    check: str
+    verdict: Verdict
+    backend: str
+    bounds: str = 'none'
+    seed: str = 'none'
+
+    def line(self):
+        status = self.verdict.status
+        subject = f'{self.model} {self.property}' if self.property is not None else self.model
+        completed = 'yes' if status in {'PASS', 'FAIL'} else 'no'
+        return (f'{status} {subject} {self.check}: {self.verdict.detail} '
+                f'[backend={self.backend}; bounds={self.bounds}; seed={self.seed}; completed={completed}]')
+
+
+def selected_properties(model, names):
+    return [p for p in model['properties'] if not names or p['name'] in names]
+
+
+def deciding_stages(prop):
+    if 'go_test' in prop:
+        return ('go-tests',)
+    if 'theorem' in prop:
+        return ('axioms',)
+    return ()
+
+
+def deciding_verdict(rows, prop):
+    return any(row.verdict.status == 'FAIL' or (row.check in deciding_stages(prop) and row.verdict.status == 'PASS')
+               for row in rows)
+
+
+def group_results(results):
+    grouped = defaultdict(list)
+    for row in results:
+        grouped[row.model, row.property].append(row)
+    return grouped
+
+
+def report_events(results, selection):
+    grouped = group_results(results)
+    for model, props in selection.items():
+        package = {'Package': f'models:{model}'}
+        yield dict(package, Action='start')
+        model_rows = grouped[model, None]
+        for row in model_rows:
+            yield dict(package, Action='output', Output=row.line() + '\n')
+            if row.verdict.trace:
+                yield dict(package, Action='output', Output=row.verdict.trace)
+        bad = any(row.verdict.status != 'PASS' for row in model_rows)
+        for prop in props:
+            name = prop['name']
+            test = dict(package, Test=name)
+            rows = grouped[model, name]
+            yield dict(test, Action='run')
+            yield dict(test, Action='output', OutputType='frame', Output=f'=== RUN   {name}\n')
+            for row in rows:
+                yield dict(test, Action='output', Output=row.line() + '\n')
+                if row.verdict.trace:
+                    yield dict(test, Action='output', Output=row.verdict.trace)
+            statuses = {row.verdict.status for row in rows}
+            bad |= bool(statuses - {'PASS'})
+            if 'FAIL' in statuses:
+                action = 'fail'
+            elif statuses == {'PASS'} and deciding_verdict(rows, prop):
+                action = 'pass'
+            else:
+                continue
+            yield dict(test, Action='output', OutputType='frame',
+                       Output=f'--- {action.upper()}: {name} (0.00s)\n')
+            yield dict(test, Action=action, Elapsed=0)
+        yield dict(package, Action='fail' if bad else 'pass', Elapsed=0)
+
+
+def write_report(path, results, selection, go_events):
+    with path.open('w') as file:
+        for event in report_events(results, selection):
+            print(json.dumps(event), file=file)
+        for event in go_events:
+            print(event, file=file)
+
+
+def summary_lines(results, selection):
+    yield '## Formal models'
+    yield ''
+    grouped = group_results(results)
+    subjects = {(model, prop['name']): ('witness ' if prop['kind'] == 'witness' else '') + f"`{prop['name']}`"
+                for model, props in selection.items() for prop in props}
+    failed = [r for r in results if r.verdict.status in {'FAIL', 'NORESULT'}]
+    for row in failed:
+        subject = f'`{row.model}`'
+        if row.property is not None:
+            subject += ' / ' + subjects[row.model, row.property]
+        yield f'- {subject} ({row.check}): **{row.verdict.status}** — {row.verdict.detail}'
+    undecided = [(model, prop['name']) for model, props in selection.items() for prop in props
+                 if not deciding_verdict(grouped[model, prop['name']], prop)]
+    for model, name in undecided:
+        yield f'- `{model}` / {subjects[model, name]}: not decided by this run.'
+    if not selection:
+        yield 'No models selected.'
+    elif not failed and not undecided:
+        yield 'All selected checks passed.'
+
+
+def write_summary(path, results, selection):
+    with path.open('w') as file:
+        for line in summary_lines(results, selection):
+            print(line, file=file)
+            print(line, flush=True)
+
+
+def expected_names(pattern):
+    # A literal list promises that every named test exists, even if Go omits a misspelt name.
+    if match := re.fullmatch(rf'\^(?:({IDENT})|\(({IDENT}(?:\|{IDENT})*)\))\$', pattern):
+        return set((match[1] or match[2]).split('|'))
+    return set()
+
+
+def record_result(results, model, prop, check, verdict, backend, bounds='none', seed='none'):
+    row = Result(model['id'], prop['name'] if prop is not None else None, check, verdict, backend, bounds, seed)
+    previous = results[-1] if results else None
+    results.append(row)
+    print(row.line(), flush=True)
+    if verdict.trace and not (previous and previous.model == row.model and previous.verdict.trace == verdict.trace):
+        print(verdict.trace.rstrip(), flush=True)
+
+
+def record_missing(results, model, props, stages, start):
+    ran = {(row.property, row.check) for row in results[start:]}
+    for prop in props:
+        for stage in deciding_stages(prop):
+            if stage in stages and (prop['name'], stage) not in ran:
+                record_result(results, model, prop, stage,
+                              Verdict('NORESULT', 'selected check did not produce a result'), PIPELINE_BACKEND)
+
+
+class Runner:
+    def __init__(self, root, work, tools, depth):
+        self.root, self.work, self.tools, self.depth = root, work, tools, depth
+        self.env = dict(os.environ, **tools, NO_COLOR='1', FORCE_COLOR='0')
+        if 'QUINT' in tools:
+            prepend_path(self.env, Path(tools['QUINT']).parent)
+        self.results = []
+        self.go_events = []
+
+    def record(self, model, prop, check, verdict, backend, bounds='none', seed='none'):
+        record_result(self.results, model, prop, check, verdict, backend, bounds, seed)
+
+    def inputs(self, model, use):
+        return [i['path'] for i in model['inputs']
+                if i['use'] == use and (i['depth'] == 'ci' or self.depth == 'deep')]
+
+    @contextmanager
+    def tree(self, model, *, lean=False, axioms=False, test=None, quint_tests=()):
+        paths = [model['dir'], *quint_tests]
+        if lean or test is not None:
+            paths.extend(model['code'])
+        if axioms:
+            paths.append(model['lean']['axioms_script'])
+        if test is not None:
+            module = Path(test['module'])
+            paths.extend([module / 'go.mod', module / 'go.sum', module / test['package'] / 'testdata'])
+            paths.extend(self.inputs(model, 'go-test-data'))
+            # Copy package files and embeds, not unrelated subpackages of the module.
+            for directory, embedded in go_test_packages(self.root, test).items():
+                paths.extend(d.relative_to(self.root) for d in (self.root / directory).iterdir() if d.is_file())
+                paths.extend(directory / name for name in embedded)
+            if model['kind'] == 'quint':
+                paths.append(TOOL_ROWS)  # The replay harness finds the scratch root and pins here.
+        with tempfile.TemporaryDirectory(prefix='tree-', dir=self.work) as scratch:
+            tree = Path(scratch)
+            copy_paths(self.root, tree, paths)
+            yield tree
+
+    def quint(self, model, stages):
+        quint = self.tools['QUINT']
+        version = 'quint ' + self.tools['QUINT_VERSION']
+        config = model['quint']
+        depth = model['depths'][self.depth]
+        if 'typecheck' in stages:
+            with self.tree(model) as tree:
+                directory = tree / model['dir']
+                files = [quint_entry(config, {})[0],
+                         *(quint_entry(config, depth[stage])[0] for stage in SEARCH_STAGES if stage in depth)]
+                result = tree / 'typecheck.json'
+                for file in dict.fromkeys(files):
+                    result.unlink(missing_ok=True)
+                    output = capture([quint, 'typecheck', str(directory / file), '--out', str(result)],
+                                     directory, self.env)
+                    self.record(model, None, 'typecheck', typecheck_verdict(output, result),
+                                version, f'main={file}')
+        if 'test' in stages:
+            inputs = self.inputs(model, 'quint-test')
+            files = [*(Path(model['dir']) / file for file in config['tests']), *map(Path, inputs)]
+            if not files:
+                return
+            bounds = depth.get('simulate', DEFAULT_QUINT_TEST_BOUNDS)
+            seed, samples = bounds['seed'], bounds['samples']
+            rust = version + ' / rust-evaluator ' + self.tools['QUINT_EVALUATOR_VERSION']
+            with self.tree(model, quint_tests=inputs) as tree:
+                directory = tree / model['dir']
+                for file in dict.fromkeys(files):
+                    args = [quint, 'test', str(tree / file), '--backend=rust', f'--seed={seed}',
+                            f'--max-samples={samples}', '--verbosity=3']
+                    if file == Path(model['dir']) / config['main']:
+                        args += ['--main', config['module']]
+                    output = capture(args, directory, self.env)
+                    self.record(model, None, 'test', quint_test_verdict(output), rust,
+                                f'file={file} samples={samples}', seed)
+
+    def lean(self, model, props, stages, tree):
+        config = model['lean']
+        proofs = config['proofs']
+        directory = tree / model['dir']
+        exe = directory / '.lake/build/bin' / config['exe']
+        backend = 'Lean ' + (directory / 'lean-toolchain').read_text().strip()
+        theorems = [p for p in props if 'theorem' in p]
+        env = self.env.copy()
+        try:
+            install_lake(self.root, env)
+            output = capture(['lake', 'build'], directory, env, timeout=1800)
+        except (OSError, RuntimeError) as err:
+            output = Output('', None, str(err))
+        built = lean_build_verdict(output, proofs, directory)
+        baseline = built
+        if built.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
+            baseline = Verdict('NORESULT', f"lake build did not make an executable {config['exe']}")
+        if 'build' in stages:
+            if not theorems:
+                self.record(model, None, 'build', baseline, backend)
+            for prop in theorems:
+                verdict = (lean_build_verdict(output, proofs, directory, prop['theorem'])
+                           if built.status != 'PASS' else baseline)
+                self.record(model, prop, 'build', verdict, backend)
+        if 'axioms' in stages and theorems:
+            if baseline.status == 'PASS':
+                axioms = capture(['bash', str(tree / config['axioms_script']), str(directory)], directory, env,
+                                 split_stderr=True)
+                verdicts = axioms_verdicts(axioms, theorems)
+            else:
+                verdicts = [Verdict('NORESULT', 'Lean build did not pass')] * len(theorems)
+            for prop, verdict in zip(theorems, verdicts):
+                self.record(model, prop, 'axioms', verdict, backend)
+        return exe if baseline.status == 'PASS' else None
+
+    def go_tests(self, model, props, exe):
+        for test in model.get('go_tests', []):
+            targeted = [p for p in props if p.get('go_test') == test['name']]
+            if not targeted:
+                continue
+            pattern = test['run']
+            pinned = re.search(r'^go\s+(\S+)', (self.root / test['module'] / 'go.mod').read_text(), re.M)
+            backend = 'Go ' + (pinned[1] if pinned else '(no version in go.mod)')
+            try:
+                verdict = self.go_test(model, test, exe)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+                verdict = Verdict('NORESULT', one_line(err))
+            for prop in targeted:
+                seen = verdict
+                if prop['kind'] == 'violate' and verdict.status in {'PASS', 'FAIL'}:
+                    seen = Verdict('PASS' if verdict.counterexample else 'FAIL', verdict.detail,
+                                   verdict.trace, verdict.counterexample)
+                self.record(model, prop, 'go-tests', seen, backend, f'run={pattern}')
+
+    def go_test(self, model, test, exe):
+        if model['kind'] == 'lean' and exe is None:
+            return Verdict('NORESULT', 'Lean build did not pass')
+        pattern, package, tags = test['run'], go_package(test['package']), go_tags(test.get('tags'))
+        with self.tree(model, test=test) as tree:
+            mod = tree / test['module']
+            env = self.go_env(dict(self.env, GOWORK='off'), model, tree)
+            if exe:
+                env[model['lean']['exe_env']] = str(exe)
+            imported = capture(['go', 'list', *tags, '-f', '{{.ImportPath}}', package], mod, env)
+            import_path = imported.text.strip()
+            if imported.incomplete() or imported.code != 0 or not import_path or '\n' in import_path:
+                return noresult(imported, 'go list did not report the package import path')
+            expected = expected_names(pattern)
+            if not expected:
+                listing = capture(['go', 'test', *tags, '-list', pattern, package], mod, env)
+                if listing.incomplete() or listing.code != 0:
+                    return noresult(listing, 'Go could not list selected tests')
+                expected = {line for line in listing.text.splitlines() if matches(IDENT, line)}
+            argv = ['go', 'test', *tags, '-json', '-count=1', '-run', pattern, package]
+            output = capture(argv, mod, env, split_stderr=True)
+        verdict, events = go_verdict(output, expected, import_path)
+        self.go_events.extend(events)
+        return verdict
+
+    def go_env(self, env, model, tree):
+        return dict(env, LEGION_MODEL_INPUTS='\n'.join(str(tree / path) for path in self.inputs(model, 'go-test-data')))
+
+    def model(self, model, props, stages, tools_error=None):
+        start = len(self.results)
+        go = 'go-tests' in stages and any('go_test' in p for p in props)
+        axioms = 'axioms' in stages and any('theorem' in p for p in props)
+        check, backend = ('setup', PIPELINE_BACKEND) if tools_error is None else ('tools', 'ci-tools manifest')
+        try:
+            if tools_error is not None:
+                raise tools_error
+            if model['kind'] == 'quint' and {'typecheck', 'test'}.intersection(stages):
+                self.quint(model, stages)
+            lean = model['kind'] == 'lean' and ('build' in stages or axioms or go)
+            with self.tree(model, lean=True, axioms=axioms) if lean else nullcontext(None) as tree:
+                exe = self.lean(model, props, stages, tree) if lean else None
+                if go:
+                    self.go_tests(model, props, exe)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
+            self.record(model, None, check, Verdict('NORESULT', one_line(err)), backend)
+        if len(self.results) == start:
+            self.record(model, None, 'selection', Verdict('NORESULT', 'no selected check ran at this depth'),
+                        PIPELINE_BACKEND)
+        record_missing(self.results, model, props, stages, start)
+
+
 def tools_dir():
     override = os.environ.get('MODELS_TOOLS_DIR')
     directory = Path(override) if override else Path(tempfile.gettempdir()) / 'legion-models-tools'
@@ -486,13 +1143,73 @@ def list_models(data):
             print('  go_tests: []')
 
 
-def main(argv=None, root=ROOT):
+def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('validate')
     commands.add_parser('list').add_argument('--json', action='store_true')
     commands.add_parser('tools')
-    args = parser.parse_args(argv)
+    run = commands.add_parser('run')
+    run.add_argument('models', nargs='*', metavar='model')
+    run.add_argument('--all', action='store_true')
+    run.add_argument('--depth', required=True, choices=('ci', 'deep'))
+    run.add_argument('--stage', action='append', choices=sorted(set().union(*STAGES.values())))
+    run.add_argument('--property', action='append')
+    run.add_argument('--changed-since', metavar='REV')
+    run.add_argument('--report', type=Path)
+    run.add_argument('--summary', type=Path)
+    return parser.parse_args(argv)
+
+
+def run_selection(root, catalog, args):
+    if bool(args.models) == args.all:
+        raise UsageError('run: name one or more models or use --all')
+    for name in args.models:
+        if name not in catalog:
+            raise UsageError(f'run: unknown model {name}')
+    selected = list(catalog.values()) if args.all else [catalog[n] for n in dict.fromkeys(args.models)]
+    for option, values, allowed in (
+        ('stage', args.stage, {stage for m in selected for stage in STAGES[m['kind']]}),
+        ('property', args.property, {p['name'] for m in selected for p in m['properties']}),
+    ):
+        if unknown := set(values or ()) - allowed:
+            raise UsageError(f'run: no selected model has {option} ' + ', '.join(sorted(unknown)))
+    if args.stage:
+        selected = [m for m in selected if set(STAGES[m['kind']]).intersection(args.stage)]
+    selected = [m for m in selected if selected_properties(m, args.property)]
+    if args.changed_since is not None:
+        selected = select_changed(selected, changed_paths(root, args.changed_since), root)
+    return selected
+
+
+def run_models(root, args, selected):
+    selection = {model['id']: selected_properties(model, args.property) for model in selected}
+    results, go_events = [], []
+    if selected:
+        with tempfile.TemporaryDirectory(prefix='legion-models-') as scratch:
+            tools, tools_error = {}, None
+            if any(model['kind'] == 'quint' for model in selected):
+                try:
+                    tools = install_tools(root)
+                except (RuntimeError, OSError, subprocess.TimeoutExpired) as err:
+                    tools_error = err
+            runner = Runner(root, Path(scratch), tools, args.depth)
+            for model in selected:
+                kind = model['kind']
+                stages = args.stage or STAGES[kind]
+                runner.model(model, selection[model['id']], stages, tools_error)
+            results, go_events = runner.results, runner.go_events
+    elif not args.summary:
+        print('No models selected.')
+    if args.report:
+        write_report(args.report, results, selection, go_events)
+    if args.summary:
+        write_summary(args.summary, results, selection)
+    return int(any(row.verdict.status in {'FAIL', 'NORESULT'} for row in results))
+
+
+def main(argv=None, root=ROOT):
+    args = arguments(argv)
     try:
         if args.command == 'tools':
             for key, value in install_tools(root).items():
@@ -501,6 +1218,9 @@ def main(argv=None, root=ROOT):
         data = load_manifest(root)
         if args.command == 'validate':
             print(f'manifest: valid ({len(data["models"])} models)')
+        elif args.command == 'run':
+            catalog = {model['id']: model for model in data['models']}
+            return run_models(root, args, run_selection(root, catalog, args))
         elif args.json:
             print(json.dumps(data, indent=2))
         else:

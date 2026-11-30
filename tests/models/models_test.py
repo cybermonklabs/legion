@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -385,6 +386,388 @@ class ToolsTest(unittest.TestCase):
                 self.assertEqual(models.main(['tools'], root=root), 0)
             self.assertEqual(stdout.getvalue(), f'QUINT={directory}/quint\nQUINT_VERSION=1\n'
                                                 f'QUINT_HOME={directory}/home\nQUINT_EVALUATOR_VERSION=2\n')
+
+
+class QuintVerdictTest(unittest.TestCase):
+    def test_typecheck_requires_structured_result(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / 'typecheck.json'
+            self.assertEqual(models.typecheck_verdict(models.Output(''), path).status, 'NORESULT')
+            path.write_text(json.dumps({'stage': 'typechecking', 'modules': [{}], 'types': {}}))
+            self.assertEqual(models.typecheck_verdict(models.Output(''), path).status, 'PASS')
+            path.write_text(json.dumps({'errors': [{'message': 'wrong type'}]}))
+            self.assertEqual(models.typecheck_verdict(models.Output('', 1), path).status, 'FAIL')
+
+    def test_test_requires_completed_tests_and_refuses_fetch(self):
+        for text, want in (('done\n', 'NORESULT'), ('  1 passing (3ms)\n', 'PASS'),
+                           ('  1 failed\n', 'FAIL'), ('Fetching Rust evaluator\n  1 passing (3ms)\n', 'NORESULT')):
+            with self.subTest(text=text):
+                self.assertEqual(models.quint_test_verdict(models.Output(text)).status, want)
+
+
+def go_events(action='pass'):
+    package = {'Package': 'example.com/checks'}
+    test = dict(package, Test='TestComparison')
+    return [dict(package, Action='start'), dict(test, Action='run'),
+            dict(test, Action='output', OutputType='frame',
+                 Output=f'--- {action.upper()}: TestComparison (0.00s)\n'),
+            dict(test, Action=action), dict(package, Action='fail' if action == 'fail' else 'pass')]
+
+
+class NativeVerdictTest(unittest.TestCase):
+    def test_lean_attributes_only_proof_file_errors(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            proofs = 'Proofs.lean'
+            (directory / proofs).write_text('theorem first : True := by\n  trivial\n'
+                                            'theorem second : True := by\n  trivial\n')
+            output = models.Output('error: Proofs.lean:4:2: unsolved goals\n', 1)
+            self.assertEqual(models.lean_build_verdict(output, proofs, directory, 'M.first').status, 'NORESULT')
+            self.assertEqual(models.lean_build_verdict(output, proofs, directory, 'M.second').status, 'FAIL')
+            output.text += 'error: Model.lean:4:2: type mismatch\n'
+            verdict = models.lean_build_verdict(output, proofs, directory, 'M.second')
+            self.assertEqual(verdict.status, 'NORESULT')
+            self.assertIn('outside Proofs.lean', verdict.detail)
+
+    def test_axioms_are_checked_by_theorem(self):
+        good = "'M.first' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+        bad = "'M.second' depends on axioms: [sorryAx]\n"
+        theorems = [{'theorem': 'M.first'}, {'theorem': 'M.second'}]
+        verdicts = models.axioms_verdicts(models.Output(good + bad, 1), theorems)
+        self.assertEqual([v.status for v in verdicts], ['PASS', 'FAIL'])
+        self.assertEqual(models.axioms_verdict(models.Output(good, 1), 'M.missing').status, 'NORESULT')
+        clean = good + "'M.second' does not depend on any axioms\n"
+        for code, stdout, stderr in ((0, '', ''), (1, '', ''), (1, '', 'axiom outside the three: sorryAx'),
+                                     (0, 'error: unexpected axioms script error', '')):
+            with self.subTest(code=code, stdout=stdout, stderr=stderr):
+                verdicts = models.axioms_verdicts(models.Output(clean + stdout, code, stderr=stderr), theorems)
+                error = stdout or stderr
+                self.assertEqual([v.status for v in verdicts], ['FAIL' if code or error else 'PASS'] * 2)
+                if error:
+                    for verdict in verdicts:
+                        self.assertIn(repr(error), verdict.detail)
+
+    def test_go_requires_each_selected_test_to_complete(self):
+        for action, want in (('pass', 'PASS'), ('fail', 'FAIL'), ('skip', 'NORESULT')):
+            with self.subTest(action=action):
+                events = go_events(action)
+                text = '\n'.join(map(json.dumps, events))
+                output = models.Output(text, int(action == 'fail'))
+                package = events[0]['Package']
+                result, raw = models.go_verdict(output, {'TestComparison'}, package)
+                self.assertEqual(result.status, want)
+                self.assertEqual(result.counterexample, action == 'fail')
+                self.assertEqual(raw, text.splitlines())
+                result, _ = models.go_verdict(output, {'TestComparison', 'TestMissing'}, package)
+                self.assertEqual(result.status, 'NORESULT')
+        events = go_events('fail')
+        text = '\n'.join(map(json.dumps, [events[0], events[-1]]))
+        result, _ = models.go_verdict(models.Output(text, 1), {'TestComparison'}, events[0]['Package'])
+        self.assertEqual(result.status, 'NORESULT')
+        self.assertFalse(result.counterexample)
+
+
+class ReportTest(unittest.TestCase):
+    props = [
+        {'name': 'mutex', 'kind': 'hold'},
+        {'name': 'bothEntered', 'kind': 'witness'},
+        {'name': 'good', 'kind': 'hold', 'go_test': 'go'},
+        {'name': 'bad', 'kind': 'hold', 'go_test': 'go'},
+        {'name': 'unknown', 'kind': 'hold', 'go_test': 'go'},
+    ]
+    selection = {'fixture': props}
+
+    def row(self, prop, stage, status):
+        return models.Result('fixture', prop, stage, models.Verdict(status, 'detail'), 'checker')
+
+    def test_report_frames_and_ends(self):
+        rows = [self.row(name, 'go-tests', status)
+                for name, status in [('good', 'PASS'), ('bad', 'FAIL'), ('unknown', 'NORESULT')]]
+        go_event = '{"Action":"start","Package":"example.com/checks"}'
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / 'report.jsonl'
+            models.write_report(path, rows, self.selection, [go_event])
+            lines = path.read_text().splitlines()
+        self.assertEqual(lines[-1], go_event)
+        events = [json.loads(line) for line in lines[:-1]]
+        self.assertEqual(events[0], {'Package': 'models:fixture', 'Action': 'start'})
+        self.assertEqual(events[-1], {'Package': 'models:fixture', 'Action': 'fail', 'Elapsed': 0})
+        for row in rows:
+            with self.subTest(property=row.property):
+                name = row.property
+                own = [event for event in events if event.get('Test') == name]
+                actions = ['run', 'output', 'output']
+                frames = [f'=== RUN   {name}\n']
+                if row.verdict.status in {'PASS', 'FAIL'}:
+                    actions += ['output', row.verdict.status.lower()]
+                    frames += [f'--- {row.verdict.status}: {name} (0.00s)\n']
+                self.assertEqual([e['Action'] for e in own], actions)
+                self.assertEqual([e['Output'] for e in own if e.get('OutputType') == 'frame'], frames)
+                self.assertEqual(own[2]['Output'], row.line() + '\n')
+
+    def test_typecheck_is_not_a_property_pass(self):
+        row = self.row(None, 'typecheck', 'PASS')
+        events = list(models.report_events([row], self.selection))
+        output = next(event for event in events if event.get('Output') == row.line() + '\n')
+        self.assertNotIn('Test', output)
+        self.assertEqual([event['Action'] for event in events if event.get('Test') == 'mutex'],
+                         ['run', 'output'])
+
+    def test_property_needs_all_rows_to_pass(self):
+        selection = {'fixture': [{'name': 'proof', 'kind': 'hold', 'theorem': 'M.proof'}]}
+        for status, end in (('PASS', ['pass']), ('FAIL', ['fail']), ('NORESULT', [])):
+            with self.subTest(status=status):
+                rows = [self.row('proof', 'build', 'PASS'), self.row('proof', 'axioms', status)]
+                events = models.report_events(rows, selection)
+                self.assertEqual([e['Action'] for e in events
+                                  if e.get('Test') == 'proof' and e['Action'] in {'pass', 'fail'}], end)
+
+    def test_build_failure_fails_theorem_without_axioms(self):
+        selection = {'fixture': [{'name': 'proof', 'kind': 'hold', 'theorem': 'M.proof'}]}
+        rows = [self.row('proof', 'build', 'FAIL')]
+        events = list(models.report_events(rows, selection))
+        self.assertTrue(any(e['Action'] == 'fail' and e.get('Test') == 'proof' for e in events))
+        summary = '\n'.join(models.summary_lines(rows, selection))
+        self.assertIn('`proof` (build): **FAIL**', summary)
+        self.assertNotIn('not decided', summary)
+
+    def test_only_adjacent_rows_of_the_same_model_share_printed_traces(self):
+        trace = 'compiler log\n'
+        failure = models.Verdict('NORESULT', 'build failed', trace)
+        clean = models.Verdict('PASS', 'check passed')
+        rows = []
+        first, second = self.props[:2]
+        with redirect_stdout(io.StringIO()) as stdout:
+            for model, prop, verdict in (('fixture', first, failure), ('fixture', second, failure),
+                                         ('fixture', None, clean), ('fixture', None, failure),
+                                         ('other', None, failure)):
+                models.record_result(rows, {'id': model}, prop, 'build', verdict, 'checker')
+        self.assertEqual(stdout.getvalue().splitlines(),
+                         [rows[0].line(), 'compiler log', rows[1].line(), rows[2].line(), rows[3].line(),
+                          'compiler log', rows[4].line(), 'compiler log'])
+        events = models.report_events(rows, {'fixture': [first, second], 'other': []})
+        self.assertEqual([e['Test'] for e in events if e.get('Output') == trace and 'Test' in e],
+                         [first['name'], second['name']])
+
+    def test_summary_names_undecided_properties(self):
+        rows = [self.row(None, 'typecheck', 'PASS'), self.row('good', 'go-tests', 'PASS')]
+        summary = '\n'.join(models.summary_lines(rows, self.selection))
+        self.assertIn('`fixture` / `mutex`: not decided by this run.', summary)
+        self.assertIn('`fixture` / witness `bothEntered`: not decided by this run.', summary)
+        self.assertNotIn('`good`: not decided', summary)
+        self.assertNotIn('All selected checks passed.', summary)
+
+    def test_summary_lines_reach_stdout(self):
+        rows = [self.row('good', 'go-tests', 'PASS')]
+        with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()) as stdout:
+            path = Path(scratch) / 'summary.md'
+            models.write_summary(path, rows, {'fixture': [self.props[2]]})
+            self.assertEqual(path.read_text(), stdout.getvalue())
+            self.assertIn('All selected checks passed.', stdout.getvalue())
+
+
+class LeanRunTest(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.report = Path(self.scratch.name) / 'report.jsonl'
+        self.summary = Path(self.scratch.name) / 'summary.md'
+
+    def lake_output(self, argv, directory, env, **kwargs):
+        if argv == ['lake', 'build']:
+            exe = directory / '.lake/build/bin/airlock-model'
+            exe.parent.mkdir(parents=True)
+            exe.touch(mode=0o700)
+            return models.Output("warning: Airlock/Proofs.lean: declaration uses 'sorry'\n"
+                                 'Build completed successfully.\n')
+        self.assertEqual(argv[0], 'bash')
+        return models.Output("'Airlock.T1' depends on axioms: [sorryAx]\n", 1)
+
+    def test_build_with_sorry_does_not_pass_theorem(self):
+        args = ['run', 'airlock', '--depth', 'ci', '--property', 'T1',
+                '--report', str(self.report), '--summary', str(self.summary)]
+        with (patch.object(models, 'install_lake'),
+              patch.object(models, 'capture', side_effect=self.lake_output) as capture,
+              redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(models.main([*args, '--stage', 'build']), 0)
+            self.assertEqual([call.args[0] for call in capture.call_args_list], [['lake', 'build']])
+            self.assertIn('PASS airlock T1 build', stdout.getvalue())
+            self.assertIn('`airlock` / `T1`: not decided by this run.', self.summary.read_text())
+            events = [json.loads(line) for line in self.report.read_text().splitlines()]
+            self.assertEqual([e['Action'] for e in events if e.get('Test') == 'T1'],
+                             ['run', 'output', 'output'])
+            self.assertEqual(models.main(args), 1)
+        self.assertIn('FAIL airlock T1 axioms: Airlock.T1 depends on additional axioms: sorryAx', stdout.getvalue())
+        events = [json.loads(line) for line in self.report.read_text().splitlines()]
+        self.assertTrue(any(e['Action'] == 'fail' and e.get('Test') == 'T1' for e in events))
+
+    def test_lean_only_does_not_install_quint(self):
+        args = ['run', '--all', '--depth', 'ci', '--stage', 'build']
+        with (patch.object(models, 'install_tools', side_effect=RuntimeError('could not install Quint')) as install,
+              patch.object(models, 'install_lake'),
+              patch.object(models, 'capture', side_effect=self.lake_output) as capture,
+              redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(models.main(args), 0)
+        install.assert_not_called()
+        capture.assert_called_once()
+        self.assertEqual(capture.call_args.args[2].get('PATH'), os.environ.get('PATH'))
+        self.assertIn('PASS airlock T1 build', stdout.getvalue())
+
+
+class RunnerTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / 'repo'
+        work = Path(scratch.name) / 'work'
+        work.mkdir()
+        self.runner = models.Runner(self.root, work, {'QUINT': '/quint'}, 'ci')
+        self.test = {'name': 'comparison', 'module': 'mod', 'package': './checks',
+                     'run': 'TestComp', 'tags': ['linux_model', 'lean']}
+        self.prop = {'name': 'agrees', 'kind': 'hold', 'go_test': 'comparison'}
+        self.model = {'id': 'fixture', 'kind': 'quint', 'dir': 'model', 'code': ['source/logic.go'],
+                      'inputs': [{'use': 'go-test-data', 'depth': 'ci', 'path': 'fixed/data.json'}],
+                      'faults': [], 'go_tests': [self.test], 'properties': [self.prop]}
+        for name in ('model/model.qnt', 'source/logic.go', 'fixed/data.json', 'mod/go.mod', 'mod/go.sum',
+                     'mod/checks/main_test.go', 'mod/checks/testdata/case', 'mod/library/dep.go',
+                     'mod/library/embed/file.txt', 'mod/unrelated/unused.go', models.TOOL_ROWS):
+            self.file(name)
+        (self.root / 'mod/go.mod').write_text('go 1.27.3\n')
+
+    def file(self, name):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    def test_check_tree_keeps_only_its_inputs(self):
+        packages = {Path('mod/checks'): set(), Path('mod/library'): {'embed/file.txt'}}
+        for options in ({}, {'lean': True}, {'test': self.test}):
+            with (self.subTest(options=options),
+                  patch.object(models, 'go_test_packages', return_value=packages),
+                  self.runner.tree(self.model, **options) as tree):
+                self.assertTrue((tree / 'model/model.qnt').is_file())
+                self.assertEqual((tree / 'source/logic.go').exists(), bool(options))
+                for name in ('fixed/data.json', 'mod/go.mod', 'mod/go.sum', 'mod/checks/main_test.go',
+                             'mod/checks/testdata/case', 'mod/library/dep.go', 'mod/library/embed/file.txt',
+                             models.TOOL_ROWS):
+                    self.assertEqual((tree / name).is_file(), 'test' in options, name)
+                self.assertFalse((tree / 'mod/unrelated').exists())
+
+    def test_go_test_cannot_start(self):
+        with (patch.object(models.subprocess, 'run', side_effect=FileNotFoundError('go not found')),
+              redirect_stdout(io.StringIO())):
+            self.runner.model(self.model, [self.prop], ['go-tests'])
+        row, = self.runner.results
+        self.assertEqual((row.property, row.check, row.verdict.status), ('agrees', 'go-tests', 'NORESULT'))
+        self.assertIn('go not found', row.verdict.detail)
+
+    def test_missing_deciding_row_counts_as_noresult(self):
+        with patch.object(self.runner, 'go_tests'), redirect_stdout(io.StringIO()):
+            self.runner.model(self.model, [self.prop], ['go-tests'])
+        self.assertEqual([(r.property, r.check, r.verdict.status) for r in self.runner.results],
+                         [(None, 'selection', 'NORESULT'), ('agrees', 'go-tests', 'NORESULT')])
+        self.assertEqual(self.runner.results[0].verdict.detail, 'no selected check ran at this depth')
+
+    def test_go_tags_reach_listing_and_test(self):
+        events = go_events()
+        deps = SimpleNamespace(returncode=0, stdout=f"{self.root / 'mod/checks'}\n{self.root / 'mod/library'}\n")
+        with (patch.object(models.subprocess, 'run', return_value=deps) as listing,
+              patch.object(models, 'capture', side_effect=[
+                  models.Output('example.com/checks\n'), models.Output('TestComparison\n'),
+                  models.Output('\n'.join(map(json.dumps, events))),
+              ]) as capture):
+            self.assertEqual(models.select_changed([self.model], ['mod/library/dep.go'], self.root), [self.model])
+            verdict = self.runner.go_test(self.model, self.test, None)
+        tags = ['-tags', 'linux_model,lean']
+        package = './checks'
+        self.assertEqual(verdict.status, 'PASS')
+        listing.assert_called_once()
+        self.assertEqual(listing.call_args.args[0][:5], ['go', 'list', *tags, '-deps'])
+        self.assertEqual([call.args[0] for call in capture.call_args_list],
+                         [['go', 'list', *tags, '-f', '{{.ImportPath}}', package],
+                          ['go', 'test', *tags, '-list', 'TestComp', package],
+                          ['go', 'test', *tags, '-json', '-count=1', '-run', 'TestComp', package]])
+        for call in capture.call_args_list:
+            self.assertEqual(call.args[2]['LEGION_MODEL_INPUTS'], str(call.args[1].parent / 'fixed/data.json'))
+        self.assertEqual([json.loads(line) for line in self.runner.go_events], events)
+
+
+class ChangedSinceTest(unittest.TestCase):
+    def setUp(self):
+        data = json.loads((models.ROOT / models.MANIFEST).read_text())
+        self.catalog = {m['id']: m for m in data['models']}
+        compiled = {
+            './internal/modelreplay/fixturelock': {Path('packages/envoy/internal/modelreplay'): set(),
+                                                   Path('packages/envoy/internal/modelreplay/fixturelock'): set()},
+            './checks': {Path('products/app/checks'): set(),
+                         Path('products/app/library'): {'templates/x.html'}},
+        }
+        mock = patch.object(models, 'go_test_packages', side_effect=lambda root, test: compiled[test['package']])
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_run_selects_the_touched_model(self):
+        args = models.arguments(['run', '--all', '--depth', 'ci', '--changed-since', 'base'])
+        model = dict(self.catalog['airlock'], dir='models/example', code=['products/app/code'],
+                     faults=[{'patch': 'faults/example.patch'}], inputs=[{'path': 'inputs/seeds'}],
+                     go_tests=[{'module': 'products/app', 'package': './checks'}])
+        catalog = {'fixture': self.catalog['fixture'], 'airlock': model}
+        for path in ('models/example/Proofs.lean', 'products/app/code/new.go', 'faults/example.patch',
+                     'inputs/seeds/new', 'products/app/checks/test.go', 'products/app/go.mod',
+                     model['lean']['axioms_script'], 'products/app/library/dependency.go',
+                     'products/app/library/data.txt'):
+            with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]) as diff:
+                self.assertEqual(models.run_selection(models.ROOT, catalog, args), [model])
+                diff.assert_called_once_with(models.ROOT, 'base')
+        for path in ('docs/model-notes.md', 'models/example-other/file', 'products/app/library/sub/file.go'):
+            with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]):
+                self.assertEqual(models.run_selection(models.ROOT, catalog, args), [])
+
+    def test_changed_embedded_file_selects_model(self):
+        model = dict(self.catalog['airlock'], go_tests=[{'module': 'products/app', 'package': './checks'}])
+        self.assertEqual(models.select_changed([model], ['products/app/library/templates/x.html']), [model])
+        self.assertEqual(models.select_changed([model], ['products/app/library/templates/y.html']), [])
+
+    def test_no_go_list_outside_the_module(self):
+        with patch.object(models, 'go_test_packages') as packages:
+            self.assertEqual(models.select_changed([self.catalog['fixture']], ['unknown.go']), [])
+        packages.assert_not_called()
+
+    def test_filters_apply_before_listing_go_packages(self):
+        for option, value in (('--stage', 'build'), ('--property', 'T1')):
+            args = models.arguments(['run', '--all', '--depth', 'ci', '--changed-since', 'base', option, value])
+            path = 'packages/envoy/internal/somewhere/unknown.go'
+            airlock_test, = self.catalog['airlock']['go_tests']
+            with (self.subTest(option=option), patch.object(models, 'changed_paths', return_value=[path]),
+                  patch.object(models, 'go_test_packages', return_value={Path(path).parent: set()}) as packages):
+                self.assertEqual(models.run_selection(models.ROOT, self.catalog, args), [self.catalog['airlock']])
+            packages.assert_called_once_with(models.ROOT, airlock_test)
+
+    def test_shared_inputs_select_every_model(self):
+        selected = list(self.catalog.values())
+        for path in (models.MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py',
+                     models.TOOL_ROWS, models.FETCH_HELPER, models.INSTALLER,
+                     '.github/workflows/ci.yaml', '.github/actions/install-elan/action.yml'):
+            with self.subTest(path=path):
+                self.assertEqual(models.select_changed(selected, [path]), selected)
+
+    def test_unknown_go_reads_select_the_model_and_say_why(self):
+        err = io.StringIO()
+        with patch.object(models, 'go_test_packages', side_effect=RuntimeError('go list failed')), redirect_stderr(err):
+            selected = models.select_changed([self.catalog['fixture']], ['packages/envoy/unknown.go'])
+        self.assertEqual(selected, [self.catalog['fixture']])
+        self.assertIn('Selecting fixture: the Go packages its tests compile are unknown: go list failed', err.getvalue())
+
+    def test_run_refuses_invalid_selections(self):
+        for options, message in (([], 'name one or more models or use --all'),
+                                 (['fixture', '--all'], 'name one or more models or use --all'),
+                                 (['unknown'], 'unknown model unknown'),
+                                 (['fixture', '--stage', 'build'], 'no selected model has stage build'),
+                                 (['fixture', '--property', 'T1'], 'no selected model has property T1')):
+            with self.subTest(options=options):
+                args = models.arguments(['run', '--depth', 'ci', *options])
+                with self.assertRaisesRegex(models.UsageError, message):
+                    models.run_selection(models.ROOT, self.catalog, args)
 
 
 if __name__ == '__main__':

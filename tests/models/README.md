@@ -46,6 +46,10 @@ Paths are relative to the repository root unless stated otherwise.
 The validator checks the shape of `limit`, `seeds` and `cases`.
 The commands below do not run the checks with these settings.
 
+The `go-tests` stage sets `LEGION_MODEL_INPUTS` for each Go command it runs in the scratch tree.
+The value lists the absolute paths of the selected `go-test-data` inputs in that tree, one path per line.
+The value is empty if no such inputs are selected.
+
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.
 A witness is a state observation, not a temporal property.
@@ -76,6 +80,8 @@ python3 tests/models/models.py validate
 python3 tests/models/models.py list
 python3 tests/models/models.py list --json
 python3 tests/models/models.py tools
+python3 tests/models/models.py run fixture --depth ci
+python3 tests/models/models.py run --all --depth deep --changed-since HEAD~1
 ```
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
@@ -83,9 +89,72 @@ It does not run the model checkers.
 `list` prints each model and its settings, including the effective bounds for all five TLC run kinds.
 `list --json` prints the manifest data without adding defaults.
 
+### Run checks
+
+Use `run <model>...` to check named models or `run --all` to check every model.
+Use `--depth ci` or `--depth deep` to choose the manifest profile.
+The `ci` profile uses only `ci` inputs, and `deep` also uses `deep` inputs.
+By default, `run` uses every stage for each selected model.
+Repeat `--stage <stage>` or `--property <name>` to limit the run to the listed stages or properties.
+A stage or property name must belong to at least one of the requested models.
+
+| Model | Stage | What it checks |
+| --- | --- | --- |
+| Quint | `typecheck` | Types and effects of the main file and any main file overrides at the chosen depth. |
+| Quint | `test` | The model's Quint tests and selected `quint-test` files, using the pinned Rust evaluator. |
+| Lean | `build` | The selected Lean theorems and the build of the model executable. |
+| Lean | `axioms` | Whether each selected theorem depends only on axioms Lean's kernel admits. |
+| Both | `go-tests` | The properties that name a `go_test` entry. |
+
+Quint `typecheck` and `test` give results for the model, not for its properties.
+Quint `test` uses the seed and sample count from the selected depth's `simulate` entry.
+If the depth has no `simulate` entry, `test` uses seed `0x51a7` and a limit of 10,000 samples.
+This command does not search states to decide Quint invariants or witnesses.
+Lean `axioms` and Lean Go tests first need a successful build, even if you omit the `build` stage.
+A successful `build` alone does not decide a theorem because Lean can build a proof that uses `sorry`.
+The `axioms` stage checks for `sorryAx` and other unapproved axioms before a theorem can pass.
+Go tests use the entry's build tags when resolving packages, listing tests and running them.
+
+`run` prints one row per result.
+`--report <file>` writes JSON lines in the `go test -json` format.
+Model checks write package output under `models:<id>` and properties use their manifest names as test names.
+The report ends a property with `pass` only if it has a result from a deciding stage and every row for it passed.
+Any `FAIL` row ends the property with `fail`.
+Otherwise it has no terminal event.
+The report includes Go events from the run under their real package and test names.
+
+`--summary <file>` writes a Markdown summary and prints the same lines to standard output.
+It lists failures, `NORESULT` rows and properties not decided by this run.
+It says all selected checks passed only when every selected property was decided and passed and no check failed or lacked a result.
+A selected deciding stage that cannot give a property a result records `NORESULT`.
+A model for which no selected check ran also records `NORESULT`.
+`run` exits `1` for `FAIL` or `NORESULT`, `2` for incorrect usage, and otherwise `0`.
+
+### Select by change
+
+`--changed-since <rev>` compares the named commit with `HEAD`, not with uncommitted changes.
+Changes to shared runner files or tool pins select every model that matches the stage and property filters.
+Other changes select models that list the changed paths as model, code, fault, tool script or input paths.
+Changes to a Go test's module pins, test package, compiled same-module packages or their embedded files also select its model.
+The runner only lists a Go test's packages if a path changed within its module.
+If Go cannot list those packages, the command selects the model and prints why.
+No matching changes select no models.
+
+### Scratch trees
+
+Each checker runs from a scratch tree that preserves the model directory's repository-relative path.
+Quint `typecheck` needs only the model directory.
+Quint `test` also copies the selected `quint-test` source files.
+Only Lean and Go checks copy the manifest's `code` paths.
+The Lean axioms check uses the build's scratch tree and the declared axioms script.
+Go checks copy the test's fixed data inputs, its module's `go.mod` and `go.sum`, and its package and same-module dependencies.
+Quint Go checks also copy `.github/ci-tools.yaml` so the replay harness can read the pins.
+The runner removes scratch trees after the checks.
+
 ### Tools
 
 `tools` uses [the pinned installer](../../.github/actions/install-model-tools/install.sh) to install Quint and its Rust evaluator.
+The `run` command installs these tools only if it selects a Quint model.
 The installer needs Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML, and refuses with one line naming whatever is missing.
 Set `MODELS_TOOLS_DIR` to choose an install directory.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
