@@ -542,6 +542,14 @@ type RequestSpawn struct {
 	// Start is the work a workflow start spawns the claim for, which the spawn judges again under
 	// the machine's lock before it launches (StartWork); the zero value is judged by nothing.
 	Start StartWork
+	// Unfinished is the boot's relaunch of a launch the previous daemon left unfinished
+	// (internal/daemon's launchUnfinished), whose Start is the work that launch was for, read off
+	// the claim's row (Claim.Start). That daemon judged it where it brought the claim back, so the
+	// restart is a wait of the launch, judged where it ends by the rule every wait's end keeps
+	// (startLeftWhileParked), rather than as a request judged before anything changes: a start whose
+	// work the issue left while the daemon was down starts no process, unless the claim holds a
+	// task of work its issue still holds, queued before the restart, which it goes on for.
+	Unfinished bool
 	// Place is a place the caller has already taken for this launch in the wake pacing, and nil
 	// for every caller but one: the boot's relaunch of the launches the previous daemon left
 	// waiting (internal/daemon's launchUnfinished), which places every launch in its queue in the
@@ -1432,9 +1440,11 @@ func fillTable(t *builder) {
 	// what it left of the claim and disarms this timer (endPodPark, after suspended, retire, and
 	// letGo, which a failure makes), so the grant reaches a launching claim alone. Its launch ends
 	// as any launch does: started and launching, failed, or launching again for a retry; or held
-	// by the pause's gate, where the project is paused at the grant (pauseGate).
+	// by the pause's gate, where the project is paused at the grant (pauseGate); or suspended for
+	// the daemon, where the start the launch is for is of work its issue left during the park
+	// (startLeftWhileParked, startLeft).
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed}, StateLaunching)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching)
 	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
 		StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
 		StateSuspended, StateFailed, StateRetired)
@@ -1510,8 +1520,11 @@ func fillTable(t *builder) {
 	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
 	t.ignore(onPodUpdateSignalled, "the claim is retired; its update round ended with it", StateRetired)
 
-	// Requests.
-	t.row(onSpawn, "launch", spawn, []ClaimState{StateLaunching, StateFailed}, StateQueued)
+	// Requests. A workflow start's spawn, rule resume and retry end suspended for the daemon where
+	// a try of the launch they raised failed and the issue left the start's work before the next
+	// (launchTries, startLeft), and the boot's relaunch of an unfinished launch where the issue left
+	// it while the daemon was down (RequestSpawn.Unfinished).
+	t.row(onSpawn, "launch", spawn, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateQueued)
 	t.ignore(onSpawn, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onSpawn, "the claim is already launched", live...)
 	t.ignore(onSpawn, "a suspended claim is resumed, not spawned", StateSuspended)
@@ -1556,7 +1569,7 @@ func fillTable(t *builder) {
 	t.ignore(onResume, retiredClaim, StateRetired)
 
 	t.row(onRuleResume, "resume the same session by rule, unless a suspension that holds is over it", resumeByRule,
-		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateSuspended)
 	t.row(onRuleResume, "the claim runs: nothing to resume", nothingToDo, nil, live...)
 	t.row(onRuleResume, "a queued claim is spawned by its start, not resumed", nothingToDo, nil, StateQueued)
 	t.row(onRuleResume, "the previous launch's pane is still uncertain: the boot's reconciliation decides it", nothingToDo, nil, StateLaunchUncertain)
@@ -1582,7 +1595,7 @@ func fillTable(t *builder) {
 	// backs: retiring is not a way past either.
 	t.row(onOperatorClose, "the tree is already closed", operatorCloseRetired, nil, StateRetired)
 
-	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it; a claim held for a cyber-policy refusal only by a retry someone decided, in a new session", retry, []ClaimState{StateLaunching, StateFailed}, StateFailed, StateRetired)
+	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one or no store holds it; a claim held for a cyber-policy refusal only by a retry someone decided, in a new session", retry, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateFailed, StateRetired)
 	t.ignore(onRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
 	t.ignore(onRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onRetry, "the claim has not failed", live...)
@@ -3153,11 +3166,16 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // spawn launches a queued claim, in the place its caller took for it when it carries one
-// (RequestSpawn.Place), and otherwise in the place the gate joins for it.
+// (RequestSpawn.Place), and otherwise in the place the gate joins for it. A workflow start's spawn
+// is judged before anything of the claim changes (startHolds); the boot's relaunch of an unfinished
+// launch is judged as the end of that launch's wait instead, once the claim is admitted with the
+// start's work (RequestSpawn.Unfinished, launchAfter).
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn := ev.(RequestSpawn)
-	if err := m.startHolds(ctx, spawn.Start); err != nil {
-		return err
+	if !spawn.Unfinished {
+		if err := m.startHolds(ctx, spawn.Start); err != nil {
+			return err
+		}
 	}
 	return m.revive(ctx, exemptWake(ev), spawn.Place, spawn.Start, nil)
 }

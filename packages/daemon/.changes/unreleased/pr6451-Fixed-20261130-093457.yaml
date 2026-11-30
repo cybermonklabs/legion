@@ -7,10 +7,14 @@ body: |-
     supervisor judges them again under the claim's lock before the spawn, the resume by rule or
     the retry changes anything, so a start the issue has left finishes its row without acting and
     leaves the claim as it was. A launch that waited, whether at the wake pacing's turn, at the
-    pod's start gate, in a pause or in a retry after the session store or the pod's update round
-    refused it, is judged again where the wait ends: its claim is suspended for the daemon with no
-    process started, unless it holds a newer task whose work the issue still holds, which the
-    launch then goes on for.
+    pod's start gate, in a pause, in the window after a refused claim write, before its next try
+    after a failed one, in a retry after the session store or the pod's update round refused it,
+    or across a daemon restart or a rebuild of its claim, is judged again where the wait ends: its
+    claim is suspended for the daemon with no process started, unless it holds a newer task whose
+    work the issue still holds, an operator's task among them, which the launch then goes on for.
+    An operator's retry of such a launch runs it, judged by nothing. The claim keeps the start's
+    phase and run with its row (`claims.start_phase` and `claims.start_generation`, migration
+    20261130114611, whose header carries the way back a rollback runs first).
 time: 2026-11-30T09:34:57Z
 custom:
     Issue: pr6451

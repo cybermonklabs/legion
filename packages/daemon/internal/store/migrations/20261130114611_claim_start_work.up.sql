@@ -1,0 +1,44 @@
+-- 20261130114611_claim_start_work.up.sql — the work of the workflow start a claim's launch is for
+-- is kept with the claim, so the end of every wait of that launch judges it again, a daemon
+-- restart and a rebuild after a refused claim write among them (dispatch://INFRA-4333).
+--
+-- claims.start_phase and claims.start_generation are supervise.Claim.Start: the phase and the run
+-- the outbox row of the start was queued for, and the empty phase and 0 where the claim's launch is
+-- for no workflow start (an operator's request) or no launch is under way. The request that brings
+-- the claim back writes them with its admission and its launching writes (supervise's revive), the
+-- try that starts the launch's process clears them, and so does the suspension of a start whose
+-- work its issue left. They are read back with the claim's row, so a launch the previous daemon
+-- left unfinished and a launch a rebuild takes up again are judged against the issue as it stands
+-- before they start a process (supervise's startLeftWhileParked).
+--
+-- Every row the table already holds takes the defaults, the empty phase and 0: a launch of no start,
+-- judged by nothing, as every launch was before this release.
+--
+-- The release before this one names each column it reads and writes (the claim store's
+-- claimSelect and upsertClaim), so it neither reads nor writes these two, and every row it inserts
+-- takes the defaults. So after a rollback it never clears a start this release wrote either: its
+-- launch of a process leaves the start standing on the row. At the roll-forward such a start would
+-- judge a later launch of that claim by the work of a start that launch is not for.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1.
+--
+-- The drops and the delete of this migration's row go together. The release before this one needs
+-- neither to run, since it never names the columns: the delete is what makes the version the store
+-- reports, its highest recorded row (store.SchemaVersionTx), that release's own again. Both are owed
+-- to the roll-forward. With the columns dropped and the row deleted, store.apply finds no row of
+-- this version and runs this file again, which adds the columns again at their defaults. The drops
+-- are also what let this file run again at all, since an add of a column that stands fails, and they
+-- take with the columns every start the release before could not clear. What the drops cost is the
+-- starts themselves: a launch this release left waiting for a start is, after the roll-forward, a
+-- launch of no start, judged by nothing, as before this release.
+--
+-- begin;
+-- alter table claims drop column if exists start_phase;
+-- alter table claims drop column if exists start_generation;
+-- delete from schema_version where version = 20261130114611;
+-- commit;
+alter table claims add column start_phase text not null default '';
+alter table claims add column start_generation bigint not null default 0;
