@@ -166,24 +166,24 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if err != nil {
 		return run.CIResult{}, err
 	}
-	// A GitHub runner's image holds a Node that steps run without a setup step
-	// (check-biome-tree.sh, the quality report's ryl): here it is the Node the worker image pins.
+	// A GitHub runner's image holds programs that steps run with no setup step of their own. The
+	// ones the worker image pins (Node, yq, gh) come from those pins; the plan's host
+	// prerequisites come from this machine, each version recorded; any other the census names
+	// and this machine lacks is a shim that leaves its step incomplete (missing.go).
 	runnerBin := o.runnerBin
 	if runnerBin == nil {
-		dockerfile, err := os.ReadFile(filepath.Join(tree.Dir, "packages", "daemon", "docker", "worker.Dockerfile"))
-		if err != nil {
-			return run.CIResult{}, fmt.Errorf("the worker image's Node pin cannot be read: %w", err)
-		}
-		nodeVersion, nodeDigest, err := fetch.NodePin(dockerfile)
-		if err != nil {
+		if runnerBin, err = runnerTools(ctx, cache, tree.Dir); err != nil {
 			return run.CIResult{}, err
 		}
-		node, err := cache.Node(ctx, nodeVersion, nodeDigest)
-		if err != nil {
-			return run.CIResult{}, fmt.Errorf("the runner's Node %s could not be installed: %w", nodeVersion, err)
-		}
-		runnerBin = []string{node.Bin}
 	}
+	basePath := append(slices.Clone(runnerBin), runnerPath...)
+	hostVersion, hostNotes := hostVersions(ctx, basePath)
+	notes = append(notes, hostNotes...)
+	missingBin, err := missingShims(inv, basePath)
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	basePath = append(basePath, missingBin)
 	actions := LocalActions(cache, tree.Dir, &Artifacts{Dir: filepath.Join(inv, "artifacts")})
 	actions["dorny/paths-filter"] = pinnedPathsFilter(cache, selectRepo, checked.MergeBase)
 	maps.Copy(actions, o.overrides)
@@ -197,7 +197,11 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 			baseEnv = append(baseEnv, k+"="+v)
 		}
 	}
-	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir)
+	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin)
+	runIncomplete := filepath.Join(inv, "run-incomplete")
+	if err := os.WriteFile(runIncomplete, nil, 0o644); err != nil {
+		return run.CIResult{}, err
+	}
 	var secret func([]string) ([]string, []string, error)
 	if client, err := exec.LookPath("agent-secrets"); err == nil {
 		var brokerEnv []string
@@ -218,13 +222,13 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	}
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
-		Path: []string{bin}, BasePath: append(slices.Clone(runnerBin), runnerPath...), BaseEnv: baseEnv,
-		Actions: actions, Secret: secret, Changed: changed, Log: stderr,
+		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,
+		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete,
 	})
 	if err != nil {
 		return run.CIResult{}, err
 	}
-	res.Notes, res.Logs = notes, inv
+	res.Notes, res.Logs, res.HostTools = notes, inv, hostVersion
 	if len(unknown) > 0 {
 		res.Verdict = run.StepIncomplete
 		res.Reasons = append(res.Reasons, unknown...)
@@ -374,4 +378,31 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
+}
+
+// runnerTools installs the runner-image programs the worker image pins (Node, yq, gh) and
+// returns their directories.
+func runnerTools(ctx context.Context, cache fetch.Cache, tree string) ([]string, error) {
+	dockerfile, err := os.ReadFile(filepath.Join(tree, "packages", "daemon", "docker", "worker.Dockerfile"))
+	if err != nil {
+		return nil, fmt.Errorf("the worker image's tool pins cannot be read: %w", err)
+	}
+	type pinned struct {
+		name    string
+		pin     func([]byte) (string, string, error)
+		install func(context.Context, string, string) (fetch.Tool, error)
+	}
+	var bins []string
+	for _, p := range []pinned{{"Node", fetch.NodePin, cache.Node}, {"yq", fetch.YqPin, cache.Yq}, {"gh", fetch.GhPin, cache.Gh}} {
+		version, digest, err := p.pin(dockerfile)
+		if err != nil {
+			return nil, err
+		}
+		tool, err := p.install(ctx, version, digest)
+		if err != nil {
+			return nil, fmt.Errorf("the runner's %s %s could not be installed: %w", p.name, version, err)
+		}
+		bins = append(bins, tool.Bin)
+	}
+	return bins, nil
 }

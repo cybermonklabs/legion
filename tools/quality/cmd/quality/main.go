@@ -23,10 +23,16 @@ import (
 )
 
 func main() {
-	// A prepush run puts this program first on its steps' PATH as `docker`: the runner of the
-	// pinned images CI's steps name (prepush.DockerMain).
+	// A prepush run puts this program first on its steps' PATH as `docker`, the runner of the
+	// pinned images CI's steps name (prepush.DockerMain), and last on it under the name of each
+	// runner-image tool this machine lacks (prepush.MissingMain).
 	if filepath.Base(os.Args[0]) == "docker" {
 		os.Exit(prepush.DockerMain(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	// A shell runs a program found on PATH under the bare name it was called by, so the shim is
+	// known by that name and the run's shim directory, not by its path.
+	if os.Getenv(prepush.MissingEnv) != "" && prepush.IsMissingShim(filepath.Base(os.Args[0])) {
+		os.Exit(prepush.MissingMain(filepath.Base(os.Args[0]), os.Args[1:], os.Stderr))
 	}
 	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }

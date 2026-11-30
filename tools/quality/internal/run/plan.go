@@ -255,4 +255,6 @@ type CIResult struct {
 	// logs are.
 	Notes []string `json:"notes,omitempty"`
 	Logs  string   `json:"logs,omitempty"`
+	// HostTools is the version of each host prerequisite the run's steps used.
+	HostTools map[string]string `json:"host_tools,omitempty"`
 }

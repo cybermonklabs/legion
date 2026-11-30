@@ -29,6 +29,10 @@ const defaultJobMinutes = 360
 const (
 	IncompleteFile = "QUALITY_PREPUSH_INCOMPLETE"
 	ToolsFile      = "QUALITY_PREPUSH_TOOLS"
+	// RunIncompleteFile names the run's own file, which a tool writes `<job id>\t<why>` to when a
+	// step's background work (a harness) could not provision it after its step ended: the
+	// job's failed steps are then incomplete.
+	RunIncompleteFile = "QUALITY_PREPUSH_RUN_INCOMPLETE"
 )
 
 // sharedStep is one preparation the run does once: its first job runs it, and every other job
@@ -182,6 +186,7 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 	}
 	waitAll()
 	e.leftRunning(js)
+	e.unprovisioned(js)
 	for _, s := range job.Steps[last+1:] {
 		js.unread(s, "it comes after the job's last check or completion, so this command does not run it")
 	}
@@ -305,6 +310,37 @@ func (e *executor) routeOutputs(js *jobState) {
 	defer e.mu.Unlock()
 	e.reasons = append(e.reasons, reasons...)
 	e.res.Filters = f
+}
+
+// unprovisioned makes each failed step of the job incomplete when a tool its work ran wrote to
+// the run's file that it could not be provisioned for this job: the failure may be this
+// machine's, so it is no verdict.
+func (e *executor) unprovisioned(js *jobState) {
+	if e.opts.RunIncomplete == "" {
+		return
+	}
+	raw, err := os.ReadFile(e.opts.RunIncomplete)
+	if err != nil {
+		return
+	}
+	var why []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if job, text, ok := strings.Cut(line, "\t"); ok && job == js.n.job.ID && !slices.Contains(why, text) {
+			why = append(why, text)
+		}
+	}
+	if len(why) == 0 {
+		return
+	}
+	reason := "a tool its work ran could not be provisioned: " + strings.Join(why, "; ")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range e.res.Steps {
+		r := &e.res.Steps[i]
+		if r.Job == js.n.display && r.Status == StepFailed {
+			r.Status, r.Reason = StepIncomplete, reason
+		}
+	}
 }
 
 // leftRunning ends what the job's scripts left running when the job ends, as a runner does, and
@@ -748,6 +784,9 @@ func (e *executor) environment(js *jobState, s *Step, actionPath string, files, 
 		"GITHUB_WORKFLOW": js.n.wf.Name, "GITHUB_JOB": js.n.job.ID, "GITHUB_ACTION": firstNonEmpty(s.ID, "__run"),
 		"RUNNER_TEMP": js.temp, "RUNNER_OS": String(sel.Contexts.Runner["os"]), "RUNNER_ARCH": String(sel.Contexts.Runner["arch"]),
 		"RUNNER_TOOL_CACHE": filepath.Join(e.opts.Home, "toolcache"),
+	}
+	if e.opts.RunIncomplete != "" {
+		runner[RunIncompleteFile] = e.opts.RunIncomplete
 	}
 	if actionPath != "" {
 		runner["GITHUB_ACTION_PATH"] = actionPath

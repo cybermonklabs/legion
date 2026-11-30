@@ -38,6 +38,8 @@ type ExecOptions struct {
 	Secret func(names []string) (wrap, env []string, err error)
 	// Changed is the change's file list, base M to head H, which a workflow's `paths:` reads.
 	Changed []string
+	// RunIncomplete is the run's file RunIncompleteFile names, or "" for none.
+	RunIncomplete string
 	// Log receives one line as each step starts and ends.
 	Log io.Writer
 }
