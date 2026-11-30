@@ -189,7 +189,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -236,6 +236,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// has nothing to (doneNotServed).
 	if issue.Phase == phase.Done {
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.check, position.retro))
+		return
+	}
+	// A completion of an issue with plan rows is of one task of its plan (handoffPosition: the task
+	// of the step its claim's agent runs, else of the step the latest phases row naming its claim
+	// runs, else the task that merges), and issue stands where it stands for that task from here
+	// on. A completion of no task of the plan completes no phase of it, and nothing is recorded.
+	if position.noStep {
+		refusal := intake.NotCurrentPhase(grant.Role, issue.Phase, grant.Issue)
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	// A role the deployment defines reports its step as a tester does: with the verdict pass or
@@ -376,10 +385,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// child's completion refused before (while the tree lingered, or while the old gate was closed)
 	// would otherwise take the new generation's key.
 	//
-	// For an issue with plan rows the pass is its running task's (completionPosition), and the
+	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
 	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the
-	// issue used. An issue with no plan rows keeps today's key, so a completion retried across the
-	// upgrade keeps its key.
+	// issue used. The phase in the key is that task's own, so two tasks' completions of one role and
+	// one pass take two keys, and for a plan of one task it is the issue's, as before tasks. An
+	// issue with no plan rows keeps today's key, so a completion retried across the upgrade keeps
+	// its key.
 	//
 	// The step a fail names its task's return to (returnTo) ends the key when the completion
 	// names one, for the reason the verdict is in it: the workflow commits its refusal of a step it
@@ -401,15 +412,49 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		counted = position.task + ":" + counted
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), issue.Phase, counted, reported, req.Verdict)
+	var legacyEventID string
+	if position.task != "" {
+		legacyEventID = fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), issue.Phase, pass, reported, req.Verdict)
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
+		suffix := fmt.Sprintf(":%d", returnTo)
+		eventID += suffix
+		if legacyEventID != "" {
+			legacyEventID += suffix
+		}
+	}
+	alreadyRecorded := func() {
+		// The pass is the completing task's own (completionPosition), so for an issue with plan
+		// rows the refusal names that task beside its phase; one with none names no task, as before.
+		phaseOf := string(issue.Phase)
+		if position.task != "" {
+			phaseOf += " of task " + position.task
+		}
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
+			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
+			grant.Role, phaseOf, pass, received))
+	}
+	// A completion the release before recorded under its old key (without the task segment in the
+	// key), sent again after this release, is still answered HANDOFF_ALREADY_RECORDED and moves
+	// nothing.
+	if legacyEventID != "" {
+		applied, err := intake.Applied(r.Context(), s.pool, "api", []string{legacyEventID})
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether a completion was already recorded under its old key", "issue", issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+			return
+		}
+		if applied[legacyEventID] {
+			alreadyRecorded()
+			return
+		}
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
 	// store would keep it (storetext.Text).
 	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers && storetext.Text(reported) != position.lastHandoff {
-		if !s.implementationPullRequest(w, r, issue, position.pullRequest, eventID) {
+		if !s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, eventID) {
 			return
 		}
 	}
@@ -418,7 +463,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// is: the first completion the workflow took is what stands, so a retry that rates again is
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim,
+	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim, Task: position.ofTask,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry})
@@ -427,20 +472,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
-			grant.Role, issue.Phase, pass, received))
+		alreadyRecorded()
 		return
 	}
 	if result.Refusal != nil {
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
-	// The completion is recorded and its transaction committed, so the daemon's read of the issue's
-	// pull request judges what this phase left; the hook only queues that read, which runs on the
-	// daemon's own goroutine, so this answer waits for no GitHub call.
+	// The completion is recorded and its transaction committed, so the daemon's read of the pull
+	// request of the task whose step completed judges what this phase left; the hook only queues
+	// that read, which runs on the daemon's own goroutine, so this answer waits for no GitHub call.
 	if s.handoffCompleted != nil {
-		s.handoffCompleted(grant.Issue)
+		s.handoffCompleted(grant.Issue, position.ofTask)
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
@@ -709,7 +752,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // not linger and whose handoff record is not the one the implementer named for its previous phase
 // (workflow's HANDOFF_NOT_NEW). It returns false when it wrote the answer. Its mint and its read
 // count as handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) bool {
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, branch string, recorded *record.PullRequest, eventID string) bool {
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
@@ -724,7 +767,6 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return false
 	}
-	branch := claim.IssueBranch(issue.Key)
 	logUnread := func(err error) {
 		attributes := []any{"issue", issue.Key, "repo", issue.GitHubRepo, "branch", branch, "error", err}
 		var answer *githubrest.Answer

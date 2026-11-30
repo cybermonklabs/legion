@@ -1535,12 +1535,43 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
+	// A phase worker's move is of the task of the step its claim's agent runs, which the route
+	// reads for a plan of any count of tasks.
+	task, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+		return
+	}
 	var entry int64
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+}
+
+// taskOfAgent is the task of the plan of issue key whose step the agent of token runs
+// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks: ""
+// for an issue with no plan rows and an issue the record does not hold, whose move is the issue's
+// as before, and for an agent that runs no step, whose move the workflow refuses.
+func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, error) {
+	var task string
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := s.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		stored, err := s.records.Plan(ctx, tx, key, issue.Generation)
+		if err != nil || stored == nil {
+			return err
+		}
+		_, agent, _ := token.Cut()
+		if step, ok := issue.StepOfAgent(agent); ok {
+			task = step.Task
+		}
+		return nil
+	})
+	return task, err
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {

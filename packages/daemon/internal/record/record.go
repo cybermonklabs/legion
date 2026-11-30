@@ -3449,6 +3449,9 @@ type Store interface {
 	// RunningSteps is issue's running steps as a fresh read would answer them (Issue.Running),
 	// read from its plan rows with issue's own phase and hold.
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error)
+	// TaskActs is the act each task of issue's plan stands at, in task id order, regardless of
+	// state or wait; nil for a run with no plan rows.
+	TaskActs(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error)
 	// StoppedStep is the step the stop of issue's task ended while its stop holds the issue, read
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)

@@ -884,6 +884,20 @@ func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]
 	return RunningOf(issue, planned, rows), nil
 }
 
+// TaskActs is the act each task of issue's plan stands at, in task id order, regardless of state or
+// wait (pods.ActsColumn): nil for a run with no plan rows.
+func (s *Postgres) TaskActs(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
+	var acts []byte
+	if err := tx.QueryRow(ctx, "select "+pods.ActsColumn("$1::text", "$2::bigint"), issue.Key, int64(issue.Generation)).Scan(&acts); err != nil {
+		return nil, fmt.Errorf("read the act of each task of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	rows, planned, err := pods.DecodeRunning(acts)
+	if err != nil || !planned {
+		return nil, err
+	}
+	return RunningOf(Issue{}, true, rows), nil
+}
+
 // StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
 // issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
 // read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose

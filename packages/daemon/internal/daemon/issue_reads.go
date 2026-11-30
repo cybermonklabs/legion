@@ -331,7 +331,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]string, error
 // the issue's next step on the pull request's state, and this is when it is read. It only records
 // the issue and wakes the read, so the route answers the agent without waiting for GitHub, and the
 // read runs on the runtime's own goroutine, outside the completion's transaction.
-func (w *workflowRuntime) handoffCompleted(issue string) {
+func (w *workflowRuntime) handoffCompleted(issue, _ string) {
 	w.handedOff.add(issue)
 }
 

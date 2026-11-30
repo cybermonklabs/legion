@@ -32,9 +32,11 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	{file: "internal/admit/admit.go", fn: "Admission.workerEntries"}:  {calls: 1, tests: []string{"TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}: {calls: 1, tests: []string{
 		"TestTheAdmissionReadsTheRunningDeploymentRole", "TestAWaitByDesignIsNeverToldAsAStall"}},
-	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:    {calls: 1, tests: []string{"TestTheOperatorRetriesADeploymentRolesClaim"}},
-	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{"TestADeploymentRoleReportsWithAVerdictAndACommit"}},
-	{file: "internal/api/handoff.go", fn: "heldTaskNotCurrent"}:      {calls: 1, tests: []string{"TestAHeldStepTaskBacksOnlyTheRunningStepsRole"}},
+	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:           {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
+	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:           {calls: 1, tests: []string{"TestTheOperatorRetriesADeploymentRolesClaim"}},
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:        {calls: 1, tests: []string{"TestADeploymentRoleReportsWithAVerdictAndACommit"}},
+	{file: "internal/api/handoff.go", fn: "heldTaskNotCurrent"}:             {calls: 1, tests: []string{"TestAHeldStepTaskBacksOnlyTheRunningStepsRole"}},
+	{file: "internal/api/handoff_position.go", fn: "server.completingTask"}: {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedAtAStepIsTheRunningStepsRoles", "TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork"}},
 	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 1, tests: []string{
@@ -116,7 +118,7 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	// step of the role a promotion starts (PromotedScope, OpenStepsOf).
 	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfAgent"}: {calls: 2, tests: []string{
 		"TestEveryPlannedStartNamesItsStepsClaim", "TestARetryOfADeploymentStepRestartsItsRole"}},
-	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports", "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}:   {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.heldScopes"}: {calls: 1, tests: []string{
 		"TestEveryPlannedStartNamesItsStepsClaim", "TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn"}},
