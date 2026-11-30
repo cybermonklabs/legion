@@ -115,11 +115,11 @@ type DispatchEvent struct {
 }
 
 // HandsTurnBack says whether the event is a person's reply on an ask that leaves the next move
-// with the ask's agent, as sjawhar/legion#2163's dispatchAskReply reads a reply: a comment on an
-// ask (AskID) by a person whose ask_waiting_on is not `human`. Dispatch hands an open ask to the
-// agent at every reply of a person (`agent`); a reply under an answered or resolved ask records no
-// turn (empty), and is the only answer a person can still give there. A person's reply that leaves
-// the ask with the human is their own hand-back of an approval request, which hands nothing back.
+// with the ask's agent: a comment on an ask (AskID) by a person whose ask_waiting_on is not
+// `human`. Dispatch hands an open ask to the agent at every reply of a person (`agent`); a reply
+// under an answered or resolved ask records no turn (empty), and is the only answer a person can
+// still give there. A person's reply that leaves the ask with the human is their own hand-back of
+// an approval request, which hands nothing back.
 func (e DispatchEvent) HandsTurnBack() bool {
 	return e.Type == "comment.created" && e.Payload.AskID != nil && e.Actor.Person() && e.Payload.AskWaitingOn != "human"
 }
@@ -137,7 +137,7 @@ func (e DispatchEvent) HandsTurnBack() bool {
 const AnswerMarker = "<!-- legion-answer:"
 
 // DispatchOf decodes a Dispatch envelope's payload: a targeted send's {event, delivery} frame, or
-// the bare event Dispatch's outbox publishes.
+// the bare event Dispatch's outbox publishes. Either way, an event that names no type is refused.
 func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 	if e.Source != "dispatch" {
 		return DispatchEvent{}, fmt.Errorf("an envelope from %q is not Dispatch's", e.Source)
@@ -149,13 +149,11 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 	if err := json.Unmarshal([]byte(e.Payload), &frame); err != nil {
 		return DispatchEvent{}, fmt.Errorf("decode the Dispatch payload of %s: %w", e.EventID, err)
 	}
-	if frame.Event != nil && frame.Delivery != nil {
-		event := *frame.Event
-		event.Delivery = frame.Delivery
-		return event, nil
-	}
 	var event DispatchEvent
-	if err := json.Unmarshal([]byte(e.Payload), &event); err != nil {
+	if frame.Event != nil && frame.Delivery != nil {
+		event = *frame.Event
+		event.Delivery = frame.Delivery
+	} else if err := json.Unmarshal([]byte(e.Payload), &event); err != nil {
 		return DispatchEvent{}, fmt.Errorf("decode the Dispatch event of %s: %w", e.EventID, err)
 	}
 	if event.Type == "" {

@@ -641,8 +641,8 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 // arguments that are no JSON array of strings. A command whose gh directory cannot be read for
 // certain, or that names an owner the role's App is not installed on, is refused once gh's help
 // is read, the command itself never run: all but a read naming only such owners, which runs with
-// the bundle's default directory as a pane's `legion gh` runs it (R4 of dispatch://INFRA-3399).
-// Each refusal names what it refuses, is what the model reads, and is recorded with no exit.
+// the bundle's default directory as a pane's `legion gh` runs it. Each refusal names what it
+// refuses, is what the model reads, and is recorded with no exit.
 func TestRefusedFormsNeverRun(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
 	for i, tc := range []struct {
@@ -1123,9 +1123,8 @@ func TestACallNamingARenamedRepositoryRunsWithTheDirectoryOfTheOwnerHoldingIt(t 
 // (pflag stops at it): `gh pr review -R acme/widgets --approve -- 5`. An option the tool adds for
 // the footer — a bare review's --body, a gh api review's -f body= — goes before that `--`, where gh
 // reads it as the option it is, so the call with its footer routes as the model's arguments do
-// and gh posts the body with the footer. The control is the same option added after the `--`, as
-// the tool once added it: gh reads it as arguments its usage has no place for, and so does the
-// routing, which refuses it.
+// and gh posts the body with the footer. The control is the same option added after the `--`: gh
+// reads it as arguments its usage has no place for, and so does the routing, which refuses it.
 func TestAFooterAddedToACallGoesBeforeTheDashDashEndingItsOptions(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	ctx := context.Background()
@@ -1251,10 +1250,10 @@ func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
 // A review at the head the agent's recorded round read runs once the tool has read that its pull
 // request still stands there, and the body gh is given carries a footer naming that head: the
 // review intake reads it as the head the review read, beside the agent's session, which is what
-// lets a review App's review decide the round (workflow's refusesRound). The footer a call
-// carried before reviews named their head gives the intake no head at all. The head is read
-// first, as a lookup reads, with the routed owner's gh directory and the scrubbed environment, of
-// the pull request each form names: by number and -R, by URL, and by a gh api endpoint.
+// lets a review App's review decide the round (workflow's refusesRound). A footer naming no head
+// gives the intake no head at all. The head is read first, as a lookup reads, with the routed
+// owner's gh directory and the scrubbed environment, of the pull request each form names: by
+// number and -R, by URL, and by a gh api endpoint.
 func TestAReviewAtTheRecordedHeadRunsWithThatHeadInItsFooter(t *testing.T) {
 	f := newFixture(t, reviewer, behaviour{Stdout: "reviewed\n", Responses: headAt(roundHead)})
 	for i, argv := range [][]string{
@@ -1429,7 +1428,7 @@ func TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns(t *testing.T) {
 // last Legion footer of the body the review holds now, so a new body whose footer names no head
 // would strip the head the review's earlier footer named. So the PUT is refused while the pull
 // request stands past the recorded head, gh run for the head read alone, and at the recorded head
-// it runs with a footer naming that head. A review's dismissal is no review: it runs as it did,
+// it runs with a footer naming that head. A review's dismissal is no review: it runs as given,
 // with no head read, at whichever head the pull request stands.
 func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 	f := newFixture(t, reviewer, behaviour{Stdout: "edited\n", Responses: headAt(pushedHead)})
@@ -1470,7 +1469,7 @@ func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 	}
 }
 
-// A comment that is no review runs as it did: gh is run for it alone, with no read of the pull
+// A comment that is no review is held to no head: gh is run for it alone, with no read of the pull
 // request's head, at whichever head the pull request stands, and its footer names no head,
 // whether or not the agent's record names one.
 func TestACommentRunsWithNoHeadRead(t *testing.T) {
@@ -1918,10 +1917,10 @@ func (c checkedStore) FinishAnswerToolCall(ctx context.Context, question string,
 }
 
 // Every call passes the shared leak guard before gh is handed anything, as every Legion write to
-// a public repository does (cybermonklabs/legion#3425): a call the shared check refuses never
-// starts gh, the model reads the check's own report as the call's result, the call is recorded
-// with that refusal and no exit, and one line of the package's own says which issue, which role's
-// name the write would have carried, which repository and why.
+// a public repository does: a call the shared check refuses never starts gh, the model reads the
+// check's own report as the call's result, the call is recorded with that refusal and no exit, and
+// one line of the package's own says which issue, which role's name the write would have carried,
+// which repository and why.
 func TestACallTheLeakGuardRefusesNeverStartsGh(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	f.leakCheck(checkRefuses)
@@ -2044,9 +2043,9 @@ func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
 	}
 }
 
-// A call the check passes runs exactly as it did before the guard: gh started once, with the
-// arguments and the environment the tool gives it, and its record finished with gh's exit. The
-// check read the whole call, the footer and all.
+// A call the check passes runs as the tool built it: gh started once, with the arguments and the
+// environment the tool gives it, and its record finished with gh's exit. The check read the whole
+// call, the footer and all.
 //
 // The tool hands gh no standard input, so the guard is given none either; a check that asks for
 // it anyway — the exit-4 handshake, which a check reading a body on standard input makes — is

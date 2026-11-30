@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -374,6 +375,21 @@ func TestADispatchEnvelopeReadsAsItsFrameOrItsBareEvent(t *testing.T) {
 	}
 }
 
+// A Dispatch payload whose event names no type is refused, whether it comes as a targeted send's
+// frame or as a bare event, with the same error either way.
+func TestADispatchEventThatNamesNoTypeIsRefusedInAFrameAsBare(t *testing.T) {
+	t.Parallel()
+	const event = `{"actor":{"kind":"user","id":"p@example.com"},"issue_key":"LEGION-9","payload":{"id":"c1","body":"why?"}}`
+	_, bareErr := DispatchOf(HandoffEnvelope{EventID: "e4", Source: "dispatch", Payload: event})
+	if bareErr == nil || !strings.Contains(bareErr.Error(), "names no event type") {
+		t.Fatalf("a bare event with no type decoded with error %v; want it refused as naming no event type", bareErr)
+	}
+	frame := HandoffEnvelope{EventID: "e4", Source: "dispatch", Payload: `{"event":` + event + `,"delivery":{"attempt":1,"mode":"btw"}}`}
+	if got, err := DispatchOf(frame); err == nil || err.Error() != bareErr.Error() {
+		t.Fatalf("a frame whose event has no type decoded as %+v, %v; want it refused with %q", got, err, bareErr)
+	}
+}
+
 // readHandoffFixture decodes the hand-off testdata/handoff/<name>.json holds and its Dispatch event.
 func readHandoffFixture(t *testing.T, name string) DispatchEvent {
 	t.Helper()
@@ -395,8 +411,8 @@ func readHandoffFixture(t *testing.T, name string) DispatchEvent {
 // A person's answer to an ask reads with its Dispatch event id, the person, the ask's id and kind,
 // and the options they selected with their text. A reply on an ask reads with its comment id, its
 // ask and thread, and whether it hands the ask back to the agent: a person's reply that leaves the
-// next move with the agent does, an agent's reply that hands the ask to the person does not
-// (sjawhar/legion#2163's testdata shapes, as the listener hands them off).
+// next move with the agent does, an agent's reply that hands the ask to the person does not (the
+// testdata holds these hand-offs as the listener hands them off).
 func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 	t.Parallel()
 	const ask = "6c83cb7f-8f4e-4820-9e05-7c94fa725007"
@@ -417,7 +433,7 @@ func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 		t.Fatalf("agent's reply = %+v; want the agent's, handing the ask to the person, not back to the agent", handed)
 	}
 	// A person's reply under a closed ask records no turn; it is the only answer they can still give
-	// there, and #2163 relays it as a decision too.
+	// there, and it is relayed as a decision too.
 	closed := reply
 	closed.Payload.AskWaitingOn = ""
 	if !closed.HandsTurnBack() {

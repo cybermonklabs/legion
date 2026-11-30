@@ -198,7 +198,7 @@ func prompt(query string) string {
 func (a *Answer) search(ctx context.Context, query string) Result {
 	key, err := a.host.Endpoint.Credential.Read(ctx)
 	if err != nil {
-		return failed("the provider's key: " + err.Error())
+		return a.failed("the provider's key: " + err.Error())
 	}
 	body, err := json.Marshal(searchRequest{
 		Model: a.host.Model, MaxTokens: a.host.Bounds.OutputTokens,
@@ -206,12 +206,12 @@ func (a *Answer) search(ctx context.Context, query string) Result {
 		Tools:    []serverTool{webSearchTool},
 	})
 	if err != nil {
-		return failed(err.Error())
+		return a.failed(err.Error())
 	}
 	route := a.host.Endpoint.BaseURL + "/v1/messages"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return failed(redact.RequestError(providerServer, route, err).Error())
+		return a.failed(redact.RequestError(providerServer, route, err).Error())
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -220,34 +220,43 @@ func (a *Answer) search(ctx context.Context, query string) Result {
 	response, err := a.client.Do(request)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return failed("it ran past the answer's time (answers.bounds.answer_seconds)")
+			return a.failed("it ran past the answer's time (answers.bounds.answer_seconds)")
 		}
 		if ctx.Err() != nil {
-			return failed("the answer stopped while it ran")
+			return a.failed("the answer stopped while it ran")
 		}
-		return failed(withoutKey("Anthropic could not be reached: "+redact.RequestError(providerServer, route, err).Error(), key))
+		return a.failed(withoutKey("Anthropic could not be reached: "+redact.RequestError(providerServer, route, err).Error(), key))
 	}
 	defer func() { _ = response.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxReplyBytes+1))
 	switch {
 	case err != nil:
-		return failed(withoutKey("its reply could not be read: "+redact.RequestError(providerServer, route, err).Error(), key))
+		return a.failed(withoutKey("its reply could not be read: "+redact.RequestError(providerServer, route, err).Error(), key))
 	case response.StatusCode != http.StatusOK:
-		return failed(withoutKey(statusCause(response.StatusCode, raw), key))
+		return a.failed(withoutKey(statusCause(response.StatusCode, raw), key))
 	case len(raw) > maxReplyBytes:
-		return failed(fmt.Sprintf("its reply ran past %d bytes", maxReplyBytes))
+		return a.failed(fmt.Sprintf("its reply ran past %d bytes", maxReplyBytes))
 	}
 	var reply messageReply
 	if err := json.Unmarshal(raw, &reply); err != nil {
-		return failed("Anthropic's reply is no Messages response: " + err.Error())
+		return a.failed("Anthropic's reply is no Messages response: " + err.Error())
 	}
 	return a.read(reply)
 }
 
-// failed is the error result of a search that failed for cause, with no cost: one before the
-// provider answered costs nothing, and read gives one the provider answered its reply's cost.
-func failed(cause string) Result {
-	return Result{Output: "the web search failed: " + cause, IsError: true}
+// failed is the error result of a search that failed for cause, cut as every result is (cut), with
+// no cost: one before the provider answered costs nothing, and read gives one the provider answered
+// its reply's cost.
+func (a *Answer) failed(cause string) Result {
+	return Result{Output: a.cut("the web search failed: " + cause), IsError: true}
+}
+
+// cut is text as the model reads it: its first gh_output_chars characters, and a note of how many
+// were cut after them, as a gh call's output is cut (ghtool.CappedOutput).
+func (a *Answer) cut(text string) string {
+	out := ghtool.NewCappedOutput(a.host.Bounds.GHOutputChars)
+	_, _ = io.WriteString(out, text)
+	return out.String()
 }
 
 // withoutKey is text with key, where it holds it, put out of it: no result and no line carries the
@@ -359,16 +368,14 @@ func (a *Answer) read(reply messageReply) Result {
 	answer := strings.TrimSpace(text.String())
 	switch {
 	case len(errorCodes) > 0 && (searches == 0 || slices.ContainsFunc(errorCodes, func(code string) bool { return code != maxUsesExceeded })):
-		result = failed("the search answered the error " + strings.Join(errorCodes, ", "))
+		result = a.failed("the search answered the error " + strings.Join(errorCodes, ", "))
 	case answer == "" && len(sources) == 0:
-		result = failed("its reply holds no text and no source")
+		result = a.failed("its reply holds no text and no source")
 	default:
 		if len(sources) > 0 {
 			answer += "\n\nSources:\n" + strings.Join(sources, "\n")
 		}
-		out := ghtool.NewCappedOutput(a.host.Bounds.GHOutputChars)
-		_, _ = io.WriteString(out, strings.TrimSpace(answer))
-		result.Output = out.String()
+		result.Output = a.cut(strings.TrimSpace(answer))
 	}
 	result.Searches, result.CostUSD = searches, cost
 	return result

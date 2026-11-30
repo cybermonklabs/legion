@@ -517,3 +517,31 @@ func TestAResultIsCutAtTheOutputBound(t *testing.T) {
 		t.Fatalf("the search answered %q, want its first 20 characters and the cut's note", result.Output)
 	}
 }
+
+// A failed search is cut at gh_output_chars as an answered one is: a provider answering an error
+// status whose message runs past the bound gives a result, a record and a line holding the first
+// gh_output_chars characters of the failure and the cut's note.
+func TestAFailedSearchIsCutAtTheOutputBound(t *testing.T) {
+	const limit = 100
+	long := strings.Repeat("x", 10*limit)
+	f := newFixture(t, config.AnswerBounds{OutputTokens: 4000, GHOutputChars: limit},
+		reply{status: 500, body: `{"type":"error","error":{"type":"api_error","message":"` + long + `"}}`})
+	result := f.answer.Run(context.Background(), call(1, 1, "plum"))
+	whole := "the web search failed: Anthropic answered HTTP 500: api_error: " + long
+	want := whole[:limit] + fmt.Sprintf("\n[cut: %d more characters]", len(whole)-limit)
+	row, _ := f.calls.row(1)
+	if !result.IsError || row.Result == nil || row.Exit == nil || *row.Exit != 1 {
+		t.Fatalf("the search answered %+v and its record is %+v, want an error result recorded with exit 1", result, row)
+	}
+	var line struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(f.logs.Bytes()), &line); err != nil {
+		t.Fatalf("the search logged %s, which is no one line: %v", f.logs, err)
+	}
+	for what, got := range map[string]string{"the result": result.Output, "the record": *row.Result, "the log line": line.Error} {
+		if got != want {
+			t.Errorf("%s holds %d characters, want the %d of %q", what, len(got), len(want), want)
+		}
+	}
+}

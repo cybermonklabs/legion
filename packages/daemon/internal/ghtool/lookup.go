@@ -30,9 +30,9 @@ type Found struct {
 }
 
 // Lookup tells a restarted answer what became of its call seq, recorded with no result because the
-// daemon stopped while it ran (A18): for a call posting a comment or review, it reads the comments
-// or reviews of the pull request or issue the call wrote to, with the routed owner's credentials
-// as the call ran with them, and answers the one whose Legion footer carries the call's answer key
+// daemon stopped while it ran: for a call posting a comment or review, it reads the comments or
+// reviews of the pull request or issue the call wrote to, with the routed owner's credentials as
+// the call ran with them, and answers the one whose Legion footer carries the call's answer key
 // (<question>.<seq>), or none. A call the record does not hold, one that has a result, and one
 // whose target cannot be read are errors, a read gh answered with more than readLimit characters
 // among them; a call posting no comment or review is ErrNotAWrite.
