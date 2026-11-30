@@ -380,10 +380,18 @@ func requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t *testing.T, han
 		{what: "dry-run a fail of the check that runs before the merge by default", check: "nc-default", verdict: "fail", fields: map[string]any{"failed": 1}},
 		{what: "dry-run a fail of the check that names before_merge", check: "nc-before", verdict: "fail", fields: map[string]any{"failed": 1}},
 	} {
+		want := row.verdict + " at " + headCommit
 		for _, control := range emptyNegativeControls {
+			rowsBefore := checkResultRowsOf(t, database, row.check)
 			ok := dispatchRequest(t, handler, http.MethodPost, target, negativeControlBody(row.check, row.verdict, control, row.fields), "alice")
 			if ok.Code != http.StatusOK {
 				t.Fatalf("%s with %s: status=%d body=%s, want 200", row.what, control.name, ok.Code, ok.Body.String())
+			}
+			if line := decodeBody[resultDryRun](t, ok).Line; !strings.Contains(line, want) {
+				t.Fatalf("%s with %s answered line %q, want it to name %s", row.what, control.name, line, want)
+			}
+			if rows := checkResultRowsOf(t, database, row.check); rows != rowsBefore {
+				t.Fatalf("%s with %s took %s's rows from %d to %d, want none stored", row.what, control.name, row.check, rowsBefore, rows)
 			}
 		}
 	}
