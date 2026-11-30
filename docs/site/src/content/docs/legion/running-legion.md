@@ -863,11 +863,11 @@ What each part is for:
   that does not follow it. The daemon reads the file at boot and refuses to start, as
   `legion config check` refuses, when it is missing, unreadable or holds only blank lines
   (`plan guidance file <path> is empty`), and, naming `plan_guidance`, when the path is not a
-  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB. A path
-  written with a character other than lower-case letters, digits, `.`, `_`, `-` and `/`, or
-  holding a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16
-  letters and digits, read in any case, is never printed: each of those refusals names
-  `plan_guidance` alone (`plan_guidance names a file that is empty`).
+  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB. Where the path
+  is written with a character other than lower-case letters, digits, `.`, `_`, `-` and `/`, or
+  holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16
+  letters and digits, read in any case, no refusal prints it: each refusal names `plan_guidance`
+  alone (`plan_guidance names a file that is empty`).
   It writes its copy to `<state_dir>/plan-guidance.md` under the line
   `# Plan guidance of this deployment (<project>)`. It reads the file again before every launch,
   as it reads `instructions`, so a changed file reaches each owner at its next launch with no

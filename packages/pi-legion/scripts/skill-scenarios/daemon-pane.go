@@ -108,9 +108,12 @@ const planGuidanceMaxBytes = 64 << 10
 // readPlanGuidance reads a deployment's plan guidance file as the daemon's boot reads it, refusing
 // a file that cannot be read, that is not a regular file, that holds more than
 // planGuidanceMaxBytes or that holds only blank lines, so the program prints no prompt that no
-// launch of the daemon is given: this program's own copy of config.ReadPlanGuidance, which a
-// checkout before the plan guidance lacks. daemon-pane_test.go holds it to the daemon's at this
-// checkout.
+// launch of the daemon is given: this program's own copy of the method
+// config.Config.ReadPlanGuidance, which a checkout before the plan guidance lacks, for a
+// configuration that writes `plan_guidance` in a path's shape. Every refusal here names the path,
+// which the daemon's refusals do only for such a path: where the file writes `plan_guidance` in no
+// path's shape, they name the key alone. daemon-pane_test.go holds it to the daemon's at this
+// checkout, for a configuration that names the file in a path's shape.
 func readPlanGuidance(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
