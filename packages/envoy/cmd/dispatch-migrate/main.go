@@ -1,10 +1,12 @@
 // Command dispatch-migrate applies Dispatch migrations without starting the server. It prints
-// newly recorded versions in order, one per line. With --versions-file, it applies only the
-// listed versions. The file takes one integer per line. Blank lines are ignored.
+// newly recorded versions in order, one per line. It reads the embedded migrations unless
+// --migrations-dir names a directory containing migration files from another tree.
+// It applies all migrations in that set unless --versions-file lists specific versions.
+// The versions file takes one integer per line. Blank lines are ignored.
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-migrate --database-url <url> [--versions-file <path>]
+//	go run ./cmd/dispatch-migrate --database-url <url> [--migrations-dir <dir>] [--versions-file <path>]
 package main
 
 import (
@@ -14,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"regexp"
@@ -41,6 +44,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// The flag package quotes refused values, which can hold database passwords.
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
+	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -59,8 +63,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var useVersionsFile bool
+	var migrationFS fs.FS
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "versions-file" {
+		switch f.Name {
+		case "migrations-dir":
+			migrationFS = os.DirFS(*migrationsDir)
+		case "versions-file":
 			useVersionsFile = true
 		}
 	})
@@ -73,7 +81,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if err := migrate(ctx, *databaseURL, versions, stdout); err != nil {
+	if err := migrate(ctx, *databaseURL, migrationFS, versions, stdout); err != nil {
 		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
 		return 1
 	}
@@ -153,7 +161,7 @@ func readVersions(path string) ([]int, error) {
 	return versions, nil
 }
 
-func migrate(ctx context.Context, databaseURL string, versions []int, out io.Writer) error {
+func migrate(ctx context.Context, databaseURL string, migrationFS fs.FS, versions []int, out io.Writer) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -164,11 +172,7 @@ func migrate(ctx context.Context, databaseURL string, versions []int, out io.Wri
 	if err != nil {
 		return err
 	}
-	if versions == nil {
-		err = database.Migrate(ctx)
-	} else {
-		err = database.MigrateVersions(ctx, versions)
-	}
+	err = database.MigrateVersions(ctx, migrationFS, versions)
 	// A failed migration does not roll back earlier versions. Report those too.
 	return errors.Join(err, printNewVersions(ctx, database, before, out))
 }

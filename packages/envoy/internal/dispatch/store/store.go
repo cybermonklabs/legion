@@ -171,17 +171,24 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateThrough(ctx, migrationFiles, version)
 }
 
-// MigrateVersions applies the listed embedded migrations that are not recorded, in version order.
+// MigrateVersions applies unrecorded migrations in version order. It reads the files at the
+// root of fsys, or the embedded set if fsys is nil. Nil versions selects all migrations.
+// An empty, non-nil list selects none. If the set cannot be loaded or lacks a listed version,
+// no migration is applied.
 // A database copy needs exactly the versions its source recorded because migrations merge out
 // of version order. The next boot's Migrate applies every version the copy has not recorded.
-// If any listed version has no embedded migration, this applies none.
-func (s *Store) MigrateVersions(ctx context.Context, versions []int) error {
-	if s == nil || s.Pool == nil {
-		return fmt.Errorf("migrate: store pool required")
+func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
+	embedded := fsys == nil
+	dir := "."
+	if embedded {
+		fsys, dir = migrationFiles, "migrations"
 	}
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	migrations, err := s.loadMigrations(fsys, dir)
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return err
+	}
+	if versions == nil {
+		return s.applyPendingMigrations(ctx, migrations, func(int) bool { return true })
 	}
 	requested := make(map[int]bool, len(versions))
 	for _, version := range versions {
@@ -200,7 +207,10 @@ func (s *Store) MigrateVersions(ctx context.Context, versions []int) error {
 	}
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+		if embedded {
+			return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+		}
+		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
 	}
 	return s.applyPendingMigrations(ctx, migrations, func(version int) bool { return requested[version] })
 }
@@ -232,12 +242,9 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 }
 
 func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) error {
-	if s == nil || s.Pool == nil {
-		return fmt.Errorf("migrate: store pool required")
-	}
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	migrations, err := s.loadMigrations(fsys, "migrations")
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return err
 	}
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
@@ -245,7 +252,18 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	return s.applyPendingMigrations(ctx, migrations, func(v int) bool { return v <= version })
 }
 
-// The version table is checked against the whole embedded set, not only the versions selected.
+func (s *Store) loadMigrations(fsys fs.FS, dir string) ([]pgmigrate.Migration, error) {
+	if s == nil || s.Pool == nil {
+		return nil, fmt.Errorf("migrate: store pool required")
+	}
+	migrations, err := pgmigrate.LoadBuilt(fsys, dir)
+	if err != nil {
+		return nil, fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	return migrations, nil
+}
+
+// The version table is checked against the whole loaded set, not only the versions selected.
 func (s *Store) applyPendingMigrations(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	recorded, err := s.prepareVersionTable(ctx, migrations)
 	if err != nil {

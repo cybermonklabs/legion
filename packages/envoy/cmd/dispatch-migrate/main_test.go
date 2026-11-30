@@ -43,33 +43,7 @@ func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
 		t.Fatal("need migrations 25 and 26 to test a gap below the highest listed version")
 	}
 
-	checkRun := func(args []string, wantRecorded, wantPrinted []int) {
-		t.Helper()
-		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
-			t.Fatalf("run = %d, want 0 with empty stderr; stderr %q", code, stderr.String())
-		}
-		rows, err := database.Pool.Query(t.Context(), "select version from schema_migrations order by version")
-		if err != nil {
-			t.Fatalf("read schema_migrations: %v", err)
-		}
-		recorded, err := pgx.CollectRows(rows, pgx.RowTo[int])
-		if err != nil {
-			t.Fatalf("collect recorded versions: %v", err)
-		}
-		if !slices.Equal(recorded, wantRecorded) {
-			t.Errorf("recorded %v, want %v", recorded, wantRecorded)
-		}
-		var want strings.Builder
-		for _, version := range wantPrinted {
-			fmt.Fprintln(&want, version)
-		}
-		if stdout.String() != want.String() {
-			t.Errorf("stdout = %q, want %q", stdout.String(), want.String())
-		}
-	}
-
-	checkRun([]string{"--database-url", dsn, "--versions-file", writeVersionsFile(t, "\n \t\n")}, nil, nil)
+	checkMigrationRun(t, database, []string{"--database-url", dsn, "--versions-file", writeVersionsFile(t, "\n \t\n")}, nil, nil)
 
 	// The file is out of order and includes a blank line and a repeated version.
 	var file strings.Builder
@@ -78,10 +52,10 @@ func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
 		fmt.Fprintln(&file, version)
 	}
 	args := []string{"--database-url", dsn, "--versions-file", writeVersionsFile(t, file.String())}
-	checkRun(args, listed, listed)
-	checkRun(args, listed, nil)
-	checkRun([]string{"--database-url", dsn}, all, remaining)
-	checkRun([]string{"--database-url", dsn}, all, nil)
+	checkMigrationRun(t, database, args, listed, listed)
+	checkMigrationRun(t, database, args, listed, nil)
+	checkMigrationRun(t, database, []string{"--database-url", dsn}, all, remaining)
+	checkMigrationRun(t, database, []string{"--database-url", dsn}, all, nil)
 }
 
 func TestVersionsRefusesAVersionNoMigrationCarries(t *testing.T) {
@@ -113,6 +87,105 @@ func TestVersionsRefusesMalformedLineWithoutPrintingIt(t *testing.T) {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
 	}
 	requireNoVersionTable(t, database)
+}
+
+func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
+	const source = "../../internal/dispatch/store/migrations"
+	migrations, err := pgmigrate.LoadBuilt(os.DirFS(source), ".")
+	if err != nil {
+		t.Fatalf("read expected migration versions: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(source)); err != nil {
+		t.Fatalf("copy migration files: %v", err)
+	}
+	// Remove the last three versions and any companion files, as in an older checkout.
+	keep := len(migrations) - 3
+	for _, migration := range migrations[keep:] {
+		stem := strings.TrimSuffix(migration.Name, ".up.sql")
+		for _, suffix := range []string{".up.sql", ".down.sql", ".census.sql"} {
+			if err := os.Remove(filepath.Join(dir, stem+suffix)); err != nil && !os.IsNotExist(err) {
+				t.Fatalf("remove %s%s: %v", stem, suffix, err)
+			}
+		}
+	}
+
+	dsn := storetest.Empty(t)
+	database := openTestStore(t, dsn)
+	args := []string{"--database-url", dsn, "--migrations-dir", dir}
+
+	// Mixing a valid version with a version only the embedded set has must apply neither.
+	absent := migrations[keep].Version
+	file := writeVersionsFile(t, fmt.Sprintf("%d\n%d\n", migrations[0].Version, absent))
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), append(args, "--versions-file", file), &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), fmt.Sprintf("versions: [%d]", absent)) {
+		t.Fatalf("run = %d, stdout = %q, stderr = %q; want refusal naming version %d", code, stdout.String(), stderr.String(), absent)
+	}
+	requireNoVersionTable(t, database)
+
+	// Migration 25 adds an index no later migration uses. Skip it to prove this is a
+	// selection within the directory, not an application of the whole directory.
+	var fileContents strings.Builder
+	var all, listed, remaining []int
+	for _, migration := range migrations[:keep] {
+		version := migration.Version
+		all = append(all, version)
+		if version <= 26 && version != 25 {
+			listed = append(listed, version)
+			fmt.Fprintln(&fileContents, version)
+		} else {
+			remaining = append(remaining, version)
+		}
+	}
+	checkMigrationRun(t, database, append(args, "--versions-file", writeVersionsFile(t, fileContents.String())), listed, listed)
+	checkMigrationRun(t, database, args, all, remaining)
+}
+
+func TestMigrationsDirRefusesInvalidSetBeforeApplying(t *testing.T) {
+	dsn := storetest.Empty(t)
+	database := openTestStore(t, dsn)
+	dir := t.TempDir()
+	for name, contents := range map[string]string{
+		"0001_valid.up.sql": "create table migration_probe (id integer);",
+		"unexpected.txt":    "",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--database-url", dsn, "--migrations-dir", dir}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "unexpected.txt") {
+		t.Fatalf("run = %d, stdout = %q, stderr = %q; want refusal naming unexpected.txt", code, stdout.String(), stderr.String())
+	}
+	requireNoVersionTable(t, database)
+}
+
+func checkMigrationRun(t *testing.T, database *store.Store, args []string, wantRecorded, wantPrinted []int) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("run = %d, want 0 with empty stderr; stderr %q", code, stderr.String())
+	}
+	rows, err := database.Pool.Query(t.Context(), "select version from schema_migrations order by version")
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatalf("collect recorded versions: %v", err)
+	}
+	if !slices.Equal(recorded, wantRecorded) {
+		t.Errorf("recorded %v, want %v", recorded, wantRecorded)
+	}
+	var want strings.Builder
+	for _, version := range wantPrinted {
+		fmt.Fprintln(&want, version)
+	}
+	if stdout.String() != want.String() {
+		t.Errorf("stdout = %q, want %q", stdout.String(), want.String())
+	}
 }
 
 func writeVersionsFile(t *testing.T, contents string) string {
