@@ -49,7 +49,11 @@ import (
 // (internal/cipher/leasetime/leasetime.go), so one failed renewal lapses a 2 s lease. The waits
 // (testwait.Until) ask every 10 ms, where they asked every 100 ms at 5 s, and several rows scan
 // /proc and ask Postgres at that pace at once.
-// The stress Job at the head of INFRA-6796 ran each of these tests 20 times: <result>.
+// The stress Job of INFRA-6796 (dispatch://INFRA-6796/artifact/stress-job-sh) runs each of these
+// tests 20 times in one go test on 4 CPUs, then envoy-go leg 2's packages as CI does. At two heads
+// of that issue's pull request, no row lapsed a lease in its 20 runs; one run of
+// TestARenewerFollowsTheEnrollmentTheRecordNames stopped its renewer on a race of its own setup,
+// which that test no longer has. The pull request's body gives the run at its last head.
 const renewalLease = 2 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
