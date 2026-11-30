@@ -40,14 +40,15 @@ type baseServer struct {
 }
 
 // startBaseServer starts binary over database with header sign-in, no NATS and the test hooks, as
-// cmd/dispatch's process tests start a build, and waits until it serves.
-func startBaseServer(t *testing.T, binary string, database *store.Store) *baseServer {
+// cmd/dispatch's process tests start a build, and the settings of settings beside them, each
+// NAME=value, and waits until it serves.
+func startBaseServer(t *testing.T, binary string, database *store.Store, settings ...string) *baseServer {
 	t.Helper()
 	home := t.TempDir()
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = home
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + home,
 		"XDG_DATA_HOME=" + home,
@@ -60,7 +61,7 @@ func startBaseServer(t *testing.T, binary string, database *store.Store) *baseSe
 		"DISPATCH_NATS_DISABLED=1",
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_WEB_DIST=" + home,
-	}
+	}, settings...)
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)

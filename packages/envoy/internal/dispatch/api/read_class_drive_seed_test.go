@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,7 +63,8 @@ const (
 // driveWorld is the seeded store and the server that serves it: the rig with its stub broker,
 // the untraced store a fixture writes through, the tracer on the server's whole pool, the GitHub
 // stand-in, the caller whose key every broker token is bound to, the four tokens the drives send,
-// and the value of every placeholder a drive's target names ($name, filled by fill).
+// the process's count definition of the issue's backlink count kept in the background with a
+// worker of it, and the value of every placeholder a drive's target names ($name, filled by fill).
 type driveWorld struct {
 	rig    *brokerTokenRig
 	raw    *store.Store
@@ -71,7 +75,12 @@ type driveWorld struct {
 	// writer the same answer with the project scope person and no read; personalReadOnly is P's
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
-	values                                             map[string]string
+	// backlinks is the definition the server's issue reads answer stored counts of
+	// (Deps.BacklinkCounts), registered before the server serves, and backlinkWorker a worker of
+	// it over the untraced store, which the world passes itself (settleBacklinks).
+	backlinks      *refs.BacklinkIdentity
+	backlinkWorker *refs.BacklinkWorker
+	values         map[string]string
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -104,28 +113,43 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// server runs the counts loop: the fill runs once here, before the drive's windows, and the
 	// triggers of every write after it keep the counts.
 	fillCoverageCounts(t, world.raw)
+	// No test server runs the backlink count's mark loop either: the worker counts every mark the
+	// seed left here, before the drive's windows, so an issue read in a form of its count answers
+	// the stored count.
+	world.settleBacklinks(t)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
 }
 
-// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener
-// and the test hooks, and mints the four tokens; it seeds nothing else.
+// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
+// the test hooks and a registered count definition, and mints the four tokens; it seeds nothing
+// else.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
+	world.backlinks = refs.NewBacklinkIdentity(raw.Pool, "backlink-drive", slog.New(slog.DiscardHandler))
+	if err := world.backlinks.Refresh(context.Background()); err != nil {
+		t.Fatalf("register the count definition: %v", err)
+	}
+	definition, ok := world.backlinks.Current()
+	if !ok {
+		t.Fatal("the process registered no count definition over a database its own build migrated")
+	}
+	world.backlinkWorker = &refs.BacklinkWorker{Pool: raw.Pool, Definition: definition.ID, Process: "backlink-drive", Logger: slog.New(slog.DiscardHandler)}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate the GitHub App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:         raw,
-		tracer:        world.tracer,
-		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: world.github.serve(t),
+		store:          raw,
+		tracer:         world.tracer,
+		testHooks:      true,
+		app:            &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase:  world.github.serve(t),
+		backlinkCounts: world.backlinks,
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
@@ -136,6 +160,16 @@ func newDriveRig(t *testing.T) *driveWorld {
 	seedPeople(t, raw, drivePerson)
 	world.mintTokens(t)
 	return world
+}
+
+// settleBacklinks passes the world's backlink worker until it settles: no raw mark it has not
+// taken and no issue mark of its definition.
+func (w *driveWorld) settleBacklinks(t *testing.T) {
+	t.Helper()
+	refstest.SettleBacklinks(t, w.raw.Pool, func(ctx context.Context) error {
+		_, err := w.backlinkWorker.Pass(ctx)
+		return err
+	}, w.backlinkWorker.Definition)
 }
 
 // waitReadWork joins the startup marker, every read stage (including a timed-out stage), the

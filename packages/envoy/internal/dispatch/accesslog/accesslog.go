@@ -8,7 +8,8 @@
 // much of that time went to the database, to waits for a pooled connection and to reads of the
 // listener's session list (Timing). The Host is how an operator sees which of the server's
 // addresses each caller still uses before one is retired. A request refused before any route read
-// it writes the same line (Refused).
+// it writes the same line (Refused). An issue read's line also names where its backlink count
+// came from: the count kept in the background, the live statement, or neither (NoteCountSource).
 //
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
@@ -98,7 +99,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine.
+	// mu guards caller and search fields and countSource, which can be recorded from another
+	// goroutine.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -110,8 +112,11 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
-	status         int
-	written        int64
+	// countSource is where an issue read's backlink count came from (NoteCountSource), empty on
+	// every other request.
+	countSource string
+	status      int
+	written     int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -359,6 +364,30 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// The sources of an issue read's backlink count its line names (NoteCountSource).
+const (
+	// CountSourceStored is a count the read answered from the counts kept in the background.
+	CountSourceStored = "stored"
+	// CountSourceLive is a read that sent the live statement of the issue's count.
+	CountSourceLive = "live"
+	// CountSourceNone is a read that sent neither: it answers no count, or a null one.
+	CountSourceNone = "none"
+)
+
+// NoteCountSource records on an issue read's line where its backlink count came from, one of the
+// CountSource values, which the line names as count_source: so an operator can tell a read
+// answered from the stored count from one that paid for the live statement, and from one that
+// answered none. The read calls it once it knows; a later call replaces the earlier.
+func NoteCountSource(ctx context.Context, source string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.countSource = source
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -420,7 +449,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	searchKey, searchShape, searchFallback, countSource := rec.searchKey, rec.searchShape, rec.searchFallback, rec.countSource
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -468,6 +497,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if countSource != "" {
+		attrs = append(attrs, "count_source", countSource)
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", clip(build))

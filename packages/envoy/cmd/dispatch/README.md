@@ -5505,6 +5505,11 @@ Each item below names a field of the line, then what it holds.
   `keyword` when a canceled meaning statement caused a bounded keyword read.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
+- `count_source`
+
+  Only on an issue read's line (`GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}`) that answers the issue: where its own backlink count, `referenced_by_count`, came from.
+  `stored` for the count kept in the background, which a read in either form of `?referenced_by_count=` answers where one of the process's definition is stored; `live` for a read that sent the live statement, which a read with no form, `?referenced_by_count=stored_or_live` where no count is stored, and `/api/v2` with `include=referenced_by_count` do; and `none` for a read that sent neither: `?referenced_by_count=stored` where no count is stored, a read at a cut in any form, and `/api/v2` whose `include=` does not name the count.
+
 - `web_build`
 
   Only on a dashboard page's line: the build the page names, its entry chunk (`/assets/index-*.js`) or, under Vite's dev server, its build id.

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -1310,21 +1311,23 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // Batch 1 is everything keyed on the issue key alone: the issue row, its external links, the
 // issues it blocks, its artifacts, its open asks, its children, its comment count and its backlink
-// count. A key no issue carries is what the issue row's callback records, answered as that row's
-// pgx.ErrNoRows - 404 NOT_FOUND - once the batch has closed: a callback that returned the error
-// would close the batch on it, and pgx invalidates every statement of a batch whose Close answers
-// an error in the connection's statement and description caches
-// (invalidateCachesOnBatchResultsError), so one 404 would cost that connection the whole read's
-// prepared statements. The other callbacks run against an issue with no row, answer empty lists,
-// and readIssue drops them with the rest of the read.
+// count, or, for a read that asks for the stored count (referenced_by_count, backlinkCountForm),
+// the stored read of that count in the live statement's place. A key no issue carries is what the
+// issue row's callback records, answered as that row's pgx.ErrNoRows - 404 NOT_FOUND - once the
+// batch has closed: a callback that returned the error would close the batch on it, and pgx
+// invalidates every statement of a batch whose Close answers an error in the connection's
+// statement and description caches (invalidateCachesOnBatchResultsError), so one 404 would cost
+// that connection the whole read's prepared statements. The other callbacks run against an issue
+// with no row, answer empty lists, and readIssue drops them with the rest of the read.
 // Outside a cut, batch 1 also reads the issue's pull request (issuePullRequestStatement).
 // An issue with none answers no row, and its callback takes that row's pgx.ErrNoRows as no
 // pull request rather than returning it, for the reason above.
 //
 // Batch 2 is what only batch 1's answers name: every artifact's versions in one statement, the
 // documents' latest reviews and open approval requests, and the open asks' identity events and
-// backlink counts. An issue with no artifact and no open ask names nothing, so it makes no
-// second round trip at all.
+// backlink counts; and, for a read in today's page's form that found no stored count, the live
+// statement of the issue's own count. An issue with no artifact and no open ask, and with that
+// statement owed by no such read, names nothing, so it makes no second round trip at all.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
@@ -1338,8 +1341,13 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	form, err := parseBacklinkCountForm(r.URL.Query()["referenced_by_count"])
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, form)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1404,8 +1412,10 @@ type issueDetail struct {
 	DesignGates []issueDesignGate `json:"design_gates"`
 	// ReferencedByCount is what the header's `Referenced by (N)` control names. The page
 	// pays for it here, with the detail it already reads, instead of a graph request of
-	// its own; the edges themselves are read only when the reader opens the panel.
-	ReferencedByCount int `json:"referenced_by_count"`
+	// its own; the edges themselves are read only when the reader opens the panel. It is the live
+	// count, or in a form the read asks for (backlinkCountForm) the count kept in the background,
+	// and null only for the new page's form where none is stored.
+	ReferencedByCount *int `json:"referenced_by_count"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), which its writer typed in a box that carries
 	// the reference picker and the header's Components line draws through the renderer. It
@@ -1434,9 +1444,11 @@ type issuePullRequest struct {
 // one batch of the row's statement and its external links', the two statements PATCH's answer
 // runs (loadIssueWithProgress), and no second batch. pullRequest is GET /api/v1/issues/{key}'s:
 // getIssueV2 does not name it, since issueReadV2 carries no pull request
-// (dispatch://INFRA-4071/spec R2).
+// (dispatch://INFRA-4071/spec R2). countForm is the form of the backlink count the read asks for,
+// which only GET /api/v1/issues/{key} names.
 type issueReadParts struct {
 	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	countForm                                                                                        backlinkCountForm
 }
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
@@ -1445,10 +1457,58 @@ var everyIssueReadPart = issueReadParts{
 	referencedByCount: true, pullRequest: true,
 }
 
+// backlinkCountForm is the form of its own backlink count an issue read asks for, GET
+// /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). Each form but the live one reads
+// the count kept in the background (refs, backlink_store.go) of the definition the process holds
+// (Deps.BacklinkCounts) in batch 1, in the live statement's place, and differs only in what it
+// answers where none of that definition is stored for the issue.
+type backlinkCountForm int
+
+const (
+	// backlinkCountLive is a read that names no form: the live statement in batch 1, the read
+	// every version of the route has always made.
+	backlinkCountLive backlinkCountForm = iota
+	// backlinkCountStored is the new page's form: the stored count, or null, and no count
+	// statement sent, where none is stored.
+	backlinkCountStored
+	// backlinkCountStoredOrLive is today's page's form: the stored count, or the live statement
+	// in batch 2 where none is stored, so the read answers what a read with no form answers.
+	backlinkCountStoredOrLive
+)
+
+// parseBacklinkCountForm reads the values of GET /api/v1/issues/{key}'s referenced_by_count:
+// none is the live count, and stored or stored_or_live a form. Any other value, an empty one or
+// the key given twice is refused 400 INVALID_QUERY rather than read as the live count, so a
+// caller that misspells a form learns it.
+func parseBacklinkCountForm(values []string) (backlinkCountForm, error) {
+	switch {
+	case len(values) == 0:
+		return backlinkCountLive, nil
+	case len(values) > 1:
+		return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as stored or stored_or_live")
+	}
+	switch values[0] {
+	case "stored":
+		return backlinkCountStored, nil
+	case "stored_or_live":
+		return backlinkCountStoredOrLive, nil
+	}
+	return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be stored or stored_or_live")
+}
+
+// backlinkDefinition is the count definition the process answers stored counts of
+// (Deps.BacklinkCounts), and false while it holds none.
+func (s *server) backlinkDefinition() (refs.BacklinkDefinition, bool) {
+	if s.deps.BacklinkCounts == nil {
+		return refs.BacklinkDefinition{}, false
+	}
+	return s.deps.BacklinkCounts.Current()
+}
+
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
 // progress, and each part parts named, its artifacts with every version, review and approval
 // request among them; a part it did not name is left at its zero value, so a read that names no
-// artifacts holds none.
+// artifacts holds none, and referencedByCount is nil.
 type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
@@ -1459,7 +1519,7 @@ type issueRead struct {
 	children          []model.IssueChild
 	commentCount      int
 	designGates       []issueDesignGate
-	referencedByCount int
+	referencedByCount *int
 	pullRequest       *issuePullRequest
 }
 
@@ -1469,15 +1529,17 @@ type issueRead struct {
 // refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
 // for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
 // texts and the attachment's reason for touching no component, which only the dashboard reads.
-// At a cut it does not read the design gates or the issue's backlink count, which keep no history
-// and which the answer leaves out (issueAtTheCut).
+// At a cut it does not read the design gates or the issue's backlink count, in any form, which
+// keep no history and which the answer leaves out (issueAtTheCut).
 // It does not read the pull request either, since pull_request_heads keeps only the present
-// state of each pull request.
+// state of each pull request. form is the backlink count's (backlinkCountForm).
 //
 // One statement of the first batch has no sequential loader beside it: the issue's pull request
 // (issuePullRequestStatement), which this read alone answers.
-func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool) (issueDetail, error) {
-	parts, err := s.readIssueParts(ctx, who, key, everyIssueReadPart)
+func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, form backlinkCountForm) (issueDetail, error) {
+	everyPart := everyIssueReadPart
+	everyPart.countForm = form
+	parts, err := s.readIssueParts(ctx, who, key, everyPart)
 	if err != nil {
 		return issueDetail{}, err
 	}
@@ -1506,6 +1568,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 // issue's artifacts are read only where parts names them, so a read that names neither the
 // artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
 // carries answers pgx.ErrNoRows.
+// A read that answers the issue names on its request's line where its backlink count came from
+// (accesslog.NoteCountSource): stored, live, or none for a read that sent neither statement.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1581,9 +1645,23 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.commentCount)
 		})
 	}
+	// The issue's own backlink count, in the form the read asks for (backlinkCountForm): the live
+	// statement, or the stored read of the process's definition in its place. A process that holds
+	// no definition has no stored count to read, so today's page's form sends the live statement
+	// here, as a read with no form does, and the new page's form sends neither.
+	var stored refs.StoredBacklinkCount
+	liveFirst, storedRead := false, false
 	if parts.referencedByCount && !atCut {
-		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
-			return issueRead{}, err
+		definition, held := s.backlinkDefinition()
+		switch {
+		case parts.countForm != backlinkCountLive && held:
+			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
+			storedRead = true
+		case parts.countForm != backlinkCountStored:
+			if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+				return issueRead{}, err
+			}
+			liveFirst = true
 		}
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
@@ -1593,22 +1671,46 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, pgx.ErrNoRows
 	}
 	read.issue.ExternalLinks = links
-	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks)); err != nil {
+	// Today's page's form that found no stored count reads the live statement in the second
+	// batch, which it then sends even for an issue with no artifact and no open ask.
+	var queueLive func(*pgx.Batch) error
+	if storedRead && !stored.Stored && parts.countForm == backlinkCountStoredOrLive {
+		queueLive = func(batch *pgx.Batch) error {
+			return refs.QueueBacklinkCounts(ctx, batch, who, "issue", []string{key}, nil, issueCounts)
+		}
+	}
+	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks), queueLive); err != nil {
 		return issueRead{}, err
 	}
+	countSource := accesslog.CountSourceNone
+	switch {
+	case stored.Stored:
+		count := stored.Count
+		read.referencedByCount, countSource = &count, accesslog.CountSourceStored
+	case liveFirst || queueLive != nil:
+		count := issueCounts[read.issue.Key]
+		read.referencedByCount, countSource = &count, accesslog.CountSourceLive
+	}
+	accesslog.NoteCountSource(ctx, countSource)
 	return read, nil
 }
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
 // into the artifacts and asks it read, by the one queue-and-apply each of them has
-// (queueArtifactDetails, queueAskDetails). An issue with no artifact and no open ask names
-// nothing, so it queues nothing and sends no batch.
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask) error {
+// (queueArtifactDetails, queueAskDetails), and the statement queueCount queues where it is not
+// nil, the issue's own live count for a read that found no stored count. An issue with no
+// artifact and no open ask names nothing, so with no such statement it queues nothing and sends
+// no batch.
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask, queueCount func(*pgx.Batch) error) error {
 	batch := &pgx.Batch{}
 	applyArtifacts := queueArtifactDetails(ctx, batch, artifacts)
 	applyAsks := queueAskDetails(ctx, batch, who, asks)
+	if queueCount != nil {
+		if err := queueCount(batch); err != nil {
+			return err
+		}
+	}
 	if batch.Len() == 0 {
 		return nil
 	}

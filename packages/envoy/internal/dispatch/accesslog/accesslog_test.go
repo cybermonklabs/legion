@@ -406,6 +406,47 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+// A request's line names the source of its backlink count it noted, the last noting winning,
+// after the credential and the search fields and so after the run of timings, which stays whole;
+// a source noted on a detached context names nothing on the line.
+func TestARequestThatNotesACountSourceCarriesIt(t *testing.T) {
+	for _, source := range []string{CountSourceStored, CountSourceLive, CountSourceNone} {
+		t.Run(source, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/api/v1/issues/{key}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+				NoteCountSource(r.Context(), "earlier")
+				NoteCountSource(r.Context(), source)
+				NoteCountSource(Detached(r.Context()), "detached")
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/issues/ACME-1", nil))
+			got := line(t, logged)
+			accesslogtest.Timings(t, got)
+			carries(t, got, ` roster_wait_ms=0 credential=shared-token search_key=0123456789abcdef search_shape=keyword count_source=`+source)
+			if !strings.HasSuffix(got, " count_source="+source) {
+				t.Errorf("access-log line %q does not end in count_source=%s", got, source)
+			}
+			for _, forbidden := range []string{"earlier", "detached"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+		})
+	}
+}
+
+// A request that notes no count source carries no count field.
+func TestARequestThatNotesNoCountSourceCarriesNoCountField(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	if got := line(t, logged); strings.Contains(got, "count_source") {
+		t.Fatalf("access-log line %q carries a count field", got)
+	}
+}
+
 // A method is the caller's own text on a route mounted for every method, so it is clipped too.
 func TestAnUnknownMethodIsClipped(t *testing.T) {
 	logged := capture(t)

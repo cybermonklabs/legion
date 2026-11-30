@@ -455,25 +455,29 @@ export function IssueHeader({
         </button>
       ),
     },
-    {
-      id: "referenced-by",
-      label: "Referenced by",
-      value:
-        issue.referenced_by_count === 0 ? (
-          <span className={textMutedOnSurface}>0</span>
-        ) : (
-          <button
-            aria-controls={referencesPanelId}
-            aria-expanded={referencesOpen}
-            aria-label={`Referenced by (${issue.referenced_by_count})`}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-            onClick={() => setReferencesOpen((open) => !open)}
-            type="button"
-          >
-            {issue.referenced_by_count}
-          </button>
-        ),
-    },
+    ...(issue.referenced_by_count === null
+      ? []
+      : [
+          {
+            id: "referenced-by",
+            label: "Referenced by",
+            value:
+              issue.referenced_by_count === 0 ? (
+                <span className={textMutedOnSurface}>0</span>
+              ) : (
+                <button
+                  aria-controls={referencesPanelId}
+                  aria-expanded={referencesOpen}
+                  aria-label={`Referenced by (${issue.referenced_by_count})`}
+                  className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+                  onClick={() => setReferencesOpen((open) => !open)}
+                  type="button"
+                >
+                  {issue.referenced_by_count}
+                </button>
+              ),
+          },
+        ]),
     {
       id: "parent",
       label: "Parent",

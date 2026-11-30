@@ -10,6 +10,9 @@ import (
 func init() {
 	copyRead := func(v2, v1, target string) {
 		drive := readRowDrives["GET /api/v1"+v1]
+		// v1's extra targets name v1's own path and query forms (such as referenced_by_count on
+		// GET /api/v1/issues/{key}), which v2 does not carry.
+		drive.alsoTargets = nil
 		if target == "" {
 			drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
 		} else {

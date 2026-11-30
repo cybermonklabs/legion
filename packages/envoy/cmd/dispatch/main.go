@@ -1061,6 +1061,11 @@ func main() {
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
+	// The issue's backlink count kept in the background: the process's count definition, built
+	// here so the API's issue read answers the stored counts of it (api.Deps.BacklinkCounts), and
+	// registered below, before the process serves.
+	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
+	built.BacklinkCounts = backlinks
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
@@ -1601,7 +1606,8 @@ func main() {
 	waitCounts := func() { <-countsStopped }
 	// The issue's backlink count kept in the background (refs, backlink_worker.go). The process
 	// registers its count definition here, before it serves, so its reads answer stored counts of
-	// it from its first request (refs.BacklinkIdentity.Refresh); a registration that fails is
+	// it from its first request (refs.BacklinkIdentity.Refresh, on backlinks, the identity the API
+	// reads, built beside the app context above); a registration that fails is
 	// logged, the process serves with no definition, whose reads answer no stored count, and the
 	// identity timer registers it at its next tick. The timer (refs.RunBacklinkIdentity) reads the
 	// catalog the count's statement reads every second and registers the build's definition over
@@ -1626,7 +1632,6 @@ func main() {
 	// still reserves the sweep's lease connection, as every configuration does;
 	// DISPATCH_TEST_BACKLINK_HOLD_ISSUES keeps the issues it names from the three from the start
 	// until DELETE /api/v1/_test/backlink-hold.
-	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
 	if len(boot.BacklinkHoldIssues) > 0 {
 		refs.HoldBacklinkIssues(boot.BacklinkHoldIssues)
 		slog.Info("dispatch: the backlink count holds issues from being counted in this process",

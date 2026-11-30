@@ -735,3 +735,81 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
 	}
 }
+
+// issueReadLine sends GET target as alice through handler and answers the response and the one
+// access-log line it wrote to logged, failing t for any other number of lines.
+func issueReadLine(t *testing.T, handler http.Handler, logged *logBuffer, target string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	before := len(accessLines(t, logged))
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	lines := accessLines(t, logged)[before:]
+	if len(lines) != 1 {
+		t.Fatalf("GET %s wrote %d request lines, want one:\n%s", target, len(lines), strings.Join(lines, "\n"))
+	}
+	return response, lines[0]
+}
+
+// requireCountSource holds an issue read's access-log line to name source as its count_source,
+// last, after the run of timings, which stays whole (accesslogtest.Timings).
+func requireCountSource(t *testing.T, what, line, source string) {
+	t.Helper()
+	accesslogtest.Timings(t, line)
+	if !strings.HasSuffix(line, " count_source="+source) || strings.Count(line, "count_source=") != 1 {
+		t.Errorf("%s wrote the line %s, want it to end in count_source=%s", what, line, source)
+	}
+}
+
+// TestIssueAccessLogNamesItsCountSource holds R1's "the access log's line of each issue read
+// names whether its count came from the stored count, from the live statement, or from neither",
+// on a server whose process holds its definition with every issue counted but late:
+//
+//   - v1-live: GET /api/v1/issues/{key} with no form sends the live statement;
+//   - v1-stored: either form of a counted issue answers its stored count;
+//   - v1-miss-live: today's page's form of late sends the live statement;
+//   - v1-miss-none: the new page's form of late sends neither;
+//   - cut-none: at a cut the read counts nothing, with either form or none;
+//   - v2-live: GET /api/v2/issues/{key}?include=referenced_by_count sends the live statement;
+//   - v2-none: GET /api/v2/issues/{key} whose include= does not name the count sends neither.
+//
+// A read of another route names no count source.
+func TestIssueAccessLogNamesItsCountSource(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newBacklinkFormRig(t, true)
+	rig.settle(t)
+	late := rig.issue(t, map[string]any{"title": "Made after the worker settled"})
+	var now time.Time
+	if err := rig.raw.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's time: %v", err)
+	}
+	cut := asof.CutAt(now)
+	logged := captureLog(t)
+	issue := "/api/v1/issues/" + rig.cited
+	for _, row := range []struct {
+		name    string
+		targets []string
+		source  string
+	}{
+		{"v1-live", []string{issue}, accesslog.CountSourceLive},
+		{"v1-stored", []string{withCountForm(issue, "stored"), withCountForm(issue, "stored_or_live")}, accesslog.CountSourceStored},
+		{"v1-miss-live", []string{withCountForm("/api/v1/issues/"+late, "stored_or_live")}, accesslog.CountSourceLive},
+		{"v1-miss-none", []string{withCountForm("/api/v1/issues/"+late, "stored")}, accesslog.CountSourceNone},
+		{"cut-none", []string{
+			withAsOf(t, issue, cut), withCountForm(withAsOf(t, issue, cut), "stored"), withCountForm(withAsOf(t, issue, cut), "stored_or_live"),
+		}, accesslog.CountSourceNone},
+		{"v2-live", []string{"/api/v2/issues/" + rig.cited + "?include=referenced_by_count"}, accesslog.CountSourceLive},
+		{"v2-none", []string{"/api/v2/issues/" + rig.cited + "?include=blocks,open_asks"}, accesslog.CountSourceNone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, target := range row.targets {
+				response, line := issueReadLine(t, rig.handler, logged, target)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s: status=%d body=%s", target, response.Code, cutBody(response.Body.String()))
+				}
+				requireCountSource(t, "GET "+target, line, row.source)
+			}
+		})
+	}
+	if _, line := issueReadLine(t, rig.handler, logged, "/api/v1/issues?project=ACME"); strings.Contains(line, "count_source") {
+		t.Errorf("the issue list's line names a count source: %s", line)
+	}
+}

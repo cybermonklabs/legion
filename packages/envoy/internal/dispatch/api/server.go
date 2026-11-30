@@ -149,6 +149,13 @@ type Deps struct {
 	// for (delivery.Attributor.ReadThroughCommitPulls). NewDeps builds it of Renames, so it
 	// attributes by the same pairs renamedRepo and resolveIssueRef read.
 	Attributor *delivery.Attributor
+	// BacklinkCounts is this process's definition of the issue's backlink count kept in the
+	// background (refs.BacklinkIdentity), which cmd/dispatch registers before the process serves
+	// and its identity timer keeps current: an issue read that asks for the stored count (GET
+	// /api/v1/issues/{key}'s referenced_by_count) answers the counts of the definition it holds
+	// at that read. Nil holds none, as every test server that is given none, and such a read then
+	// answers no stored count. A read only reads it: none registers, refreshes or fills it.
+	BacklinkCounts *refs.BacklinkIdentity
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
@@ -376,6 +383,8 @@ type DepsInput struct {
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
+	// BacklinkCounts is the process's backlink count definition; see Deps.BacklinkCounts.
+	BacklinkCounts *refs.BacklinkIdentity
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
@@ -525,6 +534,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames),
+		BacklinkCounts:         input.BacklinkCounts,
 		OIDC:                   input.OIDC,
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,

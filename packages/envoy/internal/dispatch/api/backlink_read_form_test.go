@@ -1,0 +1,791 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The issue read's forms of its own backlink count (backlinkCountForm): GET
+// /api/v1/issues/{key}?referenced_by_count=stored, the new page's, and ?referenced_by_count=
+// stored_or_live, today's page's. The checks here read each form beside the read that names no
+// form, on one state, through a pool that records every statement each request sends
+// (issueReadTracer), and hold both what the answer carries and what the read sent: the stored read
+// in batch 1 in the live statement's place, and the issue's own live count statement only where
+// today's page's form finds no stored count, in batch 2, which the open asks' own count statement
+// beside it is told from by its text.
+
+// issueReadStatementsKey is the context key of the statements one traced request sent.
+type issueReadStatementsKey struct{}
+
+// issueReadBatchStart marks, among the statements a request sent, where a batch it sent starts.
+const issueReadBatchStart = "-- a batch starts here"
+
+// issueReadStatements is every statement one request sent, in order, each batch it sent marked
+// where it starts (issueReadBatchStart).
+type issueReadStatements struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (s *issueReadStatements) add(statement string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, statement)
+}
+
+// batches is the statements of each batch the request sent, in the order it sent them; a
+// statement it sent on its own belongs to none.
+func (s *issueReadStatements) batches() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var batches [][]string
+	for _, statement := range s.sent {
+		switch {
+		case statement == issueReadBatchStart:
+			batches = append(batches, []string{})
+		case len(batches) > 0:
+			batches[len(batches)-1] = append(batches[len(batches)-1], statement)
+		}
+	}
+	return batches
+}
+
+// all is every statement the request sent, in or out of a batch.
+func (s *issueReadStatements) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(s.sent), func(statement string) bool { return statement == issueReadBatchStart })
+}
+
+// issueReadTracer records each statement a request sends on the statements its context carries
+// (tracedRequest); a statement sent on any other context, a settlement's or another request's, it
+// records nowhere, so checks that share a server never read each other's.
+type issueReadTracer struct{}
+
+func recordIssueRead(ctx context.Context, statement string) {
+	if sent, _ := ctx.Value(issueReadStatementsKey{}).(*issueReadStatements); sent != nil {
+		sent.add(statement)
+	}
+}
+
+func (issueReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	recordIssueRead(ctx, data.SQL)
+	return ctx
+}
+
+func (issueReadTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (issueReadTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	recordIssueRead(ctx, issueReadBatchStart)
+	return ctx
+}
+
+func (issueReadTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	recordIssueRead(ctx, data.SQL)
+}
+
+func (issueReadTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// tracedRequest is request on a context that records every statement its handler sends.
+func tracedRequest(request *http.Request) (*http.Request, *issueReadStatements) {
+	sent := &issueReadStatements{}
+	return request.WithContext(context.WithValue(request.Context(), issueReadStatementsKey{}, sent)), sent
+}
+
+// backlinkCountText is the text of the live statement of a node kind's backlink count of one id,
+// as a read queues it (refs.QueueBacklinkCounts): the issue's own, with no exclusion, and an open
+// ask's, with refs.AskBacklinkExclusions, which the issue read's second batch sends beside it.
+func backlinkCountText(t *testing.T, toKind string, excluded []string) string {
+	t.Helper()
+	batch := &pgx.Batch{}
+	if err := refs.QueueBacklinkCounts(context.Background(), batch, model.Actor{}, toKind, []string{"ACME-1"}, excluded, map[string]int{}); err != nil {
+		t.Fatalf("queue the %s count: %v", toKind, err)
+	}
+	if len(batch.QueuedQueries) != 1 {
+		t.Fatalf("the %s count queued %d statements, want one", toKind, len(batch.QueuedQueries))
+	}
+	return batch.QueuedQueries[0].SQL
+}
+
+// storedReadText is the text of the stored read of an issue's count (refs, backlink_store.go).
+func storedReadText() string {
+	statement, _ := refs.StoredBacklinkCountStatement("ACME-1", "definition", model.Actor{})
+	return statement
+}
+
+// countTrace is what one read must have sent of the issue's backlink count: the stored read, in
+// its first batch; the issue's own live count statement in batch live, 1 or 2, or in none for 0;
+// and, for an issue with an open ask, that ask's count statement in the second batch.
+type countTrace struct {
+	stored bool
+	live   int
+	asks   bool
+}
+
+// requireCountTrace holds what a read sent (sent) to want: each statement in the batch want names
+// and in no other, and none of them anywhere else.
+func requireCountTrace(t *testing.T, what string, sent *issueReadStatements, want countTrace) {
+	t.Helper()
+	issue, ask, stored := backlinkCountText(t, "issue", nil), backlinkCountText(t, "ask", refs.AskBacklinkExclusions), storedReadText()
+	if issue == ask {
+		t.Fatalf("the issue's count and an ask's are one text, so a trace cannot tell them apart:\n%s", issue)
+	}
+	batches := sent.batches()
+	in := func(statement string) []int {
+		var found []int
+		for index, batch := range batches {
+			for _, sent := range batch {
+				if sent == statement {
+					found = append(found, index+1)
+				}
+			}
+		}
+		return found
+	}
+	outside := func(statement string) int {
+		count := 0
+		for _, sent := range sent.all() {
+			if sent == statement {
+				count++
+			}
+		}
+		for _, batch := range batches {
+			for _, sent := range batch {
+				if sent == statement {
+					count--
+				}
+			}
+		}
+		return count
+	}
+	for _, check := range []struct {
+		name, statement string
+		want            []int
+	}{
+		{"the stored read", stored, map[bool][]int{true: {1}}[want.stored]},
+		{"the issue's own live count statement", issue, map[int][]int{1: {1}, 2: {2}}[want.live]},
+		{"the open asks' count statement", ask, map[bool][]int{true: {2}}[want.asks]},
+	} {
+		if got := in(check.statement); !slices.Equal(got, check.want) || outside(check.statement) != 0 {
+			t.Errorf("%s sent %s in batches %v and %d times on its own, want it in batches %v alone; it sent %d batches:\n%s",
+				what, check.name, got, outside(check.statement), check.want, len(batches), statementLines(sent))
+		}
+	}
+}
+
+// statementLines is what a read sent, one statement a line, for a failure to show.
+func statementLines(sent *issueReadStatements) string {
+	sent.mu.Lock()
+	defer sent.mu.Unlock()
+	lines := make([]string, 0, len(sent.sent))
+	for _, statement := range sent.sent {
+		lines = append(lines, "  "+oneLine(statement))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// backlinkFormRig is a server over a database of its own, whose process holds this build's count
+// definition (Deps.BacklinkCounts) with a worker of it the check passes itself, as no test server
+// runs the mark loop, and whose pool records each request's statements (issueReadTracer). Project
+// ACME holds cited, an issue with a spec and an open ask that two comments on host cite; bare, an
+// issue with no artifact that nothing cites; and moved, an issue one comment on host cites.
+type backlinkFormRig struct {
+	handler  http.Handler
+	raw      *store.Store
+	deps     Deps
+	identity *refs.BacklinkIdentity
+	// definition is the process's definition and worker a worker of it; both are empty where the
+	// rig was built with its definition unregistered.
+	definition string
+	worker     *refs.BacklinkWorker
+	ask        string
+
+	cited, bare, moved, host string
+}
+
+// newBacklinkFormRig builds the rig with the process's definition registered, as a process
+// registers its definition before it serves, or, with registered false, a process that holds none.
+// Its worker has counted nothing yet (settle).
+func newBacklinkFormRig(t *testing.T, registered bool) *backlinkFormRig {
+	t.Helper()
+	ctx := context.Background()
+	raw := storetest.Open(t)
+	identity := refs.NewBacklinkIdentity(raw.Pool, "backlink-form", slog.New(slog.DiscardHandler))
+	rig := &backlinkFormRig{raw: raw, identity: identity}
+	if registered {
+		if err := identity.Refresh(ctx); err != nil {
+			t.Fatalf("register the count definition: %v", err)
+		}
+		definition, ok := identity.Current()
+		if !ok {
+			t.Fatal("the process registered no count definition over a database its own build migrated")
+		}
+		rig.definition = definition.ID
+		rig.worker = &refs.BacklinkWorker{Pool: raw.Pool, Definition: definition.ID, Process: "backlink-form", Logger: slog.New(slog.DiscardHandler)}
+	}
+	rig.handler, _, rig.deps = newTestServer(t, testServerOptions{
+		store: &store.Store{Pool: storetest.Traced(t, raw.Pool, issueReadTracer{}, nil)},
+		// The caller is resolved on the untraced pool, and no document settles while the check
+		// reads, so what a request records is the read's own work.
+		identity:       headerIdentity(raw),
+		settle:         time.Hour,
+		backlinkCounts: identity,
+	})
+	createReferenceAPIProject(t, rig.handler, "ACME")
+	rig.cited = rig.issue(t, map[string]any{"title": "Counted target", "spec": "# Counted target\n\nWhat the others wait on.\n"})
+	rig.ask = createIssueAsk(t, rig.handler, rig.cited, "Which reader goes first?")
+	rig.host = rig.issue(t, map[string]any{"title": "Discussion host"})
+	rig.moved = rig.issue(t, map[string]any{"title": "Counted under another definition"})
+	for _, body := range []string{"Waits on dispatch://" + rig.cited + ".", "Still waits on dispatch://" + rig.cited + ".", "Names dispatch://" + rig.moved + "."} {
+		createThreadComment(t, rig.handler, rig.host, map[string]any{"body": body}, "alice")
+	}
+	rig.bare = rig.bareIssue(t, "Nothing cites this")
+	return rig
+}
+
+// issue creates an issue of ACME with fields as alice and answers its key. Each title shares no
+// word with another, so no create is refused as a possible duplicate.
+func (r *backlinkFormRig) issue(t *testing.T, fields map[string]any) string {
+	t.Helper()
+	fields["project"] = "ACME"
+	created := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues", fields, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue %v: status=%d body=%s", fields["title"], created.Code, created.Body.String())
+	}
+	return decodeBody[model.Issue](t, created).Key
+}
+
+// bareIssue creates an issue titled title and takes its artifacts out from under it, once the
+// document service has closed its rooms, as TestIssueReadCostsTwoRoundTrips does: an issue with
+// no artifact and no open ask, whose read needs no second batch, and which nothing cites.
+func (r *backlinkFormRig) bareIssue(t *testing.T, title string) string {
+	t.Helper()
+	key := r.issue(t, map[string]any{"title": title})
+	ctx := context.Background()
+	if err := r.deps.Docs.Quiesce(ctx); err != nil {
+		t.Fatalf("quiesce the documents: %v", err)
+	}
+	for _, statement := range []string{
+		`delete from artifact_versions where artifact_id in (select id from artifacts where issue_key = $1)`,
+		`delete from doc_updates where artifact_id in (select id from artifacts where issue_key = $1)`,
+		`delete from artifacts where issue_key = $1`,
+	} {
+		if _, err := r.raw.Pool.Exec(ctx, statement, key); err != nil {
+			t.Fatalf("take %s's artifacts out (%s): %v", key, statement, err)
+		}
+	}
+	return key
+}
+
+// settle passes the worker until it settles: no raw mark it has not taken and no issue mark of
+// its definition.
+func (r *backlinkFormRig) settle(t *testing.T) {
+	t.Helper()
+	refstest.SettleBacklinks(t, r.raw.Pool, func(ctx context.Context) error {
+		_, err := r.worker.Pass(ctx)
+		return err
+	}, r.definition)
+}
+
+// q is Q(NULL) of issue, the base's statement as the oracle binds it.
+func (r *backlinkFormRig) q(t *testing.T, issue string) int {
+	t.Helper()
+	return refstest.BacklinkCount(t, r.raw.Pool, issue, nil)
+}
+
+// stored is the stored read of issue under the rig's definition for a reader who proves nobody.
+func (r *backlinkFormRig) stored(t *testing.T, issue string) refs.StoredBacklinkCount {
+	t.Helper()
+	read, err := refs.ReadStoredBacklinkCount(context.Background(), r.raw.Pool, issue, r.definition, model.Actor{})
+	if err != nil {
+		t.Fatalf("the stored read of %s: %v", issue, err)
+	}
+	return read
+}
+
+// citeUncounted posts one more comment naming cited, which the worker has not counted: cited's
+// Q(NULL) moves one past its stored count, with a mark owed, so an answer of the stored count is
+// told from an answer of the live one. It fails t unless both hold.
+func (r *backlinkFormRig) citeUncounted(t *testing.T) {
+	t.Helper()
+	before := r.stored(t, r.cited)
+	createThreadComment(t, r.handler, r.host, map[string]any{"body": "Once more waits on dispatch://" + r.cited + "."}, "alice")
+	if q := r.q(t, r.cited); !before.Stored || before.Count != q-1 {
+		t.Fatalf("%s's stored read answers %+v and its Q(NULL) is %d, want a stored count one below it", r.cited, before, q)
+	}
+	if untaken, issueMarks := refstest.BacklinkOwed(t, r.raw.Pool, r.definition); untaken+issueMarks == 0 {
+		t.Fatal("the uncounted comment left no mark owed")
+	}
+}
+
+// read sends GET target as login through the rig's server on a traced request, and answers the
+// response and what it sent.
+func (r *backlinkFormRig) read(t *testing.T, target, login string) (*httptest.ResponseRecorder, *issueReadStatements) {
+	t.Helper()
+	request, sent := tracedRequest(newDispatchRequest(t, http.MethodGet, target, nil, login))
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, request)
+	return response, sent
+}
+
+// withCountForm is target with referenced_by_count=form added to its query.
+func withCountForm(target, form string) string {
+	separator := "?"
+	if strings.Contains(target, "?") {
+		separator = "&"
+	}
+	return target + separator + "referenced_by_count=" + form
+}
+
+// requireForm reads issue in form and with no form, as login, and holds the form's answer to the
+// other's but for referenced_by_count, which it carries as want (nil for null), and what it sent to
+// trace.
+func (r *backlinkFormRig) requireForm(t *testing.T, issue, form, login string, want *int, trace countTrace) {
+	t.Helper()
+	target := "/api/v1/issues/" + issue
+	plain, _ := r.read(t, target, login)
+	answered, sent := r.read(t, withCountForm(target, form), login)
+	what := "GET " + withCountForm(target, form) + " as " + login
+	requireAnswerButCount(t, what, answered, plain, want)
+	requireCountTrace(t, what, sent, trace)
+}
+
+// requireAnswerButCount holds answered to plain, the read with no form on the same state: one
+// status 200, and one body but for referenced_by_count, which answered carries as want, nil for
+// null.
+func requireAnswerButCount(t *testing.T, what string, answered, plain *httptest.ResponseRecorder, want *int) {
+	t.Helper()
+	if answered.Code != http.StatusOK || plain.Code != http.StatusOK {
+		t.Fatalf("%s answered %d %s, and with no form %d %s; want 200 to both", what, answered.Code, cutBody(answered.Body.String()), plain.Code, cutBody(plain.Body.String()))
+	}
+	got, base := decodeAnswerObject(t, answered), decodeAnswerObject(t, plain)
+	count, present := got["referenced_by_count"]
+	switch {
+	case !present:
+		t.Errorf("%s carries no referenced_by_count: %s", what, cutBody(answered.Body.String()))
+	case want == nil && count != nil:
+		t.Errorf("%s answers referenced_by_count %v, want null", what, count)
+	case want != nil && count != json.Number(strconv.Itoa(*want)):
+		t.Errorf("%s answers referenced_by_count %v, want %d", what, count, *want)
+	}
+	delete(got, "referenced_by_count")
+	delete(base, "referenced_by_count")
+	if !reflect.DeepEqual(got, base) {
+		t.Errorf("%s answers otherwise than the read with no form, but for referenced_by_count:\n%s\nwhere the read with no form answered\n%s",
+			what, cutBody(answered.Body.String()), cutBody(plain.Body.String()))
+	}
+}
+
+// decodeAnswerObject is response's body as a JSON object, its numbers kept as written.
+func decodeAnswerObject(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil {
+		t.Fatalf("decode %s: %v", cutBody(response.Body.String()), err)
+	}
+	return object
+}
+
+// applyRigMigration commits statements as the migration after the newest the rig's database
+// records does, in one transaction that records its version, as a process of a roll sees another
+// process's migration commit while it serves.
+func (r *backlinkFormRig) applyRigMigration(t *testing.T, version int64, statements string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := r.raw.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, statements); err != nil {
+		t.Fatalf("apply migration %d: %v", version, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into schema_migrations (version) values ($1)`, version); err != nil {
+		t.Fatalf("record migration %d: %v", version, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit migration %d: %v", version, err)
+	}
+}
+
+// newestRigMigration is the newest migration the rig's database records.
+func (r *backlinkFormRig) newestRigMigration(t *testing.T) int64 {
+	t.Helper()
+	var version int64
+	if err := r.raw.Pool.QueryRow(context.Background(), `select max(version) from schema_migrations`).Scan(&version); err != nil {
+		t.Fatalf("read the newest migration: %v", err)
+	}
+	return version
+}
+
+// blockRefListedSignature is the counted SQL function the count's statement calls whose body a
+// migration replaces in the checks below.
+const blockRefListedSignature = "block_ref_listed(text[], text)"
+
+// changedBlockRefListed is block_ref_listed's definition as the rig's database renders it, with a
+// comment naming marker at the start of its body: a migration that replaces the counted function
+// with one that answers alike and whose definition differs.
+func (r *backlinkFormRig) changedBlockRefListed(t *testing.T, marker string) string {
+	t.Helper()
+	var definition string
+	if err := r.raw.Pool.QueryRow(context.Background(), `select pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || $1))`, blockRefListedSignature).Scan(&definition); err != nil {
+		t.Fatalf("read the definition of %s: %v", blockRefListedSignature, err)
+	}
+	changed := strings.Replace(definition, "AS $function$\n", "AS $function$\n-- "+marker+"\n", 1)
+	if changed == definition {
+		t.Fatalf("the definition of %s has no body to change:\n%s", blockRefListedSignature, definition)
+	}
+	return changed
+}
+
+// The migrations of the catalog checks: one that replaces a counted function's body, which the
+// definition's fingerprint reads, and two that change nothing the count reads.
+const (
+	unrelatedTableMigration = `create table public.backlink_unrelated (id int primary key)`
+	unreadColumnMigration   = `alter table public.issues add column backlink_unread text`
+)
+
+// TestReadForm holds R3's "a read that asks for either differs from the base in one way only: its
+// referenced_by_count is the stored count of R4, or, where no stored count of the reading build's
+// definition exists for the issue, the live count for today's page's form and a null for the new
+// page's form". Each row reads one form beside the read with no form, on one state, and requires
+// the two answers equal but for referenced_by_count, and the read's trace to hold the stored read
+// in its first batch and the issue's own live count statement only where today's page's form found
+// no stored count, in its second batch, told from the open asks' own count statement by its text.
+// The shared rig has every issue counted but for one comment naming cited, so cited's stored count
+// is one below its Q(NULL) with a mark owed; late was made after the worker settled.
+//
+//   - stored-hit, stored-or-live-hit: cited answers its stored count, Q(NULL) − 1, in both forms.
+//   - stored-zero: bare, which nothing cites, answers its stored count 0, not null, in one batch.
+//   - stored-miss, stored-or-live-miss: late has no stored count: null and no count statement, or
+//     Q(NULL) through the live statement in batch 2, which a late issue with no artifact and no open
+//     ask sends too.
+//   - stored-wrong-definition: moved's counts are stored under another definition alone: null.
+//   - stored(-or-live)-catalog-changed: a migration replaces block_ref_listed's body, which the
+//     fingerprint reads, while the process still holds its definition: a miss in either form.
+//   - stored(-or-live)-unrelated-table, -unread-column: a migration makes a table or adds to issues
+//     a column the count does not read: the stored count is still answered in either form.
+//   - cut: at a cut either form answers what the read with no form answers there, which leaves the
+//     count out, and the trace holds neither the stored read nor the count.
+//   - not-found: either form of a key no issue carries answers the read with no form's 404.
+//   - invalid-value, empty-value, repeated-value: any other value, an empty one or the key given
+//     twice is 400 INVALID_QUERY, with no stored read and no count sent.
+func TestReadForm(t *testing.T) {
+	t.Parallel()
+	rig := newBacklinkFormRig(t, true)
+	rig.settle(t)
+	// moved's rows go to another definition, registered over the same catalog: the reading
+	// definition holds no count of moved, another does.
+	if _, err := rig.raw.Pool.Exec(context.Background(), `
+		insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
+		select 'another-definition', build_hash, catalog_fingerprint, inputs, registered_at, seen_at
+		from backlink_count_definitions where id = $1`, rig.definition); err != nil {
+		t.Fatalf("register another definition: %v", err)
+	}
+	if moved, err := rig.raw.Pool.Exec(context.Background(), `
+		update issue_backlink_counts set definition_id = 'another-definition', count = count + 7
+		where issue_key = $1 and definition_id = $2`, rig.moved, rig.definition); err != nil || moved.RowsAffected() == 0 {
+		t.Fatalf("move %s's counts to another definition: %v (%d rows)", rig.moved, err, moved.RowsAffected())
+	}
+	if bare := rig.stored(t, rig.bare); !bare.Stored || bare.Count != 0 || rig.q(t, rig.bare) != 0 {
+		t.Fatalf("%s's stored read answers %+v and its Q(NULL) is %d, want a stored count of 0", rig.bare, bare, rig.q(t, rig.bare))
+	}
+	rig.citeUncounted(t)
+	late := rig.issue(t, map[string]any{"title": "Made after the worker settled"})
+	lateBare := rig.bareIssue(t, "Bare and made after the worker settled")
+	for _, issue := range []string{late, lateBare, rig.moved} {
+		if read := rig.stored(t, issue); read.Stored {
+			t.Fatalf("%s has the stored count %d under the process's definition, want none", issue, read.Count)
+		}
+	}
+	var now time.Time
+	if err := rig.raw.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's time: %v", err)
+	}
+	cut := asof.CutAt(now)
+	count := func(n int) *int { return &n }
+	cited := rig.q(t, rig.cited)
+
+	t.Run("stored-hit", func(t *testing.T) {
+		rig.requireForm(t, rig.cited, "stored", "alice", count(cited-1), countTrace{stored: true, asks: true})
+	})
+	t.Run("stored-zero", func(t *testing.T) {
+		rig.requireForm(t, rig.bare, "stored", "alice", count(0), countTrace{stored: true})
+		_, sent := rig.read(t, withCountForm("/api/v1/issues/"+rig.bare, "stored"), "alice")
+		if batches := sent.batches(); len(batches) != 1 {
+			t.Errorf("the stored read of %s, which holds no artifact and no open ask, sent %d batches, want one:\n%s", rig.bare, len(batches), statementLines(sent))
+		}
+	})
+	t.Run("stored-miss", func(t *testing.T) {
+		rig.requireForm(t, late, "stored", "alice", nil, countTrace{stored: true})
+	})
+	t.Run("stored-wrong-definition", func(t *testing.T) {
+		rig.requireForm(t, rig.moved, "stored", "alice", nil, countTrace{stored: true})
+	})
+	t.Run("stored-or-live-hit", func(t *testing.T) {
+		rig.requireForm(t, rig.cited, "stored_or_live", "alice", count(cited-1), countTrace{stored: true, asks: true})
+	})
+	t.Run("stored-or-live-miss", func(t *testing.T) {
+		rig.requireForm(t, late, "stored_or_live", "alice", count(rig.q(t, late)), countTrace{stored: true, live: 2})
+		rig.requireForm(t, lateBare, "stored_or_live", "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
+		_, sent := rig.read(t, withCountForm("/api/v1/issues/"+lateBare, "stored_or_live"), "alice")
+		if batches := sent.batches(); len(batches) != 2 || len(batches[1]) != 1 {
+			t.Errorf("today's page's read of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count alone:\n%s",
+				lateBare, len(batches), statementLines(sent))
+		}
+	})
+	for _, row := range []struct {
+		name, migration string
+		// kept is whether the migration leaves what the count reads: the stored count is
+		// answered; otherwise the stored read misses.
+		kept bool
+	}{
+		{name: "catalog-changed", kept: false},
+		{name: "unrelated-table", migration: unrelatedTableMigration, kept: true},
+		{name: "unread-column", migration: unreadColumnMigration, kept: true},
+	} {
+		for _, form := range []struct{ name, value string }{{"stored", "stored"}, {"stored-or-live", "stored_or_live"}} {
+			t.Run(form.name+"-"+row.name, func(t *testing.T) {
+				t.Parallel()
+				changed := newBacklinkFormRig(t, true)
+				changed.settle(t)
+				changed.citeUncounted(t)
+				migration := row.migration
+				if migration == "" {
+					migration = changed.changedBlockRefListed(t, "a later migration's body")
+				}
+				changed.applyRigMigration(t, changed.newestRigMigration(t)+1, migration)
+				if held, ok := changed.identity.Current(); !ok || held.ID != changed.definition {
+					t.Fatalf("the process holds %+v (%v) after the migration, want its definition %s, which no timer moved", held, ok, changed.definition)
+				}
+				q := changed.q(t, changed.cited)
+				switch {
+				case row.kept:
+					changed.requireForm(t, changed.cited, form.value, "alice", count(q-1), countTrace{stored: true, asks: true})
+				case form.value == "stored":
+					changed.requireForm(t, changed.cited, form.value, "alice", nil, countTrace{stored: true, asks: true})
+				default:
+					changed.requireForm(t, changed.cited, form.value, "alice", count(q), countTrace{stored: true, live: 2, asks: true})
+				}
+			})
+		}
+	}
+	t.Run("cut", func(t *testing.T) {
+		target := withAsOf(t, "/api/v1/issues/"+rig.cited, cut)
+		plain, _ := rig.read(t, target, "alice")
+		for _, form := range []string{"stored", "stored_or_live"} {
+			answered, sent := rig.read(t, withCountForm(target, form), "alice")
+			absent := contracts.DispatchAsOfAbsentHeader
+			if answered.Code != http.StatusOK || answered.Code != plain.Code || answered.Body.String() != plain.Body.String() ||
+				answered.Header().Get(absent) != plain.Header().Get(absent) {
+				t.Errorf("GET %s answered %d %s (absent %q), want the read with no form's %d %s (absent %q)",
+					withCountForm(target, form), answered.Code, cutBody(answered.Body.String()), answered.Header().Get(absent),
+					plain.Code, cutBody(plain.Body.String()), plain.Header().Get(absent))
+			}
+			if _, present := decodeAnswerObject(t, answered)["referenced_by_count"]; present {
+				t.Errorf("GET %s carries referenced_by_count at the cut", withCountForm(target, form))
+			}
+			for _, statement := range sent.all() {
+				if strings.Contains(statement, "issue_backlink_counts") {
+					t.Errorf("GET %s read the stored counts at the cut:\n%s", withCountForm(target, form), oneLine(statement))
+				}
+			}
+			requireCountTrace(t, "GET "+withCountForm(target, form), sent, countTrace{})
+		}
+	})
+	t.Run("not-found", func(t *testing.T) {
+		target := "/api/v1/issues/ACME-999"
+		plain, _ := rig.read(t, target, "alice")
+		for _, form := range []string{"stored", "stored_or_live"} {
+			answered, _ := rig.read(t, withCountForm(target, form), "alice")
+			if answered.Code != http.StatusNotFound || answered.Code != plain.Code || answered.Body.String() != plain.Body.String() {
+				t.Errorf("GET %s answered %d %s, want the read with no form's %d %s", withCountForm(target, form), answered.Code, answered.Body.String(), plain.Code, plain.Body.String())
+			}
+		}
+	})
+	for _, row := range []struct{ name, query string }{
+		{"invalid-value", "referenced_by_count=live"},
+		{"empty-value", "referenced_by_count="},
+		{"repeated-value", "referenced_by_count=stored&referenced_by_count=stored"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			queries := []string{row.query}
+			if row.name == "repeated-value" {
+				queries = append(queries, "referenced_by_count=stored&referenced_by_count=stored_or_live")
+			}
+			for _, query := range queries {
+				target := "/api/v1/issues/" + rig.cited + "?" + query
+				answered, sent := rig.read(t, target, "alice")
+				if code, _ := refusalOf(t, answered); answered.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+					t.Errorf("GET %s answered %d %s, want 400 INVALID_QUERY", target, answered.Code, answered.Body.String())
+				}
+				requireCountTrace(t, "GET "+target, sent, countTrace{})
+			}
+		})
+	}
+}
+
+// TestTheNewFormMissSendsNoIssueCountStatement holds R8's "where no stored count of that definition
+// exists for the issue, the new page's read answers none": over an issue with an artifact and an
+// open ask whose count the worker has not stored, the new page's form answers a null count, and
+// its two batches hold the stored read and the open ask's own count statement and never the
+// issue's own count statement. Today's page's form on the same issue sends that statement in its
+// second batch, so the trace this case reads would see it. A process that holds no definition has
+// no stored count to read, and its new page's form sends neither the stored read nor the count.
+func TestTheNewFormMissSendsNoIssueCountStatement(t *testing.T) {
+	t.Parallel()
+	count := func(n int) *int { return &n }
+	t.Run("definition-held", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklinkFormRig(t, true)
+		if read := rig.stored(t, rig.cited); read.Stored {
+			t.Fatalf("%s has the stored count %d, want none: the worker has counted nothing", rig.cited, read.Count)
+		}
+		rig.requireForm(t, rig.cited, "stored", "alice", nil, countTrace{stored: true, asks: true})
+		rig.requireForm(t, rig.cited, "stored_or_live", "alice", count(rig.q(t, rig.cited)), countTrace{stored: true, live: 2, asks: true})
+	})
+	t.Run("no-definition", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklinkFormRig(t, false)
+		rig.requireForm(t, rig.cited, "stored", "alice", nil, countTrace{asks: true})
+	})
+}
+
+// TestNoStoredCountOfTheReadingDefinition holds R8's "where no stored count of that definition
+// exists for the issue, the new page's read answers none and today's page's read takes the live
+// statement, exactly as the base does": today's page's form answers the read with no form byte for
+// byte, its live count included, and the new page's form a null count, where the reading
+// definition has counted nothing yet (not-counted), where every count is stored under another
+// definition alone (another-definition), and where the process holds no definition at all
+// (no-definition), whose today's form sends the live statement in batch 1 as the read with no form
+// does and reads no stored count.
+func TestNoStoredCountOfTheReadingDefinition(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		registered bool
+		prepare    func(t *testing.T, rig *backlinkFormRig)
+		// live is the batch today's form sends the live statement in.
+		live int
+	}{
+		{name: "not-counted", registered: true, prepare: func(*testing.T, *backlinkFormRig) {}, live: 2},
+		{name: "another-definition", registered: true, prepare: func(t *testing.T, rig *backlinkFormRig) {
+			rig.settle(t)
+			ctx := context.Background()
+			if _, err := rig.raw.Pool.Exec(ctx, `
+				insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
+				select 'another-definition', build_hash, catalog_fingerprint, inputs, registered_at, seen_at
+				from backlink_count_definitions where id = $1`, rig.definition); err != nil {
+				t.Fatalf("register another definition: %v", err)
+			}
+			if _, err := rig.raw.Pool.Exec(ctx, `update issue_backlink_counts set definition_id = 'another-definition' where definition_id = $1`, rig.definition); err != nil {
+				t.Fatalf("move the counts to another definition: %v", err)
+			}
+			if stored := refstest.StoredBacklinkParts(t, rig.raw.Pool, rig.cited, "another-definition"); stored[""] != rig.q(t, rig.cited) {
+				t.Fatalf("another definition stores %s's parts %v, want its Q(NULL) %d", rig.cited, stored, rig.q(t, rig.cited))
+			}
+		}, live: 2},
+		{name: "no-definition", prepare: func(*testing.T, *backlinkFormRig) {}, live: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklinkFormRig(t, row.registered)
+			row.prepare(t, rig)
+			target := "/api/v1/issues/" + rig.cited
+			plain, _ := rig.read(t, target, "alice")
+			todays, sent := rig.read(t, withCountForm(target, "stored_or_live"), "alice")
+			if todays.Code != http.StatusOK || todays.Code != plain.Code || todays.Body.String() != plain.Body.String() {
+				t.Errorf("today's page's form answered %d %s, want the read with no form's %d %s byte for byte",
+					todays.Code, cutBody(todays.Body.String()), plain.Code, cutBody(plain.Body.String()))
+			}
+			requireCountTrace(t, "today's page's form", sent, countTrace{stored: row.registered, live: row.live, asks: true})
+			answered, sent := rig.read(t, withCountForm(target, "stored"), "alice")
+			requireAnswerButCount(t, "the new page's form", answered, plain, nil)
+			requireCountTrace(t, "the new page's form", sent, countTrace{stored: row.registered, asks: true})
+		})
+	}
+}
+
+// TestTheRouteDeclaresBothCountForms holds R3's "the option has two forms, both named in the
+// route's declaration and in the OpenAPI document": GET /api/v1/issues/{key}'s parameters
+// (issueReadQuery) declare referenced_by_count with the two values stored and stored_or_live and
+// as_of beside it, the document the emitter writes, which the committed one is
+// (TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites), names that parameter with exactly those
+// two values, its description names both, and its answer's referenced_by_count is required and
+// may be null.
+func TestTheRouteDeclaresBothCountForms(t *testing.T) {
+	t.Parallel()
+	var declared *apiRoute
+	for _, route := range readOnlyTable() {
+		if route.Version == apiV1 && route.Method == http.MethodGet && route.Pattern == "/api/v1/issues/{key}" {
+			declared = &route
+		}
+	}
+	if declared == nil {
+		t.Fatal("the route table holds no GET /api/v1/issues/{key}")
+	}
+	params := reflect.TypeOf(declared.shape().Params)
+	if params != reflect.TypeOf(issueReadQuery{}) {
+		t.Fatalf("GET /api/v1/issues/{key} declares the parameters %v, want issueReadQuery", params)
+	}
+	keys := map[string]string{}
+	for index := range params.NumField() {
+		field := params.Field(index)
+		keys[field.Tag.Get("query")] = field.Tag.Get("enum")
+	}
+	if enum, declares := keys["referenced_by_count"]; !declares || enum != "stored,stored_or_live" {
+		t.Errorf("issueReadQuery declares referenced_by_count %v with the values %q, want stored and stored_or_live", declares, enum)
+	}
+	if _, declares := keys["as_of"]; !declares || len(keys) != 2 {
+		t.Errorf("issueReadQuery declares %v, want referenced_by_count and as_of", keys)
+	}
+
+	tree, _ := readOpenAPITreeOf(t, apiV1)
+	document, _ := tree.(map[string]any)
+	operation, _ := document["paths"].(map[string]any)["/api/v1/issues/{key}"].(map[string]any)["get"].(map[string]any)
+	var values []any
+	parameters, _ := operation["parameters"].([]any)
+	for _, parameter := range parameters {
+		if parameter, _ := parameter.(map[string]any); parameter["name"] == "referenced_by_count" && parameter["in"] == "query" {
+			schema, _ := parameter["schema"].(map[string]any)
+			values, _ = schema["enum"].([]any)
+		}
+	}
+	if !slices.Equal(values, []any{"stored", "stored_or_live"}) {
+		t.Errorf("the document names GET /api/v1/issues/{key}'s referenced_by_count with the values %v, want stored and stored_or_live", values)
+	}
+	if description, _ := operation["description"].(string); !strings.Contains(description, "referenced_by_count=stored ") ||
+		!strings.Contains(description, "referenced_by_count=stored_or_live ") {
+		t.Errorf("the document's description of GET /api/v1/issues/{key} names neither form: %s", description)
+	}
+	schema, _ := document["components"].(map[string]any)["schemas"].(map[string]any)["IssueDetails"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	property, _ := schema["properties"].(map[string]any)["referenced_by_count"].(map[string]any)
+	encoded, _ := json.Marshal(property)
+	if !slices.Contains(required, any("referenced_by_count")) || !strings.Contains(string(encoded), `"null"`) || !strings.Contains(string(encoded), `"integer"`) {
+		t.Errorf("the document's IssueDetails gives referenced_by_count %s (required %v), want a required integer that may be null", encoded, slices.Contains(required, any("referenced_by_count")))
+	}
+}

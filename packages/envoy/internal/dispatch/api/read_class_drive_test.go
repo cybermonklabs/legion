@@ -29,6 +29,11 @@ type rowDrive struct {
 	// must route it to the row's own pattern, filled or not (sendsItsRow), so a drive keyed by one
 	// row never sends another.
 	target string
+	// alsoTargets are further requests of the same row the drive sends as it sends target, each
+	// in windows of its own and held to everything target is: the issue read's two forms of its
+	// backlink count, which read the counts kept in the background where target reads the live
+	// count.
+	alsoTargets []string
 	// statement is one statement the row's handler must run: a read of the store for a read, the
 	// write its WriteNote names for a GET that writes. Every read-only window of the row must
 	// hold it, so a tracer that missed the handler's work cannot pass the row.
@@ -143,9 +148,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/priorities/{id}/history": {target: "/api/v1/priorities/$priority/history", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
 	"GET /api/v1/issues":                  {target: "/api/v1/issues?project=$project", statement: statementOf(`\bwith\s+recursive\s+advances_relations\s+as\b`)},
 	"GET /api/v1/issues/resolve":          {target: "/api/v1/issues/resolve?ref=$issue", statement: statementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
-	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
-	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
-	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
+	"GET /api/v1/issues/{key}": {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`),
+		alsoTargets: []string{"/api/v1/issues/$issue?referenced_by_count=stored", "/api/v1/issues/$issue?referenced_by_count=stored_or_live"}},
+	"GET /api/v1/issues/{key}/summary": {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
+	"GET /api/v1/issues/{key}/events":  {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
 	// refs.Closure tags each statement it runs (refs.ClosureTag), its one-hop reads in each direction.
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
@@ -375,6 +381,8 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 				problems = append(problems, name+": "+registry.name+" drives it, and it is no "+registry.rows+" of the table")
 			case !sendsItsRow(pattern, drive.target):
 				problems = append(problems, name+": "+registry.name+" drives it at "+drive.target+", which its pattern does not match")
+			case slices.ContainsFunc(drive.alsoTargets, func(target string) bool { return !sendsItsRow(pattern, target) }):
+				problems = append(problems, name+": "+registry.name+" also drives it at "+strings.Join(drive.alsoTargets, ", ")+", which its pattern does not match")
 			case registry.class == readWritesNothing && (drive.statement == nil) == (drive.fromMemory == ""):
 				problems = append(problems, name+": its drive must name either a statement its handler runs or why it reads from memory, and not both")
 			case registry.class == readWritesState && (drive.statement == nil || drive.stored == ""):
@@ -684,11 +692,20 @@ func (w *driveWorld) precheck(t *testing.T) {
 	w.staleRoster(t)
 }
 
-// driveRead sends one read row with each pair (pairs), the read-only credential first, each in a
-// window, and holds each window and each answer to what the test's comment says.
+// driveRead sends one read row, at its target and at each of its alsoTargets, with each pair
+// (pairs), the read-only credential first, each in a window, and holds each window and each answer
+// to what the test's comment says.
 func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally *driveTally) {
 	t.Helper()
-	target := w.fill(t, drive.target)
+	for _, target := range append([]string{drive.target}, drive.alsoTargets...) {
+		w.driveReadAt(t, name, w.fill(t, target), drive, tally)
+	}
+	tally.rows++
+}
+
+// driveReadAt is driveRead's sends of one of the row's targets, target filled.
+func (w *driveWorld) driveReadAt(t *testing.T, name, target string, drive rowDrive, tally *driveTally) {
+	t.Helper()
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
 	if !sendsItsRow(pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
@@ -740,7 +757,6 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			t.Errorf("%s: %s", what, difference)
 		}
 	}
-	tally.rows++
 }
 
 // statementList is statements, one a line, for a failure to show.

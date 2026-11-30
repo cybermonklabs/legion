@@ -884,45 +884,47 @@ export function IssueMarginPanel({
             />
           </div>
         </Row>
-        <Row valueRef={referencesValue} wide>
-          {/* Details' own control of the list, with the name, the role and the states of the
-              application's `ReferencedByToggle`, in the page's ink rather than its link blue. A
-              count of zero is a fact and not a control, as there: opening it would only say
-              that nothing references the issue. Otherwise it reads the rows the list shows once
-              the list has been read. */}
-          {issue.referenced_by_count === 0 ? (
-            <span
-              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
-            >
-              {referencedByControlName(0)}
-            </span>
-          ) : (
-            <button
-              aria-controls={referencesPanelId}
-              aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
-              onClick={() => setReferencesOpen((open) => !open)}
-              ref={referencesControl}
-              type="button"
-            >
-              {referencedByControlName(referencesListed)}
-            </button>
-          )}
-          {/* The list reads what references the issue, and reads it again on each event about
-              those references, so it is drawn only while the reader can see it: open, in an open
-              References of an open Details. Its rows are drawn 20 at a time, as one list
-              whatever source they cite from (`pages`). */}
-          {referencesOpen && readingReferences ? (
-            <ReferencedBy
-              className="w-full"
-              page
-              pages={referencePages}
-              reference={issueReference}
-              {...referencesRetry}
-              toggle={{ id: referencesPanelId }}
-            />
-          ) : null}
-        </Row>
+        {issue.referenced_by_count === null ? null : (
+          <Row valueRef={referencesValue} wide>
+            {/* Details' own control of the list, with the name, the role and the states of the
+                application's `ReferencedByToggle`, in the page's ink rather than its link blue. A
+                count of zero is a fact and not a control, as there: opening it would only say
+                that nothing references the issue. Otherwise it reads the rows the list shows once
+                the list has been read. */}
+            {issue.referenced_by_count === 0 ? (
+              <span
+                className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
+              >
+                {referencedByControlName(0)}
+              </span>
+            ) : (
+              <button
+                aria-controls={referencesPanelId}
+                aria-expanded={referencesOpen}
+                className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
+                onClick={() => setReferencesOpen((open) => !open)}
+                ref={referencesControl}
+                type="button"
+              >
+                {referencedByControlName(referencesListed)}
+              </button>
+            )}
+            {/* The list reads what references the issue, and reads it again on each event about
+                those references, so it is drawn only while the reader can see it: open, in an open
+                References of an open Details. Its rows are drawn 20 at a time, as one list
+                whatever source they cite from (`pages`). */}
+            {referencesOpen && readingReferences ? (
+              <ReferencedBy
+                className="w-full"
+                page
+                pages={referencePages}
+                reference={issueReference}
+                {...referencesRetry}
+                toggle={{ id: referencesPanelId }}
+              />
+            ) : null}
+          </Row>
+        )}
         {/* Every document and file of the issue, each opening its own address, 20 at a time;
             the count in the row's label is of them all. */}
         <Row
