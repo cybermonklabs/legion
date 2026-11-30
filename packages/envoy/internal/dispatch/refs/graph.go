@@ -55,6 +55,18 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
+	// onlyEdges keeps the read to the edges it names, each by its kind and its other end's kind
+	// and id as the read answers them (inEdgeKey). Only the paged Referenced by list sets it
+	// (referenced_by.go), to check a batch of an issue's candidate links through this read's own
+	// arms and predicates; unset, the statement and its arguments are the read's own, byte for
+	// byte (readEdgeRows).
+	onlyEdges []inEdgeKey
+}
+
+// inEdgeKey names one edge of a read by the columns its row answers them by, beside its time:
+// its kind and the kind and id of its other end, the source of an inbound edge.
+type inEdgeKey struct {
+	kind, fromKind, fromID string
 }
 
 // AskBacklinkExclusions is what "referenced by" never means for an ask: its own clarification
@@ -519,6 +531,35 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	if query.Through != nil {
 		args = append(args, *query.Through)
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
+	}
+	if len(query.onlyEdges) > 0 {
+		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
+		// an array. Each column's test of its array is a condition on one column of e, which
+		// Postgres pushes into every arm of graph_edges as it pushes to_kind and to_id, so each arm
+		// reads only the rows of the sources named, by an index of its own where it has one, and an
+		// arm whose literal kind no named edge has reads nothing. The test of the three together,
+		// above the arms, keeps the named edges alone: each row's three columns are one text,
+		// written with a space after the kind and after the source's kind, neither of which holds
+		// one, and Postgres tests a text against an array of nine or more known values by a hash
+		// of the array. A semi-join over the three arrays instead was planned as a nested loop over
+		// every pair of a row and an edge named, the arms read as 8 rows: measured on a seed of
+		// 8,160 links into an issue, 16 of the 22 ms of a batch of 300.
+		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
+			make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges))
+		for index, edge := range query.onlyEdges {
+			kinds[index], fromKinds[index], fromIDs[index] = edge.kind, edge.fromKind, edge.fromID
+			named[index] = edge.kind + " " + edge.fromKind + " " + edge.fromID
+		}
+		args = append(args, kinds, fromKinds, fromIDs, named)
+		bound := func(back int) string { return "$" + strconv.Itoa(len(args)-back) }
+		sql.WriteString(" and kind = any(" + bound(3) + ") and other_kind = any(" + bound(2) + ") and other_id = any(" + bound(1) + ")" +
+			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bound(0) + ")")
+		// It is planned with its values, under QueryExecModeDescribeExec, as loadBlockNodes'
+		// arrays are (blockNodesAddressed): the plan a connection keeps for the statement reads an
+		// array as one of unknown length. On the same seed the first page's two checks took 123 ms
+		// under the plans the pool's connections kept, and 49 ms planned with their values, where
+		// a batch of 32 runs in 1.2 ms beside about 6.5 ms of planning.
+		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
 	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
 	rows, err := q.Query(ctx, sql.String(), args...)

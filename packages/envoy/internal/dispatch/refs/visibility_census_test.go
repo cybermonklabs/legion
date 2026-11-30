@@ -470,6 +470,33 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
 		return err
 	})
+	// The Referenced by list reads an issue's candidate links with no predicate and checks each
+	// through refs.Edges' own statement, restricted to it, which binds them: with no link into
+	// the issue it checks none, so the census seeds an issue that its own comment and a
+	// document's own mention cite, the document's stored excerpt calling a footnote, which the
+	// footnote read checks. The new page's list leaves the issue's own comment out.
+	listed := seedReferencedByLinks(t, ctx, database)
+	for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
+		query := ReferencedByQuery{Issue: listed, Surface: surface, EdgeKinds: model.GraphEdgeKinds, NodeKinds: []string{"artifact", "comment"}}
+		record("ReferencedByRows", "ReferencedByRows of "+listed+" on the "+string(surface), func() error {
+			page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
+			if err == nil && len(page.Edges) != rows {
+				err = fmt.Errorf("the page lists %d rows, want the seed's %d", len(page.Edges), rows)
+			}
+			return err
+		})
+		record("ReferencedByCount", "ReferencedByCount of "+listed+" on the "+string(surface), func() error {
+			_, err := ReferencedByCount(ctx, recorder, who, query)
+			return err
+		})
+	}
+	record("ReferencedByFootnoteDocuments", "ReferencedByFootnoteDocuments of "+listed, func() error {
+		documents, err := ReferencedByFootnoteDocuments(ctx, recorder, who, ReferencedByQuery{Issue: listed}, 16)
+		if err == nil && len(documents) != 1 {
+			err = fmt.Errorf("the read names %d footnote documents, want the seed's one", len(documents))
+		}
+		return err
+	})
 	return reads
 }
 
@@ -505,6 +532,31 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		t.Fatalf("commit the block link seed: %v", err)
 	}
 	return artifact
+}
+
+// seedReferencedByLinks writes an issue that its own comment and a document's own mention cite,
+// the mention's stored excerpt naming a block and calling a footnote, and answers the issue's key.
+func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the referenced by seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "LIST")
+	createReferenceIssue(t, tx, "LIST-1", "LIST")
+	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")
+	document, _ := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
+		values ('artifact', $1, 'issue', 'LIST-1', 'b1', 'A note[^1] of dispatch://LIST-1.', 1)
+	`, document); err != nil {
+		t.Fatalf("cite LIST-1 from the document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the referenced by seed: %v", err)
+	}
+	return "LIST-1"
 }
 
 // storeReads is every exported function of this package that reads the store, read out of the

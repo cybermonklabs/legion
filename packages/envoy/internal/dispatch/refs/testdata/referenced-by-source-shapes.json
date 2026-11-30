@@ -1,0 +1,226 @@
+{
+  "shapes": [
+    {
+      "shape": "attached_to|artifact|issue|-|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "attached_to",
+        "created_at": "2026-11-30T09:55:54.31058Z",
+        "node": {
+          "kind": "artifact",
+          "id": "bc6f7399-35af-4b39-9685-1fa3cb66e553",
+          "ref": "dispatch://ACME-481/artifact/doc-1",
+          "issue_key": "ACME-481",
+          "project": "ACME",
+          "parent": {
+            "kind": "issue",
+            "id": "ACME-481",
+            "ref": "dispatch://ACME-481"
+          }
+        }
+      }
+    },
+    {
+      "shape": "blocked_by|issue|issue|-|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "blocked_by",
+        "created_at": "2026-10-27T21:34:23.840722Z",
+        "node": {
+          "kind": "issue",
+          "id": "ACME-673",
+          "ref": "dispatch://ACME-673",
+          "issue_key": "ACME-673",
+          "project": "ACME",
+          "parent": {
+            "kind": "issue",
+            "id": "ACME-574",
+            "ref": "dispatch://ACME-574"
+          }
+        }
+      }
+    },
+    {
+      "shape": "child_of|issue|issue|-|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "child_of",
+        "created_at": "2026-11-30T08:40:09.600933Z",
+        "node": {
+          "kind": "issue",
+          "id": "ACME-6779",
+          "ref": "dispatch://ACME-6779",
+          "issue_key": "ACME-6779",
+          "project": "ACME",
+          "parent": {
+            "kind": "issue",
+            "id": "ACME-481",
+            "ref": "dispatch://ACME-481"
+          }
+        }
+      }
+    },
+    {
+      "shape": "mentions|block|artifact|doc|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "mentions",
+        "created_at": "2026-11-30T13:49:15.978853Z",
+        "node": {
+          "kind": "block",
+          "id": "ACME-6776/verification-md#a9940d8f-da3d-4542-9a22-bb3350c5f56d",
+          "ref": "dispatch://ACME-6776/artifact/verification-md#b-a9940d8f-da3d-4542-9a22-bb3350c5f56d",
+          "document": "dispatch://ACME-6776/artifact/verification-md",
+          "block_id": "a9940d8f-da3d-4542-9a22-bb3350c5f56d",
+          "issue_key": "ACME-6776",
+          "project": "ACME",
+          "parent": {
+            "kind": "artifact",
+            "id": "250dccb7-c2e5-4615-a2f5-3f21f5ea4703",
+            "ref": "dispatch://ACME-6776/artifact/verification-md"
+          }
+        }
+      }
+    },
+    {
+      "shape": "mentions|block|artifact|doc|project",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "mentions",
+        "created_at": "2026-11-30T00:43:13.509206Z",
+        "node": {
+          "kind": "block",
+          "id": "ACME/doc-2#4a40a372-3739-495d-9cc1-bc2c9ec601c4",
+          "ref": "dispatch://ACME/artifact/doc-2#b-4a40a372-3739-495d-9cc1-bc2c9ec601c4",
+          "document": "dispatch://ACME/artifact/doc-2",
+          "block_id": "4a40a372-3739-495d-9cc1-bc2c9ec601c4",
+          "project": "ACME",
+          "parent": {
+            "kind": "artifact",
+            "id": "955d0a37-52d3-4743-b965-784de0ff8f38",
+            "ref": "dispatch://ACME/artifact/doc-2"
+          }
+        }
+      }
+    },
+    {
+      "shape": "mentions|block|ask|-|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "mentions",
+        "created_at": "2026-11-30T13:01:36.675426Z",
+        "node": {
+          "kind": "block",
+          "id": "ask/39adf780-d65a-42ed-a550-5800ff1ea8db#b1",
+          "ref": "dispatch://ACME-1196/ask/39adf780-d65a-42ed-a550-5800ff1ea8db#b-b1",
+          "block_id": "b1",
+          "issue_key": "ACME-1196",
+          "project": "ACME",
+          "parent": {
+            "kind": "ask",
+            "id": "39adf780-d65a-42ed-a550-5800ff1ea8db",
+            "ref": "dispatch://ACME-1196/ask/39adf780-d65a-42ed-a550-5800ff1ea8db"
+          }
+        }
+      }
+    },
+    {
+      "shape": "mentions|block|comment|-|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "mentions",
+        "created_at": "2026-11-30T14:00:37.955646Z",
+        "node": {
+          "kind": "block",
+          "id": "comment/a3f7e8c2-e13a-4bfe-b93c-0031b61ab205#b1",
+          "ref": "dispatch://ACME-481/comment/a3f7e8c2-e13a-4bfe-b93c-0031b61ab205#b-b1",
+          "block_id": "b1",
+          "issue_key": "ACME-481",
+          "project": "ACME",
+          "parent": {
+            "kind": "comment",
+            "id": "a3f7e8c2-e13a-4bfe-b93c-0031b61ab205",
+            "ref": "dispatch://ACME-481/comment/a3f7e8c2-e13a-4bfe-b93c-0031b61ab205"
+          }
+        }
+      }
+    },
+    {
+      "shape": "mentions|block|comment|-|project",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "mentions",
+        "created_at": "2026-11-25T14:15:52.769804Z",
+        "node": {
+          "kind": "block",
+          "id": "comment/b55d46a9-e485-456f-8213-e525043d8341#b1",
+          "ref": "dispatch://ACME/artifact/doc-3/comment/b55d46a9-e485-456f-8213-e525043d8341#b-b1",
+          "block_id": "b1",
+          "project": "ACME",
+          "parent": {
+            "kind": "comment",
+            "id": "b55d46a9-e485-456f-8213-e525043d8341",
+            "ref": "dispatch://ACME/artifact/doc-3/comment/b55d46a9-e485-456f-8213-e525043d8341"
+          }
+        }
+      }
+    },
+    {
+      "shape": "mentions|block|message|-|issue",
+      "to": "dispatch://ACME-481",
+      "edge": {
+        "kind": "mentions",
+        "created_at": "2026-11-30T09:10:40.137677Z",
+        "node": {
+          "kind": "block",
+          "id": "message/e9e1f350-77aa-480d-a309-c119bfc7649e#b1",
+          "ref": "dispatch://ACME-3369/message/e9e1f350-77aa-480d-a309-c119bfc7649e#b-b1",
+          "block_id": "b1",
+          "issue_key": "ACME-3369",
+          "project": "ACME",
+          "parent": {
+            "kind": "message",
+            "id": "e9e1f350-77aa-480d-a309-c119bfc7649e",
+            "ref": "dispatch://ACME-3369/message/e9e1f350-77aa-480d-a309-c119bfc7649e"
+          }
+        }
+      }
+    }
+  ],
+  "same_source": {
+    "attached_to": {
+      "kind": "attached_to",
+      "created_at": "2026-10-28T00:18:41.528854Z",
+      "node": {
+        "kind": "artifact",
+        "id": "21e2855f-7e97-4386-9862-b5ca187cfadc",
+        "ref": "dispatch://ACME-481/artifact/plan-md",
+        "issue_key": "ACME-481",
+        "project": "ACME",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-481",
+          "ref": "dispatch://ACME-481"
+        }
+      }
+    },
+    "block": {
+      "kind": "mentions",
+      "created_at": "2026-11-30T07:06:05.252748Z",
+      "node": {
+        "kind": "block",
+        "id": "ACME-481/plan-md#e4b3d9f6-cecc-4bec-9a40-9486c0fd8471",
+        "ref": "dispatch://ACME-481/artifact/plan-md#b-e4b3d9f6-cecc-4bec-9a40-9486c0fd8471",
+        "document": "dispatch://ACME-481/artifact/plan-md",
+        "block_id": "e4b3d9f6-cecc-4bec-9a40-9486c0fd8471",
+        "issue_key": "ACME-481",
+        "project": "ACME",
+        "parent": {
+          "kind": "artifact",
+          "id": "21e2855f-7e97-4386-9862-b5ca187cfadc",
+          "ref": "dispatch://ACME-481/artifact/plan-md"
+        }
+      }
+    }
+  }
+}
