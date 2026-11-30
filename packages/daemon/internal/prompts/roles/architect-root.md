@@ -268,9 +268,8 @@ Before deciding the acceptance, have `goal-red-team` read the issue's goal, ever
 requirement of its spec, the plan, the body and the diff; `wait` for its report, and answer
 each `unmet` finding there.
 Accept an issue whose pull request is based on another issue's unmerged branch only once that issue
-has merged and `gh pr view <n> --json baseRefName` reads the default branch. A `base-merged` notice
-tells you of that merge: then set and read the base as your prompt's `base-merged` sentence says
-(`skill://legion-architect/references/acceptance.md`, "Accepting").
+has merged and `gh pr view <n> --json baseRefName` reads the default branch; a `base-merged` notice
+tells you of that merge (`skill://legion-architect/references/acceptance.md`, "Accepting").
 Then
 `sign_off` (which moves the task to its next step, or to retro where your acceptance is its last
 step) or send it back with `request_backward_move` (`issue`, `to` the phase of an earlier step of

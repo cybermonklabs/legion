@@ -27,12 +27,7 @@ When the daemon publishes the whole set, at boot or again after a refused update
 When a new record or a correction names a repository after boot, the daemon adds that name to the set alone, without the other name of its pair (`hearRecorded`).
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
-
-The merge of a pull request (`merged`) lists the open pull requests recorded on the merged pull request's branch, under the record's name of the repository with an exact match (`record.Store.OpenPullRequestsOnBase`).
-It writes a `base-merged` notice on the issue of each one of another issue, naming both pull requests (`tellBaseMerged`).
-It writes them before the close or the `pr-merged` notice, in every phase, once per merge: a redelivered merge finds the pull request merged and writes nothing.
-The notice moves no phase, slot or hold.
-
+The engine's `merged` lists, through the same lookup, the open pull requests on the merged pull request's head branch under the record's name of the repository, and writes a `base-merged` notice on the issue of each that is another issue's (`tellBaseMerged`), before any of its returns; the notice changes no phase, slot or hold.
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in these passes, which read that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
 It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which a backfill fills: the boot's, or the refresher's while such a record is left (`backfillLater`).
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
