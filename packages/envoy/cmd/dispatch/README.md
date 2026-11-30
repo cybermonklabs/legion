@@ -5144,12 +5144,14 @@ A ranking or latency change is measured on a restored copy of the production cor
 ## Answering a question
 
 Where the server generates text is one setting, `DISPATCH_ANSWERER`, and the model the command bar decides with is `DISPATCH_DECISION_MODEL` and its endpoint and token file (Required configuration, above).
-`GET /api/v1/going/capability` reports what the bar can do here, each part apart, so a deployment that answers and cannot decide is told from one that does neither:
-`{"answer": {"configured", "model", "blocks"}, "decision": {"configured", "model", "reachable"}, "session": {"configured"}, "label": {"configured"}}`.
+`GET /api/v1/going/capability` reports what the bar can do here, each part apart, so a deployment that answers and cannot decide is told from one that does neither, with `model_configured` beside the parts:
+`{"model_configured", "answer": {"configured", "model", "blocks"}, "decision": {"configured", "model", "reachable"}, "session": {"configured"}, "label": {"configured"}}`.
+`model_configured` is whether an answering model is configured, what `answer.configured` also says.
 `answer.model` is the model the answerer was configured with (`DISPATCH_AZURE_CHAT_DEPLOYMENT` or `DISPATCH_CHAT_MODEL`), `""` with none; `answer.blocks` is `true` once this process's model accepted a structured reply, `false` once its service refused a structured request with a 400 (after which no run asks for one until a restart), and `"unknown"` while neither has happened or with no answerer.
 `decision.configured` is a measured decision model, a name the record does not hold reading `false` with `model` `""`; `decision.reachable` is whether its token file reads now, one file read and no call to the model.
 `session` and `label` are the two new-issue settings (`GET /api/v1/settings/new-issue`).
 The route names the models and no endpoint and no credential, so any caller Dispatch admits may read it.
+`GET /api/v2/settings/text-model` answers `{"model_configured"}` and nothing else, so it names no model, endpoint or credential; any caller Dispatch admits may read it too.
 
 `POST /api/v1/going/requests` takes a question, the project to ask it of and the item the bar's context chip names (`{path, project, issue, block}`), records the run and answers `201` with it;
 the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`decision`, `text`, `item`, `cut`, `changed`, `none`, `replace`, `block`, `roster`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
@@ -5188,6 +5190,7 @@ a target of that scheme that is no RFC 3339 time is reduced to its words as ever
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 Where the server's check refuses a short answer some of whose words had already streamed, the run writes `replace`, which voids every `text`, `item`, `cut`, `changed` and `none` frame before it, and the answer the model is asked for again follows from its first word.
 It writes `replace` too where a model call's answer goes back on the words an earlier call of the run wrote as its answer beside a read it called, such as "Calling read_progress for DEMO.", so the reader is shown the answer the check judged, from its first word, and never the words a finished call left (`beginAgain`, `going/answerer.go`).
+An answer that says Dispatch holds no text of something, a sentence in which Dispatch is the subject of a denied hold or have, whatever it says Dispatch lacks, such as "Dispatch holds no further report of what that comment says." or one in which Dispatch "has no", "does not hold", "doesn't have" or "holds nothing", is asked once more, where the run has made no search of its own and has one left, to search the issue that text is on, on a call that must make that search; "Dispatch holds no answer" is the answer of no answer and no such sentence, and an answer that writes it beside one is asked to search all the same (`saysNoText`, `going/answerer.go`).
 The check holds an answer to the reads of its run: beside a chart, a metric or a progress block filled by a read the run made, an answer that gives none of the counts that read returned is refused and asked once more for them, and beside words that ask for a chart, a table or a count, so is an answer that writes a number no read of the run returned; the answer asked again is checked no further (`answerRun.check`).
 
 A run has 20 minutes (`DISPATCH_GOING_RUN_WINDOW`, above), and that window belongs to the record:

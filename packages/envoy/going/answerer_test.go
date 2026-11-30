@@ -1660,10 +1660,12 @@ func TestTheShortAnswerKeepsALinkToAnIssueAReadNames(t *testing.T) {
 }
 
 // TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch: an answer that says Dispatch holds no
-// text of something - each wording a real model wrote of the planner's comment - before the run
-// made a search of its own, is asked for once more, with a sentence that names the search and the
-// issue the words name, on a call that must make that search; the model searches and answers
-// from what it found. The same answer after a search of the run's own stands.
+// text of something - each wording a real model wrote of the planner's comment, and a sentence of
+// each form in which Dispatch is the subject of a denied hold or have, whatever it says Dispatch
+// lacks - before the run made a search of its own, is asked for once more, with a sentence that
+// names the search and the issue the words name, on a call that must make that search; the model
+// searches and answers from what it found. So is one that also writes the no-answer words, as
+// that rule comes first. The same answer after a search of the run's own stands.
 func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1690,8 +1692,32 @@ func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 	} {
 		rows = append(rows, row{name: "asked to search: " + wording, replies: []goingtest.Reply{roster, reply(wording), search, reply(fromSearch)}, asked: true, answer: fromSearch})
 	}
+	// The first is the real model's wording of the planner's comment, written after a read of the
+	// roster alone; the others are each form of the claim, in any case, and the last writes the
+	// no-answer words beside one, which the roster's rows naming DEMO-7 would refuse with another
+	// sentence were this rule not the first.
+	report := "The planner's last activity is a comment on DEMO-7. Dispatch holds no further report of what that comment says."
+	for _, wording := range []string{
+		report,
+		"The planner is live on DEMO-7, and Dispatch has no account of what it posted there.",
+		"The planner commented on DEMO-7, but Dispatch does not hold what that comment says.",
+		"The planner commented on DEMO-7, but Dispatch doesn't hold what that comment says.",
+		"The planner commented on DEMO-7, but Dispatch doesn’t hold what that comment says.",
+		"The planner commented on DEMO-7; Dispatch does not have the update it posted.",
+		"The planner commented on DEMO-7; Dispatch doesn't have the update it posted.",
+		"The planner is live on DEMO-7. Dispatch holds nothing of what it reported there.",
+		"The planner is live on DEMO-7. Dispatch has nothing on what it reported there.",
+		"The planner is live on DEMO-7. Dispatch holds none of what it reported there.",
+		"The planner is live on DEMO-7, and Dispatch currently holds no summary of its comment.",
+		"The planner is live on DEMO-7, and Dispatch itself has no copy of its comment.",
+		"The planner is live on DEMO-7. DISPATCH HOLDS NO NOTE OF WHAT IT REPORTED THERE.",
+		"Dispatch holds no answer, and Dispatch has no copy of what the planner reported on DEMO-7.",
+	} {
+		rows = append(rows, row{name: "asked to search: " + wording, replies: []goingtest.Reply{roster, reply(wording), search, reply(fromSearch)}, asked: true, answer: fromSearch})
+	}
 	stands := "The planner is live on DEMO-7; Dispatch holds no words from that comment."
 	rows = append(rows, row{name: "after a search of the run's own the answer stands", replies: []goingtest.Reply{roster, search, reply(stands)}, answer: stands})
+	rows = append(rows, row{name: "after a search of the run's own the answer stands: " + report, replies: []goingtest.Reply{roster, search, reply(report)}, answer: report})
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

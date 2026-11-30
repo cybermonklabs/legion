@@ -11,7 +11,10 @@ body: |-
   names, reaches the reader as an item, as a link to an item a search or a read gave does. An
   answer that says Dispatch holds no text of something, such as a comment's words, before the run
   made a search of its own, is asked to search for it, and the call that answers must make that
-  search.
+  search. Such an answer is read by its form, whatever it says Dispatch lacks: a sentence in which
+  Dispatch is the subject of a denied hold or have, such as "Dispatch holds no further report of
+  what that comment says.", or one in which Dispatch "has no", "does not hold", "doesn't have" or
+  "holds nothing", where "Dispatch holds no answer" alone is an answer of no answer.
   The answer is checked against the read that fills the block drawn beside it. Where the run made
   that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
   progress block, one that gives none of the counts that read holds, is refused. Where the run has

@@ -104,9 +104,9 @@ const noAnswerWords = "Dispatch holds no answer"
 // answer to any other words, before the run called any read at all: it names every read the
 // request holds. The ninth is an answer of no answer beside no block the server draws, after a
 // read whose rows name an issue the words name: it names that read and that issue. The tenth is
-// an answer that says Dispatch holds no text of something, such as a comment's words, before the
-// run made a search of its own: it names the search and the issue to search for. The last four
-// are an answer to words that name a chart, a table or a kind of block that draws counts
+// an answer that says Dispatch holds no text of something, such as a comment's words (saysNoText),
+// before the run made a search of its own: it names the search and the issue to search for. The
+// last four are an answer to words that name a chart, a table or a kind of block that draws counts
 // (checkedKinds) that writes a number no read the run made returned, and one that names a chart
 // or a table beside no block the server draws: where the run can still make a read that fills a
 // kind of block among those the words name, each names those reads and asks for one, and
@@ -1062,10 +1062,15 @@ func (r *answerRun) restart(filter *answerFilter) {
 // the block after the answer by running the read its spec names (Block.Fill), whether or not the
 // run made that read, so the check holds the answer to that read. It refuses a reply only where:
 //
-//   - whatever block it draws, the answer says Dispatch holds no text of something, such as a
-//     comment's words (noTextWords), and the run has made no search of its own and has one left:
-//     the sentence asks for a search of the issue that text is on (unsearchedText,
-//     noTextBeforeSearch);
+//   - whatever block it draws, the answer says Dispatch holds no text of something: it writes a
+//     sentence whose subject is Dispatch and whose verb is a denied hold or have, whatever it says
+//     Dispatch lacks, such as "Dispatch holds no further report of what that comment says" or
+//     "Dispatch does not have the planner's update", other than the no-answer words (saysNoText),
+//     and the run has made no search of its own and has one left: the sentence asks for a search
+//     of the issue that text is on (unsearchedText, noTextBeforeSearch). This rule is the first,
+//     so an answer that writes both such a sentence and the no-answer words (noAnswerWords) is
+//     asked with noTextBeforeSearch, and an answer whose every such claim opens with the no-answer
+//     words passes this rule to the rules below;
 //   - its block parses (ParseBlock), the words name the block's kind (Drawn), and the run made
 //     the block's read, with the same arguments (readSource): an answer that says Dispatch holds
 //     no answer (noAnswerWords, in any case), or, beside a block of a kind that draws counts
@@ -1183,22 +1188,39 @@ func (r *answerRun) check(value json.RawMessage) error {
 	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
 }
 
-// noTextWords are the words of an answer that says Dispatch holds no text of something it could
-// be searched for - a comment's words, a document, a message - such as "Dispatch holds no words
-// from that comment", "Dispatch holds no comment text for what it reported there" or "Dispatch
-// holds no text of what that comment reported": the no-answer words narrowed to a text, in any
-// case, with at most two words between "no" and the text.
-var noTextWords = regexp.MustCompile(`(?i)\bDispatch holds no (?:[a-z]+ ){0,2}(?:words|text|texts|record|records|content|wording)\b`)
+// noTextClaim is the form of a claim that Dispatch holds no text of something, whatever it names:
+// Dispatch is the subject and a denied hold or have the verb, in any case - "Dispatch holds no",
+// "Dispatch has no", "Dispatch holds nothing", "Dispatch has none", "Dispatch does not hold",
+// "Dispatch doesn't have", each in the past tense too, such as "Dispatch held no" or "Dispatch
+// didn't hold", and with either apostrophe - with at most two words between Dispatch and its verb,
+// such as "Dispatch currently holds no", "Dispatch itself has no" or "Dispatch, however, holds
+// no", and at most one between the denial and the verb, such as "Dispatch does not yet hold".
+// "Dispatch's" is no subject, so "Dispatch's roster holds no rows" is no such claim.
+var noTextClaim = regexp.MustCompile(`(?i)\bDispatch(?:[\s,]+\p{L}+){0,2}[\s,]+(?:(?:holds|has|held|had)\s+(?:no|nothing|none)|(?:does|did)(?:\s+not|n['’]?t)(?:\s+\p{L}+)?\s+(?:hold|have))\b`)
+
+// saysNoText reports whether text says Dispatch holds no text of something: it writes a claim of
+// noTextClaim's form that does not open with noAnswerWords, in any case. A claim that opens with
+// them is the answer of no answer answerRules asks for where what the model was given holds none,
+// which saysNoAnswer reads; text that writes both that claim and another says both.
+func saysNoText(text string) bool {
+	for _, claim := range noTextClaim.FindAllStringIndex(text, -1) {
+		rest := text[claim[0]:]
+		if len(rest) < len(noAnswerWords) || !strings.EqualFold(rest[:len(noAnswerWords)], noAnswerWords) {
+			return true
+		}
+	}
+	return false
+}
 
 // unsearchedText is check's refusal of an answer that says Dispatch holds no text of
-// something (noTextWords) where the run has made no search of its own and has one left, the
+// something (saysNoText) where the run has made no search of its own and has one left, the
 // server's seeding search being the first (contracts.GoingSearchMax): a comment's, a document's
 // or a message's text is what a search answers, so the sentence asks for a search of the issue
 // the text is on, named by the first issue key the answer writes, else the words, and the call
 // that answers it must make that search (askRead, noTextBeforeSearch); nil otherwise, whatever
 // block the reply draws.
 func (r *answerRun) unsearchedText(answer string) error {
-	if !noTextWords.MatchString(answer) || r.searches > 1 || r.searches >= contracts.GoingSearchMax {
+	if !saysNoText(answer) || r.searches > 1 || r.searches >= contracts.GoingSearchMax {
 		return nil
 	}
 	keys := append(issueKeys.FindAllString(answer, 1), issueKeys.FindAllString(r.request.Words, 1)...)
