@@ -102,11 +102,13 @@ func (run fakeRun) appID() int64 {
 	return 0
 }
 
-// fakePull is an open pull request of acme/widgets: its number, head branch and head commit.
+// fakePull is an open pull request of acme/widgets: its number, head branch and head commit, and
+// whether its head is a fork's.
 type fakePull struct {
 	number int
 	ref    string
 	head   string
+	fork   bool
 }
 
 // fakeStatus is one commit status GitHub holds at a head, newest last, with its creator's login.
@@ -174,13 +176,14 @@ func newVerdictGitHub() *verdictGitHub {
 }
 
 // pullsAtCommit is the open pull requests at commit as GitHub lists them (GET
-// /commits/{sha}/pulls, with state and head).
+// /commits/{sha}/pulls, with state and head): a fork's pull request is not among them, as it is
+// not in GitHub's own list of a commit's pull requests.
 func pullsAtCommit(commit string, pulls []fakePull) []map[string]any {
 	listed := []map[string]any{}
 	for _, pull := range pulls {
-		if pull.head == commit {
+		if pull.head == commit && !pull.fork {
 			listed = append(listed, map[string]any{"number": pull.number, "state": "open", "base": map[string]any{"ref": "main"},
-				"head": map[string]any{"ref": pull.ref, "sha": pull.head}})
+				"head": map[string]any{"ref": pull.ref, "sha": pull.head, "repo": map[string]any{"full_name": "acme/widgets"}}})
 		}
 	}
 	return listed

@@ -233,10 +233,12 @@ func (s *server) sideCaller(w http.ResponseWriter, r *http.Request, op, grantID 
 // reviews under and the side review is recorded under too. It refuses VERDICT_CALLER_FORBIDDEN a
 // repository no verdict entry names or whose entry takes no side reviews, a pull request the
 // daemon's record holds for a Legion issue, one GitHub does not have or shows closed, one on a
-// Legion issue's branch (another project's included), and a head that is not the one GitHub
-// shows the pull request at now. It reads that pull request from GitHub with the implement App's
-// read token (GET /pulls/{number}), since the record of a pull request no Legion issue owns holds
-// neither whether it is open nor, for one opened before the daemon heard its repository, its head.
+// Legion issue's branch or a task's in the repository itself (another project's included; a fork's
+// pull request is an outside one, whatever its branch is named), and a head that is not the one
+// GitHub shows the pull request at now. It reads that pull request from GitHub with the implement
+// App's read token (GET /pulls/{number}), since the record of a pull request no Legion issue owns
+// holds neither whether it is open nor, for one opened before the daemon heard its repository, its
+// head.
 func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo string, number int, head string) (ghrepo.Repository, bool) {
 	forbid := func(format string, args ...any) (ghrepo.Repository, bool) {
 		s.writeFailure(w, r, http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN", fmt.Sprintf(format, args...)+"; nothing was recorded")
@@ -300,7 +302,7 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 	if pull.State != "open" {
 		return forbid("pull request #%d of %s is %s, and a side review decides only an open pull request", number, repository, pull.State)
 	}
-	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch {
+	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch && pull.HeadIn(repository.String(), s.renames) {
 		return forbid("pull request #%d of %s is on %s, Legion issue %s's branch, whose own round's reviewer decides it", number, repository, pull.Head.Ref, key)
 	}
 	if pull.Head.SHA != head {

@@ -26,11 +26,13 @@ import (
 )
 
 // sweptPull is one open pull request of acme/widgets as GitHub's GraphQL API lists it to the
-// writers' sweep: its number, head branch and head commit, and every review of it, oldest first.
+// writers' sweep: its number, head branch and head commit, whether its head is a fork's
+// (isCrossRepository), and every review of it, oldest first.
 type sweptPull struct {
 	number  int
 	ref     string
 	head    string
+	fork    bool
 	reviews []sweptReview
 }
 
@@ -102,7 +104,7 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 			}
 			var pulls []fakePull
 			for _, pull := range g.open {
-				pulls = append(pulls, fakePull{number: pull.number, ref: pull.ref, head: pull.head})
+				pulls = append(pulls, fakePull{number: pull.number, ref: pull.ref, head: pull.head, fork: pull.fork})
 			}
 			if err := json.NewEncoder(w).Encode(pullsAtCommit(commit, pulls)); err != nil {
 				t.Errorf("encode the pull requests at %s: %v", commit, err)
@@ -183,7 +185,8 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 			refusals = append(refusals, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration",
 				"path": []any{"repository", "pullRequests", "nodes", i, "commits", "nodes", 0, "commit", g.refuse}})
 		}
-		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
+		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "isCrossRepository": pull.fork,
+			"updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
 			"commits": map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
 		if sent.Variables["reviews"] == true {
 			reviews := []map[string]any{}
@@ -269,7 +272,8 @@ type sweepRig struct {
 }
 
 // newSweepRig is newVerdictRig with its fake answering what the sweep reads (sweepGitHub), listing
-// open as acme/widgets' open pull requests.
+// open as acme/widgets' open pull requests, each of which GitHub also answers by its number (GET
+// /pulls/{number}), with the repository its head lives in: a fork's, stranger/widgets, or acme's.
 func newSweepRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRepository, seed func(*testing.T, *store.Pool), open ...sweptPull) *sweepRig {
 	t.Helper()
 	var sweep *sweepGitHub
@@ -277,6 +281,16 @@ func newSweepRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRe
 		sweep = &sweepGitHub{verdictGitHub: github, open: open, groups: map[string]string{}}
 		return sweep.serve(t, verdicts)
 	})
+	rig.github.mu.Lock()
+	for _, pull := range open {
+		home := "acme/widgets"
+		if pull.fork {
+			home = "stranger/widgets"
+		}
+		rig.github.pulls[pull.number] = fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main"},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
+			pull.number, pull.ref, pull.head, home)
+	}
+	rig.github.mu.Unlock()
 	return &sweepRig{verdictRig: rig, sweep: sweep}
 }
 
@@ -820,6 +834,50 @@ func TestLegionVerdictSweepWritesNoSuccessOnAnotherProjectsIssueHead(t *testing.
 	if len(lines) != 1 || lines[0]["pull_request"] != float64(91) || lines[0]["issue"] != "OTHER-1" {
 		t.Fatalf("lines = %v, want one naming pull request 91 and OTHER-1", lines)
 	}
+}
+
+// A pull request whose head lives in a fork is no Legion head, whatever its branch is named: a
+// Legion issue's pull request is the record's, or one whose head branch is in the repository
+// itself. Anyone may open one on the public repository, at any commit and under any name.
+//
+// Here a fork's pull request 94, on legion/CAPTURE-1, stands at out-1, the head of the outside
+// pull request 90, which the CI reviewer approved and the daemon wrote success on. The sweep, which
+// lists the fork's pull request, and the writer, whose list of the commit's pull requests GitHub
+// gives without it, decide out-1 from one list, so the success stands through two passes and a
+// write a fact asks for, and nothing more is written. A fork's pull request alone at its own head,
+// on another project's issue branch, is an outside one: a person's approval writes success there.
+func TestLegionVerdictAForksPullRequestIsNoLegionHead(t *testing.T) {
+	t.Parallel()
+	t.Run("at another pull request's head", func(t *testing.T) {
+		fork := sweptPull{number: 94, ref: "legion/CAPTURE-1", head: "out-1", fork: true}
+		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedApprovedOutside(sweptHead{widgets, 90, "out-1"}), fork, openOutside)
+		rig.w.queueVerdictWrite("", "acme/widgets", 90, "out-1")
+		rig.written(t)
+		rig.swept(t)
+		rig.swept(t)
+		rig.w.queueVerdictWrite("", "acme/widgets", 90, "out-1")
+		rig.written(t)
+		rig.swept(t)
+		if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+			t.Fatalf("legion-verdict runs on out-1 = %+v, want the one run at success: the fork's pull request decides nothing there", runs)
+		}
+		if writes := rig.github.recorded(); len(writes) != 1 || writes[0].Method != http.MethodPost {
+			t.Fatalf("writes = %+v, want the one create of the first write and nothing after it", writes)
+		}
+	})
+	t.Run("alone at its own head", func(t *testing.T) {
+		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
+		rig.github.mu.Lock()
+		rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/OTHER-1","sha":"fork-1","repo":{"full_name":"stranger/widgets"}}}`
+		rig.github.mu.Unlock()
+		approval := outsideReview(1, "a-writer", "approved")
+		approval.Number, approval.CommitID, approval.HeadSHA = 95, "fork-1", "fork-1"
+		rig.review(t, approval)
+		rig.written(t)
+		if runs := rig.github.legionRuns("fork-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+			t.Fatalf("legion-verdict runs on fork-1 = %+v, want one at success: the fork's pull request is an outside one", runs)
+		}
+	})
 }
 
 // A daemon in token mode mints no verdict token, so its sweep reads nothing of GitHub, whose reads

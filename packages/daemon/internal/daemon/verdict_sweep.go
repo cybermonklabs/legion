@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,7 +79,7 @@ var openPullRequestsQuery = fmt.Sprintf(`query($owner:String!,$name:String!,$aft
 rateLimit{cost}
 repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:%d,after:$after){
 pageInfo{hasNextPage endCursor}
-nodes{number headRefName headRefOid updatedAt latestOpinionatedReviews(first:100)@include(if:$reviews){
+nodes{number headRefName headRefOid isCrossRepository updatedAt latestOpinionatedReviews(first:100)@include(if:$reviews){
 nodes{fullDatabaseId author{__typename login}state body submittedAt}}
 commits(last:1){nodes{commit{oid
 checkSuites(first:%d,filterBy:{appId:$app}){pageInfo{hasNextPage}nodes{
@@ -89,12 +90,14 @@ status{context(name:$check){id state creator{...on Bot{databaseId}}}}}}}}}}}`, s
 // `<!-- ci-review-head <commit> -->`.
 var ciReviewHead = regexp.MustCompile(`<!--\s*ci-review-head\s+(\S+)\s*-->`)
 
-// sweptPullRequest is one open pull request as openPullRequestsQuery lists it. unread is the sweep's
-// mark of a pull request on a page GitHub answered with errors, whose head it reads over REST.
+// sweptPullRequest is one open pull request as openPullRequestsQuery lists it, IsCrossRepository
+// whether its head lives in a fork. unread is the sweep's mark of a pull request on a page GitHub
+// answered with errors, whose head it reads over REST.
 type sweptPullRequest struct {
 	Number                   int       `json:"number"`
 	HeadRefName              string    `json:"headRefName"`
 	HeadRefOid               string    `json:"headRefOid"`
+	IsCrossRepository        bool      `json:"isCrossRepository"`
 	UpdatedAt                time.Time `json:"updatedAt"`
 	LatestOpinionatedReviews struct {
 		Nodes []opinionatedReview `json:"nodes"`
@@ -299,9 +302,10 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // (overForeign): the writer decides the head from the record again, creates the run a lost or failed
 // write left unwritten, turns each run of the App there to the head's conclusion, and writes that
 // conclusion - failure where none stands - over each status of the App its record does not hold. A
-// head where nothing is owed costs no REST call. A legion/<KEY> head is swept too, of this project's
-// issue or another's, as a head no success stands at (spec R4, R19). A head the list shows no other
-// open pull request at is written alone, with no read of the pull requests at its commit (atHead).
+// head where nothing is owed costs no REST call. A Legion head (legionHead) is swept too, of this
+// project's issue or another's, as a head no success stands at (spec R4, R19). Each head is decided,
+// and written, over one list of its open pull requests (sweptAtHead), which the write decides it
+// over too, reading GitHub for none of them (pullRequestsAt).
 // Last, it reads the merge queue's group branches (gh-readonly-queue/) and queues a write on the
 // commit of each that a merge_group event recorded (recordMergeGroup), for the pull request that
 // event named (queueMergeGroupWrite). A writer of the repository can push such a branch at any
@@ -338,11 +342,11 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	var heads []string
 	atHead := map[string][]sweptPullRequest{}
 	for _, pull := range listed.pulls {
-		key, issueBranch := claim.LegionBranchIssue(pull.HeadRefName)
+		key, legion := legionHead(pull.HeadRefName, !pull.IsCrossRepository)
 		switch {
-		case issueBranch && !claim.KeyOfProject(w.dispatchProject, key):
+		case legion && !claim.KeyOfProject(w.dispatchProject, key):
 			w.noteOtherProject(entry.Repository.String(), pull.Number, key)
-		case !issueBranch:
+		case !legion:
 			if err := w.recordSwept(ctx, entry, pull); err != nil {
 				return err
 			}
@@ -355,14 +359,19 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	bot := appauth.BotUserID(verdictLease.Identity)
 	queued := 0
 	for _, head := range heads {
-		pulls := atHead[head]
+		pulls := sweptAtHead(atHead[head])
 		owed, err := w.sweptHeadOwed(ctx, entry, pulls, bot)
 		if err != nil {
 			return err
 		}
 		if owed {
 			queued++
-			w.verdicts.add(verdictTarget{repository: entry.Repository, number: pulls[0].Number, head: head, overForeign: true, alone: len(pulls) == 1})
+			numbers := make([]string, 0, len(pulls))
+			for _, pull := range pulls {
+				numbers = append(numbers, strconv.Itoa(pull.Number))
+			}
+			w.verdicts.add(verdictTarget{repository: entry.Repository, number: pulls[0].Number, head: head, overForeign: true,
+				pulls: strings.Join(numbers, ",")})
 		}
 	}
 	if err := w.verdictLimit(serving.Owner(), githubrest.BudgetCore); err != nil {
@@ -387,12 +396,26 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	return nil
 }
 
-// sweptHeadOwed says whether the writer owes a write at the head pulls, every open pull request the
-// listing shows there, stand at (spec R19, "The writers' sweep"), from what the listing shows of the
-// head (legionVerdicts), the head's decision from the record (decideListed, combined over pulls as
-// atHead combines them) and what the record holds the daemon wrote there. What each run and status
-// of the App there should show is the head's conclusion, or failure where the head has none, as
-// writeDecided writes it. A write is owed where:
+// sweptAtHead is the open pull requests a head is decided over, of listed, every one the listing
+// shows there: those whose head lives in the repository, as GitHub lists the pull requests of a
+// commit (GET /commits/{sha}/pulls, which a fact's write reads: pullRequestsAt), and where there is
+// none, every one listed, each a fork's. So the sweep and the writer decide a head from one list,
+// and a fork's pull request at the head of a pull request of the repository's own branch decides
+// nothing there.
+func sweptAtHead(listed []sweptPullRequest) []sweptPullRequest {
+	own := slices.DeleteFunc(slices.Clone(listed), func(pull sweptPullRequest) bool { return pull.IsCrossRepository })
+	if len(own) == 0 {
+		return listed
+	}
+	return own
+}
+
+// sweptHeadOwed says whether the writer owes a write at the head pulls, the open pull requests the
+// head is decided over (sweptAtHead), stand at (spec R19, "The writers' sweep"), from what the
+// listing shows of the head (legionVerdicts), the head's decision from the record (decideListed,
+// combined over pulls as atHead combines them) and what the record holds the daemon wrote there.
+// What each run and status of the App there should show is the head's conclusion, or failure where
+// the head has none, as writeDecided writes it. A write is owed where:
 //   - the listing does not show the head whole, which the write then reads over REST;
 //   - the head has a conclusion and no run of the App is there, a verdict held and not yet written;
 //   - a run of the App there is one the record does not hold, or shows another conclusion, title
