@@ -428,8 +428,18 @@ check "it quotes the first of gh's words that is not blank" \
 check "and not the blank line in front of it" \
   "$(is "$(contains "$out" '^::error::force-cancel of run 45500000100 failed: *$')" false)"
 
-# How far ahead of the case's start the spent budget's reset lies, in the two cases below.
-spent_budget_reset_after=5
+# How far ahead of the case's start the spent budget's reset lies, in the two cases below. It must
+# lie past the act's reads and the force-cancel's first run of the ladder on a loaded runner, which
+# can take more than 5 s there (the second case below was red at 5): a reset that has passed by the
+# time gh-read.sh would sleep for it leaves it no wait, so it runs the ladder again at once, logs
+# no wait, and neither case proves anything of the wait. At 60 s the suite passed whole on such a
+# runner, 172 passed and 0 failed
+# (dispatch://INFRA-2037/comment/eba104dc-04df-451c-8be1-41e120e537a9). A later reset costs the
+# suite no time: gh-read.sh waits with `sleep`, and the stand-in `sleep` first on each case's PATH
+# sleeps for none. It must still leave the wait and one more ladder of the force-cancel
+# (gh-read.sh's margin, 5 x 30 + 150 + 30 s) within the case's job limit of 10 minutes, or
+# gh-read.sh fails by name instead of waiting.
+spent_budget_reset_after=60
 
 echo "case: removed: cancel 409 after a wait for a spent rate limit"
 # The first run of the force-cancel's ladder is refused for the spent budget at each of its five
