@@ -2522,9 +2522,11 @@ def race_impossible_script(packages, preloaded=None) -> str:
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
-# allocation count, the priorities read's four tests (PG_STAT_STATEMENTS_TESTS) and the documents
-# package's memory bounds and render storms, measure no time and run in envoy-go-race-impossible,
-# the four on the Postgres that job's step before this one starts (PG_STAT_STATEMENTS_STEP).
+# allocation count, the priorities read's four tests (PG_STAT_STATEMENTS_TESTS), the API's two
+# counts of the work of the walks of the list of terms (spec_form_terms_work_test.go) and the
+# documents package's memory bounds and render storms, measure no time and run in
+# envoy-go-race-impossible, the four on the Postgres that job's step before this one starts
+# (PG_STAT_STATEMENTS_STEP).
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"

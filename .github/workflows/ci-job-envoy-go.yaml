@@ -320,9 +320,8 @@ jobs:
   envoy-go-race-impossible:
     name: envoy-go (race-impossible)
     runs-on: ubuntu-24.04-arm
-    # The step's three lines run one after another, each under its own 10-minute -timeout, 30
-    # minutes at most after about 2 of setup and the pg_stat_statements Postgres's own
-    # timeout-minutes of 3, so 35.
+    # The job limit covers setup and all sequential test runs together. Each Go
+    # invocation also has its own 10-minute timeout to report a stuck package.
     timeout-minutes: 35
     services:
       postgres:
@@ -406,7 +405,11 @@ jobs:
       # measures the heap a room keeps, which the detector's shadow memory and instrumentation move.
       # Those are out of the race build altogether (//go:build !race), and the two render-reuse
       # storms run fewer seeds and fewer edits under it (raceEnabled), so this is their full-size
-      # run. The API's line runs the four on the Postgres the step above starts
+      # run. The API's two tests of the work of the walks of the list of terms read raceEnabled
+      # too: the race build walks each of their sizes and holds what each walk found, and the API's
+      # first line here counts each walk's statements in a build of the package's tests with
+      # coverage counters (spec_form_terms_counted_test.go), on the service's Postgres. The API's
+      # second line runs the four on the Postgres the step above starts
       # (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
       # pg_stat_statements, which a server loads only at its start, and the service starts on the
       # one command line every Postgres service is held to, which preloads nothing. The four assert
@@ -438,6 +441,7 @@ jobs:
       - name: Test what the race build cannot run at all or at full size
         run: |
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-bus.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms|TestTheWalksOfTheListGrowInProportionToWhatTheyRead)$' ./internal/dispatch/api
           DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
           GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
         working-directory: packages/envoy
