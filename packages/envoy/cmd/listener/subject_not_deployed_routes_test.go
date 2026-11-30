@@ -27,7 +27,10 @@ import (
 // of any notification topic, and the request of a JetStream publish of one too, so what it is
 // handed tells a send that went nowhere from one that went out over core NATS. The listener's
 // client reads the deployed subjects every 100 ms, and the rig waits for each such read it needs
-// through the shared wait (awaitDeployedCapture).
+// through the shared wait (awaitDeployedCapture). The client's JetStream requests wait to the
+// shared give-up (answeredRequests), and its own timers, its start's hang guard among them, run on
+// a clock nothing moves (unmovedBusClock): a row narrows and restores the stream, and
+// never cuts or restarts its server.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -38,7 +41,7 @@ type notDeployedRig struct {
 func newNotDeployedRig(t *testing.T) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -488,7 +491,7 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 				role   = "not-deployed-late"
 			)
 			kept := bus.KeptRoleSubject(role)
-			rig := newSenderLimitRig(t)
+			rig := newSenderLimitRig(t, unmovedBusClock())
 			rig.limit(1, 1)
 			delivery := *rig.deps.delivery
 			publishes := 0

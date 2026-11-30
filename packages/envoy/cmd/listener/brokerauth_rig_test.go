@@ -59,7 +59,14 @@ type brokerRig struct {
 // shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
+	return newBrokerRigWith(t)
+}
+
+// newBrokerRigWith is newBrokerRig with options on the bus client its stores are opened on
+// (setupPublishTestClient).
+func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
+	t.Helper()
+	client := setupPublishTestClient(t, options...)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)

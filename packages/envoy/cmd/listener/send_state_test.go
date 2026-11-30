@@ -48,10 +48,13 @@ type knownSessionRig struct {
 	clock *listenerClock
 }
 
-func newKnownSessionRig(t *testing.T) *knownSessionRig {
+// newKnownSessionRig is the rig on the test's account of the shared server, with options on the
+// listener's client, whose JetStream requests wait to the shared give-up (answeredRequests) unless
+// options set a wait of their own.
+func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -101,12 +104,14 @@ const backgroundReadsHeld = time.Hour
 // watcher's ordered consumer (a CONSUMER.CREATE) when neither a record nor a heartbeat reached it
 // for 10 s (kvwatch's streamConfirmMaxAge says when), which a client stalled that long sends and
 // a row then names. The rig waits until every copy can be served, as the listener's start does,
-// before any route reads a store.
-func newQuietKnownSessionRig(t *testing.T) *knownSessionRig {
+// before any route reads a store. options are added to the listener connection's own, and its
+// JetStream requests wait to the shared give-up (answeredRequests) unless options set a wait of
+// their own.
+func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -390,7 +395,7 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	// Not parallel: it requires the send to answer within 1.5 s of a session whose connection
 	// closed, half a second past the probe's 1 s connectionProbeTimeout.
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 	startSecondListener(t, rig.url)
 
 	const checked = "ses_cut_connection"
@@ -437,7 +442,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	// half a second past the probe's 1 s connectionProbeTimeout.
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -472,7 +477,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	// Not parallel: it requires the send to an entry it must not probe to answer within 900 ms,
 	// just under the probe's 1 s connectionProbeTimeout.
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 	startSecondListener(t, rig.url)
 
 	const older = "ses_older_entry"
@@ -505,7 +510,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	// Not parallel: it requires the send to answer within the 3.5 s sendRequestBudget after a
 	// probe that waits out its 1 s connectionProbeTimeout.
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 	startSecondListener(t, rig.url)
 
 	const quiet = "ses_silent_subscriber"
@@ -570,7 +575,7 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 // with a month-old last_seen.
 func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 
 	unknown := rig.send(t, "ses_never_registered", nil)
 	if unknown.status != http.StatusNotFound {
@@ -609,7 +614,7 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 // when it runs again.
 func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 	const steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 
 	for _, each := range []struct {
@@ -656,7 +661,7 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 // stores for a stopped target.
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 
 	const cleanlyStopped = "ses_switch_stopped"
 	rig.register(t, cleanlyStopped, nil)
@@ -848,11 +853,12 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 // reads no second copy of it. The rig's own client keeps the bus's bound, which the rows that
 // freeze, cut or restart its server read. requireNoWake publishes its marker over the reporter's
 // client, so the reports and the marker go out on one connection. The reporter's lifetime, and
-// with it every report still in flight, ends with t.
+// with it every report still in flight, ends with t. The client's JetStream requests wait to the
+// shared give-up (answeredRequests).
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
 	unmoved := unmovedClock()
-	client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(unmoved))
+	client, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithPublishAcknowledgementClock(unmoved))
 	if err != nil {
 		t.Fatalf("connect the wake reporter's client: %v", err)
 	}
@@ -881,7 +887,7 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 // deadline.
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	rig.deps.clock = unmovedClock()
 	conn := testnats.Connect(t, rig.url)
@@ -946,7 +952,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 // long the sends take.
 func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
-	rig := newQuietKnownSessionRig(t)
+	rig := newQuietKnownSessionRig(t, unmovedBusClock())
 	const gone = "ses_stopped_api_free"
 	rig.register(t, gone, nil)
 	rig.stop(t, gone)
@@ -981,7 +987,7 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 // neither store knows is still the 404.
 func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	rig := newKnownSessionRig(t, unmovedBusClock())
 	const gone = "ses_registry_stopped"
 	rig.register(t, gone, map[string]any{
 		"title":        "the stopped one",

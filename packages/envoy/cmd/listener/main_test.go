@@ -339,9 +339,13 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 	}
 }
 
+// setupPublishTestClient is a listener's client of the test's account on the shared server
+// (testnats.URL), owning a stream of one copy and closed once the test is over, with options on it.
+// Its JetStream requests wait to the shared give-up (answeredRequests) unless options set a wait of
+// their own.
 func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	options = append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)
+	options = append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
@@ -356,10 +360,10 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 // what it is told and relays nothing, since no test here reads a frame. client is the rig's
 // listener client, whose read of the deployed stream's subjects both the registration's stored
 // topics and its consumer filter are judged on (sessionDelivery.stream), as main's listener
-// judges them.
+// judges them. The connection's JetStream requests wait to the shared give-up (answeredRequests).
 func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	t.Helper()
-	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), answeredRequests(t))
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
@@ -1761,10 +1765,11 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 
 // setupSessionsTest opens an interest registry and a session registry on one bus and seeds them
 // with interests and live sessions. Both registries take the time left to the shared give-up
-// (untilGiveUp), so no call a row needs answered ends at 10 s.
+// (untilGiveUp), so no call a row needs answered ends at 10 s, and so do the JetStream requests of
+// the bus client they are opened on (answeredRequests).
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -2900,14 +2905,23 @@ func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 // closed through the shared wait (bustest.Close) once the test is over.
 func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...string) *bus.Client {
 	t.Helper()
+	return deniedGrantClientOwnedWith(t, nil, options, deny...)
+}
+
+// deniedGrantClientOwnedWith is deniedGrantClientWith with ownerOptions on the admin's client that
+// creates the stream, such as a clock the row holds still (bus.WithClock). Both clients' JetStream
+// requests wait to the shared give-up (answeredRequests) unless their options set a wait of their
+// own.
+func deniedGrantClientOwnedWith(t *testing.T, ownerOptions, options []bus.ConnectOption, deny ...string) *bus.Client {
+	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	owner, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, ownerOptions...)...)
 	if err != nil {
 		t.Fatalf("the admin creates the stream: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, owner) })
-	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed)), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}

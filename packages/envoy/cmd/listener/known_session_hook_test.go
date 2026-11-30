@@ -64,7 +64,10 @@ func TestTheKnownSessionHookLogsNothingForARunThatIsOver(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
-			client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
+			// The client's JetStream requests wait to the shared give-up, and its own timers, the
+			// hang guard of the bucket's open among them, run on a clock nothing moves: the first
+			// case stops the server and reads RECONNECTING, and no case waits for a recovery.
+			client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()), answeredRequests(t), unmovedBusClock())
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

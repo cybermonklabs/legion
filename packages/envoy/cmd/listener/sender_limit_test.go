@@ -197,14 +197,14 @@ func TestSenderLimitSettings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("refused: %v", err)
 		}
-		client := setupPublishTestClient(t)
-		registry, sessions := setupSessionsTest(t, nil, nil)
+		client := setupPublishTestClient(t, unmovedBusClock())
+		registry, sessions := heldSessionStores(t)
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}, 100)
 	})
 
 	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		client := setupPublishTestClient(t)
-		registry, sessions := setupSessionsTest(t, nil, nil)
+		client := setupPublishTestClient(t, unmovedBusClock())
+		registry, sessions := heldSessionStores(t)
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions}, 100)
 	})
 }
@@ -240,20 +240,22 @@ type senderLimitRig struct {
 	wakes *natsgo.Subscription
 }
 
-// newSenderLimitRig is a senderLimitRig on the package's shared server.
-func newSenderLimitRig(t *testing.T) *senderLimitRig {
+// newSenderLimitRig is a senderLimitRig on the package's shared server, with options on the
+// listener's client (setupPublishTestClient).
+func newSenderLimitRig(t *testing.T, options ...bus.ConnectOption) *senderLimitRig {
 	t.Helper()
-	return newSenderLimitRigOn(t, setupPublishTestClient(t), testnats.URL(t))
+	return newSenderLimitRigOn(t, setupPublishTestClient(t, options...), testnats.URL(t))
 }
 
 // newSenderLimitRigOnServer is a senderLimitRig on a server of its own, which the test can stop
 // answering under live connections (testnats.Server.Freeze), or whose answers it can hold while
 // the server goes on storing what it is sent (testnats.Server.FreezeReplies). options are added to
-// the listener connection's own (bus.WithReplicas(1)).
+// the listener connection's own (bus.WithReplicas(1), and a JetStream request wait of the time
+// left to the shared give-up, answeredRequests, which options may set again).
 func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*senderLimitRig, *testnats.Server) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -645,7 +647,7 @@ func requireRoleSendLinesNameNoSender(t *testing.T, logs string) {
 // count.
 func TestSenderLimitRoutes(t *testing.T) {
 	t.Parallel()
-	rig := newSenderLimitRig(t)
+	rig := newSenderLimitRig(t, unmovedBusClock())
 
 	t.Run("send after the burst: 429, Retry-After, body, sentence, line naming the sender, nothing stored", func(t *testing.T) {
 		rig.limit(4, 2)
@@ -806,7 +808,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 // sender's next message, and off the field sender on the message's own line.
 func TestSenderLimitCost(t *testing.T) {
 	t.Parallel()
-	rig := newSenderLimitRig(t)
+	rig := newSenderLimitRig(t, unmovedBusClock())
 	logs := rig.harness.logs.String
 	steer := map[string]any{"payload": `{"delivery":{"mode":"steer"}}`}
 
@@ -814,7 +816,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// liveSessionEntry), so the row moves a fake past that bound once the read has armed it, and the
 	// frozen bucket's silence ends the send there rather than a second later.
 	t.Run("send while the bus is down before any wake report (503) costs nothing", func(t *testing.T) {
-		frozen, server := newSenderLimitRigOnServer(t)
+		frozen, server := newSenderLimitRigOnServer(t, unmovedBusClock())
 		frozen.limit(4, 1)
 		routes := clocktest.New(senderLimitStart)
 		frozen.deps.clock = routes
@@ -841,6 +843,10 @@ func TestSenderLimitCost(t *testing.T) {
 	// connection, which arms the publish's acknowledgement bound on acks (a fake the row never
 	// moves): once that is armed, the request ends. The client redials at once after the cut
 	// (bus.WithPromptReconnect), so the row's wait for the reconnect after the restart is short.
+	// The listener's client keeps its clock (no unmovedBusClock): the row stops and starts its server
+	// and waits for the client to answer again, and the timers of that recovery run on the client's
+	// clock: the re-check of a send that waits for the connection (reconnectRecheck) and the back-off
+	// between recovery attempts (recoverUntilHealthy).
 	t.Run("topic publish while the listener waits for NATS to reconnect, sending nothing (503) costs nothing", func(t *testing.T) {
 		acks := clocktest.New(senderLimitStart)
 		down, server := newSenderLimitRigOnServer(t, bus.WithPromptReconnect(), bus.WithPublishAcknowledgementClock(acks))
@@ -1145,7 +1151,7 @@ func TestSenderLimitCost(t *testing.T) {
 	})
 
 	t.Run("send to a session with only a record while the stream is full (503 stream_full after the wake) costs one", func(t *testing.T) {
-		client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10))
+		client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10), unmovedBusClock())
 		full := newSenderLimitRigOn(t, client, testnats.URL(t))
 		full.limit(4, 1)
 		const sender, target = "ses_cost_full", "ses_cost_full_target"
@@ -1167,7 +1173,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// publish and its acknowledgement waits in the relay. The request ends once the server holds
 	// the message, so it ends after the send however long the send took.
 	t.Run("topic publish answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
-		lost, server := newSenderLimitRigOnServer(t)
+		lost, server := newSenderLimitRigOnServer(t, unmovedBusClock())
 		lost.limit(4, 1)
 		const sender = "ses_cost_publish_unacknowledged"
 		lost.knownSender(t, sender)
@@ -1208,7 +1214,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// and the send publishes to the server whose answers are held: the server stores the message and
 	// its acknowledgement waits in the relay.
 	t.Run("send to a live target answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
-		lost, server := newSenderLimitRigOnServer(t)
+		lost, server := newSenderLimitRigOnServer(t, unmovedBusClock())
 		lost.limit(4, 1)
 		routes := clocktest.New(senderLimitStart)
 		lost.deps.clock = routes
@@ -1306,7 +1312,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// resolved its holder live, so no acknowledgement arrives, and the next resolution waits on the
 	// frozen server until the send's window ends, which the request's end stands in for.
 	t.Run("role send whose receipt times out (504) costs one", func(t *testing.T) {
-		frozen, server := newSenderLimitRigOnServer(t)
+		frozen, server := newSenderLimitRigOnServer(t, unmovedBusClock())
 		frozen.limit(4, 1)
 		const sender, holder, role = "ses_cost_timed_out", "ses_cost_timed_out_holder", "cost-timed-out"
 		claimRoleFor(t, frozen.deps.registry, frozen.deps.sessions, holder, role, nil)
@@ -1359,7 +1365,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// the next pass answers the steer 403 (settledBeforeForward). The same holds for every answer
 	// that pass can give after an attempt: an echo and a repeat as well as the 403.
 	t.Run("role send answered 403 by a later holder after a forward the stream stored costs one", func(t *testing.T) {
-		moved := newSenderLimitRig(t)
+		moved := newSenderLimitRig(t, unmovedBusClock())
 		moved.limit(4, 1)
 		const sender, first, next, role = "ses_cost_moved", "ses_cost_moved_first", "ses_cost_moved_next", "cost-moved"
 		claimRoleFor(t, moved.deps.registry, moved.deps.sessions, first, role, []string{"steer"})
@@ -1384,7 +1390,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// lost and the holder gives the role up, so the next pass finds the role unclaimed and answers
 	// the earlier attempt's kept copy.
 	t.Run("role send answered 202 for a repeat of a kept copy after a forward the stream stored costs one", func(t *testing.T) {
-		released := newSenderLimitRig(t)
+		released := newSenderLimitRig(t, unmovedBusClock())
 		released.limit(4, 1)
 		const sender, holder, role = "ses_cost_released", "ses_cost_released_holder", "cost-released"
 		idempotencyKey := uuid.NewString()
@@ -1425,7 +1431,7 @@ func TestSenderLimitCost(t *testing.T) {
 func TestSenderLimitSenders(t *testing.T) {
 	t.Parallel()
 	t.Run("a sender a secrets-broker token proves is counted and named in the field sender", func(t *testing.T) {
-		rig := newBrokerRig(t)
+		rig := newBrokerRigWith(t, unmovedBusClock())
 		const bound, token = "ses_senders_broker", "access-token-of-a-counted-session"
 		rig.broker.Says(token, sessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
 		for _, tc := range []struct {
@@ -1452,7 +1458,7 @@ func TestSenderLimitSenders(t *testing.T) {
 	})
 
 	t.Run("a secrets-broker token does not make a message with another source count", func(t *testing.T) {
-		rig := newBrokerRig(t)
+		rig := newBrokerRigWith(t, unmovedBusClock())
 		const bound, token = "ses_senders_broker_sources", "access-token-of-a-session-sending-another-source"
 		rig.broker.Says(token, sessionAnswer(bound, "ada@example.com", rig.caller.JKT()))
 		for _, source := range []string{"dispatch", "envoy", "human"} {
@@ -1483,7 +1489,7 @@ func TestSenderLimitSenders(t *testing.T) {
 		}
 	})
 
-	rig := newSenderLimitRig(t)
+	rig := newSenderLimitRig(t, unmovedBusClock())
 	topic := func() string { return "notifications.team.sender-limit-senders-" + id.New() }
 
 	t.Run("a sender named by source_session alone is counted", func(t *testing.T) {

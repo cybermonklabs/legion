@@ -28,9 +28,10 @@ type knownRig struct {
 	kv nats.KeyValue
 }
 
-func setupKnownRig(t *testing.T) *knownRig {
+// setupKnownRig is a knownRig over newKnownSessionRig, with options on the listener's client.
+func setupKnownRig(t *testing.T, options ...bus.ConnectOption) *knownRig {
 	t.Helper()
-	rig := &knownRig{knownSessionRig: newKnownSessionRig(t)}
+	rig := &knownRig{knownSessionRig: newKnownSessionRig(t, options...)}
 	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
@@ -80,7 +81,7 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 // stored publish reaches.
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
 	t.Parallel()
-	rig := setupKnownRig(t)
+	rig := setupKnownRig(t, unmovedBusClock())
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_registered", []string{team, "notifications.github.sjawhar.legion.pr.1"})
 
@@ -124,7 +125,7 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 // would then answer.
 func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 	t.Parallel()
-	rig := setupKnownRig(t)
+	rig := setupKnownRig(t, unmovedBusClock())
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_stopping", []string{team})
 	registered, ok := rig.known.Get("ses_stopping")
@@ -159,7 +160,7 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 // this test moves.
 func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 	t.Parallel()
-	rig := setupKnownRig(t)
+	rig := setupKnownRig(t, unmovedBusClock())
 	topics := []string{"notifications.team.deploy-squad"}
 	const heartbeats = 100
 	// 100 heartbeats five seconds apart span 8m15s, inside the refresh age, as a session's own
@@ -197,7 +198,7 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 // call did.
 func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 	t.Parallel()
-	rig := setupKnownRig(t)
+	rig := setupKnownRig(t, unmovedBusClock())
 	kept, dropped := "notifications.team.deploy-squad", "notifications.team.other-squad"
 	rig.subscribe(t, "ses_refollow", []string{kept, dropped})
 	registered, ok := rig.known.Get("ses_refollow")
@@ -241,7 +242,7 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 // session no longer follows would keep telling a publish that it gets the message.
 func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testing.T) {
 	t.Parallel()
-	rig := setupKnownRig(t)
+	rig := setupKnownRig(t, unmovedBusClock())
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_admin_removed", []string{team})
 	registered, ok := rig.known.Get("ses_admin_removed")
@@ -276,10 +277,18 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 
 // A listener with no known-session store - one whose connection gave no JetStream context, which
 // runs on a nil store - answers a registration and a clean stop 200: the routes that write a
-// record carry no check of their own for the store.
+// record carry no check of their own for the store. The listener's client is newSessionConsumerRig's
+// with its own timers, its start's hang guard among them, on a clock nothing moves
+// (unmovedBusClock).
 func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 	t.Parallel()
-	rig := newSessionConsumerRig(t)
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newSessionConsumerRigOn(t, client, url)
 	if rig.deps.known != nil {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
 	}
@@ -306,7 +315,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	connectionLog := &cmdtest.LockedBuffer{}
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1),
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock(),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)

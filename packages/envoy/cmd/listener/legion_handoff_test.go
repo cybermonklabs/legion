@@ -46,10 +46,12 @@ type handoffRig struct {
 
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
 // test can put a session that is unresponsive but not gone. Its interest and session registries
-// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp).
+// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
+// so do the JetStream requests of its bus client (answeredRequests), whose own timers run on a
+// clock nothing moves (unmovedBusClock): no row of it drives one.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -282,7 +284,7 @@ func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 		t.Fatalf("a send under another key answered %+v, want no duplicate", other)
 	}
 
-	d, client := keptRoleDeps(t)
+	d, client := heldKeptRoleDeps(t)
 	withFinishedHandoff(t, d)
 	publish := func() listenerwire.PublishResponse {
 		t.Helper()
@@ -391,7 +393,7 @@ func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 		})
 	})
 	t.Run("role publish", func(t *testing.T) {
-		d, client := keptRoleDeps(t)
+		d, client := heldKeptRoleDeps(t)
 		withFinishedHandoff(t, d)
 		requireRepeatsAnswered(t, func(sender, message string, keyTaken bool) handedRepeatAnswer {
 			t.Helper()
@@ -757,6 +759,61 @@ func untilGiveUp(t testing.TB) time.Duration {
 		return time.Duration(1 << 60)
 	}
 	return end.Sub(testwait.Now())
+}
+
+// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the JetStream request wait of a bus
+// client whose requests a row needs answered, the time left to the shared give-up in place of the
+// bus's 10 s, which a loaded runner can pass, read once as the client connects. A request the
+// server answers late is not ended early, and one it never answers ends no sooner than the
+// give-up, where the row's own wait fails naming what it waited for. A helper that connects a
+// client puts it before its caller's options, so a caller's own wait still wins: the options apply
+// in order, each over the ones before it.
+func answeredRequests(t testing.TB) bus.ConnectOption {
+	return bus.WithRequestWait(untilGiveUp(t))
+}
+
+// unmovedBusClock is bus.WithClock(unmovedClock()): a bus client's own timers on a clock nothing
+// moves, for a client a row needs answered whose other clock-driven timers (the back-off between
+// recovery attempts, the re-check of a send waiting for its connection, Drain's deadline, the
+// connection's life check and the deadlines the bus arms itself) no row of that client needs to
+// fire. The start's hang guard is one of those timers, armed at the client's ensure of the stream
+// and at each bucket opened on its connection (bus's startHangGuard, 36 s): on this clock it never
+// passes, so a start whose server never answers sends its request again until the test binary's
+// -timeout, which names the row but not the wait. A client whose row drives one of the other
+// timers keeps its clock.
+func unmovedBusClock() bus.ConnectOption {
+	return bus.WithClock(unmovedClock())
+}
+
+// heldSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files: its
+// interest and session registries take the time left to the shared give-up (untilGiveUp), and the
+// bus client they are opened on waits that long for its JetStream requests too
+// (setupPublishTestClient) and runs its own timers, its start's hang guard and those of the two
+// buckets among them, on a clock nothing moves (unmovedBusClock).
+func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client := setupPublishTestClient(t, unmovedBusClock())
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	waitForSessions(t, sessions)
+	return registry, sessions
+}
+
+// heldKeptRoleDeps is keptRoleDeps for a row of this issue's files: its routes' bus client
+// (setupPublishTestClient) and the one its stores are opened on (heldSessionStores) each run their
+// own timers, their starts' hang guards among them, on a clock nothing moves (unmovedBusClock).
+func heldKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
+	t.Helper()
+	client := setupPublishTestClient(t, unmovedBusClock())
+	registry, sessions := heldSessionStores(t)
+	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
 }
 
 // subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that

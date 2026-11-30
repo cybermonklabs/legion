@@ -63,7 +63,14 @@ func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 // A test that must run the durable path before any relay orders them this way rather than by timing.
 func newRelayRigUnowned(t *testing.T, first, max time.Duration) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedAs(t, first, max, nil)
+	return newRelayRigUnownedWith(t, first, max)
+}
+
+// newRelayRigUnownedWith is newRelayRigUnowned with options on the listener's client
+// (newRelayRigUnownedOnWith).
+func newRelayRigUnownedWith(t *testing.T, first, max time.Duration, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	return newRelayRigUnownedAsWith(t, first, max, nil, options...)
 }
 
 // newRelayRigUnownedAs is newRelayRigUnowned whose relay is an edge listener's when edge is set,
@@ -71,14 +78,29 @@ func newRelayRigUnowned(t *testing.T, first, max time.Duration) *relayRig {
 // bus.RelayReplyPrefix.
 func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedOn(t, testnats.URL(t), first, max, edge)
+	return newRelayRigUnownedAsWith(t, first, max, edge)
+}
+
+// newRelayRigUnownedAsWith is newRelayRigUnownedAs with options on the listener's client
+// (newRelayRigUnownedOnWith).
+func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edgeGrant, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	return newRelayRigUnownedOnWith(t, testnats.URL(t), first, max, edge, options...)
 }
 
 // newRelayRigUnownedOn is newRelayRigUnownedAs on the NATS URL url, for a test that cuts or stops
 // the server behind it itself.
 func newRelayRigUnownedOn(t *testing.T, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	return newRelayRigUnownedOnWith(t, url, first, max, edge)
+}
+
+// newRelayRigUnownedOnWith is newRelayRigUnownedOn with options on the listener's client, whose
+// JetStream requests wait to the shared give-up (answeredRequests) unless options set a wait of
+// their own.
+func newRelayRigUnownedOnWith(t *testing.T, url string, first, max time.Duration, edge *edgeGrant, options ...bus.ConnectOption) *relayRig {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -1260,10 +1282,11 @@ func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
 	}
 }
 
-// observeConsumers opens the test's own view of the session consumers on uri.
+// observeConsumers opens the test's own view of the session consumers on uri, whose JetStream
+// requests wait to the shared give-up (answeredRequests).
 func observeConsumers(t *testing.T, uri string) *bus.SessionConsumers {
 	t.Helper()
-	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, answeredRequests(t))
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}

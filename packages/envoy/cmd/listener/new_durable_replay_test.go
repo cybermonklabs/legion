@@ -43,11 +43,14 @@ type replayRig struct {
 
 // startReplayRig starts the rig with no listener running. The publisher owns the stream, so a
 // message can be stored before the first listener starts, and the answer reader starts before any
-// listener does, so it reads every answer the listener's durable sends.
+// listener does, so it reads every answer the listener's durable sends. The publisher's JetStream
+// requests wait to the shared give-up (answeredRequests), and its own timers, its start's hang
+// guard among them, run on a clock nothing moves (unmovedBusClock): the row restarts a listener
+// process, never the publisher's connection.
 func startReplayRig(t *testing.T) *replayRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), unmovedBusClock())
 	if err != nil {
 		t.Fatalf("connect the publisher and create the stream: %v", err)
 	}
