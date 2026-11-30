@@ -480,6 +480,16 @@ var (
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
+// The conditions of a session's follow or leave of a comment thread (thread_followers.go).
+var (
+	// CommentInAskThread is a follow or a leave of the thread of a comment in an ask's thread,
+	// which is the ask's to follow.
+	CommentInAskThread = Condition{"comment in an ask's thread"}
+	// CommentThreadRootless is a follow or a leave of the thread of a comment whose replies reach no
+	// root comment within the depth the outbox walks up (maxThreadFollowDepth).
+	CommentThreadRootless = Condition{"comment thread with no root"}
+)
+
 // The conditions of what a search, a going request and a related search name.
 var (
 	// SearchAuthorInvalid is a search's author filter that is no one actor id.

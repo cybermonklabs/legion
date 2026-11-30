@@ -168,6 +168,7 @@ var (
 	AskResolved                        = both("ASK_RESOLVED", http.StatusConflict)
 	AskRevisionRequired                = both("ASK_REVISION_REQUIRED", http.StatusBadRequest)
 	AskStateInvalid                    = both("ASK_STATE_INVALID", http.StatusInternalServerError)
+	AskThread                          = both("ASK_THREAD", http.StatusConflict)
 	AssigneeNotAllowed                 = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
 	AuthorSessionOrProjectConflict     = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired     = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
@@ -563,6 +564,12 @@ var (
 	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another
 	// transition of an answered ask (AskAnswered), so one condition takes one code there (R7).
 	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED")
+
+	// ThreadRootless refuses a follow or a leave of a comment whose thread reaches no root comment
+	// within the replies the outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the
+	// comment's code at 409. /api/v2 answers INVALID_COMMENT at 400 (InvalidComment), so it names
+	// this condition apart (R7).
+	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "COMMENT_THREAD_ROOTLESS")
 )
 
 // The decoder's codes that no route of c8a44f97 answered (decode_v2.go). /api/v1 answers them
@@ -745,15 +752,4 @@ var (
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
-
-	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
-	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added
-	// after /api/v2's freeze, which await their /api/v2 routes
-	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until those routes land.
-	//
-	// AskThread refuses a comment in an ask's thread, which is the ask's to follow.
-	AskThread = v1Only("ASK_THREAD", http.StatusConflict)
-	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
-	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
-	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
 )

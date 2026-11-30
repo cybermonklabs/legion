@@ -55,6 +55,14 @@ var tourRefusals = map[string][]tourRefusal{
 			return request
 		}, Code: apicode.HandoffIDInput},
 	},
+	"PUT /api/v2/comments/{id}/followers/{session_id}": {
+		{Name: "a reply in an ask's thread", Change: refusalAskThreadComment, Code: apicode.AskThread},
+		{Name: "a credential without the person scope acting on another session", Change: refusalFollowOfAnotherSession, Code: apicode.FollowerForbidden},
+	},
+	"DELETE /api/v2/comments/{id}/followers/{session_id}": {
+		{Name: "a reply in an ask's thread", Change: refusalAskThreadComment, Code: apicode.AskThread},
+		{Name: "a credential without the person scope acting on another session", Change: refusalFollowOfAnotherSession, Code: apicode.FollowerForbidden},
+	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
 	},
@@ -337,6 +345,23 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+// refusalAskThreadComment points a comment thread follower write at a reply in an ask's thread,
+// which is the ask's to follow (409 ASK_THREAD).
+func refusalAskThreadComment(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = tour.askThreadComment(t, tour.issue(t))
+	return request
+}
+
+// refusalFollowOfAnotherSession sends a follower write under the shared agent token, which holds no
+// person scope, acting as another session than the one its path names (403 FOLLOWER_FORBIDDEN).
+func refusalFollowOfAnotherSession(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{"actor": map[string]any{"kind": "session", "id": "session-tour-another-" + uuid.NewString()[:8]}}
+	return request
 }
 
 // withoutDeliverySettings deletes the deployment's delivery settings for the length of the

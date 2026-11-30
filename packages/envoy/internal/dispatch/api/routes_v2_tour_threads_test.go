@@ -90,6 +90,23 @@ func threadsTourSteps() []tourStep {
 			}, recipient),
 			Missing: commentMissing,
 		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusOK,
+			// A session that never wrote in the thread, which the follow makes one it reaches.
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{
+					"id": comment(t, tour), "session_id": "session-tour-follower-" + uuid.NewString()[:8],
+				}, As: alice}
+			},
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": comment(t, tour), "session_id": tourSession}, As: alice}
+			},
+			Missing: commentMissing,
+		},
 		commentState("resolved", comment, map[string]any{"state": "resolved"}),
 		commentState("open", func(t *testing.T, tour *routeTour) string { return tour.resolvedComment(t, tour.issue(t)) },
 			map[string]any{"state": "open"}),
@@ -288,6 +305,22 @@ func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 		t.Fatalf("resolve comment: %d %s", resolved.Code, resolved.Body.String())
 	}
 	return id
+}
+
+// askThreadComment makes an ask on issue and alice's reply in its thread, answering the reply's
+// id: a comment in an ask's thread, which the ask's followers routes serve and the comment thread
+// followers routes refuse (409 ASK_THREAD).
+func (tour *routeTour) askThreadComment(t *testing.T, issue tourIssue) string {
+	t.Helper()
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Which pool size?", "ask_id": tour.ask(t, issue),
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create a reply in an ask's thread: %d %s", created.Code, created.Body.String())
+	}
+	return decodeBody[struct {
+		ID string `json:"id"`
+	}](t, created).ID
 }
 
 // suggestion makes a suggestion on issue by alice, answering its id once the spec owes no
