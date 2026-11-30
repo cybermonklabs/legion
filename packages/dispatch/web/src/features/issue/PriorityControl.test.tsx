@@ -275,6 +275,8 @@ test.each(["badge", "header"] as const)(
       expect(trigger(), `${variant} unset priority has no description`).not.toHaveAttribute(
         "aria-describedby"
       );
+      const list = await openList(none.user, PRIORITY);
+      expect(rows(list), `${variant} marks Unset`).toEqual(["✓Unset", "P0", "P1", "P2", "P3"]);
     } finally {
       none.unmount();
     }
