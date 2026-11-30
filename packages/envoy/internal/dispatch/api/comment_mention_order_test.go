@@ -540,9 +540,8 @@ func (rig *orderRig) makeFallbackDue(t *testing.T, mention, what string) {
 // s1's own subject.
 func (rig *orderRig) checkOrder(t *testing.T, mention string, comment int64, channel string) {
 	t.Helper()
-	waitUntil(t, "every event of the issue published and every attempt of the mention settled", func() bool {
-		return attemptsSettled(waitForCommentDeliveries(t, rig.database, mention, "the mention's attempts", func([]model.CommentDelivery) bool { return true })) &&
-			unpublishedEvents(t, rig.database, rig.issue) == 0
+	waitForCommentDeliveries(t, rig.database, mention, "settled (none pending, at least one), with every event of the issue published", func(attempts []model.CommentDelivery) bool {
+		return attemptsSettled(attempts) && unpublishedEvents(t, rig.database, rig.issue) == 0
 	})
 
 	taken, own := rig.view.order([]int64{rig.first, comment}, map[string]int64{orderMentionBody: comment}, comment)
