@@ -27,7 +27,10 @@ SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
 _FIELDS = re.compile(r"\{(query|project|context|item_text)\}")
 # The waits before each new try of a judge call the gateway throttled, failed or did not answer.
-_GATEWAY_WAITS = (2, 5, 15, 30, 60)
+# They add up to about eight minutes: on 2026-11-30 the gateway answered 429 for two minutes and
+# more at a time, and a schedule of 112 s ended the second production run's outcome after its
+# searches had run for an hour and three quarters.
+_GATEWAY_WAITS = (2, 5, 15, 30, 60, 120, 240)
 # The judge's answer budget. The gateway's Claude models think before they answer, and the thinking
 # counts against max_tokens: at 300, 33 of 936 calls of the production run of 2026-11-30 ended at
 # the budget with no answer or a cut one, and a few thousand leaves room for both.
