@@ -25,12 +25,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
-	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,16 +68,15 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const apiTestParallelism = 8
 
-// TestMain runs the package's tests through the Dispatch harness's Main, which drops their
-// databases and their templates, inside the broker harness's Run, which then drops the database
-// brokerstoretest.URL made the contract rows' broker schemas in. Both waits end at the bound
-// testdb.TeardownDeadline gives the test binary, and the broker's, which begins where the Dispatch
-// harness's may have reached that bound, still waits testdb's floor for its own drop.
+// TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
+// the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
+// The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
+// test's cleanup, so no broker harness wraps the run.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(brokerstoretest.Run(func() int { return storetest.Main(m) }))
+	os.Exit(storetest.Main(m))
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -90,15 +90,17 @@ func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
 }
 
 // withDocumentService is input with a document service of the test's own, for a test that needs
-// none of its own making: one over the input's store, event broker, identity and server URL,
-// shut down once the test ends, after every cleanup registered later (a server's wait among
-// them). An input with no broker gets one, which the API and the service then share.
+// none of its own making: one over the input's store, event broker and identity, reading links at
+// the origins NewDeps reads them at (text.ServerOrigins of the input's ServerURL, ServedOrigins and
+// FormerOrigins), shut down once the test ends, after every cleanup registered later (a server's
+// wait among them). An input with no broker gets one, which the API and the service then share.
 func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	t.Helper()
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, ServerURL: input.ServerURL})
+	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
+	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -129,6 +131,11 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
+	// other addresses the server serves beside testServerURL, and those it served before. Nil and
+	// nil is the deployment at one address.
+	servedOrigins []string
+	formerOrigins []string
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
@@ -158,7 +165,8 @@ type testServerOptions struct {
 	// agentSecretsURL points Deps' broker relay for the credential pages at a fake secrets broker
 	// (DISPATCH_AGENT_SECRETS_URL), and the server presents the account token
 	// credentialTestAccountToken there from a file newRegisteredTestServer writes, as envoyURL's
-	// is; empty is the deployment with no broker, whose credential routes answer FEATURE_OFF.
+	// is; empty is the deployment with no broker, whose credential routes answer FEATURE_OFF. The
+	// route tour points it at its own fake broker (newTourSecretsBroker).
 	agentSecretsURL string
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
@@ -296,6 +304,11 @@ const testTakeoverWindow = 750 * time.Millisecond
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
 const testServerURL = "https://dispatch.example"
 
+// testOrigins is testServerURL as the one origin dashboard links are read at: what a server built
+// with that ServerURL and neither list reads them with (Deps.Origins), for a test that builds a
+// reader of links without a server.
+var testOrigins = text.NewOrigins(testServerURL)
+
 // testSigningKey is the one-key set the package's session cookies are signed with.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
@@ -384,11 +397,15 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.brokerTokens != nil {
 		brokerTokens = options.brokerTokens(database)
 	}
+	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
 	var socketIdentity identity.Identity
 	if options.documentSocket {
 		socketIdentity = headerIdentity(database)
 	}
-	documentService := docs.New(docs.Deps{Store: database, Persistence: documentPersistence, Events: broker, ServerURL: testServerURL, Settle: settle, Identity: socketIdentity})
+	documentService := docs.New(docs.Deps{
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
+		Origins: origins,
+	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -416,8 +433,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, testServerURL, documentService),
+		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:        testServerURL,
+		ServedOrigins:    options.servedOrigins,
+		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
 		Renames:          options.renames,
@@ -592,6 +611,16 @@ func awaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *h
 
 func dispatchRequest(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, newDispatchRequest(t, method, target, body, login))
+	return response
+}
+
+// newDispatchRequest is the request dispatchRequest serves: body as JSON, from login where one is
+// given. It fails t for a body it cannot encode, so a test that serves on a goroutine of its own
+// builds the request here, on the test's goroutine.
+func newDispatchRequest(t testing.TB, method, target string, body any, login string) *http.Request {
+	t.Helper()
 	if strings.HasSuffix(target, "/answer") {
 		data, err := json.Marshal(body)
 		if err != nil {
@@ -623,9 +652,7 @@ func dispatchRequest(t testing.TB, handler http.Handler, method, target string, 
 	if login != "" {
 		request.Header.Set("X-Dispatch-User", login)
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 func multipartRequest(t *testing.T, handler http.Handler, target string, fields map[string]string, filename, contentType string, content []byte, login string) *httptest.ResponseRecorder {
@@ -1704,8 +1731,8 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 
 	// The inbox is one of the rows the person scope opens, and the shared token holds no scope.
 	inbox := agentRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "agent-token")
-	if inbox.Code != http.StatusForbidden || !strings.Contains(inbox.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's inbox: status=%d body=%s, want 403 %s", inbox.Code, inbox.Body.String(), codeScopeRequired)
+	if inbox.Code != http.StatusForbidden || !strings.Contains(inbox.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's inbox: status=%d body=%s, want 403 %s", inbox.Code, inbox.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	anonymous := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "")
 	if anonymous.Code != http.StatusUnauthorized {
@@ -1745,8 +1772,8 @@ func TestPerUserIssueStateIsIsolated(t *testing.T) {
 		t.Fatalf("Bob state leaked Alice pin: status=%d body=%s", bob.Code, bob.Body.String())
 	}
 	session := agentRequest(t, handler, http.MethodGet, "/api/v1/me/state", nil, "agent-token")
-	if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's state: status=%d body=%s, want 403 %s", session.Code, session.Body.String(), codeScopeRequired)
+	if session.Code != http.StatusForbidden || !strings.Contains(session.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's state: status=%d body=%s, want 403 %s", session.Code, session.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
@@ -2229,6 +2256,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 // A link to a tab of an issue that is a view of the issue (the dashboard's pages file: the
 // Activity tab, `dispatch://<KEY>/activity`) is an edge to the issue, as a link to the issue is.
 func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",

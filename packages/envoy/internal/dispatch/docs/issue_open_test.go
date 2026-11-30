@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Closing or reopening an issue changes every process's rooms of its documents (plan
@@ -115,27 +116,24 @@ func connectWithScope(t *testing.T, serverURL, artifactID, login, scope, text st
 // (connectBrowserAsync).
 func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text string) *docstest.Peer {
 	t.Helper()
-	granted, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), roomWait(t))
+	granted, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
 	if err != nil {
 		t.Fatalf("authenticate %s's browser: %v", login, err)
 	}
 	if granted != scope {
 		t.Fatalf("%s's browser was granted %q, want %q", login, granted, scope)
 	}
-	if err := peer.WaitForText(peerMarkdown, text, roomWait(t)); err != nil {
+	if err := peer.AwaitText(t, peerMarkdown, text); err != nil {
 		t.Fatalf("%s's browser: %v", login, err)
 	}
 	return peer
 }
 
-// requireEnds fails unless peer's socket is closed by its room within roomWait.
+// requireEnds fails unless the room closes peer's socket, waiting for that through the shared
+// wait (testwait.Receive).
 func requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	select {
-	case <-peer.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatalf("%s: the browser's socket was still open after %v", what, roomWait(t))
-	}
+	testwait.Receive(t, fmt.Sprintf("the room to close the browser's socket (%s)", what), peer.Ended)
 }
 
 // residentRoomMarkdown is what service's resident room of artifactID renders, "" with none resident.
@@ -375,7 +373,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	t.Helper()
 	ctx := context.Background()
 	through := persistence.Version(head)
-	stored, err := documentThrough(artifactID, through, storedUpdates(ctx, holder, artifactID, through), maxUpdateItems)
+	stored, err := documentThrough(nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -448,7 +446,7 @@ func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *http
 		Store:     database,
 		Events:    events.NewBroker(),
 		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
+		Origins:   testOrigins,
 		Settle:    time.Hour,
 		TestHooks: true,
 	})

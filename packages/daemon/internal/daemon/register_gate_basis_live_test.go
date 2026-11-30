@@ -316,7 +316,7 @@ func (r *registerGateBasisLive) world() {
 	if r.across {
 		r.setUnder(r.root, r.parent)
 	} else {
-		r.linkUnder(r.root, r.parent, false)
+		r.linkUnder(r.root, r.parent, false, 0)
 	}
 	r.writeDocument(r.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(r.parent.Key, "p2")}}))
 	if r.across {

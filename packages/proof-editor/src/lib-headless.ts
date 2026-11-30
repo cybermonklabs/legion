@@ -14,7 +14,7 @@
  */
 
 import { Editor, editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from '@milkdown/core';
-import { schema as commonmarkSchema } from '@milkdown/preset-commonmark';
+import { schema as commonmarkSchema, linkSchema } from '@milkdown/preset-commonmark';
 import { type BlockIdGenerator, blockIdSchemas, mintBlockId, withBlockIds } from './editor/schema/block-ids';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
 import {
@@ -43,6 +43,7 @@ import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
 import { remarkHoistNestedLinks } from './nested-links.js';
 import { remarkKeepAddressesWhole } from './whole-addresses.js';
+import { remarkWithoutEmptyTexts } from './without-empty-texts.js';
 import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from './html-blocks.js';
 import { remarkReadOnlyDirectives } from './read-only-directives.js';
@@ -87,8 +88,6 @@ export interface HeadlessProofOptions {
   blockId?: BlockIdGenerator;
   /** Typed block schema fetched from the document service before construction. */
   blockSchema?: BlockSchema;
-  /** Draws each typed block's DOM (its node spec's `toDOM`) for a host that serializes the
-   *  parsed document, as the live entry's option of the same name does. */
   renderBlock?: HostBlockRenderer;
   /** Read-only parse, for display: a container directive the block schema refuses is drawn as
    *  its literal fence lines around its formatted content, as is an accepted typed block whose
@@ -117,12 +116,10 @@ export interface HeadlessProofOptions {
  */
 let markOpens = 0;
 
-/** How many marks Milkdown's parser state has opened in this process so far. */
 export function milkdownMarkOpens(): number {
   return markOpens;
 }
 
-/** The parser states whose `openMark` counts into `markOpens`. */
 const markCountingStates = new WeakSet<object>();
 
 /** Makes `state`'s `openMark` count each call, the first time a runner is handed it: ParserState
@@ -138,12 +135,10 @@ function countMarkOpens(state: unknown): void {
   };
 }
 
-/** The parse side of a Milkdown node or mark spec, as this module reads it. */
 type MarkdownParsedSpec = {
   readonly parseMarkdown?: { readonly runner: (...args: never[]) => void };
 };
 
-/** `spec` as the schema holds it: a copy whose parse runner counts the marks it opens. */
 function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
   const parse = spec.parseMarkdown;
   if (parse === undefined) return spec;
@@ -183,6 +178,12 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   } as never);
 
   const plugins = [
+    // First, as the live editor uses it (./lib.ts), so `link` is the first mark the schema ranks.
+    // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
+    // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
+    // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
+    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
+    ...linkSchema,
     ...commonmarkSchema,
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
@@ -195,7 +196,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     ...dispatchMarkPlugins,
   ].flat();
 
-  for (const plugin of plugins) {
+  // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
+  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
+  // keeps rank 0.
+  for (const plugin of new Set(plugins)) {
     const runner = plugin(ctx);
     if (typeof runner === 'function') {
       // Schema plugins are async but typically complete synchronously.
@@ -288,7 +292,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
       },
-    } as RemarkStringifyOptions);
+    } as RemarkStringifyOptions)
+    // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
+    // back as the same words (./without-empty-texts.ts).
+    .use(remarkWithoutEmptyTexts);
   const serializer = SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
     doc: ProseMirrorNode,
   ) => string;

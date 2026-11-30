@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,24 +43,19 @@ func captureLog(t *testing.T) *logBuffer {
 // accessLines are the access-log lines a buffer holds, in order.
 func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+accesslog.Message+`"`) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return accesslogtest.Lines(logged.String())
 }
 
-// A person's read writes one line naming the route, the person and the answer, and no request
-// after it writes a second line for the same request.
+// A person's read writes one line naming the route, the person, the Host it was sent to as the
+// client wrote it and the answer, and no request after it writes a second line for the same
+// request.
 func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	seedTestProject(t, database)
 	logged := captureLog(t)
 
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACCESS", nil, "alice")
+	response := dispatchRequest(t, handler, http.MethodGet, "http://B.Example.Test:8443/api/v1/issues?project=ACCESS", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
@@ -71,6 +68,7 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 		`method=GET`,
 		`route=/api/v1/issues`,
 		`path=/api/v1/issues`,
+		`host=B.Example.Test:8443 `,
 		`caller_kind=user`,
 		`caller=alice`,
 		`status=200`,
@@ -124,14 +122,14 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	}
 }
 
-// A request no credential authenticates is logged with its refusal and no caller, so a flood of
-// refused requests is visible too.
+// A request no credential authenticates is logged with its refusal, its Host and no caller, so a
+// flood of refused requests is visible too, at the address it was sent to.
 func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler := newTestHandler(t)
 	logged := captureLog(t)
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil)
+	request := httptest.NewRequest(http.MethodGet, "http://old.example.test/api/v1/issues", nil)
 	request.Header.Set("Authorization", "Bearer not-a-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -142,7 +140,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	for _, want := range []string{`caller_kind=anonymous`, `status=401`} {
+	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("access-log line %q does not carry %q", lines[0], want)
 		}
@@ -189,6 +187,55 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("access-log line %q does not carry %q", lines[0], want)
 		}
+	}
+}
+
+// A list read with a routed issue reads the listener's session list, and its line says how long
+// that took as roster_wait_ms. The stored copy is stale at every read (a TTL of zero), so the read
+// waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
+// that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
+// count the statements their reads ran.
+func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	const late = 40 * time.Millisecond
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions" {
+			http.NotFound(w, r)
+			return
+		}
+		testwait.Pause(late)
+		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
+	}))
+	t.Cleanup(listener.Close)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Minute})
+	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, time.Minute
+	key := routedIssueKey(t, handler, "role:sre")
+	seedTestProject(t, database)
+	logged := captureLog(t)
+
+	routed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
+	if routed.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues?project=TEST = %d: %s", routed.Code, routed.Body.String())
+	}
+	rows := decodeBody[[]routedIssue](t, routed)
+	row := slices.IndexFunc(rows, func(issue routedIssue) bool { return issue.Key == key })
+	if row < 0 || reachText(rows[row].RouteStatus, rows[row].RouteHolder) != "live ses-sre" {
+		t.Fatalf("the list of TEST reads %+v, want %s live ses-sre: the read did not read the listener's answer", rows, key)
+	}
+	unrouted := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACCESS", nil, "alice")
+	if unrouted.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues?project=ACCESS = %d: %s", unrouted.Code, unrouted.Body.String())
+	}
+
+	lines := accessLines(t, logged)
+	if len(lines) != 2 {
+		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	if read := accesslogtest.Timings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
+		t.Errorf("the routed list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms and statements counted", read, late.Milliseconds())
+	}
+	if read := accesslogtest.Timings(t, lines[1]); read[3] != 0 || read[1] == 0 {
+		t.Errorf("the unrouted list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
 	}
 }
 
@@ -271,7 +318,8 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 // and the statement it chose as search_shape, in each shape a search takes: keywords alone,
 // keywords because no embedder answered, each of the three meaning statements, a broadened run
 // of a keyword and of a meaning search, and none for a query of stop words alone, which runs no
-// statement. The line holds no query text and no hash of it a reader could make without the key
+// statement. A keyword fallback is recorded separately from the original meaning shape.
+// The line holds no query text and no hash of it a reader could make without the key
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
@@ -320,6 +368,63 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 			requireNoQueryOnTheLine(t, line, shape.query)
 		})
 	}
+
+	t.Run("keyword fallback after a meaning timeout", func(t *testing.T) {
+		endSearchStatementsAt(t, 100*time.Millisecond)
+		release := holdMeaningStatements(t, database)
+		defer release()
+		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
+		line, key := sendSearch(t, handler, logged, "/api/v1/search", query, false)
+		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+			t.Errorf("the request line lost the original meaning statement's shape: %s", line)
+		}
+		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
+			t.Errorf("the request line did not record the keyword fallback: %s", line)
+		}
+		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every")
+		requireNoQueryOnTheLine(t, line, query)
+	})
+
+	t.Run("failed keyword fallback keeps the meaning timeout", func(t *testing.T) {
+		bound := 100 * time.Millisecond
+		endSearchStatementsAt(t, bound)
+		settings := searchKeywordScan
+		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { searchKeywordScan = settings })
+		release := holdMeaningStatements(t, database)
+		defer release()
+		before := len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q=lighthouse&kind=issue"))
+		requireSearchTimedOut(t, answer, bound, issue.Key)
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
+		}
+		key, found := horizontest.Field(lines[0], "search_key")
+		if !found || key == "" {
+			t.Fatalf("fallback request line has no search key: %s", lines[0])
+		}
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
+	})
+}
+
+// requireSearchWarning checks the warning that belongs to the request identified by key.
+func requireSearchWarning(t *testing.T, logged *logBuffer, message, key, shape string) {
+	t.Helper()
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if !strings.Contains(line, `msg="`+message+`"`) {
+			continue
+		}
+		got, _ := horizontest.Field(line, "search_key")
+		if got != key {
+			continue
+		}
+		if gotShape, _ := horizontest.Field(line, "search_shape"); gotShape != shape {
+			t.Fatalf("%s lost the meaning statement shape: %s", message, line)
+		}
+		return
+	}
+	t.Fatalf("no %q warning for search_key=%s", message, key)
 }
 
 // requireNoQueryOnTheLine fails the test when line, a search's request line, carries the query

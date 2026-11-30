@@ -2725,10 +2725,18 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // decides from Dispatch's view of the issue the review is on whether a person's approval of a
 // parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
 // an approval a person made that is not Dispatch's carry of an earlier one (CarriedApproval) the
-// issue is read from Dispatch's detail, one read per such event, a read that fails leaving the
-// event to be retried. Every other review or version event — a session's or Dispatch's own review,
-// a changes request, a carried approval, a version — asks Dispatch nothing and is applied as
-// decoded, with no view, which queues nothing.
+// view is read from Dispatch, one read per such event, a read that fails leaving the event to be
+// retried. Every other review or version event — a session's or Dispatch's own review, a changes
+// request, a carried approval, a version — asks Dispatch nothing and is applied as decoded, with no
+// view, which queues nothing.
+//
+// The view is the issue's row in the listing of its project's parked labelled issues
+// (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and
+// no view where the listing holds no row of the issue: an issue that is not parked or carries no
+// label, which the approval cannot queue. The row holds each field the decision reads (status,
+// parent, label and primary document) and none of the issue's documents, asks or children, so the
+// read does not grow with one issue's history, as a read of the issue's detail (GetIssue), which
+// carries each version of each document, does.
 //
 // The view is the issue as it is now, so it cannot say whether the status changed after the
 // approval. For an approval that needs the issue's whole Dispatch event log
@@ -2739,17 +2747,22 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // person parked the root again, however late it is applied or replayed. That read is one paged
 // read of the issue's whole log, the same read labelSetter makes for an unrecorded issue's
 // admission event, made under the same AckWait bound the intake puts on the whole preparation, the
-// issue read's included. A failed read, or a log the daemon cannot decode, fails the preparation
-// with an error naming the key, so the event is delivered again, as a failed issue read is.
+// listing's read included. A failed read, or a log the daemon cannot decode, fails the preparation
+// with an error naming the key, so the event is delivered again, as a failed listing read is.
 func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
 	if !fact.PersonApproval() {
 		return fact, nil
 	}
-	issue, err := w.dispatch.GetIssue(ctx, fact.Key)
+	project, _, _ := strings.Cut(fact.Key, "-")
+	parked, err := w.dispatch.ParkedLabelled(ctx, project)
 	if err != nil {
-		return fact, fmt.Errorf("read %s from Dispatch before applying a person's approval of its document %s: %w", fact.Key, fact.ArtifactID, err)
+		return fact, fmt.Errorf("read the parked labelled issues of %s from Dispatch before applying a person's approval of document %s of %s: %w",
+			project, fact.ArtifactID, fact.Key, err)
 	}
-	fact.Issue = &issue
+	if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {
+		issue := parked[listed].Issue()
+		fact.Issue = &issue
+	}
 	if !fact.NeedsEventLog() {
 		return fact, nil
 	}
@@ -2771,16 +2784,13 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 // view. Its Dispatch chain is read up walk, the one cache over the listing (listingAncestry), and
 // no other root's is read again: the listing holds every queued root's own todo.
 //
-// The boot's listing reads GitHub for no repository. It runs inside the boot's
-// bounded reconcile (readinessAttempt(workflow.reconcile, bootTimeout, …), 30 s), and a
-// per-repository installation read can take up to reads().attempt, so the reads of tens of
-// todo issues on such repositories, or two slow ones, used that bound up: every read after it
-// failed at once and left its repository unread, and the boot attempt itself then failed on
-// DispatchTarget. Such a repository is left unread instead (leaveForRecovery), and the
-// refresher's recovery, which runs as soon as the boot is over, reads it outside any boot bound
-// and takes the issue from its own listing (recoverRepositories): the issue waits, and is not
-// dropped. A recorded issue the listing resolves to another repository is left the same way, to
-// the follow the boot asks for (prepareRecorded), since the recovery takes no recorded issue.
+// The boot's listing reads GitHub for no repository. The reconcile has one deadline
+// (admissionReconcileBound), and per-repository installation reads would spend that budget
+// before the admission transaction finishes. The listing leaves the repository unread
+// (leaveForRecovery), and the refresher reads it outside the boot deadline and takes the
+// issue from its own listing (recoverRepositories).
+// A recorded issue the listing resolves to another repository waits for the follow the
+// boot requests (prepareRecorded), since the recovery takes no recorded issue.
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {

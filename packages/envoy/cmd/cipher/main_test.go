@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
@@ -455,10 +455,9 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 // placeholder project, so every line that names a source carries a store as a deployed broker's
 // would.
 var fakeSettings = Settings{
-	Store:         secrets.StoreGCP,
+	Store:         gcp.Name,
 	SecretsPrefix: "projects/000000000000/secrets/agent-secrets-",
-	KMSKeyName:    "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets",
-	GCPProject:    "000000000000",
+	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
 }
 
 // fakeSourceText is the source the CLI names for a line about a secret from this fake broker: its
