@@ -301,6 +301,7 @@ In a pod every role runs as one user, so this keeps out another user and not ano
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
 The leak guard's own visibility reads and `gh api rate_limit` read no help at all.
+`legion gh` adds `--interval 60` to a `gh run watch` that gives no interval or a last one under 60 seconds, so a watch polls GitHub at most once a minute; it passes every other argument as given, and prints one line on standard error saying so.
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
@@ -1177,8 +1178,8 @@ provider_keys:
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
-  nothing, or is readable by its group or others refuses the boot, naming the variable and the
-  file. Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
+  nothing, or is readable by its group or others refuses the boot, naming the entry and the file.
+  Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
@@ -1190,6 +1191,12 @@ provider_keys:
   a digit), as every provider's variable is: one with a lowercase letter refuses the load as
   `provider_keys entry <n>: its key (the variable OMP reads) must be an upper-case environment
   variable name …`, so rename it, and the `models.yml` or overlay that reads it, to upper case.
+  The daemon treats a variable as token-shaped if it contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes.
+  Both checks ignore case.
+  For a token-shaped variable, the loader uses `the variable of entry <n>` or `provider_keys entry <n>` instead of the variable name.
+  At boot, refusals to read a key from a file or secretsd, refusals to write the key's file, and human-tier warnings use `provider_keys entry <n>` for a token-shaped variable and `provider_keys.<VAR>` otherwise.
+  Entry numbers start at 1.
+  A write or removal error uses `[the variable name]` for a token-shaped filename in the provider keys directory.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
   its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1` and
   an empty `LEGION_SLACK_CHANNELS`, and supervises it like a root architect. It needs
@@ -1221,11 +1228,11 @@ issue a jj workspace of it at `<state_dir>/workspaces/<owner>/<repo>/<issue, low
 bookmark `legion/<ISSUE>`. The first provision of a repository clones it with the implement App's
 installation token, handed to git through a one-shot 0600 credential helper under the state
 directory. Every launch first makes sure its issue's workspace is there: a claim resumed,
-relaunched or recovered, as well as a new one, is provisioned when its directory is missing or its
-checkout never finished (it holds no sparse pattern, read with `jj sparse list
---ignore-working-copy`; a workspace an agent narrowed keeps its patterns), checking out
-`legion/<ISSUE>` when GitHub has it. A launch waits for a provision or removal of the same issue
-that is under way.
+relaunched or recovered, as well as a new one, is provisioned when its directory is missing, when
+its checkout never finished (it holds no sparse pattern, read with `jj sparse list
+--ignore-working-copy`; a workspace an agent narrowed keeps its patterns), or when its checkout
+finished and the checkout marker below is still on it, checking out `legion/<ISSUE>` when GitHub
+has it. A launch waits for a provision or removal of the same issue that is under way.
 
 Provisions of different issues run side by side. Everything a provision does to the shared clone
 runs under the clone's one store lock: a fetch of the default branch and the issue's branch alone,
@@ -1233,11 +1240,25 @@ the workspace's registration with no files (`jj workspace add --sparse-patterns 
 bookmark, and the clone's git configuration. The checkout of the working copy (`jj sparse reset`
 in the new workspace) writes only that workspace and runs with the lock released; at most 16
 checkouts run at once, and a provision waiting on its repository's store lock holds no place
-among them. A workspace whose checkout never finished is checked out by its next provision, which
-its next launch runs. A removal takes the issue's turn and holds the store lock only for its jj
-commands on the clone and the move of the workspace aside to `<dir>.removing`; the directory is
-deleted after the lock is released, and a `<dir>.removing` a crash left is cleared by the issue's
-next removal.
+among them. Right after `jj workspace add` registers a fresh workspace, before any later step of
+the provision, `Provision` writes `.jj/legion-checkout` without following a link, and removes it
+once a `jj sparse reset` succeeds. A daemon stopped between the checkout's end and that removal
+leaves the marker on a whole workspace; the next launch provisions that workspace before its pane
+starts, and the provision removes the marker and nothing else, so no pane works beside a marker.
+A workspace whose provision failed or was cut short anywhere between that add and its checkout's
+end holds no sparse pattern and keeps that marker; no pane starts before `Provision` returns, so
+its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` where
+the stopped provision set it on the working-copy commit, renaming the directory aside to
+`<dir>.removing`, forgetting the workspace in the shared clone and removing its git worktree
+entry — logged as `workspace-reset` on Kubernetes), adds it again from nothing
+(`workspace-registration`), and, with the lock released, deletes `<dir>.removing` without
+following a link (`workspace-delete`) before checking out (`jj sparse reset`). A workspace with no
+sparse patterns and no marker (one whose patterns an agent cleared, or one an earlier release
+registered) keeps its untracked files and gets no marker. A removal takes the issue's turn and
+holds the store lock only for its jj commands on the clone and the move of the workspace aside to
+`<dir>.removing`; the directory is deleted after the lock is released. A `<dir>.removing` a crash
+left (from a removal, or a provision stopped after its `workspace-reset` renamed the directory
+aside) is deleted by the issue's next provision or removal before either takes the lock.
 
 A store may be made before the daemon's first boot, with the same jj the daemon uses, as the
 daemon's user: a colocated `jj git clone https://github.com/<owner>/<repo>` into the clone path,

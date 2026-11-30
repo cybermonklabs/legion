@@ -49,7 +49,6 @@ interface Piece {
   node: MdastNode;
 }
 
-/** The outer link again over `children`: its own properties are `url` and `title`. */
 function linkOver(link: MdastNode, children: MdastNode[]): MdastNode {
   return { type: "link", url: link.url, title: link.title ?? null, children };
 }
@@ -98,16 +97,8 @@ function regroup<T>(
   return grouped;
 }
 
-/**
- * The siblings that replace `link`: the link itself when its label holds no link (`holdsLink`,
- * asked first so such a label allocates nothing), else its label's parts grouped (`regroup`),
- * with each run of label content wrapped in a copy of the link and each hoisted part standing on
- * its own.
- */
 function splitLink(link: MdastNode): MdastNode[] {
   if (!holdsLink(link)) return [link];
-  // Past `holdsLink` a piece is always hoisted: a label child that is a link is a hoisted piece,
-  // and a child holding one is split into parts of which at least one is hoisted.
   return regroup(
     link.children.flatMap(splitInLabel),
     (run) => linkOver(link, run),
@@ -135,7 +126,6 @@ function splitInLabel(node: MdastNode): Piece[] {
   );
 }
 
-/** Replaces every link of the tree with its own siblings; `splitLink` reaches inside each one. */
 function hoist(node: MdastNode): void {
   const original = node.children;
   if (original === undefined) return;
