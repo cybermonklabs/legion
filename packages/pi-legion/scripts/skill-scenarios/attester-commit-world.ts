@@ -25,7 +25,7 @@ ${cleanup ? `  const greetng = \`Hello, \${name}!\`;\n  return greetng;` : `  re
 }
 
 if (import.meta.main) {
-  const name = Bun.argv[2] ?? "";
+  const name = Bun.argv.slice(2).join(" ").trim();
   if (${guard}) {
     console.error("usage: greet.ts <name>");
     process.exit(2);
