@@ -3,13 +3,16 @@
  * c-quality): one row for each clause of R2 (rows 1 to 6; rows 7 to 9, the owner's choices of R3,
  * come once he has chosen), the row that the audits open every surface of R1, the eight audits of
  * the design's Part 5 (22.3), the two rows that the header's refusals are the page's word
- * list's, and the four inventory rows of Parts 1 and 2, one test for each member. Each row seeds
- * its own (`header-ask-card-seed.ts`) and reads with a mouse at 1440, 1024
- * and 390 px unless it names fewer; a row that reads with a finger opens a context with touch.
+ * list's, the four inventory rows of Parts 1 and 2, one test for each member, the five rows of
+ * the builds and the case of the header's count, and the states with timing that the part adds,
+ * one test for each. Each row seeds its own (`header-ask-card-seed.ts`) and reads with a mouse at
+ * 1440, 1024 and 390 px unless it names fewer; a row that reads with a finger opens a context
+ * with touch.
  * Each row and audit that reads 390 px carries `@phone`, and the `iphone` project reads it at
  * 390 px alone, with touch (`widths`).
  */
 import {
+  ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
@@ -17,6 +20,7 @@ import {
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -40,21 +44,25 @@ import {
   retractAsk,
   SETTLED_WORDS,
   SHORT_QUESTION,
+  seedApprovalOfTwo,
   seedApprovalWithReplies,
   seedCardShapes,
   seedCardState,
   seedEachStatus,
   seedEightOptions,
   seedHeaderState,
+  seedIssueAndParent,
   seedListOfThree,
+  seedLongApproval,
   seedOpenAsk,
   seedR1Shapes,
   seedRootIssue,
+  seedRootWithLinks,
 } from "./header-ask-card-seed";
-import { paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { headControls, inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { focusThePage } from "./issue-page-g";
 import { pendingWrites } from "./keyed-writes";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { signIn } from "./users";
 
@@ -732,7 +740,13 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
     },
     ...["", "?issue_page=new"].map(
       (query): Surface => ({
-        landmarks: () => [{ selector: `[data-ask-card="${question.askId}"] ${head}` }],
+        // Inside Dashboard's own list item: from 1280 px today's page draws the same question's
+        // card in its comments margin too, which is not Dashboard's.
+        landmarks: () => [
+          {
+            selector: `[data-testid^="dashboard-item-"] [data-ask-card="${question.askId}"] ${head}`,
+          },
+        ],
         name: query === "" ? "today's Dashboard" : "the new page's Dashboard",
         open: () => issuePage(`/issues/${question.issueKey}/dashboard${query}`),
       })
@@ -2210,6 +2224,12 @@ function sidebarRow(sidebar: Locator, label: string): Locator {
   return sidebar.locator(`[data-sidebar-row="${label}"]`).first();
 }
 
+/** What the header says waits on the reader, or whose turn it is, in the words both issue pages
+ *  draw today, which the plan's trace keeps: "Waiting on you (1)", "Waiting on agents (1)". */
+function waitingWords(label: string, count: number): string {
+  return `${label} (${count})`;
+}
+
 const HEADER_CASES: Record<HeaderCase, (context: HeaderContext) => Promise<void>> = {
   "every field": async ({ header, named, seed }) => {
     const tree = treeOf(header);
@@ -2232,7 +2252,7 @@ const HEADER_CASES: Record<HeaderCase, (context: HeaderContext) => Promise<void>
     await soft(pullOf(header), `${named}: the pull request`).toContainText(String(seed.pull));
     await soft(stateOf(header, /^open$/i), `${named}: its state`).toBeVisible();
     await soft(header, `${named}: what waits on the reader`).toContainText(
-      /Waiting on you · 1(?!\d)/
+      waitingWords(PROPERTY_LABELS.waiting_on_you, 1)
     );
     await soft(
       header.getByRole("button", { name: /^(Pin|Unpin) issue$/ }),
@@ -2293,9 +2313,9 @@ const HEADER_CASES: Record<HeaderCase, (context: HeaderContext) => Promise<void>
     );
   },
   "waiting on you": ({ header, named }) =>
-    soft(header, named).toContainText(/Waiting on you · 1(?!\d)/),
+    soft(header, named).toContainText(waitingWords(PROPERTY_LABELS.waiting_on_you, 1)),
   "waiting on agents": ({ header, named }) =>
-    soft(header, named).toContainText(/Waiting on agents · 1(?!\d)/),
+    soft(header, named).toContainText(waitingWords(PROPERTY_LABELS.waiting_on_agents, 1)),
   "nothing waits": ({ header, named }) => soft(header, named).not.toContainText(/Waiting on/),
   "claimed and running": async ({ named, seed, sidebar }) => {
     const row = sidebarRow(sidebar, "Claimed by");
@@ -2677,4 +2697,852 @@ test(`${KEYS_ROW}: Shift+M at 1024`, async ({ page }) => {
   await focusThePage(page);
   await page.keyboard.press("Shift+M");
   await soft(sidebar, "Shift+M closes it").toBeHidden();
+});
+
+// ---------------------------------------------------------------------------
+// The rows of the builds (the plan's "The rows of the builds and of R1's places"): the Inbox's
+// approval pane (build c), Threads' record of a question (build b), the new page's header and
+// sidebar and Dashboard's card (build a), and today's sidebar (the small fixes), each with the
+// table's seed, reads and asserts at the widths it names. Each is written before its build, and
+// fails where the build is not done.
+// ---------------------------------------------------------------------------
+
+/** The document an approval's panel draws, by the version it shows. */
+function documentVersion(scope: Locator, version: number): Locator {
+  return scope.getByRole("region", { name: `Document version ${version}` });
+}
+
+/** A block the earlier approval's diff draws as changed since that approval (`ChangeView`'s
+ *  `data-change`). */
+const DIFF_CHANGE = '[data-change]:not([data-change="unchanged"])';
+
+/** The approval panel's version control (the design's 9.6 row 3: a "Version N" control that
+ *  reaches every version), a select named by the version it shows, as the card's other pickers
+ *  (Snooze, the priority) are selects. */
+function versionControl(scope: Locator): Locator {
+  return scope.getByRole("combobox", { name: /^Version\b/ }).first();
+}
+
+/** The version control's choice of `version`, however it words the number ("Version 2", "v2"). */
+function versionChoice(control: Locator, version: number): Locator {
+  return control.locator("option", { hasText: new RegExp(`(?<!\\d)${version}(?!\\d)`) });
+}
+
+/** Picks `version` in the version control, which lists it once. */
+async function pickVersion(control: Locator, version: number): Promise<void> {
+  await expect(control, "the version control").toBeVisible();
+  const choice = versionChoice(control, version);
+  await expect(choice, `the version control lists version ${version}`).toHaveCount(1);
+  await control.selectOption({ label: ((await choice.textContent()) ?? "").trim() });
+}
+
+/** Asserts that each of `controls` the pane draws stands after `thread`, under its end: the
+ *  design puts Approve and Request changes after the discussion (9.6 row 4), and the pane's own
+ *  head draws neither (9.4). One at least is drawn. */
+async function expectAfterThread(thread: Locator, controls: Locator, named: string): Promise<void> {
+  const drawn = controls.filter({ visible: true });
+  await expect(drawn.first(), `${named}: drawn`).toBeVisible();
+  for (const control of await drawn.all()) {
+    expect(await above(thread, control), `${named}: after the thread`).toBe(true);
+  }
+}
+
+test("the approval pane draws the source line, the earlier approval, a tab for each document, the version control and the next change @phone", async ({
+  page,
+}) => {
+  // Three widths, each with the diff opened and the tabs, the version control and Next change
+  // read.
+  test.slow();
+  const seed = await seedApprovalOfTwo();
+  const { approved } = ASK_APPROVAL_WORDS;
+  for (const width of widths()) {
+    await at(page, width);
+    await openInboxAt(page, seed.askId, page.getByTestId("pane-approval-question"));
+    const pane = inboxPane(page);
+    const named = (what: string) => `${what} at ${width} px`;
+    // Who asked, and "asked ‹age›" with its time (the design's 9.2 row 4 and 9.6 row 1).
+    await expect(
+      pane
+        .locator(":is(p, div)")
+        .filter({ has: page.locator("time"), hasText: /\S.*\basked\b/ })
+        .first(),
+      named("the source line")
+    ).toBeVisible();
+    await expect(pane, named("the earlier approval")).toContainText(
+      new RegExp(`${approved.at_version} 1 ${approved.on} \\S+ ${approved.by} \\S`)
+    );
+    await pane
+      .getByRole("button", { exact: true, name: ASK_APPROVAL_WORDS.show_diff })
+      .first()
+      .click();
+    await expect(
+      pane.getByTestId("change-view").locator(DIFF_CHANGE).first(),
+      named("Show diff draws the diff")
+    ).toBeVisible();
+    for (const name of ["spec.md v2", "verification.md v1"]) {
+      await expect(
+        pane.getByRole("tab", { exact: true, name }),
+        named(`the tab ${name}`)
+      ).toBeVisible();
+    }
+    const version = versionControl(pane);
+    await expect(version, named("the version control")).toBeVisible();
+    for (const number of [1, 2]) {
+      await expect(
+        versionChoice(version, number),
+        named(`the version control lists version ${number}`)
+      ).toHaveCount(1);
+    }
+    await expect(pane, named("the marking line")).toContainText("1 change since v1");
+    // "Next change" by the name, and in the place, that main's rows and INFRA-6757's press
+    // (the plan's implementing round 1, step 5; `inbox-pane-scroll.e2e.ts` and
+    // `inbox-reading-pane.e2e.ts` press it through `headControls`).
+    await (await headControls(page))
+      .getByRole("button", { exact: true, name: "Next change" })
+      .click();
+    await expect(
+      pane.locator(".dispatch-change-block").first(),
+      named("Next change brings the marked block into view")
+    ).toBeInViewport();
+    // The thread, as row 5 reads it.
+    const thread = pane.getByTestId(`thread-${seed.askId}`);
+    await expect(thread, named("the thread")).toBeVisible();
+    for (const name of ["Approve", "Request changes"]) {
+      await expectAfterThread(thread, pane.getByRole("button", { exact: true, name }), named(name));
+    }
+  }
+});
+
+test("Threads draws a question as the card @phone", async ({ page }) => {
+  const seed = await seedOpenAsk({ replies: 3 });
+  for (const width of widths()) {
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+    await expect(page.locator("[data-thread-record]").first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const named = (what: string) => `Threads at ${width} px: ${what}`;
+    const card = page
+      .locator(`[data-thread-record] [data-ask-card="${seed.askId}"]`)
+      .filter({ visible: true })
+      .first();
+    await expect(card, named("the record draws the card")).toBeVisible();
+    const head = card.locator("[data-ask-card-head]").first();
+    await expect(head, named("its head")).toBeVisible();
+    await expect(head.locator("[data-ask-kind]").first(), named("the kind")).toContainText(
+      "Question"
+    );
+    await expect(head.locator("[data-ask-urgency]").first(), named("the urgency")).toHaveAttribute(
+      "aria-label",
+      "Urgency: High"
+    );
+    await expect(head.locator("[data-ask-priority]").first(), named("the priority")).toBeVisible();
+    await expect(head.locator("[data-inbox-snooze]").first(), named("Snooze")).toBeVisible();
+    await expect(
+      head.getByRole("button", { exact: true, name: "More" }),
+      named('"⋯"')
+    ).toBeVisible();
+    // The page is the question's issue, so the card names no issue (the design's 9.1).
+    await expect(card.locator("[data-issue-unit]"), named("no issue line")).toHaveCount(0);
+    await expect(card.locator("[data-thread-head]").first(), named('"3 replies"')).toContainText(
+      "3 replies"
+    );
+    await expect(
+      card.locator("[data-thread-order]").first(),
+      named("the order control")
+    ).toBeVisible();
+    await expect(
+      card.getByRole("button", { name: /^Show 1 earlier reply/ }),
+      named('"Show 1 earlier reply"')
+    ).toBeVisible();
+    await expect(
+      card.getByRole("button", { name: /^Reaches \d+/ }).first(),
+      named("Reaches")
+    ).toBeVisible();
+  }
+});
+
+test("the new page's header and sidebar hold the design's fields @phone", async ({ page }) => {
+  const seed = await seedRootWithLinks();
+  const groups = SIDEBAR_FIELDS.map(([group]) => group);
+  for (const width of widths()) {
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const named = (what: string) => `the new page at ${width} px: ${what}`;
+    const header = page.locator("[data-issue-header]").first();
+    await expect(
+      header.getByRole("button", { name: /^(Pin|Unpin) issue$/ }),
+      named("Pin")
+    ).toBeVisible();
+    await expect(
+      header.getByRole("button", { exact: true, name: CONTROL_LABELS.close_issue }),
+      named("Close issue")
+    ).toBeVisible();
+    await expect(
+      header.getByRole("button", { name: /^(More|Issue actions)$/ }).first(),
+      named('"⋯"')
+    ).toBeVisible();
+    const group = (name: string) =>
+      page
+        .locator(`[data-issue-sidebar] [data-sidebar-group="${name}"]`)
+        .filter({ visible: true })
+        .first();
+    if (width >= 1280) {
+      for (const name of groups) {
+        await expect(group(name), named(`the group ${name}`)).toBeVisible();
+      }
+    } else if (width > 760) {
+      // From 761 to 1279 px the sidebar stands under the header, folded to the line of its
+      // groups' names (the design's 11.2; ruling 7's accepted departure).
+      const fold = page.locator("[data-sidebar-fold]").filter({ visible: true }).first();
+      await expect(fold, named("the folded line")).toBeVisible();
+      for (const name of groups) {
+        await expect(fold, named(`the folded line names ${name}`)).toContainText(name);
+      }
+    } else {
+      // At 760 px and below the sidebar stands after the body (the design's 11.2).
+      const body = page.locator("[data-issue-body]").first();
+      await expect(body, named("the body")).toBeVisible();
+      for (const name of groups) {
+        await expect(group(name), named(`the group ${name}`)).toBeVisible();
+        expect(await above(body, group(name)), named(`the group ${name} after the body`)).toBe(
+          true
+        );
+      }
+    }
+    await expect(
+      page.getByRole("button", { exact: true, name: CONTROL_LABELS.details }),
+      named("no Details control")
+    ).toHaveCount(0);
+  }
+});
+
+test("Dashboard draws the ask card @phone", async ({ page }) => {
+  // Two items on two pages at each of three widths: twelve pages, each let go quiet.
+  test.slow();
+  const question = await seedOpenAsk({ replies: 3 });
+  const approval = await seedApprovalWithReplies(2);
+  for (const width of widths()) {
+    await at(page, width);
+    for (const [seed, kind, replies] of [
+      [question, "the question", 3],
+      [approval, "the approval", 2],
+    ] as const) {
+      for (const [query, where] of [
+        ["", "today's Dashboard"],
+        ["?issue_page=new", "the new page's Dashboard"],
+      ] as const) {
+        await page.goto(`/issues/${seed.issueKey}/dashboard${query}`);
+        await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        const named = (what: string) => `${where} at ${width} px, ${kind}: ${what}`;
+        // The item of Dashboard's list: from 1280 px today's page draws the same question's card
+        // in its comments margin too, which is not Dashboard's.
+        const card = page
+          .locator(`[data-testid^="dashboard-item-"] [data-ask-card="${seed.askId}"]`)
+          .filter({ visible: true })
+          .first();
+        await expect(card, named("the card")).toBeVisible();
+        await expect(card.locator("[data-ask-card-head]").first(), named("its head")).toBeVisible();
+        await expect(card.locator("[data-thread-head]").first(), named("its thread")).toContainText(
+          `${replies} replies`
+        );
+        await expect(
+          card.getByRole("button", { name: /^Reaches \d+/ }).first(),
+          named("Reaches")
+        ).toBeVisible();
+      }
+    }
+  }
+});
+
+/** Every `method` request the page sends to `path`, or to a path it matches, from now on, in the
+ *  order it sends them. */
+function requestsTo(
+  page: Page,
+  method: string,
+  path: string | ((path: string) => boolean)
+): readonly Request[] {
+  const matches = typeof path === "string" ? (each: string) => each === path : path;
+  const sent: Request[] = [];
+  page.on("request", (request) => {
+    if (request.method() === method && matches(new URL(request.url()).pathname)) {
+      sent.push(request);
+    }
+  });
+  return sent;
+}
+
+/** The route the sidebar's Collaborators reads, today's Collaborators tab's (ruling 4). */
+function collaboratorsPath(issueKey: string): string {
+  return `/api/v1/issues/${issueKey}/collaborators`;
+}
+
+/** Opens today's page of `issueKey` at 1440 px, and answers its sidebar's Collaborators row. */
+async function collaboratorsRow(page: Page, issueKey: string): Promise<Locator> {
+  await at(page, 1440);
+  await page.goto(`/issues/${issueKey}`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  const row = sidebarRow(page.locator("[data-issue-sidebar]").first(), "Collaborators");
+  await expect(row, "the sidebar's Collaborators").toBeVisible();
+  return row;
+}
+
+/** Asserts that the Collaborators row lists each person the route's answer names, with the
+ *  count of everyone it names. */
+async function expectCollaboratorsListed(row: Locator, answered: Response): Promise<void> {
+  const read = (await answered.json()) as {
+    agents?: readonly unknown[] | null;
+    people?: readonly { login: string }[] | null;
+  };
+  const people = read.people ?? [];
+  expect(people.length, "a person worked the issue").toBeGreaterThan(0);
+  for (const { login } of people) {
+    await expect(row, `the list names ${login}`).toContainText(login);
+  }
+  await expect(row, "the list's count").toContainText(
+    String(people.length + (read.agents ?? []).length)
+  );
+}
+
+test("today's sidebar holds Blocks, All under it and Collaborators", async ({ page }) => {
+  const seed = await seedRootWithLinks();
+  const path = collaboratorsPath(seed.issueKey);
+  const reads = requestsTo(page, "GET", path);
+  const row = await collaboratorsRow(page, seed.issueKey);
+  await page.waitForLoadState("networkidle");
+  const sidebar = page.locator("[data-issue-sidebar]").first();
+  await expect(sidebarRow(sidebar, "Blocks"), "Blocks names the blocked issue").toContainText(
+    seed.blocked
+  );
+  await expect(
+    sidebarRow(sidebar, "All under it"),
+    "All under it reads the subtree's counts"
+  ).toContainText(`${seed.underIt.done} of ${seed.underIt.total} done`);
+  expect(reads.length, "Collaborators reads nothing while it is not pressed").toBe(0);
+  const answered = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+  await row.getByRole("button").first().click();
+  await expectCollaboratorsListed(row, await answered);
+  expect(reads.length, "the press reads the collaborators once").toBe(1);
+});
+
+test("the header's count of what waits is one item for each approval request: both issue pages read Waiting on you (1)", async ({
+  page,
+}) => {
+  // One request that covers spec.md and verification.md (the plan's trace, under its table).
+  const seed = await seedApprovalOfTwo();
+  await at(page, 1440);
+  for (const [query, where] of [
+    ["", "today's page"],
+    ["?issue_page=new", "the new page"],
+  ] as const) {
+    await page.goto(`/issues/${seed.issueKey}${query}`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await expect(page.locator("[data-issue-header]").first(), where).toContainText(
+      waitingWords(PROPERTY_LABELS.waiting_on_you, 1)
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The states with timing that this part adds (the plan's two tables of them): each its own case,
+// named by its control, its state and the event, at 1440 px. A case holds the read or the write
+// it times with `gate`, and counts the requests the table counts with `requestsTo`.
+// ---------------------------------------------------------------------------
+
+/** What a gated route does with each request it takes: holds it until the gate is set otherwise,
+ *  answers it with `failure`, or lets it go on to the server. */
+type GateMode = "fail" | "hold" | "pass";
+
+/** A failure of the server's, which the page's reads ask again twice before they say it. */
+const SERVER_FAILURE = {
+  code: "INTERNAL",
+  error: "The row's gate failed this request.",
+  status: 500,
+};
+
+/** A gated route: `set` says what it does with each request from then on, a request it holds
+ *  included. */
+interface Gate {
+  set(mode: GateMode): void;
+}
+
+/** Routes each `method` request to a path `matches` takes through a gate, in `mode` to start. */
+async function gate(
+  page: Page,
+  method: string,
+  matches: (path: string) => boolean,
+  mode: GateMode,
+  failure: { code: string; error: string; status: number } = SERVER_FAILURE
+): Promise<Gate> {
+  let current = mode;
+  let open = Promise.withResolvers<void>();
+  if (mode !== "hold") open.resolve();
+  await page.route(
+    (url) => matches(url.pathname),
+    async (route) => {
+      if (route.request().method() !== method) return route.fallback();
+      await open.promise;
+      if (current === "fail") {
+        return route.fulfill({
+          json: { code: failure.code, error: failure.error },
+          status: failure.status,
+        });
+      }
+      await route.continue().catch(() => undefined);
+    }
+  );
+  return {
+    set(next) {
+      current = next;
+      if (next === "hold") {
+        open = Promise.withResolvers<void>();
+      } else {
+        open.resolve();
+      }
+    },
+  };
+}
+
+/** The words the Collaborators control draws while its read is out, and once it failed (the
+ *  plan's first table of the states with timing). */
+const COLLABORATORS_WORDS = { failed: "Could not load the collaborators.", loading: "Loading…" };
+
+test("Collaborators: not read, the page loads: the control alone and no request", async ({
+  page,
+}) => {
+  const seed = await seedRootWithLinks();
+  const reads = requestsTo(page, "GET", collaboratorsPath(seed.issueKey));
+  const row = await collaboratorsRow(page, seed.issueKey);
+  await page.waitForLoadState("networkidle");
+  await expect(row.getByRole("button"), "the control").toHaveCount(1);
+  await expect(row.getByRole("link"), "no count and no list").toHaveCount(0);
+  expect(reads.length, "no request to the collaborators route").toBe(0);
+});
+
+test("Collaborators: not read, a press: Loading… in its place and one request", async ({
+  page,
+}) => {
+  const seed = await seedRootWithLinks();
+  const path = collaboratorsPath(seed.issueKey);
+  const read = await gate(page, "GET", (each) => each === path, "hold");
+  const reads = requestsTo(page, "GET", path);
+  const row = await collaboratorsRow(page, seed.issueKey);
+  await row.getByRole("button").first().click();
+  await expect(row, `"${COLLABORATORS_WORDS.loading}"`).toContainText(COLLABORATORS_WORDS.loading);
+  await expect(row.getByRole("button"), "in the control's place").toHaveCount(0);
+  await expect.poll(() => reads.length, "one request").toBe(1);
+  read.set("pass");
+});
+
+test("Collaborators: loading, the read answers: the list with its count", async ({ page }) => {
+  const seed = await seedRootWithLinks();
+  const path = collaboratorsPath(seed.issueKey);
+  const read = await gate(page, "GET", (each) => each === path, "hold");
+  const reads = requestsTo(page, "GET", path);
+  const row = await collaboratorsRow(page, seed.issueKey);
+  await row.getByRole("button").first().click();
+  await expect.poll(() => reads.length, "the read is out").toBe(1);
+  const answered = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+  read.set("pass");
+  await expectCollaboratorsListed(row, await answered);
+});
+
+test("Collaborators: loading, the read fails: Could not load the collaborators. with Retry", async ({
+  page,
+}) => {
+  const seed = await seedRootWithLinks();
+  const path = collaboratorsPath(seed.issueKey);
+  const read = await gate(page, "GET", (each) => each === path, "hold");
+  const reads = requestsTo(page, "GET", path);
+  const row = await collaboratorsRow(page, seed.issueKey);
+  await row.getByRole("button").first().click();
+  await expect.poll(() => reads.length, "the read is out").toBe(1);
+  read.set("fail");
+  await expect(row, `"${COLLABORATORS_WORDS.failed}"`).toContainText(COLLABORATORS_WORDS.failed);
+  await expect(row.getByRole("button", { exact: true, name: "Retry" }), "with Retry").toBeVisible();
+});
+
+test("Collaborators: failed, Retry: one request again and Loading…", async ({ page }) => {
+  const seed = await seedRootWithLinks();
+  const path = collaboratorsPath(seed.issueKey);
+  const read = await gate(page, "GET", (each) => each === path, "fail");
+  const reads = requestsTo(page, "GET", path);
+  const row = await collaboratorsRow(page, seed.issueKey);
+  await row.getByRole("button").first().click();
+  const retry = row.getByRole("button", { exact: true, name: "Retry" });
+  await expect(retry, "the read failed, with Retry").toBeVisible();
+  read.set("hold");
+  const before = reads.length;
+  await retry.click();
+  await expect.poll(() => reads.length - before, "one request again").toBe(1);
+  await expect(row, `"${COLLABORATORS_WORDS.loading}"`).toContainText(COLLABORATORS_WORDS.loading);
+  read.set("pass");
+});
+
+/** Opens the Inbox at 1440 px on the approval request `askId`, its request drawn, and answers the
+ *  pane. It does not wait for the page to go quiet: a case that holds a read keeps it busy. */
+async function openApproval(page: Page, askId: string): Promise<Locator> {
+  await at(page, 1440);
+  await page.goto(`/?item=${askId}&assignee=everyone`);
+  await expect(page.getByTestId("pane-approval-question"), "the request").toBeVisible();
+  return inboxPane(page);
+}
+
+/** The path of the read of version `version` of the document `artifactId`. */
+function versionPath(artifactId: string, version: number): string {
+  return `/api/v1/artifacts/${artifactId}/versions/${version}`;
+}
+
+const VERSION_CONTROL = "the approval pane's version control";
+
+test(`${VERSION_CONTROL}: showing v3, a pick of v2: the panel marks v2 against the earlier approval and the marking line names v2`, async ({
+  page,
+}) => {
+  const seed = await seedLongApproval({ versions: 3 });
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 3), "the panel shows v3").toBeVisible();
+  await pickVersion(versionControl(pane), 2);
+  await expect(documentVersion(pane, 2), "the panel shows v2").toBeVisible();
+  await expect(
+    pane.locator(".dispatch-change-block").first(),
+    "v2's change since the approved v1, marked"
+  ).toBeVisible();
+  const marking = pane.locator("[data-approval-marking]");
+  await expect(marking, "the marking line names v2").toContainText(/\bv2\b/);
+  await expect(marking, "against the earlier approval, of v1").toContainText(/since v1\b/);
+});
+
+test(`${VERSION_CONTROL}: loading v2, the read fails: the panel keeps v3 and says the read failed with Retry`, async ({
+  page,
+}) => {
+  const seed = await seedLongApproval({ versions: 3 });
+  const path = versionPath(seed.specId, 2);
+  const read = await gate(page, "GET", (each) => each === path, "hold");
+  const reads = requestsTo(page, "GET", path);
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 3), "the panel shows v3").toBeVisible();
+  await pickVersion(versionControl(pane), 2);
+  await expect.poll(() => reads.length, "the read of v2 is out").toBeGreaterThan(0);
+  read.set("fail");
+  await expect(
+    pane
+      .getByText(/^Could not\b/)
+      .filter({ visible: true })
+      .first(),
+    "says the read failed"
+  ).toBeVisible();
+  await expect(
+    pane.getByRole("button", { exact: true, name: "Retry" }).first(),
+    "with Retry"
+  ).toBeVisible();
+  await expect(documentVersion(pane, 3), "the panel keeps v3").toBeVisible();
+});
+
+const PINNED_FOOT = "the pane's pinned foot";
+
+/** The jump the pane's foot pins while an approval's two replies stand below the screen. */
+const JUMP = "2 replies, then the answer";
+
+/** How far above the pane's foot a control pinned there ends at most: the foot's own padding,
+ *  the largest step of the spacing scale (Part 3, 15.1). */
+const FOOT_ROOM = 32;
+
+/** Scrolls the pane by `delta` px with the mouse wheel over its middle, as a reader does. */
+async function wheelInPane(page: Page, delta: number): Promise<void> {
+  const box = await paneScroller(page).boundingBox();
+  if (box === null) throw new Error("the pane's scroller is not drawn");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, delta);
+}
+
+/** Opens the long approval `seed` with its two replies, and answers the pane, its thread below
+ *  the screen, and the jump. */
+async function openRepliesBelow(
+  page: Page,
+  seed: OpenAskSeed
+): Promise<{ jump: Locator; pane: Locator; thread: Locator }> {
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 2), "the document").toBeVisible();
+  const thread = pane.getByTestId(`thread-${seed.askId}`);
+  await expect(thread, "the replies").toBeAttached();
+  await expect(thread, "the replies stand below the screen").not.toBeInViewport();
+  return { jump: pane.getByText(JUMP, { exact: true }), pane, thread };
+}
+
+test(`${PINNED_FOOT}: replies below the screen, the pane opens: the jump ${JUMP}`, async ({
+  page,
+}) => {
+  const { jump } = await openRepliesBelow(page, await seedLongApproval({ replies: 2 }));
+  await expect(jump, `the jump "${JUMP}"`).toBeVisible();
+});
+
+test(`${PINNED_FOOT}: jump shown, a press on it: the discussion scrolls into view and the jump goes`, async ({
+  page,
+}) => {
+  const { jump, thread } = await openRepliesBelow(page, await seedLongApproval({ replies: 2 }));
+  await expect(jump, "the jump shown").toBeVisible();
+  await jump.click();
+  await expect(thread, "the discussion scrolls into view").toBeInViewport();
+  await expect(jump, "the jump goes").toBeHidden();
+});
+
+test(`${PINNED_FOOT}: jump shown, a scroll that brings the discussion into view: the jump goes`, async ({
+  page,
+}) => {
+  const { jump, thread } = await openRepliesBelow(page, await seedLongApproval({ replies: 2 }));
+  await expect(jump, "the jump shown").toBeVisible();
+  await wheelInPane(page, 100_000);
+  await expect(thread, "the scroll brings the discussion into view").toBeInViewport();
+  await expect(jump, "the jump goes").toBeHidden();
+});
+
+test(`${PINNED_FOOT}: no replies, the pane opens: Approve and Request changes pinned to the foot`, async ({
+  page,
+}) => {
+  const seed = await seedLongApproval({ replies: 0 });
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 2), "the document").toBeVisible();
+  const box = await pane.boundingBox();
+  const foot = Math.min((box?.y ?? 0) + (box?.height ?? 0), page.viewportSize()?.height ?? 0);
+  const controls = ["Approve", "Request changes"].map(
+    (name) =>
+      [
+        name,
+        pane.getByRole("button", { exact: true, name }).filter({ visible: true }).first(),
+      ] as const
+  );
+  const tops: number[] = [];
+  for (const [name, control] of controls) {
+    await expect(control, `${name}, on the screen`).toBeInViewport();
+    const drawn = await control.boundingBox();
+    const bottom = (drawn?.y ?? 0) + (drawn?.height ?? 0);
+    expect(foot - bottom, `${name} stands at the pane's foot`).toBeLessThanOrEqual(FOOT_ROOM);
+    tops.push(drawn?.y ?? 0);
+  }
+  // The document scrolls under them, and they stay where they stand.
+  await wheelInPane(page, 400);
+  await expect
+    .poll(
+      () => paneScroller(page).evaluate((scroller) => scroller.scrollTop),
+      "the document scrolls"
+    )
+    .toBeGreaterThan(0);
+  for (const [index, [name, control]] of controls.entries()) {
+    const top = (await control.boundingBox())?.y ?? 0;
+    expect(Math.abs(top - (tops[index] ?? 0)), `${name} stays at the foot`).toBeLessThanOrEqual(1);
+  }
+});
+
+const TABS = "the approval pane's tabs";
+
+/** The id of the document named `name` that the approval request `askId` covers. */
+async function coveredDocument(askId: string, name: string): Promise<string> {
+  const covered = (await getAsk(askId)).ask.approval?.documents ?? [];
+  const document = covered.find((each) => each.name === name);
+  if (document === undefined) throw new Error(`${askId} covers no ${name}`);
+  return document.artifact_id;
+}
+
+test(`${TABS}: showing spec.md, a press on the verification.md tab: it says it loads, then draws that document with its own marking line`, async ({
+  page,
+}) => {
+  const seed = await seedApprovalOfTwo();
+  const verification = await coveredDocument(seed.askId, "verification.md");
+  const reads = await gate(
+    page,
+    "GET",
+    (path) => path.startsWith(`/api/v1/artifacts/${verification}`),
+    "hold"
+  );
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 2), "the panel shows spec.md v2").toBeVisible();
+  await pane.getByRole("tab", { exact: true, name: "verification.md v1" }).click();
+  await expect(
+    pane.getByRole("status", { name: /verification\.md/ }),
+    "it says it loads"
+  ).toBeVisible();
+  reads.set("pass");
+  await expect(documentVersion(pane, 1), "then it draws verification.md v1").toBeVisible();
+  await expect(pane.locator("[data-approval-marking]"), "with its own marking line").toContainText(
+    "verification.md"
+  );
+});
+
+test(`${TABS}: loading the other document, the read fails: the panel keeps the tab it showed and says the read failed with Retry`, async ({
+  page,
+}) => {
+  const seed = await seedApprovalOfTwo();
+  const verification = await coveredDocument(seed.askId, "verification.md");
+  const underVerification = (path: string) => path.startsWith(`/api/v1/artifacts/${verification}`);
+  const read = await gate(page, "GET", underVerification, "hold");
+  const reads = requestsTo(page, "GET", underVerification);
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 2), "the panel shows spec.md v2").toBeVisible();
+  await pane.getByRole("tab", { exact: true, name: "verification.md v1" }).click();
+  await expect.poll(() => reads.length, "the other document's read is out").toBeGreaterThan(0);
+  read.set("fail");
+  await expect(
+    pane
+      .getByText(/^Could not\b/)
+      .filter({ visible: true })
+      .first(),
+    "says the read failed"
+  ).toBeVisible();
+  await expect(
+    pane.getByRole("button", { exact: true, name: "Retry" }).first(),
+    "with Retry"
+  ).toBeVisible();
+  await expect(
+    pane.getByRole("tab", { exact: true, name: "spec.md v2" }),
+    "keeps the tab it showed"
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(documentVersion(pane, 2), "and its document").toBeVisible();
+});
+
+test(`Show diff: closed, a press: ${ASK_APPROVAL_WORDS.diff_loading}, then the diff and Hide diff`, async ({
+  page,
+}) => {
+  const seed = await seedApprovalOfTwo();
+  const spec = await coveredDocument(seed.askId, "spec.md");
+  // The version a person approved, which the diff reads against the request's: the pane reads it
+  // too, under the same key, to mark the changes, so it is held from the first read.
+  const read = await gate(page, "GET", (path) => path === versionPath(spec, 1), "hold");
+  const pane = await openApproval(page, seed.askId);
+  await pane
+    .getByRole("button", { exact: true, name: ASK_APPROVAL_WORDS.show_diff })
+    .first()
+    .click();
+  await expect(
+    pane.getByText(ASK_APPROVAL_WORDS.diff_loading, { exact: true }),
+    `"${ASK_APPROVAL_WORDS.diff_loading}"`
+  ).toBeVisible();
+  read.set("pass");
+  await expect(
+    pane.getByTestId("change-view").locator(DIFF_CHANGE).first(),
+    "then the diff"
+  ).toBeVisible();
+  await expect(
+    pane.getByRole("button", { exact: true, name: ASK_APPROVAL_WORDS.hide_diff }).first(),
+    `"${ASK_APPROVAL_WORDS.hide_diff}"`
+  ).toBeVisible();
+});
+
+test(`Show diff: loading, the read fails: ${ASK_APPROVAL_WORDS.diff_failed}`, async ({ page }) => {
+  const seed = await seedApprovalOfTwo();
+  const spec = await coveredDocument(seed.askId, "spec.md");
+  const path = versionPath(spec, 1);
+  const read = await gate(page, "GET", (each) => each === path, "hold");
+  const reads = requestsTo(page, "GET", path);
+  const pane = await openApproval(page, seed.askId);
+  await pane
+    .getByRole("button", { exact: true, name: ASK_APPROVAL_WORDS.show_diff })
+    .first()
+    .click();
+  await expect.poll(() => reads.length, "the approved version's read is out").toBeGreaterThan(0);
+  read.set("fail");
+  await expect(
+    pane.getByText(ASK_APPROVAL_WORDS.diff_failed, { exact: true }),
+    `"${ASK_APPROVAL_WORDS.diff_failed}"`
+  ).toBeVisible();
+});
+
+const HEADER_MENU = "the header's ⋯";
+
+/** Opens today's page of `issueKey` at 1440 px, lets it go quiet, and answers its header. */
+async function todaysHeader(page: Page, issueKey: string): Promise<Locator> {
+  await at(page, 1440);
+  await page.goto(`/issues/${issueKey}`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  return page.locator("[data-issue-header]").first();
+}
+
+/** Sets the parent from the header's "⋯": Set the parent opens the parent's picker, which takes
+ *  `parent`. */
+async function pickParent(page: Page, header: Locator, parent: string): Promise<void> {
+  await header
+    .getByRole("button", { name: /^(More|Issue actions)$/ })
+    .first()
+    .click();
+  await header.getByRole("button", { exact: true, name: "Set the parent" }).click();
+  const picker = page.getByRole("textbox", { exact: true, name: "Parent" });
+  await expect(picker, "the picker open").toBeVisible();
+  await picker.fill(parent);
+  await picker.press("Enter");
+}
+
+test(`${HEADER_MENU}, Set the parent: the picker open, a pick: the parent writes and the tree draws it once the write answers`, async ({
+  page,
+}) => {
+  const seed = await seedIssueAndParent();
+  const path = `/api/v1/issues/${seed.issueKey}`;
+  const write = await gate(page, "PATCH", (each) => each === path, "hold");
+  const header = await todaysHeader(page, seed.issueKey);
+  const writes = requestsTo(page, "PATCH", path);
+  await pickParent(page, header, seed.parent.key);
+  await expect.poll(() => writes.length, "the parent writes").toBe(1);
+  expect(writes[0]?.postDataJSON(), "the write names the parent").toMatchObject({
+    parent: seed.parent.key,
+  });
+  const tree = treeOf(header);
+  await expect(tree, "the tree").toBeVisible();
+  await expect(tree, "the tree waits for the write's answer").not.toContainText(seed.parent.key);
+  write.set("pass");
+  await expect(tree, "the tree draws the parent once the write answers").toContainText(
+    seed.parent.key
+  );
+  await expect(tree, "with the parent's title").toContainText(seed.parent.title);
+});
+
+/** Dispatch's refusal of the parent, which the header's refusal line says after its field. */
+const PARENT_REFUSAL = "You may not move this issue under another.";
+
+test(`${HEADER_MENU}, Set the parent: writing, the write is refused: the header's refusal line named by its field, with Retry`, async ({
+  page,
+}) => {
+  const seed = await seedIssueAndParent();
+  const path = `/api/v1/issues/${seed.issueKey}`;
+  const write = await gate(page, "PATCH", (each) => each === path, "hold", {
+    code: "FORBIDDEN",
+    error: PARENT_REFUSAL,
+    status: 403,
+  });
+  const header = await todaysHeader(page, seed.issueKey);
+  const writes = requestsTo(page, "PATCH", path);
+  await pickParent(page, header, seed.parent.key);
+  await expect.poll(() => writes.length, "the parent's write is out").toBe(1);
+  write.set("fail");
+  // Named by its field as the header names a refusal of the sidebar's ("Repository: …", the
+  // design's 11.6).
+  await expect(header, "the refusal line, named by its field").toContainText(
+    `Parent: ${PARENT_REFUSAL}`
+  );
+  await expect(
+    header.getByRole("button", { exact: true, name: "Retry" }),
+    "with Retry"
+  ).toBeVisible();
+});
+
+test(`${HEADER_MENU}, Copy reference: closed, a press: the reference copied and the copy control's own feedback`, async ({
+  page,
+}) => {
+  const copied = await recordClipboard(page);
+  const key = await seedRootIssue();
+  const header = await todaysHeader(page, key);
+  const copy = header.getByRole("button", {
+    exact: true,
+    name: `Copy reference dispatch://${key}`,
+  });
+  await expect(copy, "the menu is closed").toBeHidden();
+  await header
+    .getByRole("button", { name: /^(More|Issue actions)$/ })
+    .first()
+    .click();
+  await copy.click();
+  await expect.poll(copied, "the reference copied").toContain(`dispatch://${key}`);
+  // Today's Copy reference says "Copied" in its own place (`CopyButton`).
+  await expect(header.getByText("Copied", { exact: true }), "its own feedback").toBeVisible();
 });

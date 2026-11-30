@@ -1343,3 +1343,126 @@ export async function seedHeaderState(name: HeaderStateName): Promise<HeaderStat
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// The seeds of the build rows and of the states with timing (the plan's "The rows of the builds
+// and of R1's places" and "The states with timing that this part adds"), beside the kept helpers
+// those rows also use.
+// ---------------------------------------------------------------------------
+
+/** The root of `seedRootIssue` and what the issue page's sidebar reads of it. */
+export interface RootLinksSeed {
+  /** The issue the root blocks, which its Blocks row names. */
+  readonly blocked: string;
+  /** The issue that blocks the root. */
+  readonly blocker: string;
+  readonly issueKey: string;
+  /** What All under it counts: the sum of the `subtree_done` and `subtree_total` that the
+   *  root's read gives each child. */
+  readonly underIt: { readonly done: number; readonly total: number };
+}
+
+/** The root of `seedRootIssue` (INFRA-1196's shape) with a blocker and an issue it blocks, for
+ *  the build rows of today's sidebar and of the new page and for the Collaborators cases. Its
+ *  first child has a child of its own and its second child is done, so All under it counts the
+ *  subtree, each child's own included: one of three done, where the root has two children. The
+ *  reader and the asking agent each wrote a comment on it, so a person and an agent worked it. */
+export async function seedRootWithLinks(): Promise<RootLinksSeed> {
+  const root = await seedRootIssue();
+  const [first, second] = (await getIssue(root)).children ?? [];
+  if (first === undefined || second === undefined) throw new Error(`${root} has no two children`);
+  await newIssue("The header's tree line", { parent: first.key });
+  await patchIssue(second.key, { status: "done" });
+  const blocker = await newIssue("The design research the page waits on");
+  const blocked = await newIssue("The release notes that wait for the page");
+  await patchIssue(root, { blocked_by: [blocker.key] });
+  await patchIssue(blocked.key, { blocked_by: [root] });
+  await createComment(root, { body: "The header draft is ready to read." });
+  await createComment(root, { body: "The sidebar's groups follow the design's order." }, asker);
+  const read = await getIssue(root);
+  expect(read.blocked_by ?? [], `${blocker.key} blocks ${root}`).toEqual([blocker.key]);
+  expect(read.blocks ?? [], `${root} blocks ${blocked.key}`).toEqual([blocked.key]);
+  const underIt = (read.children ?? []).reduce(
+    (sum, child) => ({
+      done: sum.done + child.subtree_done,
+      total: sum.total + child.subtree_total,
+    }),
+    { done: 0, total: 0 }
+  );
+  expect(underIt, `everything under ${root}`).toEqual({ done: 1, total: 3 });
+  return { blocked: blocked.key, blocker: blocker.key, issueKey: root, underIt };
+}
+
+/** The steps of `seedLongApproval`'s spec: at 900 px tall its document runs past the screen, so
+ *  what the pane draws after it starts below the screen. */
+const DRAIN_STEPS = Array.from(
+  { length: 40 },
+  (_, index) => `Step ${index + 1}: the queue drains one shard before the replica takes it.`
+).join("\n\n");
+
+/** An approval request of a long spec, shaped as INFRA-6366's (the design's 9.6 and 17.3): the
+ *  spec approved at version 1 by the reader, then written again up to version `versions`, each
+ *  version adding one line at its end, and one request of its latest version with `replies`
+ *  replies under it. The pane's pinned foot reads it with replies and with none, and its version
+ *  control at version 3. */
+export async function seedLongApproval({
+  replies = 0,
+  versions = 2,
+}: {
+  replies?: number;
+  versions?: number;
+} = {}): Promise<OpenAskSeed & { specId: string }> {
+  const issue = await newIssue("The queue's drain steps, one shard at a time", {
+    spec: `# Drain steps\n\n${DRAIN_STEPS}\n`,
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const spec = issue.primary_artifact_id;
+  const first = withOpenedAsk(await requestApproval(spec, { summary: "The drain steps." }, asker));
+  await answerAsk(first.ask.id, { expected_edited_at: null, selected: ["Approve"] });
+  for (let version = 2; version <= versions; version += 1) {
+    await editArtifact(
+      spec,
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `Version ${version}: the replica waits ${version} hours after the drain.`,
+            op: "insert",
+          },
+        ],
+        summary: `v${version}`,
+      },
+      asker
+    );
+  }
+  const opened = withOpenedAsk(
+    await requestApproval(spec, { summary: "The drain steps, written again." }, asker)
+  );
+  for (let index = 0; index < replies; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: opened.ask.id, body: `Reply ${index + 1} on the drain steps.` },
+      replyAuthor(index, replies)
+    );
+  }
+  expect(opened.ask.kind).toBe("approval");
+  expect(opened.version).toBe(versions);
+  expect(opened.ask.approval?.approved).toMatchObject({
+    by: { id: "alice", kind: "user" },
+    version: 1,
+  });
+  await expectWaitsOnReader(opened.ask.id);
+  return { askId: opened.ask.id, issueKey: issue.key, specId: spec };
+}
+
+/** An issue with no parent, and the issue a case makes its parent through the header's "⋯" (the
+ *  cases of Set the parent). */
+export async function seedIssueAndParent(): Promise<{
+  issueKey: string;
+  parent: { key: string; title: string };
+}> {
+  const parent = await newIssue("The ledger's move to the new region");
+  const issue = await newIssue("The ledger's cutover night");
+  expect((await getIssue(issue.key)).parent, `${issue.key} has no parent`).toBeNull();
+  return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
+}
