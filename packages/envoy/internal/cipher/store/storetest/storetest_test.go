@@ -70,7 +70,8 @@ func TestRequireServerURLFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
 		fixtureenv.Unset(t, "GITHUB_ACTIONS", DatabaseURLEnv)
 		missing := &testprereq.Recorder{TB: t}
 		requireServerURL(missing)
-		if !strings.Contains(missing.SkippedWith, DatabaseURLEnv+" must be set") || missing.FailedWith != "" {
+		want := DatabaseURLEnv + " must be set"
+		if !strings.Contains(missing.SkippedWith, want) || missing.FailedWith != "" {
 			t.Errorf("with %s and GITHUB_ACTIONS unset the helper skipped with %q and failed with %q, want a skip naming the variable and no failure", DatabaseURLEnv, missing.SkippedWith, missing.FailedWith)
 		}
 		t.Setenv(DatabaseURLEnv, server)
