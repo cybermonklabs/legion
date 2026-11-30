@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 11,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -139,6 +139,12 @@
           "kind": "string",
           "since": 8,
           "creatable_since": 9
+        },
+        "merges": {
+          "kind": "enum",
+          "choices": ["true", "false"],
+          "since": 11,
+          "creatable_since": 12
         }
       },
       "since": 3,

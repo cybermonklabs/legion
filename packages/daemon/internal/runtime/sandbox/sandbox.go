@@ -115,7 +115,7 @@ type Runtime struct {
 	launchBound             time.Duration
 	terminationGrace        time.Duration
 	probeInterval           time.Duration
-	adoptTimeout            time.Duration
+	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
 	gitHubCredential        runtime.GitHubCredential
 	controllerCredential    runtime.ControllerCredential
@@ -396,8 +396,8 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
-	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.AdoptTimeout <= 0:
-		return refuse("the boot timeout, termination grace, probe interval, and adoption timeout must be positive")
+	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
+		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
 		return refuse("the registration deadline intervals %d is not positive", opts.RegistrationIntervals)
 	case opts.BusyBackoff <= 0:
@@ -501,7 +501,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
-		probeInterval: opts.ProbeInterval, adoptTimeout: opts.AdoptTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
@@ -1080,10 +1080,14 @@ func (r *Runtime) setMode(ctx context.Context, s *sandbox, mode string) error {
 
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
-// sees no sibling role: the issue's Sandbox and its Secrets — and with the Sandbox the pod and the
-// disk that pod owns — are the tree cleanup's alone (CleanupTree), which runs once every stored claim of the tree has retired. The project
-// controller's Sandbox belongs to the controller's claim and nothing else, so releasing that claim
-// deletes it (releaseControllerSandbox).
+// sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
+// (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
+// ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
+// replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
+// keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
+// replaces a pod does the same and then runs that Sandbox again, deleting it only to replace it
+// for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
+// Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
@@ -1169,7 +1173,7 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, r.adoptTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, r.slowCommandTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
@@ -1178,16 +1182,17 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
-// holds work that no branch or tag on origin holds, over that claim's connection. The role named
-// must be one whose process runs in the issue's own running pod (runningRoleConn), since its shim
-// reads the workspace it already works in, so a claim with no locator, one whose pod is not the
-// recorded one, and one with no connection are each a refusal rather than an answer of no work.
+// holds work that no branch or tag on origin holds, over that claim's connection, within
+// Options.SlowCommandTimeout. The role named must be one whose process runs in the issue's own
+// running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
+// with no locator, one whose pod is not the recorded one, and one with no connection are each a
+// refusal rather than an answer of no work.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
 	conn, token, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceWorkTimeout)
+	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
@@ -1247,8 +1252,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // ReconcileOrphans deletes the project's Sandboxes nothing owns, once older than grace. An issue
 // Sandbox is owned by its tree's lifecycle: it is an orphan once its tree's cleanup confirmed or
 // when it has no lifecycle, which a launch whose create reached the API after its tree's cleanup
-// listed it can leave. A Sandbox of a tree whose lifecycle is open or releasing is its cleanup's
-// alone (CleanupTree), whatever claims are known: a launch passes its claim's lifecycle check
+// listed it can leave. The orphan sweep deletes none of the Sandboxes of a tree whose lifecycle is
+// open or releasing (CleanupTree, the issue's close or release and a replacing launch,
+// replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
 // retired or gone. known is every claim the daemon has not retired, a suspended one included
@@ -1273,8 +1279,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — its update round's replacement for the image, and for the account that same round's
-// where a round covers the pod, a relaunch of one of its roles where none does (warnPodDrift,
+// replaced — an issue pod for the image at its idle release or by a round another drift or the
+// floor opens (an image alone opens none), and for the account by its update round; the
+// controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
 // older release, and a pod created under an account the configuration has since moved off leaves

@@ -1046,10 +1046,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating
-		// one would open a write to a token minted only to read, and an entry of v2ReadClasses that
-		// names no GET routeRow reads as though it classed a route that is not there, so the table
-		// is refused rather than mounted with a read-only token or an as_of served or refused by
-		// nothing anyone decided (routeDecl.Read, v2ReadClasses).
+		// one would open a write to a token minted only to read, so the table is refused rather
+		// than mounted with a read-only token or an as_of served or refused by nothing anyone
+		// decided (routeDecl.Read, routeRow.Read).
 		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
 	}
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
@@ -1910,7 +1909,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. register wraps every route
 // of the table in it, both versions' alike, with the mounted route, which carries all three: its
-// read class (apiRoute.Read: a route file's routeDecl.Read, a row's v2ReadClasses entry), whether
+// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
 // a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
 // which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
 // applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
@@ -2079,7 +2078,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
-// class (apiRoute.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
+// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
 // It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
 // (resolvedCallerKey) and refused a read-only token on every row outside the read class, and
 // outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
