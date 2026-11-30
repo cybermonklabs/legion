@@ -201,10 +201,15 @@ acceptance is its last step, or send it back with
 `request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`).
 Send a parent whose pass names an older base commit, or none, to `testing` if a tester step
 comes before acceptance. Otherwise send it to `reviewing` if a reviewer step comes before
-acceptance, or to `implementing` if neither step does.
-For `reviewing` or `implementing`, tell that role in the reason to run those checks on the head
+acceptance.
+For `reviewing`, tell the reviewer in the reason to run those checks on the head
 merged with the base tip in its own checkout, not push the merge, and record each result at the
-head with that base commit. A parent's code fix goes to a child.
+head with that base commit.
+If neither step comes before acceptance (only on an issue that runs at the release), send it
+to `implementing` only for the merge with the base tip and decide each `before_merge` check
+yourself at the merged head, since you made no commit of the change, running each check where
+the deployment sends heavy work and never running heavy work in the pod.
+A parent's code fix goes to a child.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.

@@ -962,9 +962,11 @@ export function createLegionTool(deps: {
         "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
         "every needed child's merge. If a parent's pass names an older base commit or none, use request_backward_move. " +
         "Send it to testing if a tester step comes before acceptance. Otherwise send it to reviewing if a reviewer step " +
-        "comes before acceptance, or to implementing if neither step does. For reviewing or implementing, tell that role " +
-        "in the reason to run those checks on the head merged with the base tip in its own checkout. Tell it not to push " +
-        "that merge and to record each result at the head with that base commit. " +
+        "comes before acceptance. For reviewing, tell the reviewer in the reason to run those checks on the head merged " +
+        "with the base tip in its own checkout. Tell it not to push that merge and to record each result at the head " +
+        "with that base commit. If neither step runs (only at the release), send it to implementing only for the merge " +
+        "with the base tip and decide each before_merge check yourself at the merged head, since you made no commit of " +
+        "the change, running each check where the deployment sends heavy work and never running heavy work in the pod. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
