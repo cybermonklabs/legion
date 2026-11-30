@@ -1,0 +1,293 @@
+package delivery
+
+// The merge window's checks of a head: one fact per pull request head, reduced from every
+// observation of that head's checks, a checks settlement the intake records (recordWindowChecks)
+// and a read of the listener's CI record the reconcile makes (WindowReconcile.readChecks). Both
+// are the same kind of observation, a settlement and the record it is rendered from
+// (cistore.SummaryOf), and both reduce by the one rule here, so the two cannot disagree. The rule
+// is the order packages/contracts/README.md gives a settlement's consumers, as the Legion daemon's
+// reference implementation applies it (packages/daemon/internal/classify: CompareAttemptSets,
+// ClassifySettlement, EffectiveOutcome, concludedBy and mergedStatuses), and
+// skills/envoy/references/check-settlement.md describes.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// windowRunClass is what a check's newest run came to, as the settlement that reported it
+// grouped it: failed, cancelled, or neither (passed, skipped, or still running in a record that
+// has not settled, none of which fails the head).
+type windowRunClass int
+
+const (
+	windowRunNeither windowRunClass = iota
+	windowRunFailed
+	windowRunCancelled
+)
+
+// windowRun is one check's newest run: the run GitHub reported and what it came to.
+type windowRun struct {
+	ref   cistore.CheckRunRef
+	class windowRunClass
+}
+
+// windowCheckRuns is s's check runs by name, each with what s's groups say it came to. A name in both
+// the failed and the cancelled group, which no listener writes, is failed, as the daemon reads it.
+func windowCheckRuns(s cistore.Summary) map[string]windowRun {
+	runs := make(map[string]windowRun, len(s.CheckRuns))
+	for _, ref := range s.CheckRuns {
+		class := windowRunNeither
+		switch {
+		case slices.Contains(s.Failed.Checks, ref.Name):
+			class = windowRunFailed
+		case slices.Contains(s.Cancelled.Checks, ref.Name):
+			class = windowRunCancelled
+		}
+		runs[ref.Name] = windowRun{ref: ref, class: class}
+	}
+	return runs
+}
+
+// reduceWindowChecks is the view of a head's checks once the observation in is applied to held,
+// the view kept so far (nil before the first). An observation can be an incomplete view of the
+// head: a webhook the listener missed, or a record its bucket's TTL removed and the reconcile
+// wrote again.
+//
+//   - Its check runs are compared with the held ones by the names it reports alone: a higher run id
+//     of some name and a lower one of none makes it newer, a lower one of some and a higher one of
+//     none older, both together a mixed view, applied with each name decided by its newest run.
+//     At the same runs, a higher generation is newer and a lower one older; the same generation
+//     and snapshot is the same observation again, and the same generation with another snapshot a
+//     conflict, which only a recreated record makes, and which changes nothing.
+//   - Applied, it decides every name it reports, and a failed or cancelled check it leaves out
+//     stays as held; the newest run of each name, over every observation applied, then decides
+//     whether that name failed, whatever an older run of it came to.
+//   - Its commit statuses are ordered apart, by each context's created_at, since a status has no
+//     run id and a recreated record numbers its generations afresh: an observation that is
+//     otherwise older still applies a status created after the held one of its context, and
+//     changes nothing else.
+func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
+	if held == nil {
+		return windowView(in.CheckRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks, mergeWindowStatuses(nil, in.Statuses, false))
+	}
+	known := windowCheckRuns(*held)
+	var higher, lower bool
+	for _, ref := range in.CheckRuns {
+		run, found := known[ref.Name]
+		switch {
+		case !found || ref.ID > run.ref.ID:
+			higher = true
+		case ref.ID < run.ref.ID:
+			lower = true
+		}
+	}
+	switch {
+	case higher || (!lower && in.Generation > held.Generation):
+		return applyWindowChecks(*held, known, in)
+	case windowStatusNews(held.Statuses, in.Statuses):
+		view := *held
+		view.Statuses = mergeWindowStatuses(held.Statuses, in.Statuses, true)
+		return view
+	}
+	return *held
+}
+
+// applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
+func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cistore.Summary) cistore.Summary {
+	// The fence: each name's run of highest id over both, an equal id the newer report of it.
+	fence := known
+	for name, run := range windowCheckRuns(in) {
+		if kept, found := fence[name]; !found || run.ref.ID >= kept.ref.ID {
+			fence[name] = run
+		}
+	}
+	// What the lists say, the held failures and cancellations of names in leaves out kept.
+	reported := map[string]bool{}
+	for _, ref := range in.CheckRuns {
+		reported[ref.Name] = true
+	}
+	for _, name := range slices.Concat(in.Failed.Checks, in.Cancelled.Checks) {
+		reported[name] = true
+	}
+	kept := func(incoming, stored []string) []string {
+		names := slices.Clone(incoming)
+		for _, name := range stored {
+			if !reported[name] {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	// Then the fence decides every name it holds a run of.
+	decided := func(listed []string, class windowRunClass) []string {
+		var names []string
+		for _, name := range listed {
+			if run, found := fence[name]; !found || run.class == class {
+				names = append(names, name)
+			}
+		}
+		for name, run := range fence {
+			if run.class == class {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	refs := make([]cistore.CheckRunRef, 0, len(fence))
+	for _, run := range fence {
+		refs = append(refs, run.ref)
+	}
+	return windowView(refs, in.Generation, in.Snapshot,
+		decided(kept(in.Failed.Checks, held.Failed.Checks), windowRunFailed),
+		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
+		mergeWindowStatuses(held.Statuses, in.Statuses, false))
+}
+
+// windowView is a reduced view: runs sorted by name, each group sorted and each name once.
+func windowView(runs []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
+	runs = slices.Clone(runs)
+	slices.SortFunc(runs, func(a, b cistore.CheckRunRef) int {
+		switch {
+		case a.Name < b.Name:
+			return -1
+		case a.Name > b.Name:
+			return 1
+		}
+		return 0
+	})
+	set := func(names []string) cistore.StatusGroup {
+		names = slices.Compact(slices.Sorted(slices.Values(names)))
+		if names == nil {
+			names = []string{}
+		}
+		return cistore.StatusGroup{Count: len(names), Checks: names}
+	}
+	return cistore.Summary{Kind: "checks", CheckRuns: runs, Generation: generation, Snapshot: snapshot,
+		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses}
+}
+
+// windowStatusCreated is a status's created_at, the zero time for one that does not parse.
+func windowStatusCreated(status cistore.StatusRef) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, status.CreatedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
+// windowStatusNews is whether incoming names a status held lacks: one of a context held keeps
+// none of, or one created after the held one of its context.
+func windowStatusNews(held, incoming []cistore.StatusRef) bool {
+	for _, status := range incoming {
+		i := slices.IndexFunc(held, func(h cistore.StatusRef) bool { return h.Context == status.Context })
+		if i < 0 || windowStatusCreated(status).After(windowStatusCreated(held[i])) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeWindowStatuses is held's statuses with incoming's, each context's later created_at kept, in
+// context order. On an equal created_at the newer view's stands: incoming's, unless statusesOnly
+// says incoming is the older view whose statuses alone apply.
+func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) []cistore.StatusRef {
+	byContext := make(map[string]cistore.StatusRef, len(held)+len(incoming))
+	for _, status := range held {
+		byContext[status.Context] = status
+	}
+	for _, status := range incoming {
+		if kept, found := byContext[status.Context]; found {
+			created, keptCreated := windowStatusCreated(status), windowStatusCreated(kept)
+			if keptCreated.After(created) || (statusesOnly && keptCreated.Equal(created)) {
+				continue
+			}
+		}
+		byContext[status.Context] = status
+	}
+	if len(byContext) == 0 {
+		return nil
+	}
+	statuses := make([]cistore.StatusRef, 0, len(byContext))
+	for _, status := range byContext {
+		statuses = append(statuses, status)
+	}
+	slices.SortFunc(statuses, func(a, b cistore.StatusRef) int {
+		switch {
+		case a.Context < b.Context:
+			return -1
+		case a.Context > b.Context:
+			return 1
+		}
+		return 0
+	})
+	return statuses
+}
+
+// recordWindowObservation reduces one observation of a head's checks into the head's row, in one
+// transaction under the row's lock, and clears the head's checks from unread: an observation was
+// read. It answers whether the reduced view changed. A head with no row yet gets the observation
+// reduced into nothing; one with a row, an earlier observation's or one another writer has just
+// inserted, is locked, reduced into and written again.
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary) (bool, error) {
+	if head == "" {
+		return false, errors.New("window checks observation names no head")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	first := reduceWindowChecks(nil, in)
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return true, tx.Commit(ctx)
+	}
+	var raw []byte
+	var unread bool
+	if err := tx.QueryRow(ctx, `
+		select settlement, unread from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+		return false, err
+	}
+	var held cistore.Summary
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
+	}
+	view := reduceWindowChecks(&held, in)
+	if !unread && windowViewsEqual(held, view) {
+		return false, tx.Commit(ctx)
+	}
+	if encoded, err = json.Marshal(view); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+// windowViewsEqual is whether two reduced views are the same view.
+func windowViewsEqual(a, b cistore.Summary) bool {
+	left, errA := json.Marshal(a)
+	right, errB := json.Marshal(b)
+	return errA == nil && errB == nil && string(left) == string(right)
+}

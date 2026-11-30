@@ -6,9 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A write phase past the send bound goes as several batches (partEnd): every statement once and
@@ -175,6 +178,122 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("statements %v begin the parts after the batches %v, but the table holds no row of them", missing, sent.batches)
 	}
+}
+
+// TestAnOwnerSectionRunsAsTheOwnerOnlyWhereTheRequestRoleNeedsIt (plan D5): the statements of a
+// write phase's owner section (QueueAsOwner) run as the table owner on a transaction of the
+// request role whose viewer does not read every row, and the statements after it as dispatch_app
+// again; on a transaction that needs no switch - the system pool's, an open viewer's of a
+// deployment with no private project - the section runs as the transaction runs and neither
+// switch is sent, so the role after it is the one before it; and a failure between a switch to the
+// owner Send sent and the switch back it read rolls the transaction back, so no later statement
+// runs as the owner.
+//
+// Control: make ownedSections.abandon return at once, and the last row fails, its transaction
+// answering the owner's login after the failed phase.
+func TestAnOwnerSectionRunsAsTheOwnerOnlyWhereTheRequestRoleNeedsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := &requestPoolFixture{system: openMigratedTestStore(t, latestVersion), documents: map[string]string{}}
+	if err := f.system.Pool.QueryRow(ctx, `select session_user::text`).Scan(&f.login); err != nil {
+		t.Fatalf("read the test's login: %v", err)
+	}
+	if _, err := f.system.Pool.Exec(ctx, `insert into people (email, member_kind) values
+		('alice@example.com', 'full'), ('bob@example.com', 'full'), ('carol@example.com', 'full')`); err != nil {
+		t.Fatalf("seed the people: %v", err)
+	}
+	made := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
+	seedRequestPoolProject(t, ctx, f.system, "PUB", model.ProjectPublic, "1", made)
+	seedRequestPoolProject(t, ctx, f.system, "PRIV", model.ProjectPrivate, "2", made)
+	f.request, f.opened = OpenRequestPool(ctx, f.system.Pool)
+	if f.opened == nil {
+		t.Cleanup(f.request.Close)
+	}
+	// role is who a statement runs as and how many times it reads PRIV-1, which seesPublic does
+	// not see.
+	const role = `select current_user::text, (select count(*) from issues where key = 'PRIV-1')`
+	type ran struct {
+		user string
+		seen int
+	}
+	phase := func(t *testing.T, tx pgx.Tx) (inside, after ran) {
+		t.Helper()
+		if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+			QueueAsOwner(b, func(b *WriteBatch) {
+				b.Queue("read the role inside the section", role).QueryRow(func(row pgx.Row) error { return row.Scan(&inside.user, &inside.seen) })
+			})
+			b.Queue("read the role after the section", role).QueryRow(func(row pgx.Row) error { return row.Scan(&after.user, &after.seen) })
+			return nil
+		}); err != nil {
+			t.Fatalf("the write phase: %v", err)
+		}
+		return inside, after
+	}
+	for _, row := range []struct {
+		name          string
+		begin         func(t *testing.T) pgx.Tx
+		inside, after ran
+	}{
+		{"a_private_viewers_section_runs_as_the_owner_and_the_phase_after_it_as_dispatch_app", func(t *testing.T) pgx.Tx {
+			tx, err := f.requestPool(t).Begin(WithViewer(ctx, seesPublic))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tx
+		}, ran{f.login, 1}, ran{requestRole, 0}},
+		{"a_system_transaction_sends_no_switch", func(t *testing.T) pgx.Tx {
+			tx, err := f.system.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tx
+		}, ran{f.login, 1}, ran{f.login, 1}},
+		{"an_open_viewer_of_a_deployment_with_no_private_project_sends_no_switch", func(t *testing.T) pgx.Tx {
+			tx, err := f.requestPool(t).Begin(WithViewer(ctx, model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tx
+		}, ran{requestRole, 1}, ran{requestRole, 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx := row.begin(t)
+			defer func() { _ = tx.Rollback(ctx) }()
+			if inside, after := phase(t, tx); inside != row.inside || after != row.after {
+				t.Errorf("the section ran as %s reading PRIV-1 %d times and the statement after it as %s reading it %d times, want %+v and %+v",
+					inside.user, inside.seen, after.user, after.seen, row.inside, row.after)
+			}
+		})
+	}
+	t.Run("a_failure_between_a_sent_switch_and_its_switch_back_rolls_the_transaction_back", func(t *testing.T) {
+		tx, err := f.requestPool(t).Begin(WithViewer(ctx, seesPublic))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		refused := errors.New("the statement's arguments cannot be built")
+		var inside ran
+		err = RunWrite(ctx, tx, func(b *WriteBatch) error {
+			QueueAsOwner(b, func(b *WriteBatch) {
+				b.Queue("read the role inside the section", role).QueryRow(func(row pgx.Row) error { return row.Scan(&inside.user, &inside.seen) })
+				// Send ends the part before this statement, so the switch to the owner and the
+				// read above are sent and the switch back is not.
+				b.QueueBuilt("a statement whose build fails", `select 1`, func() ([]any, error) { return nil, refused })
+			})
+			b.Queue("read the role after the section", role)
+			return nil
+		})
+		if !errors.Is(err, refused) {
+			t.Fatalf("the write phase answered %v, want the build's failure", err)
+		}
+		if inside != (ran{f.login, 1}) {
+			t.Fatalf("the section ran as %s reading PRIV-1 %d times, want the owner %s and once", inside.user, inside.seen, f.login)
+		}
+		var user string
+		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err == nil {
+			t.Errorf("after the failed phase the transaction still runs a statement, as %s: want it rolled back", user)
+		}
+	})
 }
 
 // sentBatches is a pgx tracer that records, for each batch its connection sends, the statements
