@@ -3,12 +3,18 @@ import { useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { artifactBlocksQuery, referenceTargetsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueCheckResultsQuery,
+  referenceTargetsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { askQuery, commentQuery, EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
+import { useActReads } from "./act-reads";
 import { type AddressTarget, pathToTarget } from "./issue-address";
 import {
   buildIssueTree,
@@ -171,7 +177,7 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
  * (`askState`): the server stores a decline as a `resolved` ask whose resolution is of kind
  * `declined`. An ask read without its words holds no note.
  */
-function nodeReferences(nodes: readonly TreeNode[], declined: readonly ViewAsk[]): string[] {
+export function nodeReferences(nodes: readonly TreeNode[], declined: readonly ViewAsk[]): string[] {
   const refs = new Set<string>();
   for (const node of nodes) {
     if (node.reference !== undefined) addAskedReference(refs, node.reference);
@@ -388,6 +394,33 @@ function withItems<T>(
 }
 
 /**
+ * `results` with each check that `whole` holds taken whole in place of the view's row of it: the
+ * per-check reads an act sent (`act-reads.tsx`), which hold that check's results with their words
+ * where the view's read holds their standing fields alone (dispatch://INFRA-6679 K1). `results`
+ * as it stands while no such read has answered, and none while it has not answered itself.
+ */
+function withWholeChecks<
+  C extends { readonly block_id: string },
+  R extends { readonly checks: readonly C[] | null },
+>(
+  results: R | undefined,
+  whole: readonly ({ readonly checks: readonly C[] | null } | undefined)[]
+): R | undefined {
+  if (results === undefined) return undefined;
+  const held = new Map(
+    whole.flatMap((answer) => (answer?.checks ?? []).map((check) => [check.block_id, check]))
+  );
+  if (held.size === 0) return results;
+  return {
+    ...results,
+    checks: (results.checks ?? []).map((check) => held.get(check.block_id) ?? check),
+  };
+}
+
+/** A check as the tree takes it from a results read, whole or narrowed. */
+type ViewCheck = NonNullable<NonNullable<IssueTreeReads["results"]>["checks"]>[number];
+
+/**
  * The issue's tree, from the reads its view makes (`reads`, `view-reads.ts`'s `viewReads`). This
  * hook is where the reads are; `buildIssueTree` is pure and holds none of them, so the model is
  * testable without a server and the page makes no request per node.
@@ -462,6 +495,32 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
   // opening the panel after the tree finds them answered rather than read a second time.
   const comments = useQuery({ ...view.comments, ...EVENT_FRESH });
   const messages = useQuery({ ...view.messages, ...EVENT_FRESH });
+  // What the reader's acts on the outline drew that the view's first load did not read
+  // (`act-reads.tsx`): the whole results of each check whose result rows an act drew, each by its
+  // own read (`issueCheckResultsQuery`), which the tree takes in place of the view's row of that
+  // check (`withWholeChecks`), and the names each act's new rows need, one read for each act,
+  // which the tree is named by beside the batched read below.
+  const acts = useActReads();
+  const wholeChecks = useQueries({
+    combine: (answers) => answers.map((answer) => answer.data),
+    queries: acts.checks.map((check) => ({
+      ...issueCheckResultsQuery(key, { check }),
+      ...EVENT_FRESH,
+    })),
+  });
+  const actNames = useQueries({
+    combine: (answers) => ({
+      reads: answers.map((answer, index) => ({
+        errorUpdateCount: answer.errorUpdateCount,
+        failing: answer.data === undefined,
+        hash: hashKey(referenceTargetsQuery(acts.names[index] ?? []).queryKey),
+        isFetching: answer.isFetching,
+        refetch: answer.refetch,
+      })),
+      targets: answers.flatMap((answer) => answer.data?.targets ?? []),
+    }),
+    queries: acts.names.map((refs) => ({ ...referenceTargetsQuery(refs), ...EVENT_FRESH })),
+  });
   // What the address names beside the view's own reads (`ViewReads.items`), each read whole
   // under its own route's key, which the address's landing and Threads' lookups read it by too:
   // the ask, the comment with the replies under it and, for a reply, the thread it is in, read by
@@ -496,8 +555,10 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
   // key reads it again (the address's landing, `useItemLanding`), which TanStack puts back in
   // `pending`. Waiting on that refetch would let the landing it serves go, and come back, and read
   // it again, for ever.
-  const firstAnswerOut = (read: { readonly errorUpdateCount: number; readonly isPending: boolean }) =>
-    read.isPending && read.errorUpdateCount === 0;
+  const firstAnswerOut = (read: {
+    readonly errorUpdateCount: number;
+    readonly isPending: boolean;
+  }) => read.isPending && read.errorUpdateCount === 0;
   const itemsPending =
     (items.ask !== undefined && firstAnswerOut(addressedAsk)) ||
     (items.comment !== undefined && firstAnswerOut(addressedComment)) ||
@@ -558,6 +619,13 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
     }),
     [askItem, asksData, commentItem, commentsData, headItem, messageItem, messagesData]
   );
+  // The results as the tree takes them: the view's own, with each check an act read whole taken
+  // in place of the view's row of it.
+  const resultsRead = useMemo(
+    () =>
+      withWholeChecks<ViewCheck, NonNullable<IssueTreeReads["results"]>>(results.data, wholeChecks),
+    [results.data, wholeChecks]
+  );
   // One value, so the model is given the reads and nothing else.
   const reads = useMemo<IssueTreeReads>(
     () => ({
@@ -566,10 +634,10 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
       decisions: decisions.data,
       documents: documents.blocks,
       issue,
-      results: results.data,
+      results: resultsRead,
       viewer,
     }),
-    [conversation, coverage.data, decisions.data, documents.blocks, issue, results.data, viewer]
+    [conversation, coverage.data, decisions.data, documents.blocks, issue, resultsRead, viewer]
   );
   const specSlug = primarySpec(issue)?.slug ?? "";
   const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
@@ -697,17 +765,21 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
     enabled: false,
   });
   const moreAnswer = more.data ?? moreHeld.data;
+  // Beside them, the names each act's new rows need (`actNames`), which no other read asks for:
+  // the first read's answer stands for an address it came to name since.
+  const actTargets = actNames.targets;
   const named = useMemo(() => {
     const added = moreAnswer?.targets ?? [];
-    if (first === undefined || added.length === 0) return first;
+    if (first === undefined || (added.length === 0 && actTargets.length === 0)) return first;
     const asked = new Set(extra);
     const ordered = [
       ...added.filter((target) => !asked.has(target.ref)),
+      ...actTargets,
       ...first,
       ...added.filter((target) => asked.has(target.ref)),
     ];
     return [...new Map(ordered.map((target) => [target.ref, target])).values()];
-  }, [extra, first, moreAnswer]);
+  }, [actTargets, extra, first, moreAnswer]);
   // Whether the names the tree is built from are held (`IssueTreeView.namesHeld`): the first
   // read holds an answer. It is always made, since the root's words cite the issue's own key.
   // The one more read is no part of it: it names only what a block's words cite, and gives no
@@ -724,14 +796,20 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
   // which it is not while the gate is shut, so the line stays on the second read's failure
   // meanwhile; once the first read is asked for the address, the line stays on the first read's
   // read of that set, until that read answers. The Retry asks again each names read that holds
-  // no answer under its set, and the line is busy while one of those runs.
+  // no answer under its set, and the line is busy while one of those runs. An act's names read
+  // is one of them: it is the line's as the first two are.
+  const actReads = actNames.reads;
   const [{ refusals: failure, speaks, stands }] = useLineRefusals([
     [
       { errorUpdateCount: targets.errorUpdateCount, failing: !targetsAnswered, hash: targetsHash },
       { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
+      ...actReads,
     ],
   ]);
-  const retrying = (!targetsAnswered && targets.isFetching) || (!moreAnswered && more.isFetching);
+  const retrying =
+    (!targetsAnswered && targets.isFetching) ||
+    (!moreAnswered && more.isFetching) ||
+    actReads.some((read) => read.failing && read.isFetching);
   const { refetch: refetchTargets } = targets;
   const { refetch: refetchMore } = more;
   const namesFailure = useMemo(
@@ -742,12 +820,23 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
             retry: () => {
               if (!targetsAnswered) void refetchTargets();
               if (!moreAnswered) void refetchMore();
+              for (const read of actReads) if (read.failing) void read.refetch();
             },
             retrying,
             speaks,
           }
         : undefined,
-    [failure, moreAnswered, refetchMore, refetchTargets, retrying, speaks, stands, targetsAnswered]
+    [
+      actReads,
+      failure,
+      moreAnswered,
+      refetchMore,
+      refetchTargets,
+      retrying,
+      speaks,
+      stands,
+      targetsAnswered,
+    ]
   );
   // The same answer every surface of this page would otherwise read one pointer at a time, which
   // a link in a document, in a decision's card or in a comment's preview shows, a row's in-place
@@ -777,8 +866,8 @@ export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeVie
   // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
   // again.
   const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set([...refs, ...extra]) }),
-    [extra, naming, refs]
+    () => ({ ...naming, asked: new Set([...refs, ...extra, ...acts.names.flat()]) }),
+    [acts.names, extra, naming, refs]
   );
   usePublishReferenceNames(published);
   const root = useMemo(

@@ -152,15 +152,21 @@ function locationOf(view: RenderResult): string {
 
 /** The reads the page's tree fills (`useIssueTree.ts`), each by an observer that fetches as the
  *  tree's own do, under the same keys and with the same requests: the body only watches them,
- *  so this stands in for the tree above it, which no view takes off the page. */
+ *  so this stands in for the tree above it, which no view takes off the page. The results are
+ *  read as the Spec view's tree reads them (`VIEW_READS`): with their standing fields alone and
+ *  no check's words. */
 function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
   useQuery(issueCoverageQuery(issue.key));
   useQuery(issueDecisionsQuery(issue.key, true));
-  useQuery(issueResultsQuery(issue.key));
+  useQuery(SPEC_READS(issue.key).results);
   useQuery(issueAsksQuery(issue.key));
   useQueries({ queries: treeDocumentIds(issue).map((id) => artifactBlocksQuery(id)) });
   return null;
 }
+
+/** The Spec view's reads of issue `key` at its own address (`VIEW_READS`), which the body
+ *  observes. */
+const SPEC_READS = (key: string) => VIEW_READS.spec({ decisionsDocument: undefined, key });
 
 /** How one of the page's reads stands when the body is drawn. */
 type ReadState = "answered" | "failed" | "out";
@@ -179,6 +185,9 @@ interface Reads {
   readonly coverage: Mock<typeof api.getIssueCoverage>;
   readonly decisions: Mock<typeof api.getIssueDecisions>;
   readonly results: Mock<typeof api.getIssueResults>;
+  /** The results as the Spec view reads them (`VIEW_READS`), which the body draws its marks
+   *  from. */
+  readonly narrowedResults: Mock<typeof api.getNarrowedIssueResults>;
   /** Puts every read back as it was. */
   readonly mockRestore: () => void;
 }
@@ -366,6 +375,7 @@ function drawBody(
       onEditing={onEditing}
       published={published}
       reader={reader}
+      reads={SPEC_READS(KEY)}
       // The case holds each read as it says, so an address lands as soon as its row is drawn.
       readsSettled
       {...(request === undefined ? {} : { request })}
@@ -1964,7 +1974,7 @@ test("a statement carries no mark until its results and coverage are read, and f
   try {
     const alert = await waitFor(() => alertSaying(view, STATE_LINES.spec_results_unreadable));
     expect(rowOf(view, "spec#b-r1").hasAttribute("data-spec-mark")).toBe(false);
-    read.results.mockResolvedValue(resultsOf([passed]));
+    read.narrowedResults.mockResolvedValue(resultsOf([passed]) as never);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(rowOf(view, "spec#b-r1").getAttribute("data-spec-mark")).toBe("met")
@@ -2026,14 +2036,14 @@ test("a read that fails again over the answer the page holds keeps every mark an
     await waitFor(() =>
       expect(rowOf(view, "spec#b-r1").getAttribute("data-spec-mark")).toBe("met")
     );
-    read.results.mockRejectedValue(new Error("offline"));
+    read.narrowedResults.mockRejectedValue(new Error("offline"));
     read.coverage.mockRejectedValue(new Error("offline"));
     read.blocks.mockRejectedValue(new Error("offline"));
     await act(async () => {
       await client.invalidateQueries();
     });
     await waitFor(() =>
-      expect(client.getQueryState(issueResultsQuery(KEY).queryKey)?.status).toBe("error")
+      expect(client.getQueryState(SPEC_READS(KEY).results.queryKey)?.status).toBe("error")
     );
     expect(
       rowOf(view, "spec#b-r1").getAttribute("data-spec-mark"),
@@ -2788,7 +2798,7 @@ function askedOf(read: Reads): Record<string, number> {
     blocks: read.blocks.mock.calls.length,
     coverage: read.coverage.mock.calls.length,
     decisions: read.decisions.mock.calls.length,
-    results: read.results.mock.calls.length,
+    results: read.narrowedResults.mock.calls.length,
   };
 }
 

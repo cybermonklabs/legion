@@ -5,13 +5,15 @@ import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { decisionsDocumentId } from "../../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueAsksQuery, issueCommentsQuery } from "../useIssueTree";
+import { issueAsksQuery } from "../useIssueTree";
+import { VIEW_READS } from "../view-reads";
 import {
   askIdOf,
   type DecisionsEntry,
@@ -23,15 +25,18 @@ import {
 
 /**
  * The one seam between today's reads and the Decisions view: it turns the decisions read, the
- * issue's asks, its comments and the decisions document's blocks into the view's parts, so no
- * other file of the view names a read. Once the server's decisions model gives the view its
- * entries, that model's read replaces this module and leaves the view as it is.
+ * issue's asks, the comments of its decisions document and that document's blocks into the
+ * view's parts, so no other file of the view names a read. Once the server's decisions model
+ * gives the view its entries, that model's read replaces this module and leaves the view as it
+ * is.
  *
- * The reads are the ones the page's tree is built from: the three reads the tree reads, under
- * the keys `useIssueTree.ts` reads them by, the asks by the tree's own definition of that read
- * (`issueAsksQuery`), and the decisions document's blocks under the tree's own key for them
- * (`artifactBlocksQuery`, for the document `roleDocument` names), so the view adds no request of
- * its own. Each takes the tree's freshness too (`EVENT_FRESH`), whose own doc gives the reason.
+ * The reads are the ones the page's tree is built from: the reads the Decisions view's tree
+ * reads, under the keys it reads them by, the asks by the tree's own definition of that read
+ * (`issueAsksQuery`), the decisions document's comments, which hold every Change, by the view's
+ * own (`VIEW_READS`, dispatch://INFRA-6679 K3), and the decisions document's blocks under the
+ * tree's own key for them (`artifactBlocksQuery`, for the document `roleDocument` names), so the
+ * view adds no request of its own. Each takes the tree's freshness too (`EVENT_FRESH`), whose own
+ * doc gives the reason.
  * The blocks are why a Change stands under the decision whose section holds its anchor
  * (`decision-review.ts`): the quote alone cannot say which, since two decisions can hold the
  * same words. Until the blocks answer, a Change stands under the first decision whose words hold
@@ -136,9 +141,17 @@ export function useDecisionsEntries({
   const decisions = decisionsRead.data;
   const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
   const asks = asksRead.data;
-  // The issue's comments, which hold the changes a person asked of a decision
-  // (`decision-review.ts`), under the key the tree reads them by (`issueCommentsQuery`).
-  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
+  // The comments of the issue's decisions document, which hold the changes a person asked of a
+  // decision (`decision-review.ts`), under the key the Decisions view's tree reads them by
+  // (`VIEW_READS`, dispatch://INFRA-6679 K3): the view reads no whole comments list, and none
+  // until the decisions read names that document.
+  const comments = useQuery({
+    ...VIEW_READS.decisions({
+      decisionsDocument: decisionsDocumentId(issue.artifacts, decisions),
+      key: issue.key,
+    }).comments,
+    ...EVENT_FRESH,
+  }).data;
   // The blocks of the decisions document, which name the section each Change's anchor stands
   // in and so the decision it changes, under the key the tree reads them by. An issue with no
   // decisions document reads none.

@@ -15,6 +15,9 @@ import {
   OutlineWriterProvider,
   useOutlineWriter,
 } from "./outline-writer";
+import type { Preset } from "./page-words";
+import { issueMessagesOutlineQuery } from "./useIssueTree";
+import { sentTreeReads, spyTreeReads, viewOf } from "./view-reads-fixtures";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -46,7 +49,11 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
   try {
     const view = render(
       <QueryClientProvider client={client}>
-        <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+        <OutlineWriterProvider
+          issueKey="CORE-1"
+          openAsks={[]}
+          view={viewOf("CORE-1", "conversation")}
+        >
           {null}
         </OutlineWriterProvider>
       </QueryClientProvider>
@@ -83,16 +90,52 @@ test("a window focus more than 30 s after the load reads the writer's asks, comm
   }
 });
 
+// dispatch://INFRA-6679: the writer observes the reads of the view the address opens, under the
+// keys its tree reads them by, and sends only what that view reads whole. Spec reads the asks
+// whole and neither the comments nor any messages, so the writer sends the asks alone there; on
+// Conversation it sends the comments and the messages its outline draws
+// (`messages?outline=true`), and never the whole messages list, which only Details' opening reads.
+test("on Spec the writer sends no comments or messages read, and on Conversation no messages read but the outline's", async () => {
+  for (const [preset, sent] of [
+    ["spec", ["asks"]],
+    ["conversation", ["asks", "comments", "messages?outline=true"]],
+  ] as const) {
+    const reads = spyTreeReads();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <OutlineWriterProvider issueKey="CORE-1" openAsks={[]} view={viewOf("CORE-1", preset)}>
+          {null}
+        </OutlineWriterProvider>
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => expect(sentTreeReads(reads)).toEqual([...sent]));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(sentTreeReads(reads), `the writer on ${preset} sent another read`).toEqual([...sent]);
+    } finally {
+      view.unmount();
+      reads.restore();
+      client.clear();
+    }
+  }
+});
+
 /** What `drawWriter` reads beside the comments and messages: `openAsks`, the asks the issue holds
  *  open, none unless given, and `asks`, the answer of the asks read, none unless given; `asks`
- *  given as `undefined` seeds no answer, so the writer sends the read itself. */
+ *  given as `undefined` seeds no answer, so the writer sends the read itself. `outline` is the
+ *  answer of the messages the outline draws (`messages?outline=true`), none unless given, and
+ *  `preset` the view the writer is drawn under, Conversation unless given. */
 interface WriterReads {
   readonly asks?: readonly IssueAskRow[] | undefined;
   readonly openAsks?: IssueDetails["open_asks"];
+  readonly outline?: readonly MessageRead[];
+  readonly preset?: Preset;
 }
 
-/** The writer of issue CORE-1 over `comments` and `messages` and the asks `reads` says, held
- *  under the keys the tree reads them by, with the query client that holds them. */
+/** The writer of issue CORE-1 over `comments`, `messages` - the whole list, as Details' opening
+ *  reads it - and the asks `reads` says, held under the keys the tree and the history read them
+ *  by, with the query client that holds them. */
 function drawWriter(
   comments: readonly Comment[],
   messages: readonly MessageRead[],
@@ -102,7 +145,7 @@ function drawWriter(
   readonly unmount: () => void;
   readonly writer: () => OutlineWriter | undefined;
 } {
-  const { openAsks = [] } = reads;
+  const { openAsks = [], outline = [], preset = "conversation" } = reads;
   const asks = "asks" in reads ? reads.asks : [];
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -110,6 +153,7 @@ function drawWriter(
   if (asks !== undefined) client.setQueryData(["asks", "CORE-1"], [...asks]);
   client.setQueryData(["comments", "CORE-1"], [...comments]);
   client.setQueryData(["issue-messages", "CORE-1"], [...messages]);
+  client.setQueryData(issueMessagesOutlineQuery("CORE-1").queryKey, [...outline]);
   const held: { writer?: OutlineWriter } = {};
   function Capture(): null {
     held.writer = useOutlineWriter();
@@ -117,7 +161,7 @@ function drawWriter(
   }
   const view = render(
     <QueryClientProvider client={client}>
-      <OutlineWriterProvider issueKey="CORE-1" openAsks={openAsks}>
+      <OutlineWriterProvider issueKey="CORE-1" openAsks={openAsks} view={viewOf("CORE-1", preset)}>
         <Capture />
       </OutlineWriterProvider>
     </QueryClientProvider>
@@ -131,6 +175,56 @@ function drawWriter(
     writer: () => held.writer,
   };
 }
+
+// dispatch://INFRA-6679: the page offers Reply only on a post its view or an earlier act read, so
+// Reply takes the held post and sends no read. A thread the history draws, the Legion daemon's
+// aimed at a session, is in no list the outline reads (`messages?outline=true`), and in the whole
+// messages list Details' opening read: a Reply to its reply in the history keeps the root's target
+// and the mode of the thread's last attempt, on Spec as on Conversation.
+test("a Reply from the history keeps its thread's target and delivery mode from the whole messages Details read, and sends no read", async () => {
+  const root = {
+    author: { id: "legion-daemon:CORE", kind: "session" },
+    deliveries: [{ created_at: "2026-01-01T00:00:00Z", delivery: "steer" }],
+    id: "m-daemon",
+    target: "session:planner",
+  };
+  const answer = {
+    author: { id: "alice", kind: "user" },
+    deliveries: [{ created_at: "2026-01-02T00:00:00Z", delivery: "aside" }],
+    id: "m-alice",
+  };
+  const thread = {
+    message: root as unknown as MessageRead["message"],
+    replies: [answer as unknown as MessageRead["message"]],
+  };
+  for (const preset of ["conversation", "spec"] as const) {
+    const reads = spyTreeReads();
+    const page = drawWriter([], [thread], { preset });
+    try {
+      act(() =>
+        page.writer()?.replyTo({
+          author: answer.author as Actor,
+          id: answer.id,
+          kind: "message",
+          text: "My answer.",
+        })
+      );
+      expect(
+        page.writer()?.reply,
+        `the Reply on ${preset} lost its thread's delivery`
+      ).toMatchObject({
+        id: answer.id,
+        parentKind: "message",
+        thread: { delivery: "aside", target: root.target },
+      });
+      await act(() => Bun.sleep(10));
+      expect(sentTreeReads(reads), `the Reply on ${preset} sent a read`).toEqual([]);
+    } finally {
+      page.unmount();
+      reads.restore();
+    }
+  }
+});
 
 // When the writer unmounts while its `focus()` is waiting on an animation frame for a field to
 // draw, that frame is cancelled: a box mounted afterwards does not lose the reader's focus to

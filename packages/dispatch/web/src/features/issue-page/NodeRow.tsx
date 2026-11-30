@@ -122,6 +122,7 @@ export function NodeRow({
   answerer,
   author,
   body,
+  busy = false,
   context,
   current,
   document,
@@ -156,6 +157,10 @@ export function NodeRow({
   /** Whether this row draws its body: it has the focus, the reader pinned it open, or the cycle
    *  key opens every body. */
   body: boolean;
+  /** Whether a read the reader's act sent for the row's own words is out (`aria-busy`, and a
+   *  quieter look): a result whose check's results are read whole (`IssueTree.tsx`). False
+   *  unless the view passes it. */
+  busy?: boolean;
   /** Whether the view draws this row only as the ancestor of a match: the row is faint and
    *  marked, and the arrow keys reach it as they reach any other row (R2). */
   context: boolean;
@@ -294,12 +299,13 @@ export function NodeRow({
   const more = clamp !== undefined && !body;
   return (
     <div
+      aria-busy={busy || undefined}
       // The conversation's current point (R12), named by the screen reader's own words for the
       // current location. It is no control: it takes no focus and answers no press.
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none aria-busy:opacity-50 max-[761px]:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}

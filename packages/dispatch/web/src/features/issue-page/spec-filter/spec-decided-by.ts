@@ -1,6 +1,5 @@
 import type {
   Actor,
-  CheckBlock,
   Decision,
   DecisionLink,
   DisplayTree,
@@ -16,7 +15,7 @@ import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
-import { statementStandings } from "../verification-filter/statement-state";
+import { type ReadCheck, statementStandings } from "../verification-filter/statement-state";
 
 /**
  * What decided each statement of the Spec filter, and the mark each statement carries (R5, R17,
@@ -236,7 +235,7 @@ export function specDecidedBy({
    *  drawn as nothing, rather than as an agent's record of it, which is how a person's decision
    *  whose question the tree does not hold is drawn. */
   readonly asksHeld: boolean;
-  readonly checks: readonly CheckBlock[];
+  readonly checks: readonly ReadCheck[];
   readonly decisions: IssueDecisions | undefined;
   readonly lineNames: LineNames;
   readonly nodeIdOf: (reference: string) => string | undefined;

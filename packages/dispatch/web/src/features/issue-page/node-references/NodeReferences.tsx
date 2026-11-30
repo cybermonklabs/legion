@@ -1,8 +1,7 @@
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl, pageInkText, pageQuietText } from "../../../theme/classes";
@@ -19,6 +18,7 @@ import { shortDay } from "../node-time";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../useIssueTree";
 import {
   citingBlockRefs,
   issueItemWords,
@@ -42,30 +42,19 @@ const NO_TARGETS: readonly ReferenceTarget[] = [];
 
 /**
  * The words of the comments, messages and questions of the focused row's own issue, by their
- * ids (`issueItemWords`), while the list is open. They come from the reads the outline is drawn
- * from, under their own keys and with their own functions (`useIssueTree.ts`), watched and never
- * asked for, so they cost no request; while a read has no answer its items have no words
- * here. A row whose address names no issue has no items to read.
+ * ids (`issueItemWords`), while the list is open. They come from the reads the outline and
+ * Details' history are drawn from, under their own keys (`useIssueTree.ts`), watched and never
+ * asked for, so they cost no request: the list stands in Details, whose opening reads all three
+ * whole for its history (`IssueHistory.tsx`, dispatch://INFRA-6679). While a read has no answer
+ * its items have no words here. A row whose address names no issue has no items to read.
  */
 function useIssueItemWords(
   issueKey: string | undefined,
   open: boolean
 ): ReadonlyMap<string, string> {
-  const asks = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
-  });
-  const comments = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
-  });
-  const messages = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-  });
+  const asks = useQuery({ ...issueAsksQuery(issueKey ?? ""), enabled: false });
+  const comments = useQuery({ ...issueCommentsQuery(issueKey ?? ""), enabled: false });
+  const messages = useQuery({ ...issueMessagesQuery(issueKey ?? ""), enabled: false });
   return useMemo(
     () =>
       open

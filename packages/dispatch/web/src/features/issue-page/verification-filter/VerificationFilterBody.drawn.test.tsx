@@ -16,7 +16,7 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api } from "../../../api/client";
-import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { issueCoverageQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -50,6 +50,7 @@ import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
+import { VIEW_READS } from "../view-reads";
 import { shortCommit } from "./statement-state";
 import {
   type FailedRead,
@@ -284,6 +285,14 @@ const NO_RESULTS: IssueCheckResults = {
   issue: ISSUE_KEY,
   verification_artifact_id: "",
 };
+
+/** The Verification view's reads of the issue at its own address (`VIEW_READS`): the coverage
+ *  whole and each check's drawn result whole (`results=drawn`), which the view's own observers
+ *  take (`useVerificationReads`). */
+const VERIFICATION_VIEW = VIEW_READS.verification({ decisionsDocument: undefined, key: ISSUE_KEY });
+
+/** The key the Verification view reads the results under (`VERIFICATION_VIEW`). */
+const VERIFICATION_RESULTS = VERIFICATION_VIEW.results.queryKey;
 
 /** A check's words with a link and a reference in them. */
 const LINKED_WORDS = "Read [the runbook](https://example.com/runbook) and dispatch://CORE-2 first.";
@@ -1939,14 +1948,14 @@ test("the view's own reads of the coverage and the results send no request when 
   client.setQueryData(issueCoverageQuery(ISSUE_KEY).queryKey, NO_COVERAGE, {
     updatedAt: answeredAt,
   });
-  client.setQueryData(issueResultsQuery(ISSUE_KEY).queryKey, NO_RESULTS, { updatedAt: answeredAt });
+  client.setQueryData(VERIFICATION_RESULTS, NO_RESULTS, { updatedAt: answeredAt });
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
-  const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);
+  const resultsRead = spyOn(api, "getNarrowedIssueResults").mockResolvedValue(NO_RESULTS as never);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   try {
-    const pressed = renderHook(() => useVerificationReads(ISSUE_KEY), { wrapper });
+    const pressed = renderHook(() => useVerificationReads(VERIFICATION_VIEW), { wrapper });
     try {
       await act(() => Bun.sleep(20));
       expect(pressed.result.current.reads).toEqual({ state: "answered" });
@@ -1976,13 +1985,13 @@ async function retried(
     new Error("The blocks read was asked.")
   );
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
-  const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);
+  const resultsRead = spyOn(api, "getNarrowedIssueResults").mockResolvedValue(NO_RESULTS as never);
   if (refused === "coverage") coverageRead.mockRejectedValueOnce(new Error("Refused."));
   else resultsRead.mockRejectedValueOnce(new Error("Refused."));
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const hook = renderHook(() => useVerificationReads(ISSUE_KEY), { wrapper });
+  const hook = renderHook(() => useVerificationReads(VERIFICATION_VIEW), { wrapper });
   try {
     await waitFor(() => expect(hook.result.current.reads.state).toBe("failed"));
     const before = hook.result.current.reads;
@@ -2053,11 +2062,11 @@ async function refusedCoverage(): Promise<RefusedCoverage> {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const coverageRead = spyOn(api, "getIssueCoverage").mockResolvedValue(NO_COVERAGE);
   coverageRead.mockRejectedValueOnce(new Error("Refused."));
-  const resultsRead = spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS);
+  const resultsRead = spyOn(api, "getNarrowedIssueResults").mockResolvedValue(NO_RESULTS as never);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const hook = renderHook(() => useVerificationReads(ISSUE_KEY), { wrapper });
+  const hook = renderHook(() => useVerificationReads(VERIFICATION_VIEW), { wrapper });
   const restore = () => {
     hook.unmount();
     coverageRead.mockRestore();

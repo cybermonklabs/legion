@@ -32,6 +32,7 @@ import {
   type ReplyItem,
   useOutlineWriter,
 } from "./outline-writer";
+import type { Preset } from "./page-words";
 import {
   ANSWER_LINES,
   COMPOSER_ANSWER_WORDS,
@@ -40,6 +41,8 @@ import {
   type NodeType,
 } from "./page-words";
 import { publishedTree } from "./projection-fixture";
+import { issueMessagesOutlineQuery } from "./useIssueTree";
+import { viewOf } from "./view-reads-fixtures";
 
 /**
  * The new issue page's box at the foot of its outline, drawn as the page draws it, for a test of
@@ -251,6 +254,9 @@ export const BOBS_COMMENT: ReplyItem = {
 export interface Place {
   readonly closed?: boolean;
   readonly documentOpen?: boolean;
+  /** The view the address opens, whose reads the writer observes (`OutlineWriterProvider`'s
+   *  `view`): Conversation unless given. */
+  readonly preset?: Preset;
   readonly viewOn?: boolean;
 }
 
@@ -353,6 +359,8 @@ export function drawBoxPage(
   client.setQueryData(["asks", KEY], reads.asks);
   client.setQueryData(["comments", KEY], reads.comments);
   client.setQueryData(["issue-messages", KEY], []);
+  // The messages Conversation's outline draws (`messages?outline=true`), which its writer reads.
+  client.setQueryData(issueMessagesOutlineQuery(KEY).queryKey, []);
   client.setQueryData(["agents"], [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
   const draw = (at: Place, drawn = root) => (
@@ -361,7 +369,11 @@ export function drawBoxPage(
         <KeymapProvider>
           <MarginProvider>
             <NoTooltips>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+              <OutlineWriterProvider
+                issueKey={KEY}
+                openAsks={[]}
+                view={viewOf(KEY, at.preset ?? "conversation")}
+              >
                 <IssueScope />
                 <Page held={held} place={at} root={drawn} />
               </OutlineWriterProvider>

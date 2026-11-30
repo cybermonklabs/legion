@@ -2,11 +2,12 @@ import { type QueryObserverResult, useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { artifactBlocksQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueCheckResultsQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { useActReads } from "./act-reads";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
 import { type NamesFailure, sends, treeDocumentIds, useIssueTree } from "./useIssueTree";
@@ -55,13 +56,14 @@ export interface FailedRead {
 export interface OutlineReads {
   /** The line of each read the tree's rows come from that stands failed (`standsFailed`), and
    *  the names' line while it stands (`IssueTreeView.namesFailure`), in the order the reads are
-   *  given: the six reads (`reads`), each document's blocks (`treeDocumentIds`), and the names
-   *  last, as the tree reads them last (`useIssueTree`). Empty while no line stands. */
+   *  given: the six reads (`reads`), each document's blocks (`treeDocumentIds`), the names, as
+   *  the tree reads them after those (`useIssueTree`), and last each check's own results read
+   *  an act of the reader's sent (`CHECK_RESULTS_LINE`). Empty while no line stands. */
   readonly failed: readonly FailedRead[];
-  /** The names' line alone while it stands (`IssueTreeView.namesFailure`), the last of `failed`:
-   *  one line in the outline's words with its Retry, which a view the stage draws in the
-   *  outline's place draws over its own lines, and the one empty list (`NO_FAILED_READS`) while
-   *  none stands. */
+  /** The names' line alone while it stands (`IssueTreeView.namesFailure`), the last of `failed`
+   *  but the acts' lines: one line in the outline's words with its Retry, which a view the stage
+   *  draws in the outline's place draws over its own lines, and the one empty list
+   *  (`NO_FAILED_READS`) while none stands. */
   readonly names: readonly FailedRead[];
   /** Whether the names the tree is built from are held (`IssueTreeView.namesHeld`): a plan
    *  task's or a callout's words come from them alone, so what a words filter matches waits on
@@ -92,6 +94,10 @@ export interface OutlineReads {
   readonly readsSettled: boolean;
   /** The whole tree (`useIssueTree`). */
   readonly root: TreeNode;
+  /** The reads of the view the address opens (`view-reads.ts`), under the keys the tree reads
+   *  them by: what a view's own body observes beside the tree, so it sends no read the view
+   *  does not. */
+  readonly view: ViewReads;
 }
 
 /** No read stands failed: the same empty list on every render, so the tree's lines and its
@@ -99,10 +105,17 @@ export interface OutlineReads {
 export const NO_FAILED_READS: readonly FailedRead[] = [];
 
 /** The key the line of a read rows come from is drawn under (`FailedRead.key`). */
-export type ReadKey = ReturnType<typeof sixReads>[number]["line"] | `blocks:${string}`;
+export type ReadKey =
+  | ReturnType<typeof sixReads>[number]["line"]
+  | `blocks:${string}`
+  | `${typeof CHECK_RESULTS_LINE}${string}`;
 
 /** The key the line of the blocks read of the document `id` is drawn under. */
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
+
+/** What the key of the line of a check's own results read begins with, which an act of the
+ *  reader's sent (`act-reads.tsx`): the check's block id follows it. */
+export const CHECK_RESULTS_LINE = "results:";
 
 /** The six reads the tree's nodes other than the issue's children and the documents' blocks come
  *  from, in the order they are given, each under the key and with the freshness `useIssueTree`
@@ -295,13 +308,31 @@ export function useOutlineReads(issue: IssueDetails, address: ReadsAddress): Out
     }),
     queries: queriesOf(six),
   });
+  // The line of each check's own results read an act of the reader's sent (`act-reads.tsx`) that
+  // stands failed, last: under the key and with the freshness `useIssueTree` reads it by, so it
+  // costs no request of its own. It places no row the page opens on (`placesRows`): the read
+  // answers an act, and the outline gives that line's Retry the focus itself (`IssueTree.tsx`).
+  const actChecks = useActReads().checks;
+  const acted = useQueries({
+    combine: (answers): readonly FailedRead[] =>
+      failedLines(answers, (index) => ({
+        bringsQuestions: false,
+        key: `${CHECK_RESULTS_LINE}${actChecks[index] ?? ""}`,
+        message: STATE_LINES.results_unreadable,
+      })).map((line) => ({ ...line, placesRows: false })),
+    queries: actChecks.map((check) => ({
+      ...issueCheckResultsQuery(key, { check }),
+      ...EVENT_FRESH,
+      enabled: false,
+    })),
+  });
   const names = useNamesLine(namesFailure);
   const failed = useMemo(
     () =>
-      own.failed.length + documents.failed.length + names.length === 0
+      own.failed.length + documents.failed.length + names.length + acted.length === 0
         ? NO_FAILED_READS
-        : [...own.failed, ...documents.failed, ...names],
-    [documents.failed, names, own.failed]
+        : [...own.failed, ...documents.failed, ...names, ...acted],
+    [acted, documents.failed, names, own.failed]
   );
   const held = own.held && itemsSettled;
   const reads = useMemo(() => ({ ...conversation, held }), [conversation, held]);
@@ -314,5 +345,6 @@ export function useOutlineReads(issue: IssueDetails, address: ReadsAddress): Out
     readsHeld: held && blocksHeld,
     readsSettled: own.settled && itemsSettled && documents.settled,
     root,
+    view,
   };
 }

@@ -15,7 +15,7 @@ import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { readsAddress } from "../view-reads";
+import { readsAddress, useViewPress } from "../view-reads";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -35,6 +35,10 @@ import { readsAddress } from "../view-reads";
  * decisions document, which hold the changes its review flag counts - and under a words filter,
  * which matches on every node's words, the asks, the coverage and the results whole and the
  * names of every node, so a filtered address keeps every count.
+ *
+ * A press on a view sends that view's reads from its handler (`useViewPress`), and the control it
+ * turns on reads busy until the reads the view's tree is built from hold their answers
+ * (`readsHeld`), as the counts wait on them (dispatch://INFRA-6679's act table).
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
  * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
@@ -73,6 +77,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
+  const onPress = useViewPress(issue);
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
@@ -81,11 +86,13 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
       <IssuePresets
         active={address.preset}
         issueKey={issue.key}
+        onPress={onPress}
         // The Outline control stands only beside the outline: every filter draws its own view, and
         // Dashboard draws none.
         outline={
           paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
         }
+        readsOut={!readsHeld}
         signals={signals}
         threads={threads}
       />

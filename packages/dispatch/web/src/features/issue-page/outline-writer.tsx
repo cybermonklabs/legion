@@ -31,7 +31,13 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import {
+  issueAsksQuery,
+  issueCommentsQuery,
+  issueMessagesOutlineQuery,
+  issueMessagesQuery,
+} from "./useIssueTree";
+import { readsWhole, type ViewQueries } from "./view-reads";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot
@@ -274,17 +280,69 @@ const DRAWING_FRAMES = 10;
 /** The line's field, wherever the page draws it (`IssueComposer.tsx`). */
 const COMPOSER_FIELD = `${FOOT_BOX} textarea`;
 
+/** The reads a writer observes beside its view's tree (`OutlineWriterProvider`'s `view`): the
+ *  asks, the comments and the messages as that view reads them (`view-reads.ts`). */
+export type WriterView = Pick<ViewQueries, "asks" | "comments" | "messages">;
+
+/** What `useHeldPosts` sends, of the two lists it reads: none unless its caller says so. */
+const NOTHING_SENT = { comments: false, outline: false } as const;
+
+/**
+ * The posts a reply can answer, as the page holds them (dispatch://INFRA-6679): the issue's whole
+ * comments, and the message threads in the two lists that hold them - those the outline draws
+ * (`messages?outline=true`), which Conversation reads, and the whole list, which no view reads
+ * and Details' opening reads for its history (`IssueHistory.tsx`), whose turns a Reply in the
+ * history answers. The page offers a Reply only on a post its view or an earlier act has read, so
+ * each is the held post and costs no request: every list is observed under the key it is read
+ * by, kept fresh as its reader keeps it (`EVENT_FRESH`), and sent only where `sent` says the
+ * caller's view reads it, the whole messages list never. A thread is read off the outline's
+ * list where it holds it, the one Conversation keeps fresh, and else off the whole list, which
+ * holds the threads the outline leaves out, the daemon's among them, so a reply in one of them
+ * keeps its root's target and delivery mode (`replyTargetOf`). Undefined while no list holding
+ * them has answered.
+ */
+export function useHeldPosts(
+  issueKey: string,
+  sent: { readonly comments: boolean; readonly outline: boolean } = NOTHING_SENT
+): {
+  readonly comments: readonly Comment[] | undefined;
+  readonly messages: readonly MessageRead[] | undefined;
+} {
+  const comments = useQuery({
+    ...issueCommentsQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: sent.comments,
+  }).data;
+  const outline = useQuery({
+    ...issueMessagesOutlineQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: sent.outline,
+  }).data;
+  const whole = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: false }).data;
+  const messages = useMemo(() => {
+    if (whole === undefined || outline === undefined) return outline ?? whole;
+    const drawn = new Set(outline.map((thread) => thread.message.id));
+    return [...outline, ...whole.filter((thread) => !drawn.has(thread.message.id))];
+  }, [outline, whole]);
+  return { comments, messages };
+}
+
 /** Holds the writer for one issue's body. */
 export function OutlineWriterProvider({
   children,
   issueKey,
   openAsks,
+  view,
 }: {
   children: ReactNode;
   issueKey: string;
   /** The asks the issue read holds open (`IssueDetails.open_asks`), which `land` reads beside
    *  the asks read, as the outline and the history do (`issueAsks`). */
   openAsks: IssueDetails["open_asks"];
+  /** The reads of the view the address opens (`view-reads.ts`), which say which of the asks,
+   *  the comments and the messages the writer sends: those its view reads whole, and none
+   *  other. */
+  view: WriterView;
 }): ReactNode {
   const sendKey = useMemo<MutationKey>(() => ["issue-composer", issueKey], [issueKey]);
   const store = useHeldSends();
@@ -307,12 +365,21 @@ export function OutlineWriterProvider({
   );
   const agentText = useAgentText();
   const drawer = useMarginDrawer();
-  // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
-  // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
-  // own, and a window focus past the app's 30 s `staleTime` reads none of them again.
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
+  // The reads the outline is drawn from, under the keys its view reads them by and kept fresh as
+  // it keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of
+  // its own, and a window focus past the app's 30 s `staleTime` reads none of them again. Each is
+  // sent where the view reads it whole - the asks on Spec, Decisions and Conversation, the
+  // comments and the outline's messages on Conversation - and observed unsent elsewhere, where it
+  // holds what Details' opening or an earlier view read (`useHeldPosts`, dispatch://INFRA-6679).
+  const asks = useQuery({
+    ...issueAsksQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: readsWhole(view.asks, issueAsksQuery(issueKey)),
+  });
+  const { comments, messages } = useHeldPosts(issueKey, {
+    comments: readsWhole(view.comments, issueCommentsQuery(issueKey)),
+    outline: readsWhole(view.messages, issueMessagesOutlineQuery(issueKey)),
+  });
   // Which part of the page takes a landing (`HeldLanding.in`): the history where it draws what
   // the landing goes to, by the rule the outline leaves those threads out by and the history
   // draws them by (`agents-only.ts`), over the same reads under the same keys and the same asks
@@ -333,11 +400,10 @@ export function OutlineWriterProvider({
     (asked: Landing) => {
       const { under } = asked;
       const everyAsk = issueAsks(openAsks, asks.data);
-      const heldNow =
-        under !== undefined && historyIds(comments.data, messages.data, everyAsk).has(under.id);
+      const heldNow = under !== undefined && historyIds(comments, messages, everyAsk).has(under.id);
       const history =
         under !== undefined && asked.to === "newest"
-          ? historyHoldsReply(under, comments.data, messages.data, everyAsk)
+          ? historyHoldsReply(under, comments, messages, everyAsk)
           : heldNow;
       const opensDetails =
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
@@ -349,7 +415,7 @@ export function OutlineWriterProvider({
       });
       if (opensDetails) drawer.setOpen(true);
     },
-    [asks.data, comments.data, drawer, messages.data, openAsks]
+    [asks.data, comments, drawer, messages, openAsks]
   );
   // The animation frame `focus()` is waiting on, if any: a new `focus()` cancels the earlier one
   // before scheduling its own, and unmounting the provider cancels it so no frame of an unmounted
@@ -411,14 +477,14 @@ export function OutlineWriterProvider({
         focus();
         return;
       }
-      const target = replyTargetOf(item, issueKey, comments.data, messages.data, agentText);
+      const target = replyTargetOf(item, issueKey, comments, messages, agentText);
       setAnswer(undefined);
       setEditing(undefined);
       setStatement(undefined);
       setReply(redirectedReplyTarget(store, sendKey, target));
       focus();
     },
-    [agentText, comments.data, focus, issueKey, messages.data, sendKey, setReply, store]
+    [agentText, comments, focus, issueKey, messages, sendKey, setReply, store]
   );
   const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
     const item = conversationItem(node);
@@ -761,7 +827,9 @@ function slugOfBlockNodeId(nodeId: string): string | undefined {
  * What the line quotes when the reader replies to `item`: its author, its words and the address
  * of its row. A reply to an agent's comment starts with a mention of that agent, and a reply to
  * a person's comment with the mentions that comment made, so the reply reaches whoever the
- * comment did; a reply in a message thread aimed at a session keeps that thread's delivery. A
+ * comment did; a reply in a message thread aimed at a session keeps that thread's delivery, read
+ * off the threads the page holds (`useHeldPosts`): the outline's, and the whole list Details'
+ * opening read, which holds the threads the history draws and the outline leaves out. A
  * session it mentions is named as the page names an author (`AgentText.author`): by its title,
  * the one its write stamped where the registry holds none, and never by its id (part G's R7).
  */

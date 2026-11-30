@@ -228,14 +228,18 @@ const UUID_BLOCK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  * The blocks the issue's nodes carry, by block id, as the history names them (`HistoryBlock`):
  * each ask's typed block by its question, at the ask's own address, which puts the focus on its
  * row; each check of the results read by its words, at the address its `ref` reads as, as
- * Details' references link a node (`NodeReferences.tsx`). The panel draws each by its node's one
- * line, as the outline draws a node's, and by its kind's word where its words hold none.
+ * Details' references link a node (`NodeReferences.tsx`). A check is read as the history reads
+ * it, alone and with no result (`results?check=<block id>&results=none`, dispatch://INFRA-6679
+ * K1), which carries its words, and by its kind's word where the read left them out. The panel
+ * draws each by its node's one line, as the outline draws a node's, and by its kind's word where
+ * its words hold none.
  */
 export function historyBlocks(
   issueKey: string,
   asks: readonly (Pick<Ask, "block_id" | "id" | "question"> &
     Partial<Pick<AskWithTrees, "question_tree">>)[],
-  checks: readonly Pick<CheckBlock, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
+  checks: readonly (Pick<CheckBlock, "artifact_id" | "block_id" | "ref"> &
+    Partial<Pick<CheckBlock, "text" | "text_tree">>)[]
 ): ReadonlyMap<string, HistoryBlock> {
   const blocks = new Map<string, HistoryBlock>();
   for (const check of checks) {
@@ -244,7 +248,7 @@ export function historyBlocks(
       node: {
         id: check.block_id,
         source: textSourceOf("artifact", check.artifact_id, issueKey),
-        text: check.text,
+        text: check.text ?? "",
         tree: check.text_tree,
         type: "check",
       },

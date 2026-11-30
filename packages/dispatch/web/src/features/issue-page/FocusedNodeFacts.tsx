@@ -61,6 +61,7 @@ import {
   sentenceCase,
 } from "./page-words";
 import { useThreadsOpen } from "./threads-open";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * The facts of whatever the reader's focus is on, in the panel: what it is, how it stands and
@@ -329,25 +330,28 @@ function ItemControls({
   const writer = useOutlineWriter();
   const threads = useThreadsOpen();
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  // The reads the outline is drawn from, under its keys, so the controls cost no request: never
-  // stale here, since the outline's own reads and every invalidation keep them current, so
-  // the focus landing on a row reads the cache however long ago the outline read it.
+  // The reads the outline and Details' history are drawn from, under their keys, so the controls
+  // cost no request: never stale here, since the view's own reads and every invalidation keep
+  // them current, so the focus landing on a row reads the cache however long ago a view read it.
+  // They are read only while Details is open, where the history reads them whole as it opens
+  // (`IssueHistory.tsx`): the panel is drawn shut for the page's life, and a focus that lands on
+  // a row with Details shut - the page's own opening on a question among them - sends none of
+  // them, since a view that reads them reads them already (dispatch://INFRA-6679).
+  const drawer = useMarginDrawer();
+  const open = drawer === undefined || drawer.open;
   const comments = useQuery({
-    enabled: item.kind === "comment",
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
+    ...issueCommentsQuery(issueKey),
+    enabled: open && item.kind === "comment",
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    enabled: item.kind === "message",
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
+    ...issueMessagesQuery(issueKey),
+    enabled: open && item.kind === "message",
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
-    enabled: item.kind === "ask",
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
+    ...issueAsksQuery(issueKey),
+    enabled: open && item.kind === "ask",
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The items whose action Dispatch has taken while the read of the comments that action set off

@@ -1,11 +1,13 @@
 import {
   hashKey,
+  type QueryClient,
   type QueryKey,
   queryOptions,
   type UnusedSkipTokenOptions,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import { api } from "../../api/client";
 import {
@@ -249,8 +251,10 @@ export interface ViewReads extends ViewQueries {
 }
 
 /** Whether `read` is the read `whole` defines, under its key: the read whole and not one shape of
- *  it a cut narrowed. */
-function readsWhole(
+ *  it a cut narrowed. An observer of the whole read beside the tree's own reads (the box's
+ *  writer, `outline-writer.tsx`) sends it by this where its view does and observes it unsent
+ *  where its view does not. */
+export function readsWhole(
   read: { readonly enabled?: unknown; readonly queryKey: QueryKey },
   whole: { readonly queryKey: QueryKey }
 ): boolean {
@@ -340,4 +344,38 @@ export function useViewReads(
     targetId,
     targetKind,
   ]);
+}
+
+/**
+ * The press that turns a view on, as it sends that view's reads (dispatch://INFRA-6679's act
+ * table, "a view holding narrowed reads | press …"): each read the view's first load sends
+ * (`VIEW_READS`, at the view's own address, which a press goes to: no words filter and no item),
+ * sent from the press handler itself, before the view is drawn, under the key and with the
+ * freshness the view's tree reads it by (`EVENT_FRESH`), so a read the cache holds is sent no
+ * second time and the tree that mounts finds each read out or answered, never sends it again. A
+ * read the view does not send is not sent here either. The decisions document whose comments the
+ * view reads is the one the decisions read names, as `useViewReads` reads it.
+ */
+export function useViewPress(issue: Pick<IssueDetails, "artifacts" | "key">): (to: Preset) => void {
+  const queryClient = useQueryClient();
+  const key = issue.key;
+  const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH }).data;
+  const decisionsDocument = decisionsDocumentId(issue.artifacts, decisions);
+  return useCallback(
+    (to: Preset) => {
+      const reads = VIEW_READS[to]({ decisionsDocument, key });
+      sendRead(queryClient, reads.results);
+      sendRead(queryClient, reads.coverage);
+      sendRead(queryClient, reads.asks);
+      sendRead(queryClient, reads.comments);
+      sendRead(queryClient, reads.messages);
+    },
+    [decisionsDocument, key, queryClient]
+  );
+}
+
+/** Sends `read` into `client` where its view sends it (`sends`) and the cache holds no answer
+ *  for it, with the freshness its tree reads it by (`EVENT_FRESH`). */
+function sendRead<T>(client: QueryClient, read: ViewRead<T>): void {
+  if (sends(read)) void client.prefetchQuery({ ...read, ...EVENT_FRESH });
 }

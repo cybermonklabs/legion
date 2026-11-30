@@ -1,6 +1,8 @@
 import { spyOn } from "bun:test";
 
 import { api } from "../../api/client";
+import type { Preset } from "./page-words";
+import { type ViewReads, viewReads } from "./view-reads";
 
 /**
  * The reads the issue's tree is built from, in every shape a view reads them in
@@ -87,4 +89,14 @@ export function sentTreeReads(spies: TreeReadSpies): string[] {
       query === undefined ? "messages" : "messages?outline=true"
     ),
   ].sort();
+}
+
+/** The reads of `preset`'s own address of issue `key` (`viewReads`), with no decisions document
+ *  named: what a case hands a part that observes its view's keys beside the tree - the box's
+ *  writer (`OutlineWriterProvider`'s `view`), the Spec and Verification bodies. */
+export function viewOf(key: string, preset: Preset): ViewReads {
+  return viewReads(
+    { decisionsDocument: undefined, key },
+    { filter: "", item: undefined, preset, target: undefined }
+  );
 }

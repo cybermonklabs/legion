@@ -30,12 +30,14 @@ import * as Y from "yjs";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type IssueResultsOptions } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import {
+  artifactBlocksQuery,
   issueCoverageQuery,
   issueCoverageWithoutWordsQuery,
   issueResultsQuery,
@@ -121,8 +123,9 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery, issueAsksWithoutWordsQuery } from "./useIssueTree";
+import { issueAsksQuery, issueAsksWithoutWordsQuery, treeDocumentIds } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
+import { viewOf } from "./view-reads-fixtures";
 import { overflowing } from "./words-scroll-fixtures";
 
 /**
@@ -527,17 +530,20 @@ function renderPageTree(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
-  // The writer's own reads, answered, so it asks the network for nothing.
+  // The writer's own reads, answered, so it asks the network for nothing: on Conversation it
+  // reads the outline's messages (`messages?outline=true`), and holds the whole list Details'
+  // opening read, `messages` here.
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [...comments]);
   client.setQueryData(["issue-messages", KEY], [...messages]);
+  client.setQueryData(["issue-messages", KEY, { outline: true }], []);
   const held: PageHold = {};
   const draw = (drawn: TreeNode) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+            <OutlineWriterProvider issueKey={KEY} openAsks={[]} view={viewOf(KEY, "conversation")}>
               <OutlineRequestProvider>
                 <IssueScope />
                 <PageBody drawn={drawn} held={held} />
@@ -13472,5 +13478,331 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     body.view.unmount();
   } finally {
     names.mockRestore();
+  }
+});
+
+/** The row control of `nodeId`'s first row that says `label` (`CONTROL_LABELS.fold` or
+ *  `unfold`). */
+function rowControl(container: HTMLElement, nodeId: string, label: string): HTMLElement {
+  const control = rowsFor(container, nodeId)[0]?.querySelector<HTMLElement>(
+    `button[aria-label="${label}"]`
+  );
+  if (control == null) throw new Error(`${nodeId}'s row draws no ${label}`);
+  return control;
+}
+
+// dispatch://INFRA-6679 K5 on Conversation: the first load names the rows its first draw draws,
+// and an unfold of a branch reads the names of the rows it draws, and no others: its new rows'
+// addresses, in a read of their own, never the first draw's again. A fold and the same unfold
+// again draw rows the page holds the names of, and read nothing.
+test("an unfold on Conversation reads the names of the rows it draws and no others", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const address = (id: string) => buildDispatchReference({ id, key: KEY, kind: "comment" });
+  try {
+    const body = renderAddressedBody(presetPath(KEY, "conversation"), TWO_THREADS);
+    const { container } = body.view;
+    await waitFor(() => expect(rowsFor(container, "head-a")).toHaveLength(1));
+    await waitFor(() => expect(body.client.isFetching()).toBe(0));
+    expect(rowsFor(container, "reply-a"), "the first draw drew the folded reply").toHaveLength(0);
+    const firstLoad = names.mock.calls.map(([refs]) => refs);
+    expect(firstLoad.flat(), "the first load named the drawn heads").toContain(address("head-a"));
+    expect(firstLoad.flat(), "the first load named a row it does not draw").not.toContain(
+      address("reply-a")
+    );
+
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.unfold));
+    await waitFor(() => expect(rowsFor(container, "reply-a")).toHaveLength(1));
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(firstLoad.length + 1));
+    await waitFor(() => expect(body.client.isFetching()).toBe(0));
+    expect(
+      names.mock.calls.slice(firstLoad.length).map(([refs]) => refs),
+      "the unfold's names read asked for other rows than the one it drew"
+    ).toEqual([[address("reply-a")]]);
+
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.fold));
+    await waitFor(() => expect(rowsFor(container, "reply-a")).toHaveLength(0));
+    await user.click(rowControl(container, "head-a", CONTROL_LABELS.unfold));
+    await waitFor(() => expect(rowsFor(container, "reply-a")).toHaveLength(1));
+    await act(async () => Bun.sleep(10));
+    expect(names, "the same unfold again read names the page holds").toHaveBeenCalledTimes(
+      firstLoad.length + 1
+    );
+  } finally {
+    names.mockRestore();
+  }
+});
+
+/** The issue's Verification document, whose check the act cases below unfold. */
+const verificationDocument: Artifact = {
+  ...decisionsDocument,
+  id: "artifact-verification",
+  name: "Verification",
+  ref_key: "artifact:artifact-verification",
+  slug: "verification-md",
+};
+
+/** The issue of the check cases: the decisions fixture's, with a Verification document. */
+const CHECKED_ISSUE: IssueDetails = {
+  ...issueDetails(),
+  artifacts: [...(issueDetails().artifacts ?? []), verificationDocument],
+  verification_artifact_id: verificationDocument.id,
+};
+
+/** The block of the check the cases unfold: the first-load records' check with three results. */
+const UNFOLDED_CHECK = "k-drawn";
+
+/** The unfolded check's row. */
+const CHECK_ROW = `${verificationDocument.slug}#b-${UNFOLDED_CHECK}`;
+
+/** A results answer as the first-load records hold it, read as far as the cases read it. */
+interface RecordedResults {
+  readonly checks:
+    | readonly {
+        readonly artifact_id: string;
+        readonly block_id: string;
+        readonly ref: string;
+        readonly results: readonly { readonly id: string; readonly observed?: string }[] | null;
+      }[]
+    | null;
+  readonly issue: string;
+  readonly verification_artifact_id: string;
+}
+
+/** The answer of the first-load record `name` (`testdata/first_load`, the real handlers' own) for
+ *  the check `UNFOLDED_CHECK` alone, as `CHECKED_ISSUE`'s: its key and its Verification document
+ *  in place of the record's own. */
+function recordedCheck(name: string): RecordedResults {
+  const answer = firstLoadRecord<RecordedResults>(name).body;
+  return {
+    ...answer,
+    checks: (answer.checks ?? [])
+      .filter((check) => check.block_id === UNFOLDED_CHECK)
+      .map((check) => ({
+        ...check,
+        artifact_id: verificationDocument.id,
+        ref: buildDispatchReference({
+          block: { id: check.block_id },
+          key: KEY,
+          kind: "artifact",
+          slug: verificationDocument.slug,
+        }),
+      })),
+    issue: KEY,
+    verification_artifact_id: verificationDocument.id,
+  };
+}
+
+/** The check's results whole, as `results?check=<block id>` answers them, and each result's
+ *  words, which the base drew on Conversation from its whole results read. */
+const WHOLE_CHECK = recordedCheck("results.check");
+const RESULT_WORDS = (WHOLE_CHECK.checks?.[0]?.results ?? []).map((result) => ({
+  id: result.id,
+  words: result.observed ?? "",
+}));
+
+/** Conversation's outline of `CHECKED_ISSUE`, every read of its first load answered: the results
+ *  as Conversation reads them (`results=standing`, the first-load record), each document's blocks
+ *  none, and every other read empty (`seedBodyReads`). */
+function renderCheckedOutline() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments: [] });
+  client.setQueryData(
+    issueResultsViewQuery(KEY, { results: "standing" }).queryKey,
+    recordedCheck("results.standing") as never
+  );
+  for (const id of treeDocumentIds(CHECKED_ISSUE)) {
+    client.setQueryData(artifactBlocksQuery(id).queryKey, []);
+  }
+  const held: { navigate?: NavigateFunction } = {};
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "conversation")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <AddressedBody held={held} issue={CHECKED_ISSUE} Slot={BodySlot} />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { client, view };
+}
+
+/** Each result row of the check, by its result's id, with whether it reads busy and whether it
+ *  draws its result's words; a result drawn as no row is left out. */
+function resultRows(
+  container: HTMLElement
+): { readonly busy: boolean; readonly id: string; readonly words: boolean }[] {
+  return RESULT_WORDS.flatMap(({ id, words }) => {
+    const row = rowsFor(container, id)[0];
+    return row === undefined
+      ? []
+      : [
+          {
+            busy: row.getAttribute("aria-busy") === "true",
+            id,
+            words: (row.textContent ?? "").includes(words),
+          },
+        ];
+  });
+}
+
+/** The result rows as `resultRows` reads them, each busy and wordless, or each drawn whole. */
+const resultsOut = () => RESULT_WORDS.map(({ id }) => ({ busy: true, id, words: false }));
+const resultsDrawn = () => RESULT_WORDS.map(({ id }) => ({ busy: false, id, words: true }));
+
+/** One read of the check's own results, held: what answers it, and what refuses it. */
+interface HeldCheckRead {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (answer: never) => void;
+}
+
+/** The reads of the check's own results, each held until the case answers it (`answers`, in
+ *  the order they were sent), and their spy. */
+function heldCheckReads(): {
+  readonly answers: readonly HeldCheckRead[];
+  readonly reads: Mock<typeof api.getNarrowedIssueResults>;
+} {
+  const answers: HeldCheckRead[] = [];
+  const reads = spyOn(api, "getNarrowedIssueResults").mockImplementation(() => {
+    const answer = Promise.withResolvers<never>();
+    answers.push(answer);
+    return answer.promise;
+  });
+  return { answers, reads };
+}
+
+/** The one request a read of the check's own results is. */
+const CHECK_READ: [string, IssueResultsOptions] = [
+  KEY,
+  { check: UNFOLDED_CHECK, results: undefined },
+];
+
+/**
+ * The act that draws the check's result rows at `width` (dispatch://INFRA-6679's act table): at
+ * 1440 px the unfold of the check; at 390 px, where an unfold of a branch below the drawn levels
+ * draws one counted line, the unfold, which draws no result row and reads nothing, then the
+ * press on that line.
+ */
+async function drawResults(
+  user: UserEvent,
+  container: HTMLElement,
+  width: 390 | 1440,
+  reads: Mock<typeof api.getNarrowedIssueResults>
+): Promise<void> {
+  const sent = reads.mock.calls.length;
+  await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.unfold));
+  if (width === 1440) return;
+  const line = await waitFor(() => {
+    const found = container.querySelector<HTMLElement>("[data-branch-more] button");
+    if (found === null) throw new Error("the unfold at 390 px drew no counted line");
+    return found;
+  });
+  await act(async () => Bun.sleep(10));
+  expect(resultRows(container), "the unfold at 390 px drew the check's results").toEqual([]);
+  expect(reads.mock.calls.length, "the unfold at 390 px read the check's results").toBe(sent);
+  await user.click(line);
+}
+
+/** A fold of the check and its unfold again, which draw its result rows in place again. */
+async function foldAndUnfoldCheck(user: UserEvent, container: HTMLElement): Promise<void> {
+  await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.fold));
+  await waitFor(() => expect(resultRows(container)).toEqual([]));
+  await user.click(rowControl(container, CHECK_ROW, CONTROL_LABELS.unfold));
+}
+
+// dispatch://INFRA-6679 K1 and its act table, "a check's results folded on Conversation": the
+// first load reads the results with their standing fields alone, so a result row holds no words,
+// and the act that draws a check's result rows reads that check's results whole
+// (`results?check=<block id>`): the rows read busy at once, the request goes out at once, and
+// once it answers the rows draw the words the base drew from its whole results read. A second
+// press while the read is out sends no second request and the rows stay busy; once it answered,
+// the rows are drawn again from the cache with no request. At 390 px the unfold draws one
+// counted line and reads nothing, and the press on that line is the act.
+for (const width of [1440, 390] as const) {
+  test(`at ${width} px the act that draws a check's result rows reads its results whole and draws their words from the answer`, async () => {
+    setViewport(width);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const { answers, reads } = heldCheckReads();
+    try {
+      const { client, view } = renderCheckedOutline();
+      const { container } = view;
+      await waitFor(() => expect(rowsFor(container, CHECK_ROW)).toHaveLength(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(resultRows(container), "the first draw drew the folded results").toEqual([]);
+      expect(reads, "the first load read a check's results").not.toHaveBeenCalled();
+
+      await drawResults(user, container, width, reads);
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsOut()), { timeout: 200 });
+      await waitFor(() => expect(reads.mock.calls).toEqual([CHECK_READ]), { timeout: 200 });
+
+      await foldAndUnfoldCheck(user, container);
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsOut()));
+      expect(reads.mock.calls, "a second press sent a second request").toEqual([CHECK_READ]);
+
+      await act(async () => answers[0]?.resolve(WHOLE_CHECK as never));
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsDrawn()), {
+        timeout: 200,
+      });
+
+      await foldAndUnfoldCheck(user, container);
+      expect(resultRows(container), "the cached results were not drawn at once").toEqual(
+        resultsDrawn()
+      );
+      await act(async () => Bun.sleep(10));
+      expect(reads.mock.calls, "the results drawn again were read again").toEqual([CHECK_READ]);
+      view.unmount();
+    } finally {
+      names.mockRestore();
+      reads.mockRestore();
+    }
+  });
+}
+
+// The act table's failed read of a check's results: its line over the tree, in the page's words,
+// with a Retry that takes the focus as the answer to the reader's act; the result rows stay drawn
+// without their words, and Retry reads them again, busy until the answer draws their words and
+// takes the line away.
+test("a check's results read an act sent that fails draws its line with Retry, which takes the focus and reads them again, at both sizes", async () => {
+  for (const width of [1440, 390] as const) {
+    setViewport(width);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const { answers, reads } = heldCheckReads();
+    try {
+      const { client, view } = renderCheckedOutline();
+      const { container } = view;
+      await waitFor(() => expect(rowsFor(container, CHECK_ROW)).toHaveLength(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+
+      await drawResults(user, container, width, reads);
+      await waitFor(() => expect(reads.mock.calls).toEqual([CHECK_READ]));
+      await act(async () => answers[0]?.reject(serverDown()));
+      const line = await waitFor(() => failedLineSaying(container, STATE_LINES.results_unreadable));
+      const retry = line.querySelector<HTMLElement>("button");
+      await waitFor(() =>
+        expect(document.activeElement, `at ${width} px Retry took no focus`).toBe(retry)
+      );
+      expect(resultRows(container)).toEqual(
+        RESULT_WORDS.map(({ id }) => ({ busy: false, id, words: false }))
+      );
+
+      if (retry === null) throw new Error("the line draws no Retry");
+      await user.click(retry);
+      await waitFor(() => expect(reads.mock.calls).toEqual([CHECK_READ, CHECK_READ]));
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsOut()));
+      await act(async () => answers[1]?.resolve(WHOLE_CHECK as never));
+      await waitFor(() => expect(resultRows(container)).toEqual(resultsDrawn()));
+      expect(container.querySelectorAll("[data-failed-read]")).toHaveLength(0);
+      view.unmount();
+    } finally {
+      names.mockRestore();
+      reads.mockRestore();
+    }
   }
 });

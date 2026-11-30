@@ -14,7 +14,7 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { artifactBlocksQuery } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import {
   pageDecisionText,
@@ -89,11 +89,11 @@ import {
   TAB_STOP_ROW,
 } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
-import { issueAsksQuery } from "../useIssueTree";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
+import type { ViewQueries } from "../view-reads";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { focusedTreeItem, statementWordsAt } from "./pressed-words";
@@ -169,6 +169,7 @@ export function SpecFilterBody({
   onEditing,
   published,
   reader,
+  reads,
   readsSettled,
   request,
   reveal,
@@ -207,6 +208,11 @@ export function SpecFilterBody({
   published: PublishedReferences;
   /** Who is reading, so a decision of theirs reads as their own words (R34). */
   reader: string | undefined;
+  /** The reads of the view the address opens (`view-reads.ts`), whose coverage, results and
+   *  asks the body draws from, each under the key the page's tree reads it by: the Spec view
+   *  reads the coverage and the asks whole and the results with their standing fields alone
+   *  and no check's words (dispatch://INFRA-6679 K1), which is what its marks read. */
+  reads: Pick<ViewQueries, "asks" | "coverage" | "results">;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure (`useOutlineReads`'s `readsSettled`), which the node the address names waits on
    *  before it takes the focus (`reveal`). */
@@ -237,12 +243,12 @@ export function SpecFilterBody({
   // of another document's id once the issue names another.
   const spec = primarySpec(issue);
   const verification = roleDocument(issue, "verification");
-  const coverageQuery = issueCoverageQuery(issue.key);
+  const coverageQuery = reads.coverage;
   const specBlocksQuery = artifactBlocksQuery(spec?.id ?? "");
-  const resultsQuery = issueResultsQuery(issue.key);
+  const resultsQuery = reads.results;
   const checksQuery = artifactBlocksQuery(verification?.id ?? "");
   const decisionsQuery = issueDecisionsQuery(issue.key, true);
-  const asksQuery = issueAsksQuery(issue.key);
+  const asksQuery = reads.asks;
   const coverageRead = useQuery(treeRead(coverageQuery));
   const specBlocksRead = useQuery(treeRead(specBlocksQuery));
   const resultsRead = useQuery(treeRead(resultsQuery));

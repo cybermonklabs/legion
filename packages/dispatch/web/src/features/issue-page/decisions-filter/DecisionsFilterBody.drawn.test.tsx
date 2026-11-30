@@ -53,6 +53,7 @@ import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
 import { decisionBehind, nodesInOrder } from "../tree-keys";
+import { VIEW_READS } from "../view-reads";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
 import { DecisionsFilterBody } from "./DecisionsFilterBody";
 import {
@@ -86,6 +87,13 @@ import type { DecisionsAsk } from "./decisions-parts";
 
 /** The page's line for an issue the view draws nothing for, which the slot hands the body. */
 const EMPTY_LINE = EMPTY_STATE_LINES.decisions;
+
+/** The key the Decisions view reads its decisions document's comments under (`VIEW_READS`),
+ *  where a Change lands. */
+const DECISIONS_COMMENTS = VIEW_READS.decisions({
+  decisionsDocument: DECISIONS_DOCUMENT.id,
+  key: KEY,
+}).comments.queryKey;
 
 /** The link every entry ends on: the page's words and the mark after them. */
 const IN_CONVERSATION = `${DECISIONS_WORDS.in_conversation} ›`;
@@ -326,7 +334,9 @@ function renderBody(
   // The reads the page's tree is built from, under the keys it reads them by.
   if (made !== null) client.setQueryData(["decisions", KEY], decisionsRead(made), answered);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, answered);
-  client.setQueryData(["comments", KEY], comments, answered);
+  // The comments as the Decisions view reads them: its decisions document's alone
+  // (`comments?artifact=<id>`, `VIEW_READS`), which hold every Change.
+  client.setQueryData(DECISIONS_COMMENTS, comments, answered);
   // The decisions document's blocks (`issueDetails` names it by its role): none, so a Change is
   // placed by its quote alone, and no case makes a request for them.
   client.setQueryData(["artifact", DECISIONS_DOCUMENT.id, "blocks"], [], answered);
@@ -1169,10 +1179,9 @@ test("a decision that leaves the review list by no act of the reader keeps the f
   const changed = renderBody(wholeIssue(), { reveal: D("second") });
   await waitFor(() => expect(focusedRow(changed)).toBe(D("second")));
   await act(async () =>
-    changed.client.setQueryData(
-      ["comments", KEY],
-      [changeOf("second", "2026-11-16T09:00:00Z", "Name the read, please.")]
-    )
+    changed.client.setQueryData(DECISIONS_COMMENTS, [
+      changeOf("second", "2026-11-16T09:00:00Z", "Name the read, please."),
+    ])
   );
   await waitFor(() => expect(rowsOfPart(changed, "review")).toEqual([D("first")]));
   expect(rowsOfPart(changed, "yours")[0]).toBe(D("second"));
@@ -2280,10 +2289,9 @@ test("a Change's body is drawn through the renderer, its marks gone", async () =
   const view = renderBody(wholeIssue());
   try {
     await act(async () =>
-      view.client.setQueryData(
-        ["comments", KEY],
-        [changeOf("second", "2026-11-16T09:00:00Z", body)]
-      )
+      view.client.setQueryData(DECISIONS_COMMENTS, [
+        changeOf("second", "2026-11-16T09:00:00Z", body),
+      ])
     );
     await waitFor(() =>
       expect(rowOf(view, D("second")).querySelector("[data-change-words]")?.textContent).toBe(

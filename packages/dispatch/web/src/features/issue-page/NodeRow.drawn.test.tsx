@@ -22,6 +22,7 @@ import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
+import { issueDecisionsQuery } from "../doc/spec-marks";
 import { actorLabelText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
@@ -65,8 +66,9 @@ import { RowText } from "./RowText";
 import { ProvidersSlot } from "./slots/providers";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
-import { treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { issueMessagesOutlineQuery, treeDocumentIds, useIssueTree } from "./useIssueTree";
 import { useViewReads } from "./view-reads";
+import { viewOf } from "./view-reads-fixtures";
 import { overflowing, wordsScrollRules, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
@@ -2093,14 +2095,19 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // The reads the page's writer makes (`outline-writer.tsx`), answered before it mounts.
+  // The reads the page's writer makes (`outline-writer.tsx`), answered before it mounts: on
+  // Conversation, the address here, it reads the messages the outline draws
+  // (`messages?outline=true`); and the decisions read the page's providers name the view's
+  // decisions document by (`useViewReads`).
   for (const key of [
     ["asks", KEY],
     ["comments", KEY],
     ["issue-messages", KEY],
+    issueMessagesOutlineQuery(KEY).queryKey,
   ]) {
     queryClient.setQueryData(key, []);
   }
+  queryClient.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]));
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -2859,6 +2866,8 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
+    // The messages Conversation's outline draws, which its writer reads.
+    issueMessagesOutlineQuery("CORE-1").queryKey,
     ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
@@ -2876,7 +2885,11 @@ test("a press on an option of a closed row picks it and opens the row in one", a
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <NoTooltips>
-          <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+          <OutlineWriterProvider
+            issueKey="CORE-1"
+            openAsks={[]}
+            view={viewOf("CORE-1", "conversation")}
+          >
             <RowOpenedByFocus drawn={asked} />
           </OutlineWriterProvider>
         </NoTooltips>
@@ -2949,6 +2962,8 @@ function focusedControls(
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
+    // The messages Conversation's outline draws, which its writer reads.
+    issueMessagesOutlineQuery("CORE-1").queryKey,
     ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
@@ -2976,7 +2991,11 @@ function focusedControls(
       <MemoryRouter>
         <NoTooltips>
           {withWriter ? (
-            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+            <OutlineWriterProvider
+              issueKey="CORE-1"
+              openAsks={[]}
+              view={viewOf("CORE-1", "conversation")}
+            >
               {row}
             </OutlineWriterProvider>
           ) : (
@@ -3095,6 +3114,8 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
     ["asks", "CORE-1"],
     ["comments", "CORE-1"],
     ["issue-messages", "CORE-1"],
+    // The messages Conversation's outline draws, which its writer reads.
+    issueMessagesOutlineQuery("CORE-1").queryKey,
     ["agents"],
   ]) {
     queryClient.setQueryData(key, []);
@@ -3140,7 +3161,11 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           <NoTooltips>
-            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+            <OutlineWriterProvider
+              issueKey="CORE-1"
+              openAsks={[]}
+              view={viewOf("CORE-1", "conversation")}
+            >
               <Probe />
             </OutlineWriterProvider>
           </NoTooltips>

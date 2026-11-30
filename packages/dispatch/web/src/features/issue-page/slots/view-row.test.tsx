@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+// biome-ignore lint/style/noRestrictedImports: the press case reads what the press drew and sent in the press's own task, before any answer resolves, which user-event's awaited click lets pass
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../../../api/client";
 import { issueResultsViewQuery, referenceTargetsQuery } from "../../../api/queries";
@@ -14,7 +16,7 @@ import type {
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
-import { buildDispatchReference } from "../../refs/routes";
+import { buildDispatchReference, parseIssuePath } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
@@ -619,14 +621,11 @@ const VIEW_ROW_SENDS: Readonly<Record<Preset, readonly string[]>> = {
   ],
 };
 
-/** The whole lists the box's writer the page's providers mount reads of its own
- *  (`outline-writer.tsx`), which are no read of the view row's tree. */
-const WRITER_READS: readonly string[] = ["asks", "comments", "messages"];
-
 // Each view's row counts over the tree as that view reads it, so it sends the view's reads of
 // the tree and no other - the asks and the coverage without their words where the view draws
 // none, the decisions document's comments, and no messages but on Conversation - and draws the
-// same counts on every view, each count read off the same nodes.
+// same counts on every view, each count read off the same nodes. The box's writer the page's
+// providers mount sends no read beside them: it observes the view's own (`outline-writer.tsx`).
 test("the view row of each view sends that view's reads of the tree, and draws the same counts", async () => {
   for (const preset of PRESET_ORDER) {
     const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -643,12 +642,9 @@ test("the view row of each view sends that view's reads of the tree, and draws t
       );
       await waitFor(() => expect(client.isFetching(), `a read is still out on ${preset}`).toBe(0));
       const expected = VIEW_ROW_SENDS[preset];
-      expect(
-        sentTreeReads(reads).filter(
-          (read) => expected.includes(read) || !WRITER_READS.includes(read)
-        ),
-        `the row on ${preset} sent other reads of the tree`
-      ).toEqual([...expected]);
+      expect(sentTreeReads(reads), `the row on ${preset} sent other reads of the tree`).toEqual([
+        ...expected,
+      ]);
       expect(
         reads.names.mock.calls.length > 0,
         `the row on ${preset} sent ${reads.names.mock.calls.length === 0 ? "no" : "a"} names read`
@@ -701,5 +697,104 @@ test("under a words filter on Plan the Decisions count holds a closed question i
     view.unmount();
     restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
+/** The view row of the fixtures' issue under the page's providers, each slot given the route the
+ *  address parses as, as the page hands it (`IssueOutlinePage.tsx`), so a press that moves the
+ *  address moves the view the row reads and draws on. */
+function RoutedRow(): ReactNode {
+  const issue = issueDetails();
+  const route = parseIssuePath(useLocation().pathname) ?? { key: issue.key, kind: "issue" };
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
+    </ProvidersSlot>
+  );
+}
+
+/** What a press from Plan on each view sends (dispatch://INFRA-6679's act table): each read of
+ *  that view's first load that Plan's does not hold. */
+const PRESS_FROM_PLAN: readonly (readonly [Preset, readonly string[]])[] = [
+  ["spec", ["asks", "coverage"]],
+  ["verification", ["coverage", "results?results=drawn"]],
+  ["decisions", ["asks"]],
+  [
+    "conversation",
+    ["asks", "comments", "coverage", "messages?outline=true", "results?results=standing"],
+  ],
+];
+
+/** The entries of `after` that `before` does not hold, each counted. */
+function sentSince(before: readonly string[], after: readonly string[]): string[] {
+  const left = [...before];
+  return after.filter((read) => {
+    const at = left.indexOf(read);
+    if (at === -1) return true;
+    left.splice(at, 1);
+    return false;
+  });
+}
+
+// The act table's press on a view from one holding narrowed reads: the press sends, from its own
+// handler, each read the view's first load sends that the cache does not hold, its control is
+// current and busy at once, and the busy mark goes once those reads answer; the reads sent once
+// are sent no second time, and a press back to the view once they answered reads nothing again.
+test("a press from Plan on Spec, Verification, Decisions or Conversation sends that view's reads at the press, its control busy until they answer, and pressed again reads nothing", async () => {
+  for (const [to, sent] of PRESS_FROM_PLAN) {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const client = newClient();
+    const reads = answerReads();
+    reads.decisions.mockResolvedValue(decisionsRead([]) as never);
+    const view = render(
+      <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <RoutedRow />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const control = (preset: Preset) =>
+      view.getByRole("button", { name: PRESET_NAMES[preset] }) as HTMLButtonElement;
+    try {
+      await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const before = sentTreeReads(reads);
+      fireEvent.click(control(to));
+      expect(control(to).getAttribute("aria-pressed"), `${to} is not current at its press`).toBe(
+        "true"
+      );
+      expect(control(to).getAttribute("aria-busy"), `${to} draws no busy mark at its press`).toBe(
+        "true"
+      );
+      expect(
+        sentSince(before, sentTreeReads(reads)),
+        `the press on ${to} did not send its reads at once`
+      ).toEqual([...sent]);
+      await waitFor(() => expect(control(to).getAttribute("aria-busy")).toBeNull());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(
+        sentSince(before, sentTreeReads(reads)),
+        `the view ${to} read again what its press had sent`
+      ).toEqual([...sent]);
+      const answered = sentTreeReads(reads);
+      fireEvent.click(control("plan"));
+      fireEvent.click(control(to));
+      await waitFor(() => expect(control(to).getAttribute("aria-pressed")).toBe("true"));
+      expect(
+        control(to).getAttribute("aria-busy"),
+        `${to} drawn from the cache is busy`
+      ).toBeNull();
+      await act(async () => Bun.sleep(10));
+      expect(
+        sentSince(answered, sentTreeReads(reads)),
+        `${to} pressed again read what the cache held`
+      ).toEqual([]);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    }
   }
 });

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Actor } from "../../api/types";
@@ -19,7 +19,6 @@ import {
 import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
 import { AgentName, type AgentStateWords } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
@@ -35,6 +34,7 @@ import {
   type OutlineWriter,
   replyItemOf,
   statementTargetOf,
+  useHeldPosts,
   useOutlineWriter,
 } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -49,7 +49,7 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
  *  first, and a question, which is an ask of the issue with no options (R2). A later part adds a
@@ -409,12 +409,12 @@ function WriteLine({
   writer: OutlineWriter;
 }): ReactNode {
   const { reply, statement } = writer;
-  // The issue's comments and messages as the outline reads them, under its keys and kept fresh as
-  // it keeps them (`OutlineWriterProvider`), so they cost no request of their own: the post a reply
-  // answers as it stands now, which tells the composer a post its author deleted while the line
-  // was open (`MentionComposer`'s `replyParent`).
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
+  // The issue's comments and messages as the page holds them (`useHeldPosts`), under the keys the
+  // outline and Details' history read them by, observed and never sent, so they cost no request
+  // of their own on any view: the post a reply answers as it stands now, which tells the composer
+  // a post its author deleted while the line was open (`MentionComposer`'s `replyParent`). The
+  // page offers a Reply only on a post its view or an earlier act read.
+  const { comments, messages } = useHeldPosts(issueKey);
   // A statement's comment carries the statement's document, its whole words and its row alone,
   // never the author a Reply aimed the line with, so a send held over a refusal or a reload
   // stores those three fields and nothing more.
@@ -530,7 +530,7 @@ function WriteLine({
       onSent={() => finish(writer, place, { to: aim?.landsOn ?? "newest", under })}
       outline={look}
       owner={owner}
-      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
+      replyParent={replyParentOf(reply, comments ?? [], messages ?? [])}
       replyTo={reply}
     />
   );
@@ -578,10 +578,10 @@ function EditLine({
   writer: OutlineWriter;
 }): ReactNode {
   const queryClient = useQueryClient();
-  // The comment's author, which the target line names it by, from the read the outline is drawn
-  // from.
-  const comments = useQuery(issueCommentsQuery(issueKey));
-  const author = comments.data?.find((one) => one.id === editing.id)?.author;
+  // The comment's author, which the target line names it by, from the comments the page holds
+  // (`useHeldPosts`), sending no read: Edit is offered on a comment its view or Details' opening
+  // read.
+  const author = useHeldPosts(issueKey).comments?.find((one) => one.id === editing.id)?.author;
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(
     () => [...writer.sendKey, "edit", editing.id],

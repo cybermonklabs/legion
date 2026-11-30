@@ -9,6 +9,7 @@ import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "..
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import { presetView } from "../presets";
+import { VIEW_READS } from "../view-reads";
 import { useDecisionsEntries } from "./decisions-entries";
 import {
   answeredAsk,
@@ -37,8 +38,14 @@ import type { DecisionsAsk, DecisionsParts } from "./decisions-parts";
 
 const BOB: Actor = { id: "bob", kind: "user" };
 
-/** The seam mounted over the issue whose tree holds `children`, with `decisions`, `asks`,
- *  `comments` and the decisions document's `blocks` as the cache holds them, until the case
+/** The key the Decisions view reads its decisions document's comments under (`VIEW_READS`). */
+const DECISIONS_COMMENTS = VIEW_READS.decisions({
+  decisionsDocument: DECISIONS_DOCUMENT.id,
+  key: KEY,
+}).comments.queryKey;
+
+/** The seam mounted over the issue whose tree holds `children`, with `decisions`, `asks`, the
+ *  decisions document's `comments` and its `blocks` as the cache holds them, until the case
  *  unmounts it. A read given as null is left out of the cache, as before it answers. By default
  *  no answer ever goes stale; `staleTime` gives the client the app's own default instead, and
  *  `answeredAt` the moment the cache's answers were given, now where it is left out. */
@@ -57,7 +64,9 @@ async function mountEntries(
   const given = { updatedAt: answeredAt };
   if (decisions !== null) client.setQueryData(["decisions", KEY], decisions, given);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, given);
-  if (comments !== null) client.setQueryData(["comments", KEY], comments, given);
+  // The comments as the Decisions view reads them: its decisions document's alone
+  // (`comments?artifact=<id>`, `VIEW_READS`), which hold every Change.
+  if (comments !== null) client.setQueryData(DECISIONS_COMMENTS, comments, given);
   // The issue names its decisions document by its role (`issueDetails`), so the seam reads that
   // document's blocks, as the tree does.
   if (blocks !== null) {
@@ -349,7 +358,7 @@ test("an empty decisions member gives the questions alone and no error", async (
     {
       answer: [],
       heldWhileOut: true,
-      key: ["comments", KEY],
+      key: DECISIONS_COMMENTS,
       mount: () => mountEntries(children, noDecision, [], null),
       read: "listComments",
     },

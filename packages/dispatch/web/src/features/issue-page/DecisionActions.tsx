@@ -28,6 +28,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import {
   anchorBlock,
   anchorQuote,
@@ -350,10 +351,18 @@ function ChangeComposer({
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
     // The change is a comment of the issue's, and the comments read is what tells the page a
     // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
-    // the review list and draws the change under it as soon as the comment lands.
+    // the review list and draws the change under it as soon as the comment lands. Both reads
+    // that hold it: the issue's whole comments, which Conversation reads, and the decisions
+    // document's own (`comments?artifact=<id>`), which the Decisions view and the header's list
+    // read their Changes from (dispatch://INFRA-6679 K3); each is read again only where a view
+    // observes it.
     onSuccess: () => {
       setBody("");
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: decisionChangesQuery(issueKey, documentId).queryKey,
+      });
       onDone();
     },
     // A send Dispatch refused, or one the reader stopped, gives the words back to the draft: the

@@ -42,11 +42,18 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // draw, and what the page publishes of that read (`published`) for the body to hand its rows in
   // the render that draws them, so a reference the page asks for is read once and not again by a
   // row. The body lands on the node the address names only once every read the tree's rows
-  // come from has settled (`readsSettled`), for the one reason `SpecFilterBody` gives.
-  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } = useOutlineReads(
-    issue,
-    readsAddress(address, route, search)
-  );
+  // come from has settled (`readsSettled`), for the one reason `SpecFilterBody` gives. The body's
+  // own observers take the keys of the view's reads (`reads`), so it sends none of its own.
+  const {
+    failed,
+    names,
+    namesHeld,
+    published,
+    readsHeld,
+    readsSettled,
+    root,
+    view: reads,
+  } = useOutlineReads(issue, readsAddress(address, route, search));
   // What the first group's two rows count, over the whole tree and under the same words filter as
   // the view row's signals, once the tree may be counted (`briefCounts`).
   const counts = useMemo(
@@ -111,6 +118,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
           onEditing={onEditing}
           published={published}
           reader={viewer}
+          reads={reads}
           readsSettled={readsSettled}
           {...(request === undefined ? {} : { request })}
           {...(revealed === undefined ? {} : { reveal: revealed })}

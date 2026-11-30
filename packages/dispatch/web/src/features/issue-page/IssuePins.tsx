@@ -25,6 +25,7 @@ import { buildIssuePath } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
+import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
@@ -45,11 +46,15 @@ import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIss
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
  * (`useIssueTree.ts`) and with its options (`EVENT_FRESH`: kept fresh by events, never read again
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
- * answer and is read again only when the outline's is. A pinned line of the history that the
- * history's own pages do not hold - an event that writes a post, which the history's read leaves
- * out, or one older than the pages read so far - is read by its id once those pages have
- * answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is its
- * one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than cut.
+ * answer and is read again only when the outline's is. They are read only while Details is
+ * open, where the history reads the same three whole as it opens (`IssueHistory.tsx`), so a pin
+ * draws its words from the history's answers with no second request, and a view's first load,
+ * with Details shut, sends none of them (dispatch://INFRA-6679 K3, K8). A pinned line of the
+ * history that the history's own pages do not hold - an event that writes a post, which the
+ * history's read leaves out, or one older than the pages read so far - is read by its id once
+ * those pages have answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A
+ * record's line is its one line, as the outline draws a node's (`PinLine`), drawn whole,
+ * wrapping rather than cut.
  * Where a read has not answered, has failed, or holds no words for a pin - a handoff - the pin is
  * drawn by the page's word for its kind and never by its id. Until the reader's own state has
  * answered, which pins there are is not known: the section draws its heading alone, and says
@@ -78,7 +83,9 @@ export function IssuePins({
   const queryClient = useQueryClient();
   const pins = pinnedConversations([...(dismissed ?? [])]);
   const eventPins = pinnedEventIds([...(dismissed ?? [])]);
-  const reading = pins.length > 0;
+  // Details is open: where it is a column of the page rather than a drawer, wherever it is drawn.
+  const drawer = useMarginDrawer();
+  const reading = pins.length > 0 && (drawer === undefined || drawer.open);
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });

@@ -88,6 +88,7 @@ import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { messageThreadQuery } from "./threads/thread-lookup";
 import { issueMessagesOutlineQuery } from "./useIssueTree";
+import { viewOf } from "./view-reads-fixtures";
 
 const KEY = "CORE-1";
 
@@ -146,6 +147,8 @@ function readsHeld(): QueryClient {
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [OWN_COMMENT]);
   client.setQueryData(["issue-messages", KEY], []);
+  // The messages Conversation's outline draws, which the writer reads on Conversation.
+  client.setQueryData(issueMessagesOutlineQuery(KEY).queryKey, []);
   client.setQueryData(["whoami"], { login: "alice" });
   // Details' Steps draws the issue's step records held here before its own read answers.
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
@@ -233,7 +236,7 @@ test("Edit on the reader's own comment sets the writer to edit it", async () => 
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+        <OutlineWriterProvider issueKey={KEY} openAsks={[]} view={viewOf(KEY, "conversation")}>
           <Probe />
           {facts}
         </OutlineWriterProvider>
@@ -304,7 +307,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         const view = render(
           <MemoryRouter initialEntries={[presetPath(KEY, preset)]}>
             <QueryClientProvider client={readsHeld()}>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+              <OutlineWriterProvider issueKey={KEY} openAsks={[]} view={viewOf(KEY, preset)}>
                 <FocusedNodeProvider>
                   <Focus node={comment} />
                   <DetailsFocusedNode issue={issue} state={undefined} />
@@ -1550,7 +1553,7 @@ function drawCommentFacts(comment: Comment) {
   const drawn = (of: IssueDetails) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+        <OutlineWriterProvider issueKey={KEY} openAsks={[]} view={viewOf(KEY, "conversation")}>
           <FocusedNodeProvider>
             <Focus node={node} />
             <DetailsFocusedNode issue={of} state={undefined} />

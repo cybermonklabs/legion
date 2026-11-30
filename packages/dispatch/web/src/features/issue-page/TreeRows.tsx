@@ -28,6 +28,7 @@ import { nodeEditable } from "./useNodeEditing";
  */
 export function TreeRows({
   artifacts,
+  busy,
   context,
   cycle,
   editing,
@@ -48,6 +49,10 @@ export function TreeRows({
 }: {
   /** Each artifact of the issue by its slug (`issue-artifacts.ts`). */
   artifacts: ReadonlyMap<string, Artifact>;
+  /** The keys of the rows whose words a read the reader's act sent is out for, which draw the
+   *  busy mark (`NodeRow`'s `busy`): a check's results while its own read is out
+   *  (`IssueTree.tsx`). None unless the tree gives them. */
+  busy?: ReadonlySet<string>;
   /** The ids of the rows this preset draws only as the ancestor of a match. */
   context: ReadonlySet<string>;
   /** Which of the cycle key's three states the tree is in (`CYCLE_STATES`). */
@@ -128,6 +133,7 @@ export function TreeRows({
               editing?.row === key ||
               drawsBody(cycle, row.level)
             }
+            {...(busy?.has(key) === true ? { busy: true } : {})}
             context={context.has(row.node.id)}
             {...(current === undefined ? {} : { current })}
             {...(place === undefined ? {} : { document: place.artifact })}

@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import type { Actor, CheckBlock } from "../../../api/types";
+import type { Actor } from "../../../api/types";
 import {
   focusVisibleRing,
   pageFailedText,
@@ -70,6 +70,7 @@ import { useAddressActed, useAddressLanding } from "../spec-filter/address-landi
 import { moveToRow } from "../useTreeKeymap";
 import {
   type CheckReading,
+  type ReadCheck,
   STATEMENT_STATES,
   type StatementReading,
   shortCommit,
@@ -197,9 +198,11 @@ export function VerificationFilterBody({
    *  of it with the reader's chip applied (`tell`), before the browser paints and again as what
    *  it draws changes, once all three reads have answered (`slots/view-verification.tsx`). */
   addressed?: { readonly named: ReadonlySet<string>; readonly tell: (drawn: boolean) => void };
-  /** The issue's checks with the results recorded against them, as the results read answers
-   *  them (`GET /api/v1/issues/{key}/results`), which the page has already read for its tree. */
-  checks: readonly CheckBlock[];
+  /** The issue's checks with the results recorded against them, as the view's results read
+   *  answers them (`GET /api/v1/issues/{key}/results`, `results=drawn`: each check's drawn result
+   *  whole and every other one with its standing fields alone), which the page has already read
+   *  for its tree. */
+  checks: readonly ReadCheck[];
   /** The ids of the rows the filter draws as context, which under Verification is every
    *  statement (`presets.ts`). */
   context: ReadonlySet<string>;

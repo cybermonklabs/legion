@@ -560,6 +560,52 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  // dispatch://INFRA-6679's act table, Reply at its three places: the page offers Reply only on a
+  // post a view or an earlier act read, and an opened record holds its posts whole from the
+  // thread pages it was drawn from, so Reply opens its box under the entry with the post it
+  // holds, a comment's and a message's alike, and sends no read. The record is today's, drawn
+  // from today's thread pages: t7's pages that leave a reply's words out change how a record
+  // opens, and this press stays as it is.
+  test("Reply in an opened record opens its box with the post it holds and sends no read", async () => {
+    const window = stubWindow(1440);
+    const sent = answerThreads();
+    const user = userEvent.setup();
+    const [planner] = REMARK.replies ?? [];
+    const root = FIRST_MESSAGE?.message;
+    try {
+      for (const [record, post] of [
+        [REMARK.comment.id, planner?.id ?? ""],
+        [root?.id ?? "", root?.id ?? ""],
+      ] as const) {
+        const drawn = drawThreads(threadsAt(record));
+        try {
+          await waitFor(() => expect(entry(post)).toBeDefined());
+          await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
+          const before = { ...sent };
+          const request = spyOn(globalThis, "fetch");
+          try {
+            await user.click(
+              within(entry(post) as HTMLElement).getByRole("button", {
+                name: CONTROL_LABELS.reply,
+              })
+            );
+            expect(box(post), `the Reply of ${post} opened no box under it`).toBeDefined();
+            expect(replyField(post)).toBeDefined();
+            await act(async () => Bun.sleep(20));
+            expect(request, `the Reply of ${post} sent a request`).not.toHaveBeenCalled();
+            expect(sent, `the Reply of ${post} read a thread page again`).toEqual(before);
+          } finally {
+            request.mockRestore();
+          }
+        } finally {
+          drawn.done();
+        }
+      }
+    } finally {
+      window.restore();
+    }
+  });
 });
 
 describe("the renderer of an entry (R9)", () => {

@@ -95,6 +95,7 @@ import {
   CONTROL_LABELS,
   UNASKED_SOURCES,
 } from "./page-words";
+import { issueMessagesOutlineQuery } from "./useIssueTree";
 
 /**
  * The new issue page's one box to write in, drawn as
@@ -3369,4 +3370,37 @@ test("every answer of the box's own list is one sentence", async () => {
   expect(answers.length).toBeGreaterThan(0);
   expect(warnings).toHaveLength(3);
   expect([...answers, ...warnings].filter((answer) => sentencesIn(answer).length > 1)).toEqual([]);
+});
+
+// dispatch://INFRA-6679: the box reads the comments and messages the page holds and sends none
+// of them itself (`useHeldPosts`); the writer above it sends what its view reads whole. On Spec,
+// which reads neither the comments nor any messages, no comments or messages read is sent; on
+// Conversation the comments and the messages its outline draws (`messages?outline=true`) are,
+// and never the whole messages list, which Details' opening reads. Every read the page holds an
+// answer for is asked again here, so each one an observer sends is sent once more.
+test("on Spec the box and its writer send no comments or messages read, and on Conversation no messages read but the outline's", async () => {
+  for (const [place, comments, outlineSent] of [
+    [{ preset: "spec", viewOn: true }, false, false],
+    [{}, true, true],
+  ] as const) {
+    const { client } = renderPage(place);
+    const fetched = (key: readonly unknown[]) => client.getQueryState(key)?.dataUpdateCount ?? 0;
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(fetched(["comments", KEY]), `${place.preset ?? "conversation"}'s comments`).toBe(
+      comments ? 2 : 1
+    );
+    expect(
+      fetched(issueMessagesOutlineQuery(KEY).queryKey),
+      `${place.preset ?? "conversation"}'s outline messages`
+    ).toBe(outlineSent ? 2 : 1);
+    expect(
+      fetched(["issue-messages", KEY]),
+      `${place.preset ?? "conversation"} sent the whole messages list`
+    ).toBe(1);
+    cleanup();
+    client.clear();
+  }
 });
