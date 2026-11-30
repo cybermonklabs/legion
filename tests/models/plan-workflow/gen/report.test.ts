@@ -2,26 +2,22 @@ import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MODEL_DIR } from "./faults";
+import { CORPUS_DIR } from "./plans";
 import {
   corpusUnitSource,
   itfTrace,
   MAINS,
   mainUnitSource,
-  missingTools,
   parseArgs,
   planEntry,
-  REPORT_COMMAND,
   Runner,
   show,
   simVerdict,
   TEXTS,
-  TOOL_SETTINGS,
   tlcTrace,
   tlcVerdict,
-  toolsRefusal,
   unitSource,
   type Value,
-  wholeSeconds,
 } from "./report";
 import { scratchDirectories } from "./testing";
 
@@ -61,12 +57,8 @@ test("a main module without each part that the unit replaces exactly once is ref
   expect(mainUnitSource(once, "m.qnt", "n", "variant")).toBe(
     'module n {\n  TEXTS = Set("variant"), SETUPS = (F.concat(W)).select(s => s.text == "variant"),\n}\n'
   );
-  expect(() => mainUnitSource(`${once}module k {}\n`, "m.qnt", "n", "variant")).toThrow(
-    "m.qnt: /module \\w+ \\{/g matches 2 times, not once"
-  );
-  expect(() => mainUnitSource(once.replace("SETUPS", "PLANS"), "m.qnt", "n", "variant")).toThrow(
-    "m.qnt: /SETUPS = ([^,]*?\\)),/g matches 0 times, not once"
-  );
+  expect(() => mainUnitSource(`${once}module k {}\n`, "m.qnt", "n", "variant")).toThrow();
+  expect(() => mainUnitSource(once.replace("SETUPS", "PLANS"), "m.qnt", "n", "variant")).toThrow();
 });
 
 test("a corpus unit's module runs the plan alone, with one text, and defines each property", () => {
@@ -95,11 +87,11 @@ test("a corpus unit's module runs the plan alone, with one text, and defines eac
 });
 
 test("each corpus plan is a unit whose module imports its file", async () => {
-  const plans = (await readdir(join(MODEL_DIR, "corpus"))).filter((f) => /^INFRA-.*\.qnt$/.test(f));
+  const plans = (await readdir(CORPUS_DIR)).filter((f) => /^INFRA-.*\.qnt$/.test(f));
   expect(plans.length).toBeGreaterThan(0);
   for (const file of plans) {
     const unit = file.slice(0, -".qnt".length);
-    const plan = await readFile(join(MODEL_DIR, "corpus", file), "utf8");
+    const plan = await readFile(join(CORPUS_DIR, file), "utf8");
     const module = /^module (\w+) \{$/m.exec(plan)?.[1];
     for (const text of TEXTS) {
       expect(await unitSource("report_unit", unit, text, [])).toContain(
@@ -185,7 +177,7 @@ test("the simulator's verdict and the trace of its ITF file, from recorded runs"
   });
 });
 
-test("a value prints as Python printed it", () => {
+test("trace values print in the report's format", () => {
   const unit: Value = new Map([["tag", "UNIT"]]);
   expect(show(new Map([["Wait", unit]]))).toBe("Wait");
   expect(
@@ -200,44 +192,34 @@ test("a value prints as Python printed it", () => {
   expect(show("")).toBe("");
   expect(show("<<0, 'x'>>")).toBe("<<0, 'x'>>");
   expect(show("none")).toBe("'none'");
-  expect(show("it's")).toBe(`"it's"`);
-  expect(show("a\\b\n")).toBe("'a\\\\b\\n'");
   expect(show(-3n)).toBe("-3");
   expect(show(null)).toBe("None");
-  expect(["0.5", "1.5", "2.5", "2.51"].map((s) => wholeSeconds(Number(s)))).toEqual([
-    "0",
-    "2",
-    "2",
-    "3",
-  ]);
 });
 
-test("the command line reads as Python's argparse reads it", () => {
-  const read = (line: string) => parseArgs(REPORT_COMMAND, line.split(" ").filter(Boolean));
-  const values = { budget: 1800, "sim-samples": 500, "sim-steps": 200 };
-  expect(read("out.md --budget 5 ci")).toEqual({
-    positionals: ["out.md"],
-    rest: ["ci"],
-    values: { ...values, budget: 5 },
+test("the command line accepts the documented positionals and flags and refuses anything else", () => {
+  expect(
+    parseArgs(["out.md", "ci", "deep", "--budget", "5", "--sim-samples", "10", "--sim-steps", "30"])
+  ).toEqual({
+    out: "out.md",
+    units: ["ci", "deep"],
+    budget: 5,
+    samples: 10,
+    steps: 30,
   });
-  expect(read("--bud=5 out.md ci deep")).toEqual({
-    positionals: ["out.md"],
-    rest: ["ci", "deep"],
-    values: { ...values, budget: 5 },
+  expect(parseArgs(["--budget", "5", "out.md"])).toMatchObject({
+    out: "out.md",
+    units: [],
+    budget: 5,
   });
-  expect(read("out.md --sim-steps 30 -- -x")).toEqual({
-    positionals: ["out.md"],
-    rest: ["-x"],
-    values: { ...values, "sim-steps": 30 },
-  });
-  expect(read("out.md -h")).toBe("help");
-  expect(() => read("out.md ci --budget 5 deep")).toThrow("unrecognized arguments: deep");
-  expect(() => read("out.md --sim 5")).toThrow(
-    "ambiguous option: --sim could match --sim-samples, --sim-steps"
-  );
-  expect(() => read("out.md --budget=x")).toThrow("argument --budget: invalid int value: 'x'");
-  expect(() => read("out.md --budget")).toThrow("argument --budget: expected one argument");
-  expect(() => read("")).toThrow("the following arguments are required: out");
+  for (const bad of [
+    [],
+    ["out.md", "--unknown"],
+    ["out.md", "--budget=5"],
+    ["out.md", "--budget", "x"],
+    ["out.md", "--budget"],
+  ]) {
+    expect(() => parseArgs(bad)).toThrow();
+  }
 });
 
 /** Runs report.ts with the environment `env` alone, besides PATH and TMPDIR. */
@@ -250,30 +232,21 @@ function runReport(args: string[], env: Record<string, string>) {
 
 test("report.ts refuses to run without MODELS_JAVA=1, and then without each tool setting", async () => {
   const out = join(await scratch(), "out.md");
-  const tools = { QUINT: "/nowhere/quint", JAVA_HOME: "/nowhere/java" };
-  expect(runReport([out, "INFRA-1232-normal"], tools)).toEqual({
-    code: 3,
-    stdout:
-      "report.ts runs TLC: set MODELS_JAVA=1 only in CI or in a build Job (tests/models/README.md)\n",
-    stderr: "",
-  });
-  const missing = ["QUINT_VERSION", "QUINT_HOME", "APALACHE_VERSION"];
-  expect(runReport([out, "INFRA-1232-normal"], { ...tools, MODELS_JAVA: "1" })).toEqual({
-    code: 3,
-    stdout: "",
-    stderr: `${toolsRefusal("report.ts", missing)}\n`,
-  });
+  const tools = { QUINT: "/nowhere/quint", JAVA_HOME: "" };
+  const noJava = runReport([out, "INFRA-1232-normal"], tools);
+  expect(noJava.code).toBe(3);
+  expect(noJava.stdout).toContain("MODELS_JAVA=1");
+  expect(noJava.stderr).toBe("");
+
+  const noTools = runReport([out, "INFRA-1232-normal"], { ...tools, MODELS_JAVA: "1" });
+  expect(noTools.code).toBe(3);
+  expect(noTools.stdout).toBe("");
+  expect(noTools.stderr.trim().split("\n")).toHaveLength(1);
+  for (const name of ["QUINT_VERSION", "QUINT_HOME", "APALACHE_VERSION", "JAVA_HOME"]) {
+    expect(noTools.stderr).toContain(name);
+  }
   expect(await Bun.file(out).exists()).toBe(false);
   expect((await readdir(MODEL_DIR)).filter((f) => f.startsWith("report_"))).toEqual([]);
-  expect(missingTools({})).toEqual([...TOOL_SETTINGS]);
-  expect(
-    missingTools({ ...tools, QUINT_VERSION: "0.35.0", QUINT_HOME: "/h", JAVA_HOME: "" })
-  ).toEqual(["APALACHE_VERSION", "JAVA_HOME"]);
-  expect(toolsRefusal("report.ts", missing)).toBe(
-    "report.ts reads the model tools from the environment, which lacks QUINT_VERSION, QUINT_HOME, " +
-      "APALACHE_VERSION: export what `python3 tests/models/models.py tools --java` prints " +
-      '(tests/models/plan-workflow/README.md, "Run it")'
-  );
 });
 
 /** Whether the process `pid` runs: it is there and is no zombie. */

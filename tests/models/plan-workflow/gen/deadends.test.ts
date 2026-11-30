@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { CONFIGS, DEADENDS_COMMAND, deadendsModule, deadendsModuleName, MODES } from "./deadends";
+import { CONFIGS, deadendsModule, deadendsModuleName, MODES, parseArgs } from "./deadends";
 import { MODEL_DIR } from "./faults";
-import { parseArgs, TEXTS, toolsRefusal } from "./report";
+import { CORPUS_DIR } from "./plans";
+import { TEXTS } from "./report";
 
 test("the module with the move to a marked state, R1 and R2 on, INFRA-1232 normal", () => {
   const name = deadendsModuleName("INFRA-1232-normal", "approved", "R1 and R2 on", true);
@@ -71,16 +72,14 @@ test("each of the 24 modules has its own name, its text and its mode's DROP and 
   expect(names.size).toBe(24);
   // Each plans module that a set of plans imports is a committed file.
   expect(await readdir(join(MODEL_DIR, "plans"))).toContain("ci_shape_1232_sample.qnt");
-  expect(await readdir(join(MODEL_DIR, "corpus"))).toContain("INFRA-1232-normal.qnt");
+  expect(await readdir(CORPUS_DIR)).toContain("INFRA-1232-normal.qnt");
 });
 
-test("the command line reads as Python's argparse reads it", () => {
-  expect(parseArgs(DEADENDS_COMMAND, ["--budget", "60"])).toEqual({
-    positionals: [],
-    rest: [],
-    values: { budget: 60 },
-  });
-  expect(() => parseArgs(DEADENDS_COMMAND, ["x"])).toThrow("unrecognized arguments: x");
+test("the command line accepts --budget and refuses anything else", () => {
+  expect(parseArgs(["--budget", "60"])).toBe(60);
+  for (const bad of [["x"], ["--budget"], ["--budget", "x"], ["--budget=60"]]) {
+    expect(() => parseArgs(bad)).toThrow();
+  }
 });
 
 test("deadends.ts refuses to run without MODELS_JAVA=1, and then without each tool setting", () => {
@@ -90,15 +89,16 @@ test("deadends.ts refuses to run without MODELS_JAVA=1, and then without each to
     });
     return { code: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString() };
   };
-  expect(run({})).toEqual({
-    code: 3,
-    stdout:
-      "deadends.ts runs TLC: set MODELS_JAVA=1 only in CI or in a build Job (tests/models/README.md)\n",
-    stderr: "",
-  });
-  expect(run({ MODELS_JAVA: "1", QUINT: "/nowhere/quint", QUINT_VERSION: "0.35.0" })).toEqual({
-    code: 3,
-    stdout: "",
-    stderr: `${toolsRefusal("deadends.ts", ["QUINT_HOME", "APALACHE_VERSION", "JAVA_HOME"])}\n`,
-  });
+  const noJava = run({});
+  expect(noJava.code).toBe(3);
+  expect(noJava.stdout).toContain("MODELS_JAVA=1");
+  expect(noJava.stderr).toBe("");
+
+  const noTools = run({ MODELS_JAVA: "1", QUINT: "/nowhere/quint", QUINT_VERSION: "0.35.0" });
+  expect(noTools.code).toBe(3);
+  expect(noTools.stdout).toBe("");
+  expect(noTools.stderr.trim().split("\n")).toHaveLength(1);
+  for (const name of ["QUINT_HOME", "APALACHE_VERSION", "JAVA_HOME"]) {
+    expect(noTools.stderr).toContain(name);
+  }
 });

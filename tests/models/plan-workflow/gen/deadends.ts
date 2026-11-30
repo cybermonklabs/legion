@@ -23,18 +23,13 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MODEL_DIR } from "./faults";
 import {
-  type Args,
-  type Command,
-  missingTools,
+  DEFAULT_BUDGET,
   moduleName,
   planEntry,
   Runner,
-  readTools,
-  runCommand,
+  requireTools,
   TEXTS,
   type TlcRun,
-  toolsRefusal,
-  wholeSeconds,
   workflowImport,
 } from "./report";
 
@@ -101,31 +96,24 @@ export function deadendsModule(
   return [...lines, "}", ""].join("\n");
 }
 
-/** The command line of deadends.ts. */
-export const DEADENDS_COMMAND: Command = {
-  prog: "deadends.ts",
-  usage: "deadends.ts [-h] [--budget BUDGET]",
-  description:
-    "Counts the states where no work can happen, with the reductions R1 and R2 and without them.",
-  required: [],
-  rest: false,
-  options: { budget: 1800 },
-};
+/** Parses the documented command line of deadends.ts, or throws a one-line refusal. */
+export function parseArgs(args: string[]): number {
+  if (args.length === 0) return DEFAULT_BUDGET;
+  if (args.length === 2 && args[0] === "--budget" && /^\d+$/.test(args[1])) return Number(args[1]);
+  throw new Error("usage: deadends.ts [--budget SECONDS]");
+}
 
-async function deadends({ values }: Args): Promise<number> {
-  if (process.env.MODELS_JAVA !== "1") {
-    console.log(
-      "deadends.ts runs TLC: set MODELS_JAVA=1 only in CI or in a build Job (tests/models/README.md)"
-    );
-    return 3;
+async function main(args: string[]): Promise<number> {
+  let budget: number;
+  try {
+    budget = parseArgs(args);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 2;
   }
-  const entry = await planEntry();
-  const missing = missingTools(process.env);
-  if (missing.length > 0) {
-    console.error(toolsRefusal("deadends.ts", missing));
-    return 3;
-  }
-  const runner = await Runner.create(entry, readTools(process.env), values.budget);
+  const tools = requireTools("deadends.ts");
+  if (!tools) return 3;
+  const runner = await Runner.create(await planEntry(), tools, budget);
   let differ = false;
   try {
     for (const config of Object.keys(CONFIGS)) {
@@ -147,7 +135,7 @@ async function deadends({ values }: Args): Promise<number> {
             sizes.push(verdict === "holds" && states ? Number(states.replaceAll(",", "")) : null);
             console.log(
               `${config} ${text} ${mode} marked=${marked ? "True" : "False"}: ${verdict}, ` +
-                `${states} distinct states, ${wholeSeconds(secs)} s`
+                `${states} distinct states, ${Math.round(secs)} s`
             );
           }
           const [withMove, without] = sizes;
@@ -169,5 +157,4 @@ async function deadends({ values }: Args): Promise<number> {
   return differ ? 1 : 0;
 }
 
-if (import.meta.main)
-  process.exitCode = await runCommand(DEADENDS_COMMAND, process.argv.slice(2), deadends);
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
