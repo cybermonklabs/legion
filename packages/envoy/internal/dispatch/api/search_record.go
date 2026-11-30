@@ -1,0 +1,534 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// The search record (INFRA-5536): one row of search_records for each search runSearch handles,
+// so a reader can tell, for 90 days, what each search asked, where it came from (its source, its
+// caller and its client), why its meaning half fell back to keywords, which vector set answered
+// it, how long each of its steps took and what it answered, rank by rank. The request log holds
+// none of that: it keeps no query text (accesslog's package comment).
+//
+// A search's trace is made where the search enters: by the route handler that serves it, at its
+// first statement, so its id is made before the search runs and its time counts the handler's
+// whole work (searchRouteRecord); or by runSearch itself where no route made one, as for the
+// answerer's searches (goingSearch). The trace rides on the search's context, and runSearch, the
+// statements it runs and the reads the route makes after it add to it what they did. The record
+// is stored once the search is over, on the server's background work (storeSearchRecord): a route
+// search's once its handler has written its answer, with the status it wrote, and an answerer
+// search's when runSearch returns.
+
+// The steps a search's record lists, each one that ran, in the order it ran, with its time and
+// its outcome (searchStep). No two overlap, so their sum is at most the search's total time.
+const (
+	// searchStepKeys is the read of the issues the query names by key (searchOwnIssueKeys).
+	searchStepKeys = "keys"
+	// searchStepNumnode is the check that the query holds a lexeme, for a query naming no key.
+	searchStepNumnode = "numnode"
+	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
+	searchStepEmbed = "embed"
+	// searchStepStatement is the keyword or meaning statement over the query as typed.
+	searchStepStatement = "statement"
+	// searchStepRarestWords and searchStepBroadenedStatement are the broadened second run of a
+	// query that matched nothing (searchRarestWords, then the statement over those words).
+	searchStepRarestWords        = "rarest_words"
+	searchStepBroadenedStatement = "broadened_statement"
+	// searchStepPostMarks is the read of the edit and delete marks of the page's posts
+	// (stampSearchPostMarks).
+	searchStepPostMarks = "post_marks"
+	// searchStepAsksAtCut is what a route search at a cut leaves out of its ask hits
+	// (searchAsksAtTheCut), and searchStepDisplay the reads a route search makes for its reader
+	// once runSearch answered: the display trees, the ask states, the authors and the trees'
+	// resolution (searchAnswer).
+	searchStepAsksAtCut = "asks_at_cut"
+	searchStepDisplay   = "display"
+)
+
+// The outcomes of a step and the statuses of a search: ok; failed; timed_out, a statement its
+// bound ended (errSearchTimedOut) or an embedding its own bound ended; and canceled, the search's
+// own context ended (its client went away, or an answer run's deadline passed).
+const (
+	searchOutcomeOK       = "ok"
+	searchOutcomeFailed   = "failed"
+	searchOutcomeTimedOut = "timed_out"
+	searchOutcomeCanceled = "canceled"
+)
+
+// The reasons a full search's meaning half fell back to keywords, which its record holds whatever
+// the search's status (searchFallbackReason): no embedder configured; the query's embedding ended
+// by its own bound (searchEmbedTimeout); the search's own context ending while it embedded (a
+// person typing on, a client gone, an answer run's deadline); and every other failure of the
+// embedding (an embedder error, a wrong number of vectors).
+const (
+	searchFallbackNoEmbedder     = "no_embedder"
+	searchFallbackEmbedTimeout   = "embed_timeout"
+	searchFallbackEmbedCancelled = "embed_cancelled"
+	searchFallbackEmbedFailed    = "embed_failed"
+)
+
+// searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
+// number it names (searchRecordFilters): GET /api/v2/search-results takes any number of project
+// keys, and with 32 the worst row passes the 9,000 bytes a record may take (the spec's decision
+// 4), where 10 keep it under (TestTheWorstSearchRecordRowFitsNineThousandBytes).
+const searchRecordProjectKeys = 10
+
+// searchRecordStoreTimeout bounds the store of one record, which runs detached from the search
+// and so from every cancellation that would otherwise end it. It is one insert of one row, so the
+// bound is generous, as storeTreesTimeout is, and it is bounded at all because shutdown waits
+// for it (server.detached).
+const searchRecordStoreTimeout = 30 * time.Second
+
+// searchRecordFailuresMetric counts the records that could not be stored. It carries no label,
+// since whoever reaches the port reads /metrics, and the WARN line beside each names the record.
+const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
+
+// searchRecordFailureMessage is the WARN line each record that could not be stored logs.
+const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
+
+// registerSearchRecordFailures adds the failure counter to registry and answers it, nil for a nil
+// registry, as registerUnguardedReplacements does: nil counts nothing (metrics.Counter.Add).
+func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
+	if registry == nil {
+		return nil
+	}
+	return registry.NewCounter(searchRecordFailuresMetric,
+		"Search records that could not be stored; each search still answered as it would have")
+}
+
+// searchRecordWriteNote is the WriteNote of the search routes: GET /api/v1/search, GET
+// /api/v1/search/results, and GET /api/v2/search-results, which takes the latter's class
+// (declaredRead). They stay reads (readWritesNothing), so a read-only token still searches, and
+// the record's insert is one of the writes a read may make (readWritesNothing's list).
+const searchRecordWriteNote = "Writes nothing itself. Each search the route serves stores its record, one insert into search_records, on the server's own context once the handler has written its answer (storeSearchRecord), whatever the credential, a read-only token's included. The record changes nothing the route answers."
+
+// errSearchWithoutOrigin is runSearch's refusal of the zero searchorigin.Origin, which names no
+// source: Go lets any package write one, so the type alone cannot keep it out, and a search that
+// ran under it would store a record of nobody's search. It is refused before any statement, and
+// stores no record.
+var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
+
+// searchStep is one step of a search as its record lists it: its name (searchStepKeys and the
+// rest), how long it took in microseconds, and its outcome (searchOutcomeOK and the rest).
+type searchStep struct {
+	Name    string `json:"name"`
+	US      int64  `json:"us"`
+	Outcome string `json:"outcome"`
+}
+
+// searchRecordFilters is what a search narrowed by, as its record's filters hold it, each left
+// out where the search named none: the projects, the first searchRecordProjectKeys of those it
+// named in the order it named them after repeats were dropped (searchParametersV2), with the
+// number it named; the project a bare issue number is read in; the issue status; the author; the
+// window, since and until in RFC 3339 UTC; the kinds it ranks where it named any; and the cut of
+// a search at a past time.
+type searchRecordFilters struct {
+	Projects      []string `json:"projects,omitempty"`
+	ProjectCount  int      `json:"project_count,omitempty"`
+	NumberProject string   `json:"number_project,omitempty"`
+	Status        string   `json:"status,omitempty"`
+	Author        string   `json:"author,omitempty"`
+	Since         string   `json:"since,omitempty"`
+	Until         string   `json:"until,omitempty"`
+	Kinds         []string `json:"kinds,omitempty"`
+	AsOf          string   `json:"as_of,omitempty"`
+}
+
+// searchRecordFiltersOf is the filters parameters narrow by, as a record holds them.
+func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
+	filters := searchRecordFilters{NumberProject: parameters.numberProject, Status: parameters.status, Author: parameters.author}
+	switch {
+	case len(parameters.projects) > 0:
+		filters.Projects = parameters.projects[:min(len(parameters.projects), searchRecordProjectKeys)]
+		filters.ProjectCount = len(parameters.projects)
+	case parameters.project != "":
+		filters.Projects, filters.ProjectCount = []string{parameters.project}, 1
+	}
+	if parameters.since != nil {
+		filters.Since = parameters.since.UTC().Format(time.RFC3339Nano)
+	}
+	if parameters.until != nil {
+		filters.Until = parameters.until.UTC().Format(time.RFC3339Nano)
+	}
+	if parameters.kinds != 0 {
+		for index, kind := range searchIndexedKinds {
+			if parameters.kinds&(1<<index) == 0 {
+				filters.Kinds = append(filters.Kinds, kind)
+			}
+		}
+	}
+	if parameters.versions != nil {
+		filters.AsOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
+	}
+	return filters
+}
+
+// searchTrace is one search's record as the search builds it: its id and its start, made where
+// the search entered; what runSearch took (taken: the origin, the words, the filters and the
+// page); what each part of the search added (the steps, the shape, the fallback reason, the vector
+// set, the results); and how it ended. One goroutine builds it - the route's handler, or the
+// answer run that called runSearch - and the store reads it only once that goroutine is done with
+// it, so it holds no lock.
+type searchTrace struct {
+	id      string
+	started time.Time
+	// taken is whether runSearch took the search: a valid origin, before its first statement. A
+	// trace runSearch did not take - a request refused before it, a zero origin - stores nothing.
+	taken        bool
+	origin       searchorigin.Origin
+	words        string
+	filters      searchRecordFilters
+	keywordsOnly bool
+	limit        int
+	offset       int
+	steps        []searchStep
+	shape        string
+	fallback     string
+	// embedder and textVersion are the vector set a meaning statement read, empty and 0 for a
+	// search that ran none.
+	embedder    string
+	textVersion int
+	embedUS     *int64
+	// results, total and broadened are what the search answered, and stay empty where it failed.
+	results   []model.SearchResult
+	total     *int
+	broadened bool
+	status    string
+	totalUS   int64
+	// httpStatus is the status a route's handler wrote (searchRouteRecord.finish), nil for an
+	// answerer search.
+	httpStatus *int
+}
+
+// newSearchTrace is the trace of a search entering now, under an id of its own.
+func newSearchTrace() *searchTrace {
+	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9)}
+}
+
+// searchTraceKey carries a search's trace on its context.
+type searchTraceKey struct{}
+
+// withSearchTrace is ctx carrying trace, which runSearch and the steps it runs add to.
+func withSearchTrace(ctx context.Context, trace *searchTrace) context.Context {
+	return context.WithValue(ctx, searchTraceKey{}, trace)
+}
+
+// searchTraceOf is the trace ctx carries, nil where it carries none: every method of a trace
+// takes a nil one and records nothing, so a statement search shares with another caller (the
+// related-item check's embedding, embedQuery) records only for a search.
+func searchTraceOf(ctx context.Context) *searchTrace {
+	trace, _ := ctx.Value(searchTraceKey{}).(*searchTrace)
+	return trace
+}
+
+// recordID is the id of the search's record, which its answer carries as search_id; empty for no
+// trace.
+func (t *searchTrace) recordID() string {
+	if t == nil {
+		return ""
+	}
+	return t.id
+}
+
+// take records that runSearch took the search, from origin, with parameters' words, filters and
+// page.
+func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
+	t.taken, t.origin = true, origin
+	t.words, t.filters = parameters.text, searchRecordFiltersOf(parameters)
+	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
+}
+
+// searchStepClock times one step of a search from its start (searchTrace.start) to its end.
+type searchStepClock struct {
+	trace   *searchTrace
+	name    string
+	started time.Time
+}
+
+// start starts the step name now.
+func (t *searchTrace) start(name string) searchStepClock {
+	return searchStepClock{trace: t, name: name, started: time.Now()}
+}
+
+// end records the step as ended now with outcome, and answers how long it took in microseconds.
+func (c searchStepClock) end(outcome string) int64 {
+	us := time.Since(c.started).Microseconds()
+	if c.trace != nil {
+		c.trace.steps = append(c.trace.steps, searchStep{Name: c.name, US: us, Outcome: outcome})
+	}
+	return us
+}
+
+// endWith records the step as ended now with the outcome of err on ctx (searchOutcome).
+func (c searchStepClock) endWith(ctx context.Context, err error) {
+	c.end(searchOutcome(ctx, err))
+}
+
+// endEmbedding records the query's embedding, which embedQuery timed, as ended now: its step,
+// with the outcome reason names (none for an embedding that answered), its time as the record's
+// embed_us, and the reason as the search's fallback reason.
+func (c searchStepClock) endEmbedding(reason string) {
+	outcome := searchOutcomeOK
+	switch reason {
+	case searchFallbackEmbedCancelled:
+		outcome = searchOutcomeCanceled
+	case searchFallbackEmbedTimeout:
+		outcome = searchOutcomeTimedOut
+	case searchFallbackEmbedFailed:
+		outcome = searchOutcomeFailed
+	}
+	us := c.end(outcome)
+	if c.trace != nil {
+		c.trace.embedUS, c.trace.fallback = &us, reason
+	}
+}
+
+// noteShape records the shape of the statement the search chose (noteShape's), the last one
+// noted, which a broadened second run notes followed by searchShapeBroadened.
+func (t *searchTrace) noteShape(shape string) {
+	if t != nil {
+		t.shape = shape
+	}
+}
+
+// noteNoEmbedder records that a full search ran with no embedder configured.
+func (t *searchTrace) noteNoEmbedder() {
+	if t != nil {
+		t.fallback = searchFallbackNoEmbedder
+	}
+}
+
+// noteVectorSet records the vector set the meaning statement reads: the embedder's identity and
+// the version of the text it embedded (refs.EmbeddedTextVersion).
+func (t *searchTrace) noteVectorSet(identity string) {
+	if t != nil {
+		t.embedder, t.textVersion = identity, refs.EmbeddedTextVersion
+	}
+}
+
+// settle records how runSearch ended on ctx: its status, and where it answered, the results, the
+// total and whether it broadened.
+func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
+	t.status = searchOutcome(ctx, err)
+	if err == nil {
+		total := response.Total
+		t.results, t.total, t.broadened = response.Results, &total, response.Query.Broadened
+	}
+}
+
+// fail records that the search failed with err on ctx after runSearch answered: a route's read of
+// what it shows its reader (searchAnswer). The record keeps what runSearch answered.
+func (t *searchTrace) fail(ctx context.Context, err error) {
+	if t != nil {
+		t.status = searchOutcome(ctx, err)
+	}
+}
+
+// searchOutcome is the outcome of a search, or of one step of it, that answered err on ctx, its
+// own context: ok for none; timed_out for a statement its bound ended (errSearchTimedOut, which
+// searchFailed wraps only while ctx is live); canceled once ctx has ended, by its client or by an
+// answer run's deadline; and failed for every other error.
+func searchOutcome(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return searchOutcomeOK
+	case errors.Is(err, errSearchTimedOut):
+		return searchOutcomeTimedOut
+	case ctx.Err() != nil:
+		return searchOutcomeCanceled
+	default:
+		return searchOutcomeFailed
+	}
+}
+
+// searchFallbackReason is why a query's embedding failed, read from the contexts and not from the
+// error's text: search is the search's own context and bounded the one embedQuery bounded by
+// searchEmbedTimeout, made from it. An embedding that answered (err nil) is no fallback, and
+// answers "". Otherwise: embed_cancelled where the search's own context has ended - its client
+// went away, or an answer run's deadline passed, which also ends bounded, and first - since that
+// search was abandoned rather than failed; else embed_timeout where bounded has ended, which with
+// search live is its own bound; else embed_failed, an embedder's error or a wrong number of
+// vectors.
+func searchFallbackReason(search, bounded context.Context, err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case search.Err() != nil:
+		return searchFallbackEmbedCancelled
+	case bounded.Err() != nil:
+		return searchFallbackEmbedTimeout
+	default:
+		return searchFallbackEmbedFailed
+	}
+}
+
+// searchRecordInsert stores one record, its results among its columns, in one statement. The
+// results are two parallel arrays, each result's kind and id in rank order, which keeps the worst
+// row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
+const searchRecordInsert = `
+	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
+		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
+		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version)
+	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25)`
+
+// storeSearchRecord stores trace's record, once the search is over and nothing adds to the trace,
+// with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take
+// stores nothing. A record that cannot be stored is counted (searchRecordFailuresMetric) and
+// logged, and changes nothing the search answered.
+//
+// The store is never the search's own work: it is a goroutine of the server's background work
+// (backgroundWork.goDetached), which shutdown waits for, so the caller does not wait for it and a
+// route's answer is not held for an insert. It runs on ctx detached from its cancellation and its
+// access-log line (detachedFrom), so a search whose client went away still stores its record, and
+// from its cut (asof.WithoutCut), so a search at a past time stores its record now: the store
+// refuses every write under a cut (asof.Bind). It is bounded by searchRecordStoreTimeout, which is
+// what bounds it once cancellation no longer does.
+//
+// The hold mark is the goroutine's own (store.ForConcurrentWorker), as every other detached run of
+// this server takes one: the caller's mark may still be in use when the store starts - a route's
+// keyed or traced layers, an answer run's next search - and the pool refuses a second connection
+// under a mark that already holds one (store.ErrNestedAcquire). It does not ask
+// store.HoldsPooledConnection first, as the display trees' store does (displayTreeReader.storeOf):
+// that store skips optional work, and a record is no optional work, each search storing exactly
+// one. Nor does the fresh mark risk the deadlock that rule guards: the caller never waits for this
+// goroutine, so a connection the caller holds is given back whatever the store waits on, and every
+// caller is past its last statement when it stores (runSearch has returned, or the handler has
+// written its answer).
+func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
+	if !trace.taken {
+		return
+	}
+	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
+	pipeline := s.searchPipeline
+	s.detached.goDetached(func() {
+		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
+		defer cancel()
+		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {
+			s.searchRecordFailures.Inc()
+			// The record's id and the error alone: the words, the caller and the client are what a
+			// server log must not hold (the request log keeps no query text, accesslog).
+			slog.Warn(searchRecordFailureMessage, "search", trace.id, "source", trace.origin.Source(), "error", err)
+		}
+	})
+}
+
+// insertSearchRecord writes trace's record in one statement on ctx.
+func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pipeline string) error {
+	filters, err := json.Marshal(trace.filters)
+	if err != nil {
+		return err
+	}
+	steps, err := json.Marshal(trace.steps)
+	if err != nil {
+		return err
+	}
+	kinds, ids := make([]string, len(trace.results)), make([]string, len(trace.results))
+	for index, result := range trace.results {
+		kinds[index], ids[index] = result.Kind, result.ID
+	}
+	var fallback, embedder *string
+	var textVersion *int
+	if trace.fallback != "" {
+		fallback = &trace.fallback
+	}
+	if trace.embedder != "" {
+		embedder, textVersion = &trace.embedder, &trace.textVersion
+	}
+	origin := trace.origin
+	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
+		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
+		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
+		trace.shape, kinds, ids, fallback, embedder, textVersion, string(steps), trace.totalUS, trace.embedUS,
+		trace.status, trace.httpStatus, pipeline)
+	return err
+}
+
+// searchRouteRecord is the record of one search a route serves, from its handler's entry: the
+// trace, made there so the record's id exists before the search runs and its time is the
+// handler's whole work, and the writer that keeps the status the handler wrote. The handler takes
+// writer and request in place of its own and calls finish once it has written its answer
+// (deferred).
+type searchRouteRecord struct {
+	server  *server
+	trace   *searchTrace
+	writer  searchStatusWriter
+	request *http.Request
+}
+
+// startSearchRecord starts the record of the search a route serves on w and r: its trace, carried
+// on the request's context so runSearch adds to it rather than making its own.
+func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *searchRouteRecord {
+	trace := newSearchTrace()
+	return &searchRouteRecord{server: s, trace: trace, writer: searchStatusWriter{ResponseWriter: w},
+		request: r.WithContext(withSearchTrace(r.Context(), trace))}
+}
+
+// finish stores the record of a search the handler has answered, with the handler's whole time
+// and the status it wrote: 200 for a handler that wrote a body and no status, and
+// accesslog.StatusClientClosed where the search was canceled by its client going away, which is
+// the status the request's line names (closedByClient). A request refused before runSearch took
+// it (a 400 of its parameters, SEARCH_NOT_FILLED at a cut, a zero origin) stores nothing
+// (storeSearchRecord).
+func (rec *searchRouteRecord) finish() {
+	trace := rec.trace
+	trace.totalUS = time.Since(trace.started).Microseconds()
+	status := rec.writer.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if trace.status == searchOutcomeCanceled && errors.Is(rec.request.Context().Err(), context.Canceled) {
+		status = accesslog.StatusClientClosed
+	}
+	trace.httpStatus = &status
+	rec.server.storeSearchRecord(rec.request.Context(), trace)
+}
+
+// searchStatusWriter is a route search's writer: the handler's own, keeping the first status the
+// handler wrote, which the search's record names. It unwraps to the writer it wraps, so
+// accesslog.MarkClosedByClient and http.ResponseController still reach the layers below it.
+type searchStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *searchStatusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *searchStatusWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+// Unwrap is the writer this one wraps (http.ResponseController's convention).
+func (w *searchStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// searchRouteOf is the search route (*server).search serves r on: GET /api/v1/search/results by
+// its path, and GET /api/v1/search for every other, as the two route files mount one handler.
+func searchRouteOf(r *http.Request) searchorigin.Route {
+	if r.URL.Path == searchorigin.V1SearchResults.String() {
+		return searchorigin.V1SearchResults
+	}
+	return searchorigin.V1Search
+}

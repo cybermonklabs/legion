@@ -79,6 +79,10 @@ const readTime = "the moment the read was answered, which each read takes from i
 // searchTook is why a search's took_ms is volatile: it is how long that search ran.
 const searchTook = "how long the search ran, which each read times on its own clock"
 
+// searchRecorded is why a search's search_id is volatile: it is the id of that search's own
+// record, which each search makes afresh (storeSearchRecord).
+const searchRecorded = "the id of the search's own record, which each search makes afresh"
+
 // postHistoryStatement is the one read of a post's kept bodies (postHistory): the lateral page of
 // post_body_history, in SQL the statement writes itself, which both history rows run on the
 // post the seed corrected once.
@@ -183,9 +187,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		volatile: []volatileMember{{"as_of", readTime}}},
 	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
-		volatile: []volatileMember{{"took_ms", searchTook}}},
+		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
-		volatile: []volatileMember{{"took_ms", searchTook}}},
+		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bwith\s+deltas\s+as\b`),
 		volatile: []volatileMember{
 			{"kinds.*.oldest_lacking_seconds", "how long the oldest item lacking a vector has waited, counted to the moment of the read"},

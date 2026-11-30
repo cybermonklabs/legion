@@ -40917,6 +40917,9 @@
           "reachable": {
             "type": "integer"
           },
+          "search_id": {
+            "type": "string"
+          },
           "took_ms": {
             "format": "int64",
             "type": "integer"
