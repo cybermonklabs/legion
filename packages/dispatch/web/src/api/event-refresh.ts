@@ -1145,9 +1145,7 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {
     case "version": {
       const document = payloadString(event, "artifact_id") ?? event.artifact_id ?? undefined;
-      return document === undefined
-        ? [{ queryKey: DOCUMENT_MAPS }]
-        : [{ exact: true, queryKey: [...DOCUMENT_MAPS, document] }];
+      return document === undefined ? [{ queryKey: DOCUMENT_MAPS }] : [{ queryKey: QUESTION_MAPS }];
     }
     case "ask": {
       const targets: RefreshTarget[] = [];
