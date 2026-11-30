@@ -264,7 +264,8 @@ var settingsExcluded = map[string]string{
 // Every exported field of every struct the walk reaches (settingsConfigTypes) is named in exactly
 // one of the two tables, and every table row names a field the walk reaches: a new field, on a
 // type the walk already reads or on a nested type the field itself introduces, fails here until
-// someone decides whether an unauthenticated route may carry it.
+// someone decides whether every pod of the project, which reads the state route with its own
+// secret, may read it.
 func TestSettingsOfClassifiesEveryConfigField(t *testing.T) {
 	seen := map[string]bool{}
 	for _, typ := range settingsConfigTypes() {

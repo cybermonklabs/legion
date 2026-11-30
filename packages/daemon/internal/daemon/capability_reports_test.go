@@ -367,10 +367,10 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 	}
 }
 
-// GET /legion/v1/state answers anyone who reaches the daemon's port, a worker pod included, so a
-// session's report reaches it redacted whatever the session sent: here a ready carries each
-// upstream text a check quotes as it came, credential and all, as a plugin from before its own
-// redaction, or a pod the daemon cannot trust, would send it.
+// GET /legion/v1/state answers every registered role of the project with its own secret, a worker
+// pod included, so a session's report reaches it redacted whatever the session sent: here a ready
+// carries each upstream text a check quotes as it came, credential and all, as a plugin from
+// before its own redaction, or a pod the daemon cannot trust, would send it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)

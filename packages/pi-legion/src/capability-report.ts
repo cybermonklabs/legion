@@ -19,7 +19,8 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors";
  * The daemon renders the report and never refuses a session for it, so a failing check is a
  * failing row and never an error its caller has to handle: `measureCapabilities` never throws.
  * Every row's detail leaves cleaned (`cleanDetail`), since a check quotes upstream errors and the
- * report reaches the daemon's unauthenticated state route. Every collaborator a check needs is
+ * report reaches the daemon's state route, which every role of the project reads with its own
+ * secret and Dispatch reads with its read-only bearer. Every collaborator a check needs is
  * behind `CapabilityHost`, so a test fakes it; `ompCapabilityHost()` is the production one.
  */
 
