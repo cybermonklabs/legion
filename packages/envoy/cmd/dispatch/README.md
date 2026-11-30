@@ -6783,11 +6783,16 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/asks/{id}/resolve` (POST; cookie, trusted header, or bearer)
 
   Retract or self-resolve an open ask with a recorded reason.
+  An approval request is closed only by the session that asked for it or by a credential holding the `person` scope.
+  Another session is `403 NOT_AUTHOR`, and the request stays open in the person's Inbox.
+  The check runs inside the close's transaction, after the state checks, so a request already closed is `409 ASK_RESOLVED` to every caller.
+  Any other ask is closed by any caller.
   On a block ask the block's `state` is written with it, and that is not weighed, so an ask on a document past what one upload may hold can still be resolved.
   On a block ask in the spec or the Verification document of an issue Legion runs, or one with a copy there, a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A reason beginning `removed from the document in version`, which marks a retraction settlement wrote and would have the retract undone when the block returns, is `400 INVALID_RESOLUTION`.
   The kind is `retracted` or `resolved`, and any other is `400 INVALID_RESOLUTION`: `withdrawn` is written only by an issue's close, and `declined` only by `POST /api/v1/asks/{id}/decline`, below.
   An ask on a closed issue is `409 ISSUE_CLOSED`; reopen the issue first.
+  Its `/api/v2` successor is `PUT /api/v2/asks/{id}/state` with `resolved` or `retracted`, which holds an approval request to the same rule (`403 NOT_AUTHOR`).
 
 - `/api/v1/asks/{id}/decline` (POST; cookie, trusted header, or bearer; needs the `person` scope)
 
