@@ -992,11 +992,16 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     const roleOption = refPicker(composer).getByRole("option", {
       name: /^legion-implementer\b/,
     });
-    await expectEllipsis(roleOption);
-    // The row's own text column: its kind's icon sits beside it rather than above its words
-    // (`RefPickerList`), so what stacks is the column the words and the detail share.
-    await expectStacked(roleOption.locator("> span"));
+    const name = roleOption.getByText("legion-implementer", { exact: true });
     const detail = roleOption.getByText(new RegExp(`^${longTitle} · /w/legion · `));
+    await expectEllipsis(detail);
+    const nameBox = await name.boundingBox();
+    const detailBox = await detail.boundingBox();
+    if (nameBox === null || detailBox === null) {
+      throw new Error("the role option does not draw its name and detail");
+    }
+    expect.soft(Math.abs(nameBox.x - detailBox.x)).toBeLessThanOrEqual(1);
+    expect.soft(detailBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
     await expect.soft(detail).toHaveAttribute("title", (await detail.textContent()) ?? "");
 
     // A label picker row.

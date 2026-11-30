@@ -1910,6 +1910,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await expect(documentEditor(page)).toBeFocused();
   await page.keyboard.press("Control+k");
   await expect(scope).toHaveText(/Harbour notes/);
+  await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(scope, "the Tab key").toHaveText(/The sextant sights the horizon/);
   await page.keyboard.press("Escape");
