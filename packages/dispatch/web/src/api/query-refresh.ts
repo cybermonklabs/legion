@@ -46,16 +46,31 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
  *   again fetches each such query once, under these same rules. This holds for every fetch this
  *   scheduler starts, an owner's read among them;
+ * - a target that gathers (`RefreshTarget.gather`: a label's names read, which an event names
+ *   again) is held, with every other such target, until none has come for
+ *   `REFRESH_GATHER_QUIET_MS`, and no longer than `REFRESH_GATHER_CAP_MS` after the first of them;
+ *   they then refresh together, under these same rules, so the queries they reach are asked for
+ *   in one turn, and a read that gathers its own requests (`referenceNameQuery`) sends one for
+ *   them. A hidden page holds none, as it holds no timer, and the whole-cache refresh, which
+ *   reaches every query they could, ends the gathering;
  * - any other query is fetched now.
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
- * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
- * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
- * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
+ * it settles. A refresh is owed from the moment it is asked for - a gathered target's from the
+ * moment the last target of its gathering came - and any fetch that begins later - one this
+ * scheduler starts, a mount's, a mutation's - pays it. The live-owned queries (`meta.live`,
+ * `api/live-socket.ts`) are never touched: their subscription keeps them current.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
 export const MIN_REFETCH_INTERVAL_MS = 1_000;
+
+/** How long gathered targets (`RefreshTarget.gather`) are held with no new one before they
+ *  refresh together. */
+export const REFRESH_GATHER_QUIET_MS = 1_000;
+
+/** The longest gathered targets are held from the first of them, while more keep coming. */
+export const REFRESH_GATHER_CAP_MS = 3_000;
 
 /**
  * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`), and,
@@ -66,11 +81,17 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
  * event is not.
+ *
+ * With `gather`, the refresh is held, with every other target that gathers, until they have
+ * stopped coming for `REFRESH_GATHER_QUIET_MS`, or `REFRESH_GATHER_CAP_MS` after the first: the
+ * page then asks for them all at once, as of when the last of them came, so a query fetched since
+ * owes nothing. `when` runs then, as for any other target.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
   readonly when?: RefreshCheck;
+  readonly gather?: boolean;
 }
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
@@ -85,6 +106,17 @@ interface DeferredCheck {
   readonly when: readonly RefreshCheck[];
 }
 
+/** The gathered targets held (`RefreshTarget.gather`), the moment the first of them came
+ *  (`performance.now()`, which a step of the wall clock cannot move), the moment the last of them
+ *  came (`Date.now()`, the clock a fetch's start is recorded by), and the timer that refreshes
+ *  them. */
+interface Gathering {
+  readonly first: number;
+  readonly targets: RefreshTarget[];
+  requestedAt: number;
+  timer: number;
+}
+
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
 // `fetch` action), the moment each owed refresh was asked for, the timer that will start a
 // refresh the interval holds back, and the checks waiting for the response of a fetch that is out
@@ -92,6 +124,7 @@ interface DeferredCheck {
 // but for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
 // `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
+// `gathering` holds the gathered targets, while there are any.
 interface SchedulerState {
   readonly started: Map<string, number>;
   readonly owed: Map<string, number>;
@@ -99,6 +132,7 @@ interface SchedulerState {
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
   unhold: (() => void) | undefined;
+  gathering: Gathering | undefined;
 }
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
@@ -110,6 +144,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   }
   const state: SchedulerState = {
     deferred: new Map(),
+    gathering: undefined,
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
@@ -345,12 +380,75 @@ function driveAfter(
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
  * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
- * the rules above.
+ * the rules above. A target that gathers (`RefreshTarget.gather`) is held with every other such
+ * target and refreshed with them (`gather`), but while the page is hidden.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
+  if (targets === undefined) {
+    // The whole-cache refresh reaches every query a held target could, so they end with it.
+    window.clearTimeout(state.gathering?.timer);
+    state.gathering = undefined;
+    refreshReached(state, queryClient, undefined, Date.now());
+    return;
+  }
+  // A hidden page holds no timer: there a gathered target refreshes at once, and each query it
+  // reaches keeps the fetch it owes until the page is shown.
+  if (!focusManager.isFocused() || !targets.some((target) => target.gather === true)) {
+    refreshReached(state, queryClient, targets, Date.now());
+    return;
+  }
+  gather(
+    state,
+    queryClient,
+    targets.filter((target) => target.gather === true)
+  );
+  refreshReached(
+    state,
+    queryClient,
+    targets.filter((target) => target.gather !== true),
+    Date.now()
+  );
+}
+
+/** Holds gathered `targets` (`RefreshTarget.gather`) with those already held, and refreshes them
+ *  all once `REFRESH_GATHER_QUIET_MS` pass with no new one, or `REFRESH_GATHER_CAP_MS` after the
+ *  first, whichever comes sooner. */
+function gather(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  targets: readonly RefreshTarget[]
+): void {
+  const now = performance.now();
+  const gathering: Gathering = state.gathering ?? {
+    first: now,
+    requestedAt: 0,
+    targets: [],
+    timer: 0,
+  };
+  state.gathering = gathering;
+  gathering.requestedAt = Date.now();
+  gathering.targets.push(...targets);
+  window.clearTimeout(gathering.timer);
+  gathering.timer = window.setTimeout(
+    () => {
+      state.gathering = undefined;
+      refreshReached(state, queryClient, gathering.targets, gathering.requestedAt);
+    },
+    Math.min(REFRESH_GATHER_QUIET_MS, Math.max(0, gathering.first + REFRESH_GATHER_CAP_MS - now))
+  );
+}
+
+/** Refreshes the queries `targets` reach, every query but the live-owned ones and GitHub reads
+ *  with none, through the rules above, as asked for at `requestedAt`: what `refreshQueries` does
+ *  with a target it holds back for no gathering. */
+function refreshReached(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  targets: readonly RefreshTarget[] | undefined,
+  requestedAt: number
+): void {
   const cache = queryClient.getQueryCache();
-  const requestedAt = Date.now();
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
@@ -404,8 +502,12 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     accepted.push(query);
   }
   for (const query of accepted) {
-    owe(state, query, requestedAt);
-    drive(state, queryClient, query.queryHash);
+    // A fetch begun after the request already answers it: one begun since the last gathered
+    // target came, which is let go later.
+    if ((state.started.get(query.queryHash) ?? requestedAt) <= requestedAt) {
+      owe(state, query, requestedAt);
+      drive(state, queryClient, query.queryHash);
+    }
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();
     }

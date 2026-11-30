@@ -322,7 +322,11 @@ function readGatheredNames(): void {
  *  that draws a hundred labels sends one names read for them, not one read of each target. Its
  *  key is a names read of that one reference (`referenceTargetsQuery`) with `"leading-blocks"`
  *  written after the addresses, so a refresh of many labels at once gathers again into one
- *  request and no read of the same address without the option shares its answer. The query
+ *  request and no read of the same address without the option shares its answer. Events keep it
+ *  fresh (`EVENT_FRESH`): an event names it again only where it changed the reference's target,
+ *  together with every other label the events name, 1,000 ms after the last of them and at most
+ *  3,000 ms after the first (`labelNamesReads` in `api/event-refresh.ts`, `RefreshTarget.gather`
+ *  in `api/query-refresh.ts`), and a gap in the feed names every label again. The query
  *  function reads no abort signal, so a label that unmounts before or after the read is sent
  *  leaves its address in the read and its answer lands in the cache for any label that mounts
  *  again. */

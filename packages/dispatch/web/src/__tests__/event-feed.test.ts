@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -27,9 +27,10 @@ import {
   projectDefaultAssigneesQuery,
   projectIssuesQuery,
   projectsQuery,
+  referenceNameQuery,
   userStateQuery,
 } from "../api/queries";
-import { refreshQueries } from "../api/query-refresh";
+import { REFRESH_GATHER_CAP_MS, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -49,6 +50,11 @@ import {
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+// The whole ids of the ask and the comment the label reads below name, as an event names them: an
+// ask's and a post's id are uuids, and an address names either by that id under any issue.
+const LABEL_ASK = "e1e1e1e1-0000-4000-8000-000000000001";
+const LABEL_COMMENT = "e1e1e1e1-0000-4000-8000-000000000002";
 
 // The page every rule is read against: one read of each family a Dispatch tab holds, under the
 // key its own reader builds, for issue CORE-1 (child of CORE-0, grandchild of CORE-00) and for
@@ -134,6 +140,15 @@ const READS = {
     data: { edges: [], node: { id: "CORE-1", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-1"],
   },
+  // The names read of one label (`referenceNameQuery`, `["reference-targets", [address],
+  // "leading-blocks"]`), each keyed by the one address it names: CORE-1's own, a block of its
+  // spec, an ask of it, the same ask written under CORE-2, a comment of it, and CORE-9's own.
+  labelAsk: { key: referenceNameQuery(`dispatch://CORE-1/ask/${LABEL_ASK}`).queryKey },
+  labelAskElsewhere: { key: referenceNameQuery(`dispatch://CORE-2/ask/${LABEL_ASK}`).queryKey },
+  labelComment: { key: referenceNameQuery(`dispatch://CORE-1/comment/${LABEL_COMMENT}`).queryKey },
+  labelIssue: { key: referenceNameQuery("dispatch://CORE-1").queryKey },
+  labelOtherIssue: { key: referenceNameQuery("dispatch://CORE-9").queryKey },
+  labelSpecBlock: { key: referenceNameQuery("dispatch://CORE-1/spec#b-intro").queryKey },
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
   message: { key: messageQuery("CORE-1", "message-1").queryKey },
@@ -351,7 +366,9 @@ function dataFor(name: ReadName, page: PageOptions): unknown {
   return read.data ?? { loaded: name };
 }
 
-/** The reads of the page `event` marks stale, signed in as alice. */
+/** The reads of the page `event` marks stale, signed in as alice, once the scheduler has let go
+ *  of the targets it gathers (`RefreshTarget.gather`, a label's names read): it holds them on the
+ *  clock, which this holds and moves past their longest wait. */
 function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): ReadName[] {
   const options: PageOptions = {
     inboxHolds: true,
@@ -360,13 +377,19 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
     treeLists: "component",
     ...page,
   };
-  const queryClient = new QueryClient();
-  const names = Object.keys(READS) as ReadName[];
-  for (const name of names) {
-    queryClient.setQueryData(READS[name].key, dataFor(name, options));
+  jest.useFakeTimers();
+  try {
+    const queryClient = new QueryClient();
+    const names = Object.keys(READS) as ReadName[];
+    for (const name of names) {
+      queryClient.setQueryData(READS[name].key, dataFor(name, options));
+    }
+    refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
+    jest.advanceTimersByTime(REFRESH_GATHER_CAP_MS);
+    return names.filter((name) => queryClient.getQueryState(READS[name].key)?.isInvalidated);
+  } finally {
+    jest.useRealTimers();
   }
-  refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
-  return names.filter((name) => queryClient.getQueryState(READS[name].key)?.isInvalidated);
 }
 
 function event(
@@ -1657,6 +1680,67 @@ const rules: Record<string, Rule> = {
     event: event("comment.deleted", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox", "projectInbox"],
+  },
+  // A label's names read (`referenceNameQuery`) is read again only by an event that changed its
+  // target (`labelNamesReads` in `api/event-refresh.ts`): an ask's edit, by the ask's id under any
+  // issue; a post's correction, by the post's id; a document's version, the labels of its document
+  // and of that document's blocks; a new issue, every label under it; and a write that moves an
+  // issue's title, the issue's own label. Each is held for the others the events name
+  // (`RefreshTarget.gather`), which `refreshedReads` waits out.
+  "an ask's edit names again the labels of that ask under any issue, and no other label": {
+    event: event("ask.edited", { anchor: null, id: LABEL_ASK }),
+    refreshes: ["labelAsk", "labelAskElsewhere"],
+    spares: ["labelComment", "labelIssue", "labelOtherIssue", "labelSpecBlock"],
+  },
+  "a comment's edit names again the label of that comment, and no other label": {
+    event: event("comment.edited", { anchor: null, id: LABEL_COMMENT }),
+    refreshes: ["labelComment"],
+    spares: ["labelAsk", "labelAskElsewhere", "labelIssue", "labelOtherIssue", "labelSpecBlock"],
+  },
+  // This page holds no read that lists CORE-1's documents with their ids, so the version, which
+  // names its document by its id alone, names the label of every document of CORE-1 again.
+  "a version of an issue's document names again the labels of its documents, and no ask, comment or issue label":
+    {
+      event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
+      refreshes: ["labelSpecBlock"],
+      spares: ["labelAsk", "labelAskElsewhere", "labelComment", "labelIssue", "labelOtherIssue"],
+    },
+  "a retitle names again the issue's own label, and no label of what it holds": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
+    refreshes: ["labelIssue"],
+    spares: ["labelAsk", "labelAskElsewhere", "labelComment", "labelOtherIssue", "labelSpecBlock"],
+  },
+  "an issue write that leaves the title names no label": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["status"] })),
+    refreshes: [],
+    spares: [
+      "labelAsk",
+      "labelAskElsewhere",
+      "labelComment",
+      "labelIssue",
+      "labelOtherIssue",
+      "labelSpecBlock",
+    ],
+  },
+  "a new issue names again every label of its addresses, and no label of another issue": {
+    event: event("issue.created", issue({ ancestors: ["CORE-0"], changed: ["title", "status"] })),
+    refreshes: ["labelAsk", "labelComment", "labelIssue", "labelSpecBlock"],
+    spares: ["labelAskElsewhere", "labelOtherIssue"],
+  },
+  "an answer names no label": {
+    event: event("ask.answered", { anchor: null, id: LABEL_ASK }),
+    refreshes: [],
+    spares: ["labelAsk", "labelAskElsewhere", "labelComment", "labelIssue", "labelSpecBlock"],
+  },
+  "a new comment names no label": {
+    event: event("comment.created", { anchor: null, id: LABEL_COMMENT }),
+    refreshes: [],
+    spares: ["labelAsk", "labelAskElsewhere", "labelComment", "labelIssue", "labelSpecBlock"],
+  },
+  "a document's approval names no label": {
+    event: event("artifact.approved", { artifact_id: "artifact-3", ask_id: null }),
+    refreshes: [],
+    spares: ["labelAsk", "labelAskElsewhere", "labelComment", "labelIssue", "labelSpecBlock"],
   },
 };
 

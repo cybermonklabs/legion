@@ -94,10 +94,13 @@ export { refetchFailedOnFocus };
  * again only while it is in error (`refetchFailedOnFocus`), and it is never stale by its age, so
  * no mount reads it again while it holds an answer. What reads it again is an event whose refresh
  * rule names its key (`api/event-refresh.ts`), a gap in the feed, which refreshes every read the
- * app holds (`refreshQueries`), or a write that invalidates its key. Staleness is per observer,
- * so a view that observes such a read takes these options too: under the app's defaults
- * (`main.tsx`: a 30 s `staleTime`, and a window focus fetches a stale read) a focus more than
- * 30 s after the load would read it again for that view alone.
+ * app holds (`refreshQueries`), or a write that invalidates its key. A label's names read
+ * (`referenceNameQuery`) is named only by an event that changed its target, and is read again
+ * with every other label the events name, once they have stopped for 1,000 ms, or 3,000 ms after
+ * the first (`labelNamesReads`, `RefreshTarget.gather`). Staleness is per observer, so a view
+ * that observes such a read takes these options too: under the app's defaults (`main.tsx`: a 30 s
+ * `staleTime`, and a window focus fetches a stale read) a focus more than 30 s after the load
+ * would read it again for that view alone.
  */
 export const EVENT_FRESH = {
   refetchOnWindowFocus: refetchFailedOnFocus,

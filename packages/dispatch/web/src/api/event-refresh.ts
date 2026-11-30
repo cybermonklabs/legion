@@ -2,7 +2,7 @@ import { ISSUE_KEY_PATTERN, isIdPrefix, PROJECT_KEY_PATTERN } from "@legion/cont
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
-import { routeItem } from "../features/refs/block-reference";
+import { type BlockItemKind, routeItem } from "../features/refs/block-reference";
 import {
   buildDispatchReference,
   DECISIONS_DOCUMENT_SLUG,
@@ -18,6 +18,7 @@ import {
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
+  referenceNameQuery,
   userAgentStateQuery,
   userStateQuery,
 } from "./queries";
@@ -155,13 +156,16 @@ function keyPartNames(
 /**
  * The reads keyed by their own id whose answer belongs to `issue`: its asks, ask threads and
  * comments, its documents, and the question maps of the documents the cache lists for it
- * (`cachedIssueDocumentIds`), since a map answers its document's id and not the issue's key.
+ * (`cachedIssueDocuments`), since a map answers its document's id and not the issue's key.
  */
 function issueContentTargets(issue: string): RefreshTarget[] {
   const ownedBy = (data: unknown) => field(data, "issue_key") === issue;
   return contentTargets(ownedBy, ownedBy, (data, _query, client) => {
     const id = field(data, "document");
-    return typeof id === "string" && cachedIssueDocumentIds(issue, client).includes(id);
+    return (
+      typeof id === "string" &&
+      cachedIssueDocuments(issue, client).some((document) => document.id === id)
+    );
   });
 }
 
@@ -207,14 +211,18 @@ function contentTargets(
   ];
 }
 
-/** The ids of `issue`'s documents the cache holds, from each read that lists them: its summary,
- *  its details and its documents list. A document none of these lists is not known here. */
-function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
+/** `issue`'s documents the cache holds, from each read that lists them: its summary, its details
+ *  and its documents list, each with its id, its slug and whether it is the issue's spec
+ *  (`primary`). A document none of these lists is not known here. */
+function cachedIssueDocuments(
+  issue: string,
+  client: QueryClient | undefined
+): readonly Pick<Artifact, "id" | "primary" | "slug">[] {
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
     ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
-  ].map((document) => document.id);
+  ];
 }
 
 /** One untyped-payload read for the fields the rules take off an event. */
@@ -1967,29 +1975,30 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
 }
 
 /**
- * Whether an address names the post a correction (`POST_CORRECTIONS`) is of, the post itself or a
- * block of it, as GET /api/v1/reference-targets reads the address; undefined for every other
- * event, and for a correction whose payload names no post by an id Dispatch stores (`id`,
- * `STORED_ID`), which no address can name. The read names a comment and a message by the id the
- * address writes, whatever owner it is written under: in the issue's form
- * (`dispatch://<KEY>/comment/<id>`, `dispatch://<KEY>/message/<id>`), in a project document's
+ * Whether an address names the `kind` item - an ask, a comment or an issue message - whose id the
+ * event's payload carries (`id`), the item itself or a block of it, as GET
+ * /api/v1/reference-targets reads the address; undefined for a payload that names no item by an
+ * id Dispatch stores (`STORED_ID`), which no address can name. The read names an ask, a comment
+ * and a message by the id the address writes, whatever owner it is written under: in the issue's
+ * form (`dispatch://<KEY>/ask/<id>`, `dispatch://<KEY>/comment/<id>`,
+ * `dispatch://<KEY>/message/<id>`), in a project document's
  * (`dispatch://<PROJECT>/artifact/<slug>/comment/<id>`, with or without a version after the
- * slug), and as a block's (`…#b-<block id>`, pinned or not). That id is the post's whole id as it
- * is stored: the server looks the post up by that text, so an id spelled any other way, in upper
+ * slug), and as a block's (`…#b-<block id>`, pinned or not). That id is the item's whole id as it
+ * is stored: the server looks the item up by that text, so an id spelled any other way, in upper
  * case or without its hyphens, names nothing. An id written short - a hex digit, then seven or
- * more hex digits or hyphens, read without case, and no whole id (`isIdPrefix`) - names the post
- * only in an address under what the post is on (`eventAddresses`): the server resolves a short id
+ * more hex digits or hyphens, read without case, and no whole id (`isIdPrefix`) - names the item
+ * only in an address under what the item is on (`eventAddresses`): the server resolves a short id
  * among the items of the owner the address names and no other, so the same prefix under another
- * owner names one of that owner's items or nothing. An address that writes no post's id - an
- * issue, a document, a block of a document - names no post. A dashboard URL, which the server
+ * owner names one of that owner's items or nothing. An address that writes no item's id - an
+ * issue, a document, a block of a document - names no item. A dashboard URL, which the server
  * reads too, is not read here: the issue page names every read by its `dispatch://` address.
  */
-export function correctedPostAddresses(
-  event: DispatchEvent
+function itemAddresses(
+  event: DispatchEvent,
+  kind: BlockItemKind
 ): ((address: string) => boolean) | undefined {
-  const kind = POST_CORRECTIONS[event.type];
   const id = payloadString(event, "id");
-  if (kind === undefined || id === undefined || !STORED_ID.test(id)) {
+  if (id === undefined || !STORED_ID.test(id)) {
     return undefined;
   }
   const owned = eventAddresses(event);
@@ -2006,22 +2015,43 @@ export function correctedPostAddresses(
   };
 }
 
+/** Whether an address names the post a correction (`POST_CORRECTIONS`) is of, the post itself or
+ *  a block of it (`itemAddresses`); undefined for every other event, and for a correction whose
+ *  payload names no post by an id Dispatch stores. */
+export function correctedPostAddresses(
+  event: DispatchEvent
+): ((address: string) => boolean) | undefined {
+  const kind = POST_CORRECTIONS[event.type];
+  return kind === undefined ? undefined : itemAddresses(event, kind);
+}
+
+/** What a label's names read (`referenceNameQuery`, `["reference-targets", [address],
+ *  "leading-blocks"]`) writes after its address, and the issue page's names reads
+ *  (`referenceTargetsQuery`, `["reference-targets", <sorted addresses>]`) do not: each kind has a
+ *  rule of its own (`labelNamesReads`, `namesReadsNaming`). */
+const LABEL_NAMES_READ = referenceNameQuery("").queryKey[2];
+
 /**
- * Every names read whose key (`["reference-targets", <sorted addresses>]`) holds an address
- * `event` can change the words under (`eventAddresses`), one that names the post a correction is
- * of under any owner (`correctedPostAddresses`), or one written in a form other than
- * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
- * missed. An event on neither an issue nor a project document refreshes every names read.
+ * Every names read of the issue page (`referenceTargetsQuery`) whose key (`["reference-targets",
+ * <sorted addresses>]`) holds an address `event` can change the words under (`eventAddresses`),
+ * one that names the post a correction is of under any owner (`correctedPostAddresses`), or one
+ * written in a form other than `dispatch://` and its owner, which could name anything and so is
+ * refreshed for rather than missed. An event on neither an issue nor a project document refreshes
+ * every such read. A label's names read is none of them (`LABEL_NAMES_READ`).
  */
 function namesReadsNaming(event: DispatchEvent): RefreshTarget {
   const touched = eventAddresses(event);
   if (touched === undefined) {
-    return { queryKey: ["reference-targets"] };
+    return {
+      queryKey: ["reference-targets"],
+      when: (_data, query) => query.queryKey[2] !== LABEL_NAMES_READ,
+    };
   }
   const post = correctedPostAddresses(event);
   return {
     queryKey: ["reference-targets"],
     when: (_data, query) =>
+      query.queryKey[2] !== LABEL_NAMES_READ &&
       rowsOf<unknown>(query.queryKey[1]).some(
         (address) =>
           typeof address === "string" &&
@@ -2040,6 +2070,8 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * never by their age, and a names read's key is the set of addresses it names, so a page that
  * comes to hold another set reads again under a key of its own: only a change of words under the
  * same address needs a rule.
+ * A label's names read (`referenceNameQuery`) has a narrower rule of its own (`labelNamesReads`),
+ * so this one passes it by (`namesReadsNaming`).
  * An issue's write that changes its title (`issue.updated` naming `title` among its changes, or
  * naming none, as an older server sends it) renames the issue's own address, since a names read
  * names an issue by its title, so it refreshes the reads naming that address, and only those
@@ -2125,13 +2157,152 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 }
 
 /**
+ * Which labels' names reads (`referenceNameQuery`, one for each address a label draws, keyed
+ * `["reference-targets", [address], "leading-blocks"]`) an event names again: each one whose
+ * address names a target the event changed the name of (`labelAddresses`), and no other. A label
+ * is kept fresh by events alone (`EVENT_FRESH` in `reference-target.ts`), and the workspace's feed
+ * carries every write of every issue and project document, a document's new version above all,
+ * while a page can draw a hundred labels: the issue page's rule (`namesReadsNaming`) reads again
+ * every read naming anything of the event's issue, so it would name every label of that issue's
+ * asks and comments again at each version of its spec. Each target is gathered (`gather`,
+ * `api/query-refresh.ts`) with every other the events name: they are read together 1,000 ms after
+ * the last such event, and at most 3,000 ms after the first, so the two versions one write of a
+ * document sends, the writer's and the server's repair of its ask blocks, cost one names read, and
+ * a run of writes still names its labels every 3 s. A gap in the feed reads every label again
+ * with every other read (`refreshQueries` with no targets), and an event this build cannot read
+ * every read naming its issue or document (`unknownEventTargets`), labels among them.
+ */
+function labelNamesReads(event: DispatchEvent): RefreshTarget[] {
+  const named = labelAddresses(event);
+  if (named === undefined) {
+    return [];
+  }
+  return [
+    {
+      gather: true,
+      queryKey: ["reference-targets"],
+      when: (_data, query, client) =>
+        query.queryKey[2] === LABEL_NAMES_READ &&
+        rowsOf<unknown>(query.queryKey[1]).some(
+          (address) => typeof address === "string" && named(address, client)
+        ),
+    },
+  ];
+}
+
+/**
+ * Whether an address a label draws names a target whose name `event` changed, as the names read
+ * names it (the server's `refs.TargetNames`: an issue by its title, a document by its name, its
+ * kind and its latest version, a block by its text, an ask, a comment and a message by the
+ * leading blocks of their text and their marks); undefined for an event that changes none:
+ * - an ask's edit (`ask.edited`), its question: the ask and its parts, by the ask's id under any
+ *   owner (`itemAddresses`);
+ * - an edit or a delete of a comment or an issue message, its body and its marks: the post and its
+ *   blocks, by the post's id under any owner (`correctedPostAddresses`);
+ * - a document's new version (`artifact.version`), its latest version, from which an image
+ *   document's thumbnail is drawn, and its blocks' words: the document and its blocks, and no
+ *   ask, comment, message or issue of what it is on (`documentAddresses`). The event names its
+ *   document by its id alone (`projectDocumentSlug`), so an issue's document is found by that id
+ *   among the documents the cache lists for the issue (`cachedIssueDocuments`), and one it lists
+ *   nowhere, or a project's, stands for every document of what it is on;
+ * - a document's creation, rename or removal, which gives a name to an address cited before it
+ *   existed, moves that name, or makes the address name nothing: the document and its blocks, by
+ *   the slug its payload carries, and the spec's address too for an issue's primary document;
+ * - an issue's creation (`issue.created`), which gives a name to every address of the issue cited
+ *   before it existed: the issue and every address under it;
+ * - an issue's write that changes its title (`issue.updated` naming `title` among its changes, or
+ *   naming none, as an older server sends it): the issue's own address, which a label of the issue,
+ *   of any of its tabs and of its spec asks for (`nameReadAddress` in `reference-target.ts`).
+ * No other event changes a name the read answers: an answer, a new post or a review leaves every
+ * label as it was. `client` is the one the refresh runs on, which the version's test reads.
+ */
+function labelAddresses(
+  event: DispatchEvent
+): ((address: string, client?: QueryClient) => boolean) | undefined {
+  switch (event.type) {
+    case "ask.edited":
+      return itemAddresses(event, "ask");
+    case "comment.edited":
+    case "comment.deleted":
+    case "message.edited":
+    case "message.deleted":
+      return correctedPostAddresses(event);
+    case "artifact.version": {
+      const id = event.payload.artifact_id;
+      const issue = event.issue_key;
+      return documentAddresses(event, (client) =>
+        issue === null
+          ? undefined
+          : cachedIssueDocuments(issue, client).find((document) => document.id === id)
+      );
+    }
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed": {
+      const { artifact } = event.payload;
+      return documentAddresses(event, () => artifact);
+    }
+    case "issue.created": {
+      if (event.issue_key === null) {
+        return undefined;
+      }
+      const issue = buildDispatchReference({ key: event.issue_key, kind: "issue" });
+      return (address) => addressUnder(address, issue, "/#");
+    }
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return changes === undefined || changes.has("title") ? eventAddresses(event) : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Whether an address names a document of what `event` is on (`eventAddresses`), at any version,
+ * or a block of one: an issue's spec (`dispatch://<KEY>/spec`) or another document of it
+ * (`dispatch://<KEY>/artifact/<slug>`), or a project document
+ * (`dispatch://<PROJECT>/artifact/<slug>`), and no ask, comment or message of any of them. Where
+ * `documentOf` answers which document the event is of, only that one's: by its slug, and the
+ * spec's addresses where it is its issue's primary document.
+ */
+function documentAddresses(
+  event: DispatchEvent,
+  documentOf: (client: QueryClient | undefined) => Pick<Artifact, "primary" | "slug"> | undefined
+): (address: string, client?: QueryClient) => boolean {
+  const owned = eventAddresses(event);
+  return (address, client) => {
+    if (owned !== undefined && !owned(address)) {
+      return false;
+    }
+    const route = parseNodeReference(address);
+    if (
+      route?.kind !== "spec" &&
+      route?.kind !== "artifact" &&
+      (route?.kind !== "document" || route.item !== undefined)
+    ) {
+      return false;
+    }
+    const document = documentOf(client);
+    return (
+      document === undefined ||
+      (route.kind === "spec" ? document.primary : route.slug === document.slug)
+    );
+  };
+}
+
+/**
  * The reads one event of the feed can change, each a query key (a prefix unless `exact`) and, where
  * only some of a family's reads can have moved, a test of the read's data. `signedInLogin` is the
  * viewer's: the per-viewer events and the Replies rule read it.
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(
+    ...referenceNameTargets(event),
+    ...labelNamesReads(event),
+    ...questionMapTargets(event)
+  );
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));
