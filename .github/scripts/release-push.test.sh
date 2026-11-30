@@ -2857,10 +2857,14 @@ orphans_run() {
   err=$(<"$work/fold-orphans.err")
 }
 orphans_run packages/envoy
+before_orphans_checks=$FAIL
 check "fold-orphans: the daemon's fragment is refused, with one error naming it and nothing on stdout" \
   "$(is "$rc|$out|$(grep -c "^::error::release-push\.sh fold-orphans: packages/daemon/$u/pr-1-daemon\.yaml at HEAD: " <<<"$err")" "1||1")"
 check "fold-orphans: that refusal names the directories it was given and says what to do about the file" \
   "$(is "$(contains "$err" 'here packages/envoy,')|$(contains "$err" 'remove it, or give its package a \.changie\.yaml and a CHANGELOG\.md and add it to \.github/changelog-packages$')" "true|true")"
+if [ "$FAIL" -gt "$before_orphans_checks" ]; then
+  printf '    rc=%s\n    stdout=%q\n    stderr=%q\n' "$rc" "$out" "$err"
+fi
 git -C "$ot" rm -q "packages/daemon/$u/pr-1-daemon.yaml"
 GIT_COMMITTER_DATE=2026-07-02T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon fragment"
 orphans_run packages/envoy

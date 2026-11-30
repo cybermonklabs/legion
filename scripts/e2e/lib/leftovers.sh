@@ -51,7 +51,7 @@ leftover_owner() {
 # process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err complaint status=0
+  local err listing complaint status=0
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
@@ -88,14 +88,26 @@ refuse_leftovers() {
       fail "refuse_leftovers: no file to keep find's complaints in, so the working directories under $proc were not read"
       return 2
     }
+    listing=$(mktemp "${TMPDIR:-/tmp}/refuse-leftovers-cwd.XXXXXX") || {
+      rm -f -- "$err"
+      fail "refuse_leftovers: no file to keep find's answer in, so the working directories under $proc were not read"
+      return 2
+    }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # `|| exit "$?"` keeps find's status for the wait below, and keeps a caller's ERR trap (`set -E`)
-    # from firing inside the substitution for the unreadable entries every walk meets. It names the
-    # status, since inside an EXIT trap a bare `exit` exits with the status from before the trap
-    # (procs_naming, lib/process-tree.sh).
-    mapfile -d '' -t cwd_links < <(printf '%s\0' "${undecided[@]}" |
-      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' 2>"$err" || exit "$?")
-    wait "$!" || status=$?
+    # find's answer goes to a file, since its pairs are NUL-separated, and its status is the
+    # condition's, which bash gives as find's own. A process substitution's status read with
+    # `wait "$!"` is not: bash 5.2 answers it with -1 about once in 2,000 reads
+    # (.github/scripts/release-push.sh, at its shopt line). A failing command in a condition runs
+    # no ERR trap of a caller's (`set -E`), and the status is read in this shell, so an EXIT trap
+    # that runs this after `exit 1` reads find's status, not the 1.
+    if printf '%s\0' "${undecided[@]}" |
+      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err"; then
+      status=0
+    else
+      status=$?
+    fi
+    mapfile -d '' -t cwd_links <"$listing"
+    rm -f -- "$listing"
     complaint=
     [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
     # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell
