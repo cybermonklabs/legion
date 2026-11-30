@@ -2,18 +2,19 @@
 // NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs
-// every five minutes is the actual catch-up mechanism ("a missed event appears by the next
-// five-minute reconcile", LEGION-567), with one exception, below. What that mechanism does not
-// cover is a pull request's head row that was never written, which no pass can offer because
-// the passes read the rows that exist: an envelope whose head row could not be written is handed
-// back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored, Intake.deliver,
-// headWriteMaxDeliveries). The one GitHub call whose failure can be handed back so is the read of
-// whether GitHub still answers a renamed repository's old name with that repository, since an
-// event under the old name writes nothing until it is answered (Intake.admitOldName). The intake
-// also hands a push of a branch to the architecture importer (PushImports), so a component source's
-// branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
-// that fails is logged and the message acked too, and that five-minute pass is its catch-up.
+// that fails here is logged and the message is still acked, because the reconcile that runs every
+// five minutes catches the delivery timeline up, with one exception, below. A pull request's head
+// row is not caught up that way: the head pass reads only the rows a write left unread
+// (UpsertPullRequestHead lists those writes), so a missed `pull_request` event reaches the row at
+// that pull request's next event (ListStalePullRequestHeads states the limits). A head row write
+// that did not land at all is handed back to NATS for a bounded number of redeliveries instead
+// (ErrHeadNotStored, Intake.deliver, headWriteMaxDeliveries). The one GitHub call whose failure
+// can be handed back so is the read of whether GitHub still answers a renamed repository's old
+// name with that repository, since an event under the old name writes nothing until it is
+// answered (Intake.admitOldName). The intake also hands a push of a branch to the architecture
+// importer (PushImports), so a component source's branch is imported when it moves rather than
+// at the importer's next five-minute pass; a hand-off that fails is logged and the message acked
+// too, and that five-minute pass is its catch-up.
 package delivery
 
 import (
@@ -422,9 +423,10 @@ func consumerGenerationMetadata() map[string]string {
 //
 // The other message it does not acknowledge, for as many deliveries as the bound below allows,
 // is one whose pull request's head row could not be stored at all (ErrHeadNotStored,
-// handlePullRequestEnvelope): no reconcile pass catches that up, because the passes read the
-// rows that exist (ListStalePullRequestHeads), so an acknowledged envelope loses that pull
-// request's head for good and with it every `before_merge` result measured against it. It is
+// handlePullRequestEnvelope): no reconcile pass catches that up, because the passes read only the
+// rows a write left unread (ListStalePullRequestHeads), so an acknowledged envelope loses that
+// pull request's head, or the move of it, until its next event, and with it every `before_merge`
+// result measured against it. It is
 // handed back with a delay (intakeDelivery.handBackOwn), and handed back now rather than at the
 // stop: this message wants redelivering to this same process, which still holds the durable's
 // hold and still routes that key to the one goroutine it is on. The delay is what keeps a
@@ -590,8 +592,8 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
 // check result is measured against that head. What this hands the envelope back for
 // (delivery.ErrHeadNotStored) is a failure that leaves the head row unwritten: nothing else
-// repairs a head row that was never stored, since the reconcile's passes read the rows that
-// exist, and both statements behind that write are `on conflict … do update`, so the
+// repairs a head row that write did not reach, since the reconcile's passes read only the rows a
+// write left unread, and both statements behind that write are `on conflict … do update`, so the
 // redelivery writes the same pair. That covers the write itself and the read of Postgres before
 // it, the attribution; the repository's canonical name is no read. It covers two steps before
 // the head write as well, the old-name read and the forget, both below.
