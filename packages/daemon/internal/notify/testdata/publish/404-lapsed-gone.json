@@ -3,7 +3,7 @@
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
   "base": "0744e763f40678ea1fa443833bc749711daae77b",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -13,25 +13,25 @@
       "Host": "127.0.0.1:19020"
     },
     "body": {
-      "message": "owner-step on INFRA-9003",
-      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9003: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "message": "owner-step on ACME-9003",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9003: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
       "dedupe_key": "legion-outbox:110",
       "handoff": false,
-      "topic": "notifications.role.legion-infra-infra-9003-architect",
+      "topic": "notifications.role.legion-acme-acme-9003-architect",
       "keep": false
     },
-    "body_sha256": "4f56bc620e2e659d9d96f359da6e0a8a719429089178603ce1df82876feb585f"
+    "body_sha256": "770e204525c7711c5ba7c27ad43b3c4dfd302f1045d6b5ab29b2daedb398fb83"
   },
   "response": {
     "status": 404,
     "headers": {
-      "Content-Length": "273",
+      "Content-Length": "271",
       "Content-Type": "application/json"
     },
-    "body": "{\"error\":\"role legion-infra-infra-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1795946375486)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_state\":\"gone\",\"claim_revision\":4,\"last_seen\":1795946375486,\"claim_released\":false}\n"
+    "body": "{\"error\":\"role legion-acme-acme-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1795946375486)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_state\":\"gone\",\"claim_revision\":4,\"last_seen\":1795946375486,\"claim_released\":false}\n"
   },
   "published": {
     "holder": "",
-    "error": "publish notice to notifications.role.legion-infra-infra-9003-architect: listener returned 404 Not Found: {\"error\":\"role legion-infra-infra-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1795946375486)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_state\":\"gone\",\"claim_revision\":4,\"last_seen\":1795946375486,\"claim_released\":false}: no live session holds the role"
+    "error": "publish notice to notifications.role.legion-acme-acme-9003-architect: listener returned 404 Not Found: {\"error\":\"role legion-acme-acme-9003-architect holder ses_capture_deleted lapsed; claim retained (last seen 1795946375486)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_deleted\",\"holder_state\":\"gone\",\"claim_revision\":4,\"last_seen\":1795946375486,\"claim_released\":false}: no live session holds the role"
   }
 }

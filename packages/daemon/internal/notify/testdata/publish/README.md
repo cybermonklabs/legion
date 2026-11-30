@@ -56,7 +56,7 @@ serves `response.status`, `response.headers` and `response.body` as they are.
 `capture.sh` puts the listener in each state through its own routes (`POST /v1/interests/subscribe`,
 `POST /v1/roles/set`, `PUT /v1/legion/projects/<project>`, `PUT /v1/legion/agents`,
 `DELETE /v1/sessions/<id>`), the `nats` CLI, and the NATS servers' processes. Each publish names its
-own issue, so its own role: `INFRA-9001` is the role a live holder holds.
+own issue, so its own role: `ACME-9001` is the role a live holder holds.
 
 | Answer | How `capture.sh` made it |
 | --- | --- |
@@ -113,25 +113,33 @@ hold, after writing that fixture, so the test refuses it.
 It runs listeners and up to five NATS servers, and compiles the listener, so it is heavy work: run
 it in a build Job, never in an issue pod. The Job that made these fixtures:
 
-- Job `infra-4382-p2-capture-fkm66`, namespace `builds`, cluster `theorem-us-central1` (project
-  `theorem-agent-infra`), on 2026-11-29, outside CI, in the image `golang:1.27.3-alpine` at
+- Job `<capture-job>`, namespace `builds`, cluster `<cluster>` (project
+  `<project>`), on 2026-11-29, outside CI, in the image `golang:1.27.3-alpine` at
   `sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb`: the digest of the row
   `golang-1.27.3-alpine-d200d2dd` of `.github/ci-images.yaml`, whose copy in this repository's CI
   package holds the same bytes.
   It cloned this repository over https with no token, checked out
   `0744e763f40678ea1fa443833bc749711daae77b`, put in it the `capture.sh` and the capture program
   (then `capture/main.go` beside it) of
-  `gs://theorem-build-io/in/infra/infra-4382-p2-capture/r5/inputs.tgz`, and ran
+  `gs://<bucket>/in/<path>/inputs.tgz`, and ran
   `capture.sh 1917c68c619e8ead89046ff83011df4e392d5810` and then
   `capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout`, with
   `CAPTURE_RUN` naming the Job.
-- Its log: Cloud Logging, project `theorem-agent-infra`, filter
-  `resource.type="k8s_container" resource.labels.namespace_name="builds" labels."k8s-pod/job-name"="infra-4382-p2-capture-fkm66"`,
+- Its log: Cloud Logging, project `<project>`, filter
+  `resource.type="k8s_container" resource.labels.namespace_name="builds" labels."k8s-pod/job-name"="<capture-job>"`,
   kept 30 days.
 - Its fixtures, every process's log and the setup publishes:
-  `gs://theorem-build-io/out/infra/infra-4382-p2-capture/r5/result.tgz`, kept 60 days.
+  `gs://<bucket>/out/<path>/result.tgz`, kept 60 days.
 
 Since that run, `capture.sh` sends each body of the full stream's fill on `nats pub`'s standard
 input (a 256 KiB body passed as one argument is refused by Linux, `E2BIG`, and its size was passed
 over), and checks each answer by the test's rules (`capturedAnswerRules`), which every fixture here
 passes. Neither changes what a fixture holds.
+
+The Job ran with the deployment's own issue key and project, and the fixtures and this file first
+named the deployment's cluster, project, bucket and Job. Each of those is now a placeholder
+(`<cluster>`, `<project>`, `gs://<bucket>/…`, `<capture-job>`) and each issue key the neutral key
+`ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), in the fixtures, the gzipped bodies and
+`capture.sh` alike, as `AGENTS.md` asks of this public repository. A fixture's `body_sha256` and
+each `Content-Length` were computed again over the bytes as they now read, so the tests hold the
+fixtures as they stand; the answers are otherwise the ones the listeners gave.

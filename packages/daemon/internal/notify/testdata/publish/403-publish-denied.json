@@ -3,7 +3,7 @@
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
   "base": "0744e763f40678ea1fa443833bc749711daae77b",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -13,14 +13,14 @@
       "Host": "127.0.0.1:19020"
     },
     "body": {
-      "message": "owner-step on INFRA-9006",
-      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9006: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "message": "owner-step on ACME-9006",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9006: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
       "dedupe_key": "legion-outbox:112",
       "handoff": false,
-      "topic": "notifications.role.legion-infra-infra-9006-architect",
+      "topic": "notifications.role.legion-acme-acme-9006-architect",
       "keep": false
     },
-    "body_sha256": "e6a776f9ec7c678126fb7ba932ef073023ff4bb0a8c35f9ad4501e1ecaf7a780"
+    "body_sha256": "908f5e0617de166b44227ac072c59cd3a862da700968a2228b7015ced62f6118"
   },
   "response": {
     "status": 403,
@@ -32,6 +32,6 @@
   },
   "published": {
     "holder": "",
-    "error": "publish notice to notifications.role.legion-infra-infra-9006-architect: listener returned 403 Forbidden: {\"error\":\"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \\\"notifications.agent.ses_capture_denied\\\": nats: permissions violation: Permissions Violation for Publish to \\\"notifications.agent.ses_capture_denied\\\"\"}: the listener's NATS grant denied the forward (envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_capture_denied\": nats: permissions violation: Permissions Violation for Publish to \"notifications.agent.ses_capture_denied\")"
+    "error": "publish notice to notifications.role.legion-acme-acme-9006-architect: listener returned 403 Forbidden: {\"error\":\"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \\\"notifications.agent.ses_capture_denied\\\": nats: permissions violation: Permissions Violation for Publish to \\\"notifications.agent.ses_capture_denied\\\"\"}: the listener's NATS grant denied the forward (envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to \"notifications.agent.ses_capture_denied\": nats: permissions violation: Permissions Violation for Publish to \"notifications.agent.ses_capture_denied\")"
   }
 }

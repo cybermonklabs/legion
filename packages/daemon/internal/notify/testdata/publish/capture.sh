@@ -241,7 +241,7 @@ register_receipt() {
 
 # role <issue> is the role of the issue's owner by rule (record.OwnerClaim): its architect's token.
 role() {
-	printf 'legion-infra-%s-architect' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+	printf 'legion-acme-%s-architect' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
 }
 
 # claim <port> <session> <issue> gives the session the role of the issue's owner: a claim that is
@@ -358,23 +358,23 @@ authorization {
 	# 404-lapsed-unresponsive: a holder that registers now and never again, so its record is past
 	# the live window (5 min) and inside the gone horizon (1 h) when it is read.
 	register "$main_port" ses_capture_silent
-	claim "$main_port" ses_capture_silent INFRA-9004
+	claim "$main_port" ses_capture_silent ACME-9004
 	silent_since=$SECONDS
 	# 200-holder and the answers of a live holder.
 	register "$main_port" ses_capture_holder
-	claim "$main_port" ses_capture_holder INFRA-9001
+	claim "$main_port" ses_capture_holder ACME-9001
 	# 403-publish-denied: a live holder whose agent subject the listener's user may not publish.
 	register "$main_port" ses_capture_denied
-	claim "$main_port" ses_capture_denied INFRA-9006
+	claim "$main_port" ses_capture_denied ACME-9006
 	# 404-unclaimed and 404-lapsed-gone are read in a project whose registry answers: its daemon
 	# said it answers, and the registry names a session for each role, gone, so that without the
 	# request's "handoff": false either would be handed off.
-	api "$main_port" PUT /v1/legion/projects/infra "$(jq -nc '{answering: true, updated_at: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}')" >/dev/null
+	api "$main_port" PUT /v1/legion/projects/acme "$(jq -nc '{answering: true, updated_at: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))}')" >/dev/null
 	api "$main_port" PUT /v1/legion/agents "$(jq -nc '(now - 7200 | strftime("%Y-%m-%dT%H:%M:%SZ")) as $t | {entries: [
-		{session_id: "ses_capture_long_gone", legion_project: "infra", issue: "INFRA-9002", role: "architect", role_token: "legion-infra-infra-9002-architect", title: "capture", harness: "omp", started_at: $t},
-		{session_id: "ses_capture_deleted", legion_project: "infra", issue: "INFRA-9003", role: "architect", role_token: "legion-infra-infra-9003-architect", title: "capture", harness: "omp", started_at: $t}]}')" >/dev/null
+		{session_id: "ses_capture_long_gone", legion_project: "acme", issue: "ACME-9002", role: "architect", role_token: "legion-acme-acme-9002-architect", title: "capture", harness: "omp", started_at: $t},
+		{session_id: "ses_capture_deleted", legion_project: "acme", issue: "ACME-9003", role: "architect", role_token: "legion-acme-acme-9003-architect", title: "capture", harness: "omp", started_at: $t}]}')" >/dev/null
 	register "$main_port" ses_capture_deleted
-	claim "$main_port" ses_capture_deleted INFRA-9003
+	claim "$main_port" ses_capture_deleted ACME-9003
 }
 
 # main_answers makes every answer of the main listener but the two that wait or stop it.
@@ -385,12 +385,12 @@ main_answers() {
 		listener gate 19021 NATS_URLS="$(nats_login_url listener wrong-password 4221)" ENVOY_API_TOKEN="$token"
 		local gate=$started
 		until_true 60 "the starting listener answering on its port" answers_http 19021 /healthz
-		capture 503-starting http://127.0.0.1:19021 -issue INFRA-9001 -row 101
+		capture 503-starting http://127.0.0.1:19021 -issue ACME-9001 -row 101
 		stop "$gate"
 		expect 503-starting
 	fi
 	if wants 401-unauthorized; then
-		capture 401-unauthorized "$main_url" -token capture-wrong-token -issue INFRA-9001 -row 102
+		capture 401-unauthorized "$main_url" -token capture-wrong-token -issue ACME-9001 -row 102
 		expect 401-unauthorized
 	fi
 	if wants 503-identity-unchecked; then
@@ -400,7 +400,7 @@ main_answers() {
 			ENVOY_OIDC_ISSUER=http://127.0.0.1:19059 ENVOY_OIDC_AUDIENCE=envoy-capture
 		local oidc=$started
 		until_true 180 "the OIDC listener opening /v1" v1_answers 19022 401
-		capture 503-identity-unchecked http://127.0.0.1:19022 -token "$jwt" -issue INFRA-9001 -row 103
+		capture 503-identity-unchecked http://127.0.0.1:19022 -token "$jwt" -issue ACME-9001 -row 103
 		stop "$oidc"
 		expect 503-identity-unchecked
 	fi
@@ -414,7 +414,7 @@ main_answers() {
 			ENVOY_LISTEN_HOST=0.0.0.0 ENVOY_API_ALLOW_UNAUTHENTICATED=1 ENVOY_ALLOWED_HOSTS=capture.invalid
 		local open=$started
 		await_v1 19023
-		capture 421-host "http://$address:19023" -issue INFRA-9001 -row 104
+		capture 421-host "http://$address:19023" -issue ACME-9001 -row 104
 		stop "$open"
 		expect 421-host
 	fi
@@ -424,56 +424,56 @@ main_answers() {
 		# saves nothing, and is tried again.
 		local try
 		for try in 1 2 3; do
-			capture 413-body "$main_url" -issue INFRA-9001 -row 105 -task-bytes $((4608 * 1024)) && break
+			capture 413-body "$main_url" -issue ACME-9001 -row 105 -task-bytes $((4608 * 1024)) && break
 		done
 		expect 413-body
 	fi
 	if wants_any 200-holder 200-duplicate; then
-		capture 200-holder "$main_url" -issue INFRA-9001 -row 106
+		capture 200-holder "$main_url" -issue ACME-9001 -row 106
 		expect 200-holder
 		# The same dedupe key again: the listener's record of the forward it stored answers it.
-		capture 200-duplicate "$main_url" -issue INFRA-9001 -row 106
+		capture 200-duplicate "$main_url" -issue ACME-9001 -row 106
 		expect 200-duplicate
 	fi
 	if wants 413-forward-too-large; then
 		# A payload of 1.5 MiB: the body is read whole, and the forward is past NATS's max_payload
 		# of 1 MiB.
-		capture 413-forward-too-large "$main_url" -issue INFRA-9001 -row 113 -task-bytes $((1536 * 1024))
+		capture 413-forward-too-large "$main_url" -issue ACME-9001 -row 113 -task-bytes $((1536 * 1024))
 		expect 413-forward-too-large
 	fi
 	if wants 403-capability; then
 		# A payload whose delivery mode the holder, registered with no capability, does not advertise.
-		capture 403-capability "$main_url" -issue INFRA-9001 -row 111 -delivery-mode steer
+		capture 403-capability "$main_url" -issue ACME-9001 -row 111 -delivery-mode steer
 		expect 403-capability
 	fi
 	if wants 403-publish-denied; then
-		capture 403-publish-denied "$main_url" -issue INFRA-9006 -row 112
+		capture 403-publish-denied "$main_url" -issue ACME-9006 -row 112
 		expect 403-publish-denied
 	fi
 	if wants 404-unclaimed; then
-		capture 404-unclaimed "$main_url" -issue INFRA-9002 -row 108
+		capture 404-unclaimed "$main_url" -issue ACME-9002 -row 108
 		expect 404-unclaimed
 	fi
 	if wants 404-lapsed-gone; then
 		# The holder's session record deleted through the listener's own route, as the daemon's
 		# clean stop deletes it; the claim stands until the role reaper finds it unrenewed.
 		api "$main_port" DELETE /v1/sessions/ses_capture_deleted >/dev/null
-		capture 404-lapsed-gone "$main_url" -issue INFRA-9003 -row 110
+		capture 404-lapsed-gone "$main_url" -issue ACME-9003 -row 110
 		expect 404-lapsed-gone
 	fi
 	if wants 500-claim-unreadable; then
-		main_nats kv put envoy_roles "$(role INFRA-9005)" '{}' >/dev/null
-		capture 500-claim-unreadable "$main_url" -issue INFRA-9005 -row 115
+		main_nats kv put envoy_roles "$(role ACME-9005)" '{}' >/dev/null
+		capture 500-claim-unreadable "$main_url" -issue ACME-9005 -row 115
 		expect 500-claim-unreadable
 	fi
 	if wants 503-stored-copy-unreadable; then
 		# A publish the stream stored for the holder, its stored message deleted, then the same key
 		# again: the listener's record of that forward names the deleted copy.
-		setup_publish "$main_url" -issue INFRA-9001 -row 118
+		setup_publish "$main_url" -issue ACME-9001 -row 118
 		local seq
 		seq=$(stored_forward main_nats ses_capture_holder 118)
 		main_nats stream rmm ENVOY_NOTIFICATIONS "$seq" -f >/dev/null
-		capture 503-stored-copy-unreadable "$main_url" -issue INFRA-9001 -row 118
+		capture 503-stored-copy-unreadable "$main_url" -issue ACME-9001 -row 118
 		expect 503-stored-copy-unreadable
 	fi
 	if wants 400-forward-refused; then
@@ -515,11 +515,11 @@ forward_refused() {
 		echo "capture.sh: 400-forward-refused: the NATS server stored the record under $dotted: $(cat "$logs/400-forward-refused.pub.log")"
 	fi
 	main_nats stream get KV_envoy_sessions --last-for "\$KV.envoy_sessions.$dotted" --json >"$logs/400-forward-refused.stored.json" 2>&1 || true
-	held=$(main_nats kv get envoy_roles "$(role INFRA-9001)" --raw | jq -c --arg s "$dotted" --argjson now "$now" \
+	held=$(main_nats kv get envoy_roles "$(role ACME-9001)" --raw | jq -c --arg s "$dotted" --argjson now "$now" \
 		'.holder_session_id = $s | .previous_session_id = "" | .claimed_at = $now | (if has("renewed_at") then .renewed_at = $now else . end) | del(.client_instance_id)')
-	main_nats kv put envoy_roles "$(role INFRA-9007)" "$held" >"$logs/400-forward-refused.claim-put.log" 2>&1 ||
+	main_nats kv put envoy_roles "$(role ACME-9007)" "$held" >"$logs/400-forward-refused.claim-put.log" 2>&1 ||
 		die "the claim naming $dotted was not written: $(cat "$logs/400-forward-refused.claim-put.log")"
-	capture 400-forward-refused "$main_url" -issue INFRA-9007 -row 114
+	capture 400-forward-refused "$main_url" -issue ACME-9007 -row 114
 	if jq -e '.response.status == 400 and ((.response.body | fromjson).error | contains("notifications.agent."))' \
 		"$out/400-forward-refused.json" >/dev/null 2>&1; then
 		echo "capture.sh: MISMATCH: 400-forward-refused answered $(jq -c '.response | {status, body}' "$out/400-forward-refused.json" | cut -c1-600), an answer capturedAnswerRules does not hold"
@@ -539,12 +539,12 @@ main_close() {
 			echo "capture.sh: waiting ${left}s for ses_capture_silent to pass the live window"
 			sleep "$left"
 		fi
-		capture 404-lapsed-unresponsive "$main_url" -issue INFRA-9004 -row 109
+		capture 404-lapsed-unresponsive "$main_url" -issue ACME-9004 -row 109
 		expect 404-lapsed-unresponsive
 	fi
 	if wants 503-bus-unanswered; then
 		stop "$main_nats_pid"
-		capture 503-bus-unanswered "$main_url" -issue INFRA-9001 -row 116
+		capture 503-bus-unanswered "$main_url" -issue ACME-9001 -row 116
 		expect 503-bus-unanswered
 	fi
 	stop "$main_pid"
@@ -644,8 +644,8 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	await_v1 19030
 	until_true 300 "the stream and the buckets placed on n1" placed
 	register 19030 ses_capture_cluster
-	claim 19030 ses_capture_cluster INFRA-9008
-	setup_publish http://127.0.0.1:19030 -issue INFRA-9008 -row 1170
+	claim 19030 ses_capture_cluster ACME-9008
+	setup_publish http://127.0.0.1:19030 -issue ACME-9008 -row 1170
 	for stream in $(cluster_nats stream ls --names); do
 		cluster_nats stream info "$stream" --json | jq -c '{stream: .config.name, replicas: .config.num_replicas, leader: .cluster.leader}'
 	done
@@ -655,7 +655,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		row=$((1170 + try))
 		[ "$try" = 1 ] && row=117
 		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
-		capture 503-maybe-stored-in-process http://127.0.0.1:19030 -issue INFRA-9008 -row "$row" || true
+		capture 503-maybe-stored-in-process http://127.0.0.1:19030 -issue ACME-9008 -row "$row" || true
 		kill -CONT "${cluster_pids[1]}" "${cluster_pids[2]}"
 		is_answer 503-maybe-stored-in-process && break
 		echo "capture.sh: 503-maybe-stored-in-process: try $try answered $(jq -c '.response | {status, body}' "$out/503-maybe-stored-in-process.json" 2>/dev/null | cut -c1-400)"
@@ -716,14 +716,14 @@ jetstream { store_dir: \"$work/full-nats\" }"
 	register "$full_port" ses_capture_full_b
 	local held_b=
 	if wants 503-stored-copy-unreadable-maybe-stored; then
-		claim "$full_port" ses_capture_full_b INFRA-9010
-		setup_publish "$full_url" -issue INFRA-9010 -row 119
+		claim "$full_port" ses_capture_full_b ACME-9010
+		setup_publish "$full_url" -issue ACME-9010 -row 119
 		local seq
 		seq=$(stored_forward full_nats ses_capture_full_b 119)
 		full_nats stream rmm ENVOY_NOTIFICATIONS "$seq" -f >/dev/null
-		held_b=$(full_nats kv get envoy_roles "$(role INFRA-9010)" --raw)
+		held_b=$(full_nats kv get envoy_roles "$(role ACME-9010)" --raw)
 		# The role goes to ses_capture_full_a while the stream still has room for the takeover.
-		claim "$full_port" ses_capture_full_a INFRA-9010
+		claim "$full_port" ses_capture_full_a ACME-9010
 		# A listener started again keeps no record of the forward to ses_capture_full_b, so the
 		# send's forward to it meets the stream's own duplicate verdict, which names the copy
 		# deleted.
@@ -734,16 +734,16 @@ jetstream { store_dir: \"$work/full-nats\" }"
 	fi
 	echo "capture.sh: the full stream: $(fill)"
 	if wants 504-delivery-failed; then
-		claim "$full_port" ses_capture_full_a INFRA-9009
-		capture 504-delivery-failed "$full_url" -issue INFRA-9009 -row 120
+		claim "$full_port" ses_capture_full_a ACME-9009
+		capture 504-delivery-failed "$full_url" -issue ACME-9009 -row 120
 		expect 504-delivery-failed
 	fi
 	if wants 503-stored-copy-unreadable-maybe-stored; then
-		capture 503-stored-copy-unreadable-maybe-stored "$full_url" -issue INFRA-9010 -row 119 &
+		capture 503-stored-copy-unreadable-maybe-stored "$full_url" -issue ACME-9010 -row 119 &
 		local sending=$! now
 		sleep 1
 		now=$(($(date +%s) * 1000))
-		full_nats kv put envoy_roles "$(role INFRA-9010)" "$(jq -c --argjson now "$now" \
+		full_nats kv put envoy_roles "$(role ACME-9010)" "$(jq -c --argjson now "$now" \
 			'.claimed_at = $now | (if has("renewed_at") then .renewed_at = $now else . end)' <<<"$held_b")" >/dev/null
 		wait "$sending" || true
 		expect 503-stored-copy-unreadable-maybe-stored
@@ -767,8 +767,8 @@ jetstream { store_dir: \"$work/receipt-nats\" }"
 	local receipt_pid=$started
 	await_v1 19050
 	register_receipt 19050 ses_capture_receipt
-	claim 19050 ses_capture_receipt INFRA-9011
-	capture 504-receipt-timeout http://127.0.0.1:19050 -issue INFRA-9011 -row 121
+	claim 19050 ses_capture_receipt ACME-9011
+	capture 504-receipt-timeout http://127.0.0.1:19050 -issue ACME-9011 -row 121
 	expect 504-receipt-timeout
 	stop "$receipt_pid"
 	stop "$receipt_nats_pid"

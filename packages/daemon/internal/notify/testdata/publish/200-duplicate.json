@@ -3,7 +3,7 @@
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
   "base": "0744e763f40678ea1fa443833bc749711daae77b",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/infra-4382-p2-capture-fkm66 in namespace builds of cluster theorem-us-central1",
+  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -13,22 +13,22 @@
       "Host": "127.0.0.1:19020"
     },
     "body": {
-      "message": "owner-step on INFRA-9001",
-      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept INFRA-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "message": "owner-step on ACME-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
       "dedupe_key": "legion-outbox:106",
       "handoff": false,
-      "topic": "notifications.role.legion-infra-infra-9001-architect",
+      "topic": "notifications.role.legion-acme-acme-9001-architect",
       "keep": false
     },
-    "body_sha256": "eae6158e690806d9dcbada3634ec84526a665093895e75c52101a130175be0c4"
+    "body_sha256": "5a3e706295f32fbc211fa9a6102cf8b4443a1effdd5ef8e2e9b5c22c912b7e0f"
   },
   "response": {
     "status": 200,
     "headers": {
-      "Content-Length": "852",
+      "Content-Length": "840",
       "Content-Type": "application/json"
     },
-    "body": "{\"event_id\":\"f76c40df4a3e40181c4cdd72bdf66a04\",\"source\":\"agent\",\"source_event_id\":\"cb62a904fa9e0d4fdd305c52a6735fa3\",\"topic\":\"notifications.role.legion-infra-infra-9001-architect\",\"dedupe_key\":\"legion-outbox:106\",\"issued_at\":1795946377752,\"payload_summary\":\"owner-step on INFRA-9001\",\"payload\":\"{\\\"kind\\\":\\\"owner-step\\\",\\\"role\\\":\\\"architect\\\",\\\"phase\\\":\\\"accepting\\\",\\\"reason\\\":\\\"Accept INFRA-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\\\",\\\"ownerStep\\\":{\\\"task\\\":\\\"default\\\",\\\"kind\\\":\\\"step\\\",\\\"place\\\":5,\\\"starts\\\":1}}\",\"trace_id\":\"a08a24a87bcef406a6559aad4446a5a1\",\"holder\":\"ses_capture_holder\",\"holder_state\":\"live\",\"duplicate\":true,\"warnings\":[\"legion-infra-infra-9001-architect is the old form of INFRA.legion-infra-infra-9001-architect; name INFRA.legion-infra-infra-9001-architect\"]}\n"
+    "body": "{\"event_id\":\"f76c40df4a3e40181c4cdd72bdf66a04\",\"source\":\"agent\",\"source_event_id\":\"cb62a904fa9e0d4fdd305c52a6735fa3\",\"topic\":\"notifications.role.legion-acme-acme-9001-architect\",\"dedupe_key\":\"legion-outbox:106\",\"issued_at\":1795946377752,\"payload_summary\":\"owner-step on ACME-9001\",\"payload\":\"{\\\"kind\\\":\\\"owner-step\\\",\\\"role\\\":\\\"architect\\\",\\\"phase\\\":\\\"accepting\\\",\\\"reason\\\":\\\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\\\",\\\"ownerStep\\\":{\\\"task\\\":\\\"default\\\",\\\"kind\\\":\\\"step\\\",\\\"place\\\":5,\\\"starts\\\":1}}\",\"trace_id\":\"a08a24a87bcef406a6559aad4446a5a1\",\"holder\":\"ses_capture_holder\",\"holder_state\":\"live\",\"duplicate\":true,\"warnings\":[\"legion-acme-acme-9001-architect is the old form of ACME.legion-acme-acme-9001-architect; name ACME.legion-acme-acme-9001-architect\"]}\n"
   },
   "published": {
     "holder": "ses_capture_holder"
