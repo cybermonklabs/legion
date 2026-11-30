@@ -137,11 +137,13 @@ document, prompt or script; reporting a measured number without changing what is
 
 ### `waiting-legion-root`
 
-The primary document of a root issue that carries the `legion` label and stands on the backlog or
+The primary document of a root issue, or an issue whose parent is of another project, that carries
+the `legion` label and stands on the backlog or
 in icebox, because the record keeps such an approval as the person's own and the daemon then
 admits that whole tree to run.
 
-This one kind is a fact of the issue — whether it is a root, its label, its status, which
+This one kind is a fact of the issue — whether it is a root or an issue whose parent is of another
+project, its label, its status, which
 document is its primary — and never a reading of what the document says. It is settled from the
 issue's facts before anything is read, so when you are judging a document's text you never name
 it. If this is the only kind that could apply, answer `none`.

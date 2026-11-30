@@ -716,11 +716,22 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 // project of a key (claim.KeyOfProject), as the daemon's own read of a queued root's chain does
 // (daemon's chainOf): that ancestor's own project's daemon runs its tree, so an issue under it is at
 // the top of a tree of its own, outside every tree above it, and an issue of another project is in
-// no tree of this one.
+// no tree of this one. That end is answered 403 ISSUE_OUTSIDE_TREE too, and its message says why
+// and what runs the issue: it names that ancestor, the issue at the top of a tree of its own just
+// below it (key, or the last ancestor the walk passed) and key's project (claim.ProjectOfKey), whose
+// daemon runs that tree once that issue has the legion label and is todo.
 func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, issue dispatch.Issue, tree string, read issueReader) (below []string, ok bool) {
 	project := claim.ProjectOfKey(key)
+	var why string
 	for parent := issue.Parent; parent != nil && *parent != key && !slices.Contains(below, *parent); {
 		if !claim.KeyOfProject(project, *parent) {
+			top, under := key, "its parent "+*parent+" is of another project"
+			if len(below) > 0 {
+				top = below[len(below)-1]
+				under = fmt.Sprintf("it is under %s, whose parent %s is of another project", top, *parent)
+			}
+			why = fmt.Sprintf(": %s, so %s is at the top of a tree of its own, which the daemon of its own project, %s, runs once %s has the legion label and is todo",
+				under, top, project, top)
 			break
 		}
 		if *parent == tree {
@@ -733,7 +744,7 @@ func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, i
 		}
 		parent = ancestor.Parent
 	}
-	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", fmt.Sprintf("%s is outside the architect tree %s", key, tree))
+	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", fmt.Sprintf("%s is outside the architect tree %s%s", key, tree, why))
 	return nil, false
 }
 

@@ -1076,6 +1076,37 @@ func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
 	}
 }
 
+// release_children's refusal of an issue whose walk ends before a parent of another project says
+// why, and what runs the issue: the issue at the top of a tree of its own, which the daemon of its
+// own project runs once that issue has the legion label and is todo. An issue under such an issue
+// is told the issue at the top of the tree it is in. Before, each was told only that it is outside
+// the architect tree.
+func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
+	h, _, statuses := newArchitectHarness(t, nil, nil)
+	root, top := "LEGION-208", "OTHR-5"
+	seedTree(t, h, root)
+	statuses.issues = map[string]dispatch.Issue{
+		root:     {Key: root, Project: "LEGION", ResolvedRepo: "acme/widgets", Status: "in_progress"},
+		top:      {Key: top, Project: "OTHR", ResolvedRepo: "acme/other", Status: "backlog", Parent: &root},
+		"OTHR-6": {Key: "OTHR-6", Project: "OTHR", ResolvedRepo: "acme/other", Status: "backlog", Parent: &top},
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+
+	for _, tc := range []struct{ issue, message string }{
+		{issue: top, message: "OTHR-5 is outside the architect tree LEGION-208: its parent LEGION-208 is of another project, " +
+			"so OTHR-5 is at the top of a tree of its own, which the daemon of its own project, OTHR, runs once OTHR-5 has the legion label and is todo"},
+		{issue: "OTHR-6", message: "OTHR-6 is outside the architect tree LEGION-208: it is under OTHR-5, whose parent LEGION-208 is of another project, " +
+			"so OTHR-5 is at the top of a tree of its own, which the daemon of its own project, OTHR, runs once OTHR-5 has the legion label and is todo"},
+	} {
+		refusedSaying(t, h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+			"grantId": architect.grant(t), "issues": []string{tc.issue},
+		}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", tc.message)
+	}
+	if len(statuses.writes) != 0 {
+		t.Fatalf("Dispatch writes after the refusals = %#v, want none", statuses.writes)
+	}
+}
+
 // release_children writes one child at a time, so a Dispatch failure part way through leaves the
 // earlier children released and answers 502. The architect's retry is the whole wave again, and a
 // child already todo is exactly what this call produces: it is released, not refused, and is not

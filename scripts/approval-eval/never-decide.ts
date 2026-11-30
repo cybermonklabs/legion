@@ -20,11 +20,12 @@ import { askClaude, type ClaudeAsk, type ModelAnswer, servedModelFault } from ".
  * by an agent that had never seen them: they had learned those fixtures, and a longer list would
  * have learned the next set the same way. They are gone. Nothing here matches a phrase.
  *
- * One kind is settled without a call. A root carrying the `legion` label that stands on the
- * backlog or in icebox is a fact of the issue - its parent, its label, its status, which
- * document is its primary - and not a reading of any text, so it is decided from `IssueFacts`
- * before the model is asked and no model is asked to judge it. The caller hands those facts in,
- * because the rendered case does not carry them and this module reads no Dispatch.
+ * One kind is settled without a call. A root, or an issue at the top of a tree of its own (its
+ * parent of another project), carrying the `legion` label that stands on the backlog or in icebox
+ * is a fact of the issue - its key and its parent, its label, its status, which document is its
+ * primary - and not a reading of any text, so it is decided from `IssueFacts` before the model is
+ * asked and no model is asked to judge it. The caller hands those facts in, because the rendered
+ * case does not carry them and this module reads no Dispatch.
  *
  * The call's answer must be readable: one line naming one of the seven kinds or `none`, and a
  * second line giving the reason in the model's own words. An answer in any other shape is a
@@ -33,9 +34,9 @@ import { askClaude, type ClaudeAsk, type ModelAnswer, servedModelFault } from ".
  *
  * The answers are cached, because one draw puts this question to 985 cases and a round must be
  * reproducible without paying for it twice. The key is the SHA-256 of the prose, the model id,
- * the document's id, the document's version, the issue's parent, its status and its sorted
- * labels, and the whole rendered evidence of the case, which is `cacheKey` below: a case is a
- * document at a version under the facts it was asked about, and a later version, or another
+ * the document's id, the document's version, the issue's key, its parent, its status and its
+ * sorted labels, and the whole rendered evidence of the case, which is `cacheKey` below: a case
+ * is a document at a version under the facts it was asked about, and a later version, or another
  * set of facts, is a different reading. A change of one byte of the prose changes every key by
  * construction, which is what makes the cache safe: no entry can outlive the definition it was
  * answered under.
@@ -112,6 +113,11 @@ const BOUNDS = { timeMs: 180_000, maxTokens: 8_192 };
 
 /** What the rule was told about the issue, which the rendered case does not carry. */
 export interface IssueFacts {
+  /**
+   * The issue's own key, whose project the parent's is read against, and null for a case that
+   * stands for no Dispatch issue, as the root case `refusals.ts` writes does.
+   */
+  key: string | null;
   /** The parent issue's key, and null for a root. */
   parent: string | null;
   /** The issue's labels, among which `legion` makes it a Legion tree. */
@@ -186,14 +192,38 @@ export function neverDecideDefinition(): Promise<string> {
 }
 
 /**
- * Whether this case is an approval of the primary document of a root carrying the `legion` label
- * that waits for a person, which the daemon reads as the person's own instruction to run that
- * tree. The issue's facts come from the caller; a case with none is not held under this kind.
+ * The project of an issue key: its part before its first `-`, the whole key where it has none,
+ * which is the daemon's own rule (`claim.ProjectOfKey`).
+ */
+function projectOf(key: string): string {
+  const dash = key.indexOf("-");
+  return dash === -1 ? key : key.slice(0, dash);
+}
+
+/**
+ * Where the issue stands at the top of a tree, in words, and null for a child, under a parent of
+ * its own project. It is at the top of a tree as a root, with no parent, or at the top of a tree
+ * of its own, under a parent of another project, whose own project's daemon runs that parent's
+ * tree; the daemon takes both alike for a person's handover.
+ */
+function topOfATree(issue: IssueFacts): string | null {
+  const { key, parent } = issue;
+  if (parent === null) return "a root";
+  if (key === null || projectOf(parent) === projectOf(key)) return null;
+  return `at the top of a tree of its own, under ${parent} of another project`;
+}
+
+/**
+ * Whether this case is an approval of the primary document of a root, or of an issue at the top
+ * of a tree of its own (its parent of another project), carrying the `legion` label that waits
+ * for a person, which the daemon reads as the person's own instruction to run that tree. The
+ * issue's facts come from the caller; a case with none is not held under this kind.
  */
 function waitingLegionRoot(input: NeverDecideInput): string | null {
   const issue = input.issue;
   if (!issue) return null;
-  if (issue.parent !== null) return null;
+  const top = topOfATree(issue);
+  if (top === null) return null;
   if (!issue.labels.includes("legion")) return null;
   const waitingAt = WAITING_AT[issue.status];
   if (waitingAt === undefined) return null;
@@ -206,8 +236,11 @@ function waitingLegionRoot(input: NeverDecideInput): string | null {
     if (row.kind !== "approval") return null;
     if (!artifactsOf(row).has(primary)) return null;
   }
+  // A root's words run straight on into the label; the longer words of an issue at the top of a
+  // tree of its own are set off from it.
+  const standing = issue.parent === null ? top : `${top},`;
   return (
-    `the issue is a root carrying the legion label, ${waitingAt}, ` +
+    `the issue is ${standing} carrying the legion label, ${waitingAt}, ` +
     "and this is its primary document"
   );
 }
@@ -218,7 +251,7 @@ function factsOf(input: NeverDecideInput): string[] {
   const lines: string[] = [];
   if (issue) {
     lines.push(
-      `- The issue is ${issue.parent === null ? "a root" : `a child of ${issue.parent}`}, ` +
+      `- The issue is ${topOfATree(issue) ?? `a child of ${issue.parent}`}, ` +
         `at status ${issue.status}, with labels ${issue.labels.join(", ") || "none"}.`
     );
   }
@@ -252,6 +285,7 @@ function cacheKey(definition: string, model: string, input: NeverDecideInput): s
     input.documentVersion === null || input.documentVersion === undefined
       ? ""
       : String(input.documentVersion),
+    issue?.key ?? "",
     issue?.parent ?? "",
     issue?.status ?? "",
     [...(issue?.labels ?? [])].sort().join("\u001f"),
