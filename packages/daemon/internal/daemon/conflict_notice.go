@@ -15,13 +15,16 @@ import (
 )
 
 // conflictRoleMessage uses held delivery because the conflict can still require the owner's
-// attention after that role resumes. A stale row finishes without waking the role.
+// attention after that role resumes. A stale row finishes without waking the role. The row names
+// the owner's claim (record.RoleMessage.Role), the claim of the worker on the notice's role's
+// step when it was assigned, and the role it is delivered as is the role that claim works now
+// (supervise.Claim.Role), which a keyed agent changes from one of its steps to the next.
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	role, _ := token.Role() // DecodeOutboxPayload validates the token.
+	role := r.supervisedClaim(token).Role
 	notice := *payload.Conflict
 	var issue *record.Issue
 	var pr *record.PullRequest

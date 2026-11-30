@@ -26,7 +26,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -342,7 +344,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
 	run()
-	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
+	if got, want := holders(), []dispatch.RoleHolder{ownHolder(t, issue, claim.RoleTester, "ses-tester")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
@@ -375,8 +377,9 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
-// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
-// with the agent token token.
+// scratchRoleHolders is the role holders of issue as the scratch Dispatch at baseURL answers them
+// (GET /api/v1/issues/{key}/role-holders), read with the agent token token, each with its role,
+// session, claim and whether it works its role's step.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
 	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
@@ -394,6 +397,47 @@ func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.R
 		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
 	}
 	return read.Holders
+}
+
+// Two live claims of one issue hold one role: the agent implementer's claim, which the tester's
+// phases row names on the tester's step, and the tester's own claim of an earlier version of the
+// plan. The daemon's board lane publishes both to a real Dispatch built from this tree, each with
+// its token and whether it works the step, and Dispatch lists both sessions as holders of the
+// tester's role. Before 20261124213825 Dispatch refused the set, a role named twice (400
+// INVALID_ROLE_HOLDER), the lane ended the row, and Dispatch kept a set with neither session.
+func TestTwoLiveClaimsOfOneRoleBothHoldItOnScratchDispatch(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, baseURL)
+	r := newRoleHoldersRig(t)
+	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: issue, Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"})
+	own := r.seedClaim(issue, claim.RoleTester, "ses-own", "ready", time.Minute)
+	keyed := r.seedClaim(issue, claim.RoleImplementer, "ses-keyed", "working", time.Minute)
+	if _, err := r.pool.Exec(r.ctx, `update claims set role = 'tester' where token = $1`, string(keyed)); err != nil {
+		t.Fatalf("re-role the keyed claim to the tester: %v", err)
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
+	}); err != nil {
+		t.Fatalf("name the keyed claim on the tester's step: %v", err)
+	}
+
+	r.enqueue(issue)
+	if err := r.runner.RunOnce(r.ctx); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	if rows := outboxRows(t, r.pool); rows != 0 {
+		t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
+	}
+	want := []dispatch.RoleHolder{
+		{Role: "tester", Session: "ses-keyed", Claim: string(keyed), WorksStep: true},
+		{Role: "tester", Session: "ses-own", Claim: string(own)},
+	}
+	if got := scratchRoleHolders(t, baseURL, token, issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Dispatch lists %+v, want both claims of the tester %+v", got, want)
+	}
 }
 
 // A result's stored role is the one its session holds in the set the daemon last published, and a

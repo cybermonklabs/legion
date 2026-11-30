@@ -216,13 +216,18 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 //
 // podLacks is each role the issue's live pod was built without, with that pod's uid, as the
 // runtime the sweep reads answers it (runtime.IssuePodRoles, podRolesRuntime): the pod of a role
-// the deployment defined since. It is set before the supervision is built, so no launch the boot
-// restores reads another runtime. nil is a pod built with every role.
+// the deployment defined since. oldLaunchers is each slot whose launcher in the pod of the uid
+// beside it said no credential wait, until a replacement takes that pod, as the same runtime
+// answers it (podRolesRuntime.SlotWaitsForCredential). Either is set before the supervision is
+// built, and the machines and the outbox over the rig's supervisor read the same runtime, so no
+// launch the boot restores reads another runtime. nil is a pod built with every role, and a pod
+// whose launchers all wait.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	podLacks       map[claim.Role]string
+	oldLaunchers   map[claim.Agent]string
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -297,8 +302,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	var swept runtime.Runtime = rt
-	if opts.podLacks != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks}
+	if opts.podLacks != nil || opts.oldLaunchers != nil {
+		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks, oldLaunchers: opts.oldLaunchers}
 	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
@@ -368,7 +373,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace}
-	rig.lane = &outbox{project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
+	// The lane reads the record: an ask that names no claim, as the release before wrote it,
+	// reaches the claim the record gives its role's step (outbox.workerToken).
+	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
 	for _, role := range roles {
 		if !role.session {
 			continue
@@ -2070,7 +2077,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace}
-	next.lane = &outbox{project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
+	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
 	next.s = s
 	return next
 }

@@ -33,7 +33,7 @@ func TestAPodWorkspaceReadIsBoundedByTheSlowCommandBudget(t *testing.T) {
 	reader := &deadlineReader{Runtime: fake.NewRuntime()}
 	s := &supervision{cfg: config.Config{SlowCommandTimeout: slow}, plan: plan{orphanSweep: sweep}, runtime: reader, log: quietLogger()}
 	start := time.Now()
-	s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, start)
+	s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), nil, viaIssue, start)
 	if !reader.bounded {
 		t.Fatal("the daemon gave the read no deadline, want slow_command_timeout_seconds and a sweep interval")
 	}

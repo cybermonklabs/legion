@@ -167,6 +167,16 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // records a completion that arrives after the daemon moved the issue out of the role's phase
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
 //
+// Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
+// row names (completionPosition's stepClaim, read in the transaction that reads the row), the one
+// rule the completion route refuses a report by (workflow's HANDOFF_NOT_THE_STEPS_WORKER). Two
+// claims of one issue can hold one role — the agent of a key re-roled onto a step of another
+// role, beside that role's own claim — and the row's entry and completion are the step worker's:
+// the other claim of the role owes nothing of the phase, since the completion route refuses its
+// report of the step and the daemon sends it none of the step's work. A row that runs no step
+// names no worker, and a claim of the role is judged by its role, as the completion route judges
+// it.
+//
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
 // turn is a copy taken later still; the record is what the workflow writes in the very transaction
@@ -267,7 +277,8 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
-	if position.lingers || issue.RoleAt(issue.Phase) != c.Role {
+	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	if position.lingers || issue.RoleAt(issue.Phase) != c.Role || notTheStepsWorker {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)

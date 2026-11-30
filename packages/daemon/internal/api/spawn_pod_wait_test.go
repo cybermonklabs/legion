@@ -51,7 +51,7 @@ func TestAnOperatorsSpawnIntoAPodBuiltBeforeItsRoleWaitsAndKeepsItsTask(t *testi
 		return runtime.AwaitsPodUpdate(runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim,
 			Incarnation: runtime.SandboxIncarnation(pod, spec.Generation), Sandbox: &runtime.SandboxLocator{Namespace: "legion",
 				Name: "sandbox-legion-208", PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}},
-			body.Issue, checker)
+			body.Issue, string(checker))
 	}
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)

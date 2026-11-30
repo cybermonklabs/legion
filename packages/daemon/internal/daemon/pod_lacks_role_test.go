@@ -134,6 +134,14 @@ func (r *lacksRoleRuntime) PodLacksRole(issue string, role claim.Role) (string, 
 	return p.uid, true
 }
 
+// SlotWaitsForCredential answers that every launcher of the rig's pods waits for a start's
+// credential, as the Sandbox runtime answers a launcher of this release: the rig's pods lack the
+// checker and nothing else, so the runtime is one the start's fence reads (runtime.IssuePodRoles).
+func (r *lacksRoleRuntime) SlotWaitsForCredential(issue string, _ claim.Agent) (string, bool, error) {
+	uid, _ := r.podOf(issue)
+	return uid, true, nil
+}
+
 // IssuePod answers the pod an issue's Sandbox holds, "" once a replacement or a teardown took it.
 func (r *lacksRoleRuntime) IssuePod(issue string) (string, bool) {
 	r.mu.Lock()
@@ -166,7 +174,7 @@ func (r *lacksRoleRuntime) launchPod(spec runtime.SpawnSpec) (string, error) {
 	if p.lacksChecker && spec.Role == checkerRole {
 		r.refused = append(r.refused, lacksRoleRefusal{claim: spec.Claim, pod: p.uid})
 		return "", fmt.Errorf("launch %s: %w", spec.Claim,
-			runtime.AwaitsPodUpdate(lacksRoleLocator(spec.Claim, spec.Issue, p.uid, spec.Generation), spec.Issue, checkerRole))
+			runtime.AwaitsPodUpdate(lacksRoleLocator(spec.Claim, spec.Issue, p.uid, spec.Generation), spec.Issue, string(checkerRole)))
 	}
 	return p.uid, nil
 }
@@ -203,10 +211,11 @@ func (r *lacksRoleRuntime) Resume(ctx context.Context, prev *runtime.Locator, sp
 	return lacksRoleLocator(spec.Claim, spec.Issue, pod, spec.Generation), nil
 }
 
-// PodDrift reads a pod built before the checker drifted for the checker alone, as the Sandbox
-// runtime reads a pod against the role it is read for; every other read is the fake's.
+// PodDrift reads a pod built before the checker drifted for the checker's slot alone, as the
+// Sandbox runtime reads a pod against the slot of the claim it is read for; every other read is the
+// fake's.
 func (r *lacksRoleRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
-	if role, named := k.Claim.Role(); named && role == checkerRole && k.Locator != nil && k.Locator.Sandbox != nil {
+	if slot, named := k.Claim.Slot(); named && claim.Role(slot) == checkerRole && k.Locator != nil && k.Locator.Sandbox != nil {
 		r.mu.Lock()
 		lacking := false
 		for _, p := range r.pods {

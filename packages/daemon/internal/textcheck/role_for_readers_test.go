@@ -66,10 +66,12 @@ type roleForReader struct {
 // it, and record.StoredPlan.Running, which reads the step, the retro or the merge a running task
 // stands at, and answers an error for a task that stands at no act), or reads the retro's own
 // phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its
-// retro for the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro
+// retro for the issues beneath it, and RetroAgentRole, which names the agent of the retro
 // after a close by the retro's phase alone, the implementer, never the architect, even for an
 // issue that closes at admitted), or answers RoleFor's role for every phase but step to the
-// readers this list holds (record.Issue.RoleAt), or never reads
+// readers this list holds (record.Issue.RoleAt), or reads the phase a held issue's retry restores
+// only past the refusal of a plan's own hold, which is the one hold an issue at admitted takes
+// (Engine.retryOrEscalate, for the retry of a named claim), or never reads
 // admitted at all because a check before it refuses that phase, which is what each named test
 // holds it to. A parent's wait on its open children (awaiting_children.go, dispatch://INFRA-3320)
 // is of the last kind: each of its readers runs only past record.OpenChildHolds, which refuses
@@ -95,8 +97,6 @@ type roleForReader struct {
 var roleForReaders = map[roleForSite]roleForReader{
 	{file: "cmd/legion/main.go", fn: "entriesBehind"}: {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
 	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}: {calls: 1, tests: []string{
-		"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
-	{file: "internal/admit/admit.go", fn: "promotedRoles"}: {calls: 1, tests: []string{
 		"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}: {calls: 1, tests: []string{
 		"TestAWaitByDesignIsNeverToldAsAStall", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
@@ -162,6 +162,10 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}: {calls: 1, tests: []string{
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestARetryOfADeploymentStepRestartsItsRole"}},
+	// The role of the held phase a retry naming a claim restarts, read past the refusal of a
+	// plan's own hold.
+	{file: "internal/workflow/engine.go", fn: "Engine.retryOrEscalate"}: {calls: 1, tests: []string{
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	// The role the move starts, read by the phase on an issue with no plan rows and by the place on
 	// a task with them.
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}: {calls: 2, tests: []string{
@@ -185,7 +189,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
+	{file: "internal/workflow/retro.go", fn: "RetroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{
 		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport"}},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
@@ -194,6 +198,13 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}: {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
+	// The role the step's agent runs the step as, which its start compares with the role the
+	// agent's claim holds now (Engine.keepStartTotals, record.AgentLaunches.StartTotals): the
+	// issue's RoleAt, not the step's own role (standing.role), which names acceptance where the
+	// architect's claim runs accepting's step. No step stands at admitted (stepAt), so it is never
+	// asked there; at accepting it answers the architect, the role of the claim acceptingAgent names.
+	{file: "internal/workflow/steps.go", fn: "Engine.startStep"}: {calls: 1, tests: []string{
+		"TestAnIssueAtAdmittedRunsNoStep", "TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}: {calls: 2, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
 	{file: "internal/workflow/stranded.go", fn: "Stranded"}: {calls: 1, tests: []string{

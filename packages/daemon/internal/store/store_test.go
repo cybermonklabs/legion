@@ -1106,9 +1106,11 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // (20261117034837): applied before that version, it fails on the missing column or table. So does
 // one that changes a table a version of the list creates, as the givers of a plan version
 // (20261124033010) and the parent of a plan task (20261124022547) add a column to
-// 20261117034837's issue_plans and plan_tasks, or reads one, as the observed step role
-// (20261127224354) fills issues.observed_step_role from plan_tasks and plan_steps: applied as
-// main's, before that table exists, each fails on the missing table. So does the launch totals'
+// 20261117034837's issue_plans and plan_tasks, and 20261128145833 adds a column to its plan_steps,
+// or reads one, as the observed step role (20261127224354) fills issues.observed_step_role from
+// plan_tasks and plan_steps: applied as main's, before that table exists, each fails on the
+// missing table; and one that replaces an index a version of the list creates, as 20261128145834
+// replaces 20261105183200's pod_resumes_one_open_per_role. So does the launch totals'
 // 20261125171320, which alters step_starts (20261117004117). This branch's 20261129041016 is now
 // the last migration that writes outbox_kind_check: it stands above 20261126164240, which stands
 // above main's 20261126163320, which stands above 20261126110259, and those, 20261122154643,
@@ -1135,7 +1137,7 @@ var thisRelease = map[int]bool{
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
-	20261127224354: true,
+	20261127224354: true, 20261128145833: true, 20261128145834: true,
 	20261129041016: true,
 }
 

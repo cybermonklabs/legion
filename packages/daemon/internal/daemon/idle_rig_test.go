@@ -263,6 +263,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.cfg.Runtime.Kubernetes.Kubeconfig = writeKubeconfig(t, rig.kube.url, "test")
 	rig.kube.onPodReady = rig.podReady
 	rig.kube.onPodGone = rig.pods.podGone
+	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
 
 	for i, name := range issues {
@@ -806,7 +807,7 @@ func idleRigWorking(state string) bool {
 	return false
 }
 
-// token is the claim token of the issue's role.
+// token is the claim token of the agent named for the issue's role, the role's own claim.
 func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue.key, issue.role)

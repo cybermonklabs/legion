@@ -486,7 +486,9 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The reviewer's own move back to testing raises the tester's row to a second entry, marked
 	// as raised by a move back, while the tester's claim still serves the first: the work is to be
 	// done again at the same head, so the route refuses the first entry's completion whatever its
-	// commit reads (behindEntryClause), and the daemon sends the second entry's task itself.
+	// commit reads (behindEntryClause), and the daemon sends the second entry's task itself. Each
+	// entry is one above every entry of the issue's rows, so the second is one above the reviewer's
+	// and is read off the rows rather than counted.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -494,11 +496,13 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		reviewer := tested(t, h, tester)
 		movesBack(t, h, reviewer, phase.Testing)
 		assertIssuePhase(t, h, phase.Testing)
-		if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.Entry != 2 || !row.EntryMovedBack {
-			t.Fatalf("the tester's row = %+v, want entry 2 raised by a move back: the case's own premise", row)
+		reviewing := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
+		row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester)
+		if row == nil || reviewing == nil || row.Entry != reviewing.Entry+1 || !row.EntryMovedBack {
+			t.Fatalf("the tester's row = %+v, want an entry one above the reviewer's row %+v, raised by a move back: the case's own premise", row, reviewing)
 		}
-		if serving := tester.claimNow(t).ServingEntry(); serving != 1 {
-			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
+		if serving := tester.claimNow(t).ServingEntry(); serving == 0 || serving >= row.Entry {
+			t.Fatalf("the tester serves entry %d, want its first, below the row's %d: the case's own premise", serving, row.Entry)
 		}
 		tester.owesNothing(t)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, intake.StaleEntryCode)
@@ -894,6 +898,63 @@ func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two claims of one issue can hold one role: the agent of key a, `…-implementer`, re-roled onto
+// the tester's step of `implementer:a tester:a reviewer`, beside the tester's own claim,
+// `…-tester`, of an earlier version of the plan. The tester's row names key a's claim at its
+// step's entry. The claim that works that step owes the testing phase, and the tester's own claim
+// owes nothing, though it holds the role and stands behind the row's entry: the completion route
+// refuses its report of the step (HANDOFF_NOT_THE_STEPS_WORKER), and the daemon sends it none of
+// the step's work. The fault is a rule that judges a claim by its role alone, under which both
+// claims owe the phase. The twin: once the row runs no step (a new generation cleared it), it
+// names no worker, the completion route judges a report by its role, and so both claims owe.
+func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Testing)
+	keyed, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putTesterRow := func(stepTask string, place int) {
+		t.Helper()
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed,
+				StepTask: stepTask, StepPlace: place, Entry: 2, EntryTask: "Test the change."})
+		}); err != nil {
+			t.Fatalf("seed the tester's row of %s: %v", key, err)
+		}
+	}
+	putTesterRow("a", 2)
+	own := newLiveClaim(t, h, key, claim.RoleTester)
+	worker := liveClaimOnRole(t, h, key, keyed, claim.RoleTester)
+
+	worker.owes(t, "the testing phase of "+key)
+	own.owesNothing(t)
+
+	putTesterRow("", 0)
+	worker.owes(t, "the testing phase of "+key)
+	own.owes(t, "the testing phase of "+key)
+}
+
+// liveClaimOnRole is newLiveClaim for the claim token on issue, which holds role though its agent
+// is named for another: the claim of a key's agent re-roled onto role's step. The issue's tree
+// lifecycle is open already (newLiveClaim's launch opens it).
+func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, role claim.Role) liveClaim {
+	t.Helper()
+	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role,
+		State: supervise.StateQueued}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn %s: %v", token, err)
+	}
+	session := "ses_" + string(token)
+	registration := h.registered(h.bootToken(token), session)
+	working(t, h, token, issue)
+	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
 }
 
 // The merger merges (dispatch://INFRA-714): merging is its working phase, with no wait for the

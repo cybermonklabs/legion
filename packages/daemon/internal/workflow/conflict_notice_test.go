@@ -254,3 +254,67 @@ func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 		t.Fatalf("the executor delivers the rows %v, want %v: the checker's step has ended, and the linter's runs", delivers, want)
 	}
 }
+
+// At step the notice stays with the agent of a key from one of its steps to the next: on the task
+// `implementer checker:a linter:a` key a's agent, named checker (record.NameAgents), works both
+// steps in one claim. The checker's pass moves the task to the linter's step before the notice's
+// row is delivered, and the claim that works the linter's step is the claim the notice was
+// addressed to, so the notice stays with it: no row is queued again, and the row its checker's step
+// was told delivers (tellConfirmedConflict and ConflictNoticeAt, by conflictStepLeft, which
+// compares the claim of the running step's worker, not the role a token names). A rule that reads
+// the addressee's role from its token tells key a's agent the notice twice, or never.
+// TestAConflictNoticeAtStepFollowsTheRunningStepsRole is the control, on steps of no key.
+func TestAConflictNoticeAtStepStaysWithTheAgentOfAKey(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const checker, linter claim.Role = "checker", "linter"
+	keyA := claim.Token(treeRoleToken(t, key, checker))
+	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("ci"))
+	seedStepsPlan(t, pool, key, 1, "implementer", string(checker)+":a", string(linter)+":a")
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, key, 1, "a", stepPlace(2), record.TaskRunning)
+	})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: keyA, StepTask: "a", StepPlace: 2, Entry: 1})
+
+	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+	pr := recordedPR(t, pool, key)
+	if pr.MergeForward != nil {
+		t.Fatalf("the confirmed conflict asked a merge forward %+v, want none: the one required check is green", pr.MergeForward)
+	}
+	toKeyA := record.RoleMessage{Role: string(keyA), Body: record.ConflictNotice(&pr)}
+	assertRoleMessages(t, pool, key, []record.RoleMessage{toKeyA})
+
+	engine := readsAfter(conflictConfirmWait + time.Minute)
+	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: checker,
+		Claim: keyA, Summary: "checked", Verdict: "pass", Commit: conflictHead})
+	if result.Refusal != nil {
+		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)
+	}
+	assertWalksAt(t, pool, engine, key, phase.Step, stepPlace(3))
+	if row := storedPhaseRow(t, pool, key, linter); row.Claim != keyA {
+		t.Fatalf("the linter's row names %s, want key a's claim %s", row.Claim, keyA)
+	}
+	assertRoleMessages(t, pool, key, []record.RoleMessage{toKeyA})
+	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || state.Owner != keyA || state.Delivered {
+		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it still addressed to %s and not delivered", state, keyA)
+	}
+
+	var payload []byte
+	if err := pool.QueryRow(t.Context(), `select payload from outbox where kind = $1 and issue = $2 and payload->'conflict' is not null`,
+		string(record.OutboxKindRoleMessage), key).Scan(&payload); err != nil {
+		t.Fatalf("read the conflict notice row: %v", err)
+	}
+	var row record.RoleMessage
+	if err := json.Unmarshal(payload, &row); err != nil {
+		t.Fatalf("decode the conflict notice row: %v", err)
+	}
+	delivers := false
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, _, err := ConflictNoticeAt(ctx, engine.store, tx, key, *row.Conflict, claim.Token(row.Role))
+		delivers = issue != nil
+		return err
+	})
+	if !delivers {
+		t.Fatalf("the executor delivers nothing of the row to %s, want it delivered: the linter's step is key a's", keyA)
+	}
+}

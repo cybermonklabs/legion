@@ -416,7 +416,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // the exchange identity, the session store, and the GitHub owners its gh volume projects a
 // directory for. Beside them is the contract of the daemon that made the pod, read against the
 // floor (floorDrift). The daemon opens an update round over the pod for a kind that breaks
-// (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without, which a
+// (runtime.DriftReasons.Breaks), and for the slot of a claim the pod was built without, which a
 // start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod whose drift
 // only drains otherwise keeps working until a release of it. The two facets whose worker cannot be
 // reached at all stay a launch's business and are never a round's (movedInPod).
@@ -459,23 +459,32 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if err := r.checkLocator(*k.Locator); err != nil {
 		return nil, err
 	}
-	role, _ := k.Locator.Claim.Role()
-	if !roundCovers(podKindFor(role)) {
+	// The facets that are a launcher's own are read for the launcher of the claim's slot
+	// (launcherOf), the agent's name, not its role: a keyed agent re-roled onto a step of another
+	// role still runs in its own slot's container.
+	slot, _ := k.Locator.Claim.Slot()
+	launcher := launcherOf(slot)
+	if !roundCovers(podKindFor(launcher)) {
 		return nil, nil
 	}
-	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, []claim.Role{role}, string(k.Claim))
+	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, []claim.Role{launcher}, string(k.Claim))
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
-// issue's Sandbox, asked by the issue alone, with the facets of each of roles that are a role's
-// own. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
-// name can be built from.
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+// issue's Sandbox, asked by the issue alone, with the facets that are a role's own read for the
+// launcher of each of slots (launcherOf, as PodDrift reads a claim's slot). It answers
+// runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox name can be built
+// from.
+func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, slots []claim.Agent) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(name, podUID, roles, issue)
+	launchers := make([]claim.Role, 0, len(slots))
+	for _, slot := range slots {
+		launchers = append(launchers, launcherOf(slot))
+	}
+	return r.drift(name, podUID, launchers, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets that
@@ -514,9 +523,10 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
 		}
 		// drift reads an issue pod alone (roundCovers), and a pod built before a role of the
-		// deployment lacks only that role: the pod is read against the roles it is read for, a
-		// claim's or the group's, and drifts on its roles only where one of them is a role it was
-		// built without (rolesDrift). Every other role keeps working in it.
+		// deployment lacks only that role's launcher: the pod is read against the launchers it is
+		// read for, a claim's slot's or each of the group's (launcherOf), and drifts on its roles
+		// only where one of them is a launcher it was built without (rolesDrift). Every other role
+		// keeps working in it.
 		drifted = append(r.shapeDrift(s, shape), rolesDrift(s, roles)...)
 	}
 	// The leak check digest the pod records, read from the same stored template's annotations and,
@@ -534,10 +544,11 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
-	// The facets that are a role's own, for each role read. The exchange identity's kind breaks
-	// only where a launch of that role into this pod is refused until a round replaces it
-	// (driftedFacets, runtime.DriftExchangeIdentity), and a phrase two roles read under different
-	// kinds is one reason, of the kind that breaks (runtime.DriftReasons.Union).
+	// The facets that are a launcher's own, for each launcher read (a claim's slot, launcherOf).
+	// The exchange identity's kind breaks only where a launch of that launcher into this pod is
+	// refused until a round replaces it (driftedFacets, runtime.DriftExchangeIdentity), and a
+	// phrase two launchers read under different kinds is one reason, of the kind that breaks
+	// (runtime.DriftReasons.Union).
 	for _, role := range roles {
 		for _, facet := range r.driftedFacets(pod, role) {
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
@@ -842,6 +853,15 @@ func templateRoles(s *sandbox) []claim.Role {
 	return builtRoles(s.Spec.PodTemplate.Spec)
 }
 
+// templateLacks answers, for a role, whether the Sandbox s's template was built without it: a
+// template that holds roles (templateRoles) lacks each role it does not hold, and a template no
+// launcher of this layout wrote holds none and lacks nothing. It is the one rule both a launch into
+// a kept pod (runtime.PodLacks, in relaunch) and PodLacksRole judge a pod by.
+func templateLacks(s *sandbox) func(role claim.Role) bool {
+	held := templateRoles(s)
+	return func(role claim.Role) bool { return len(held) > 0 && !slices.Contains(held, role) }
+}
+
 // builtRoles are the roles a pod of spec runs: the --role values its launcher container's command
 // names (issuePod.launcherContainer writes one for each role of the launch,
 // controllerPod.launcherContainer the controller's), read off a running pod's spec or off a stored
@@ -860,12 +880,13 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 }
 
 // rolesDrift is the one reason a pod built before a role of the deployment drifts by: where
-// roles (the roles the pod is read for, drift's) hold one that the Sandbox s's template was built
-// without, `roles <the template's>, without <each such role>`, of the kind a start waits on
-// (runtime.DriftRoles, which drains and opens a round at once). A pod read for roles it was built
-// with gets no reason, whatever roles the deployment defined since: those roles keep working in
-// it, and a role it lacks waits for it only once a start or a claim of that role does (the
-// outbox's roleWaitsForItsPod; internal/daemon's groupDrift adds that start's reason).
+// roles (the launchers the pod is read for, drift's: the slot of a claim, or of each claim of the
+// group, launcherOf) hold one that the Sandbox s's template was built without, `roles <the
+// template's>, without <each such role>`, of the kind a start waits on (runtime.DriftRoles, which
+// drains and opens a round at once). A pod read for launchers it was built with gets no reason,
+// whatever roles the deployment defined since: those roles keep working in it, and a slot or role
+// it lacks waits for it only once a start or a claim that needs it does (the outbox's
+// roleWaitsForItsPod; internal/daemon's groupDrift adds that start's reason).
 func rolesDrift(s *sandbox, roles []claim.Role) runtime.DriftReasons {
 	held := templateRoles(s)
 	var lacking []claim.Role
@@ -881,7 +902,7 @@ func rolesDrift(s *sandbox, roles []claim.Role) runtime.DriftReasons {
 }
 
 // PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (livePod) whose
-// template was built without role (templateRoles), and true; "" and false where the issue has
+// template was built without role (templateLacks), and true; "" and false where the issue has
 // no Sandbox, no live pod, or a pod built with role. It reads the informers' stores alone and
 // makes no API call.
 func (r *Runtime) PodLacksRole(issue string, role claim.Role) (string, bool) {
@@ -897,8 +918,30 @@ func (r *Runtime) PodLacksRole(issue string, role claim.Role) (string, bool) {
 	if !livePod(s, pod) {
 		return "", false
 	}
-	if held := templateRoles(s); len(held) == 0 || slices.Contains(held, role) {
+	if !templateLacks(s)(role) {
 		return "", false
 	}
 	return string(pod.UID), true
+}
+
+// SlotWaitsForCredential satisfies runtime.IssuePodRoles: the uid of the issue's pod whose
+// launcher of slot is connected and said in its hello no credential wait (launchers.credentialWaits),
+// and false; "" and true where that launcher waits, or where no launcher of the slot is connected.
+// It refuses a slot no claim token of the issue carries (claim.AgentToken), and a project no token
+// spells: no launcher serves such a slot, and an answer that it waits would let a re-role into it
+// start with no credential wait. It reads the launchers this runtime accepted and makes no API call.
+func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string, bool, error) {
+	project, err := claim.ProjectToken(r.project)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
+	}
+	token, err := issuePod{}.claimToken(project, issue, slot)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
+	}
+	pod, waits := r.launchers.credentialWaits(token)
+	if waits {
+		return "", true, nil
+	}
+	return pod, false, nil
 }

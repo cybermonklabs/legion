@@ -33,13 +33,15 @@ func podBuiltBeforeChecker(t *testing.T, g *rig) runtime.Locator {
 	return loc
 }
 
-// A launch of a role into a live pod built before the deployment defined it writes nothing and
-// waits: it neither replaces the pod nor suspends its Sandbox, since that would delete the issue's
-// disk with everything a role did not push, and only the pod's update round or its release
-// replaces it. The runtime answers which issue's pod lacks which role. The refusal is a wait that
-// names its pod (runtime.AwaitingPodRound), by the locator the launch's process in it would have
-// had, so the supervisor charges nothing and keeps that pod on the claim; that pod read for the
-// launch's own role drifts on its roles (runtime.DriftRoles), which opens the daemon's round.
+// A launch into a live pod that lacks the slot of its claim or the role of its step, both
+// `checker` here (a claim named for its role), writes nothing and waits: it neither replaces the
+// pod nor suspends its Sandbox, since that would delete the issue's disk with everything a role
+// did not push, and only the pod's update round or its release replaces it. The runtime answers
+// which issue's pod lacks which name. The refusal is a wait that names its pod
+// (runtime.AwaitingPodRound), by the locator the launch's process in it would have had, so the
+// supervisor charges nothing and keeps that pod on the claim; that pod read for the launch's own
+// claim, whose slot the pod lacks, drifts on its roles (runtime.DriftRoles), which opens the
+// daemon's round.
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -93,9 +95,9 @@ func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locat
 	return refusal
 }
 
-// One of Legion's roles still launches into a pod built before a role of the deployment: the
-// pod is judged by the roles it was built with, so the missing Secret of the deployment's role is
-// no reason to replace it.
+// One of Legion's roles, in its own claim's slot, still launches into a pod built before a role of
+// the deployment: the pod is judged by the slots and roles it was built with, so the missing
+// Secret of the deployment's role is no reason to replace it.
 func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -110,15 +112,15 @@ func TestABuiltinRoleLaunchesIntoAPodBuiltBeforeADeploymentRole(t *testing.T) {
 // A pod built before a role of the deployment drifts on its roles only where it is read for that
 // role, whether or not its template records the configuration it was built from. Read for the
 // implementer's claim alone, a role it was built with, it drifts on no kind at all, so nothing
-// opens a round over it for the role the deployment added. Read for the implementer and a checker
-// by the issue (IssuePodDrift, as the daemon reads it for the roles of the issue's claims), it
-// drifts on its roles, of the kind a start waits on, which drains and opens a round at once, and
-// the phrase names the roles it was built with and the role it lacks. A pod built with that role
-// names no such reason.
+// opens a round over it for the role the deployment added. Read for the implementer's and a
+// checker's slots by the issue (IssuePodDrift, as the daemon reads it for the slots of the issue's
+// claims), it drifts on its roles, of the kind a start waits on, which drains and opens a round at
+// once, and the phrase names the roles it was built with and the role it lacks. A pod built with
+// that role names no such reason.
 func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	t.Parallel()
 	want := []string{"roles architect, planner, implementer, tester, reviewer, merger, without checker"}
-	readFor := []claim.Role{claim.RoleImplementer, "checker"}
+	readFor := []claim.Agent{claim.Agent(claim.RoleImplementer), "checker"}
 	g := newRig(t, nil)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	restarted := secondRuntime(t, g, withChecker)()
@@ -177,6 +179,67 @@ func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingTheP
 	}
 	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
 		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
+	}
+}
+
+// A claim runs in the slot of its agent (claim.Token.Slot) and on the role of its step, and a
+// launch into a pod the runtime keeps needs both of that pod: the slot's launcher, Secret and
+// volumes, and the role's own resources, its role_config_files overlays among them. A keyed
+// agent's slot and its step's role can be two names, so a launch into a pod built before a role of
+// the deployment waits where the pod lacks either, its text naming the one it lacks, and goes on
+// where it holds both. The wait names the pod by the locator of the launching claim
+// (runtime.AwaitingPodRound), its token and not its step's role, so the supervisor keeps that pod
+// on the claim; where the pod lacks the claim's slot, the pod read through that locator, for that
+// slot, drifts on its roles (runtime.DriftRoles), which opens the daemon's round.
+func TestALaunchIntoAKeptPodWaitsForTheSlotOfItsClaimAndTheRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		token claim.Token
+		role  claim.Role
+		// lacks is what the refusal names, "" for a launch that goes on.
+		lacks string
+	}{
+		{"the pod lacks the slot of the claim's agent", checkerToken, claim.RoleTester, "checker, the slot of the claim's agent"},
+		{"the pod lacks the role of the step", workerToken, "checker", "checker, the role of its step"},
+		{"the pod holds the slot and the role", workerToken, claim.RoleReviewer, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			loc := podBuiltBeforeChecker(t, g)
+			g.clearActions()
+			spec := testSpec(t, tc.token, tc.role, testTree)
+			if tc.lacks == "" {
+				if launched := g.spawn(spec); launched.Sandbox.PodUID != loc.Sandbox.PodUID {
+					t.Errorf("the launch went into the pod %s, want the kept pod %s", launched.Sandbox.PodUID, loc.Sandbox.PodUID)
+				}
+				return
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				t.Errorf("the launch = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.lacks) || !strings.Contains(err.Error(), loc.Sandbox.PodUID) {
+				t.Errorf("the launch = %v, want its text to name %s and the pod %s", err, tc.lacks, loc.Sandbox.PodUID)
+			}
+			var refusal *runtime.AwaitingPodRound
+			if !errors.As(err, &refusal) || refusal.Pod.Claim != tc.token || refusal.Pod.Sandbox == nil ||
+				refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
+				t.Fatalf("the launch = %v, want a wait that names the live pod %s of %s by the locator of the claim %s (runtime.AwaitingPodRound)",
+					err, loc.Sandbox.PodUID, loc.Sandbox.Name, tc.token)
+			}
+			if tc.token == checkerToken {
+				if drifted := driftReasonsOf(t, g, g.r, refusal.Pod); !slices.Equal(drifted.Kinds(), []runtime.DriftKind{runtime.DriftRoles}) {
+					t.Errorf("PodDrift of the pod the refusal names, read for the slot of %s = %+v, want one reason of the kind %q", tc.token, drifted, runtime.DriftRoles)
+				}
+			}
+			if writes := g.writes(); len(writes) > 0 {
+				t.Errorf("the launch wrote %v, want nothing written", writes)
+			}
+			if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+				t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
+			}
+		})
 	}
 }
 

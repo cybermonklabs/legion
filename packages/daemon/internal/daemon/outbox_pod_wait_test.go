@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,14 +22,41 @@ import (
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
 // deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
+// oldLaunchers names each slot whose launcher in the pod of that uid said in its hello no
+// credential wait, as a launcher of an image before that wait says it, until a replacement takes
+// that pod (replaced); nil is a pod whose launchers all wait.
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks map[claim.Role]string
+	lacks        map[claim.Role]string
+	oldLaunchers map[claim.Agent]string
 }
 
 func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
 	pod, lacks := r.lacks[role]
 	return pod, lacks
+}
+
+// SlotWaitsForCredential answers the pod's uid and no wait for a slot of oldLaunchers while its
+// pod stands, and otherwise that the launcher waits for a start's credential, as the Sandbox
+// runtime answers a launcher of this release and a slot with no launcher connected: the pod that
+// replaces an old one is built by this release.
+func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (string, bool, error) {
+	pod, old := r.oldLaunchers[slot]
+	if !old || r.replaced(pod) {
+		return "", true, nil
+	}
+	return pod, false, nil
+}
+
+// replaced is whether a replacement took pod: a round's through a process (ReplacePod) or by the
+// issue (ReplaceIssuePod).
+func (r podRolesRuntime) replaced(pod string) bool {
+	for _, call := range r.CallsOf("ReplacePod") {
+		if call.Pod.Locator != nil && call.Pod.Locator.Sandbox != nil && call.Pod.Locator.Sandbox.PodUID == pod {
+			return true
+		}
+	}
+	return slices.ContainsFunc(r.CallsOf("ReplaceIssuePod"), func(call fake.Call) bool { return call.PodUID == pod })
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
@@ -93,6 +121,63 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 			}
 			if spawns, resumes := rt.CallsOf("Spawn"), rt.CallsOf("Resume"); len(spawns)+len(resumes) > 0 {
 				t.Errorf("the runtime was asked %d spawns and %d resumes, want none", len(spawns), len(resumes))
+			}
+		})
+	}
+}
+
+// A start reaches the claim its row names, which runs in the slot of its agent, on the role of
+// the step: a keyed agent, `implementer` here, on the step of a role the pod was built before,
+// `checker`. The launch needs both of the pod (the runtime's kept-pod fence reads both), so the
+// start waits on its row where the pod lacks either, its text naming the one it lacks and how the
+// pod was made: before the deployment defined the role, or without the slot, which the plan, not
+// the deployment, names. It asks the runtime for nothing: a launch refused for the role would be
+// charged as a launch failure.
+func TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker, err := claim.NewToken("legion", "LEGION-208", "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		claim claim.Token
+		role  claim.Role
+		// names is what the wait's text says of the pod it lacks, and told what the controller's
+		// notice says of it.
+		names, told string
+	}{
+		{"the pod holds the slot and lacks the role of the step", implementer, "checker",
+			"was built before the deployment defined checker, the role of its step", "was made before the deployment defined checker, the role of its step"},
+		{"the pod lacks the slot and holds the role of the step", checker, claim.RoleTester,
+			"was built without checker, the slot of the claim's agent", "was made without checker, the slot of the claim's agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role, Claim: tc.claim, Task: "Check it.", Generation: issue.Generation}, time.Now())
+			row.ID = 95
+
+			err := runner.execute(context.Background(), row)
+			if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				t.Errorf("the start = %v, want a wait that is runtime.ErrAwaitsPodUpdate", err)
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || !strings.Contains(err.Error(), tc.names) {
+				t.Errorf("the start's text = %v, want it to begin %q and name %q", err, pods.StartWaitsForPodPrefix, tc.names)
+			}
+			if _, found := sup.Machine(tc.claim); found {
+				t.Errorf("the start made the claim %s, want none while it waits", tc.claim)
+			}
+			if spawns, resumes := rt.CallsOf("Spawn"), rt.CallsOf("Resume"); len(spawns)+len(resumes) > 0 {
+				t.Errorf("the runtime was asked %d spawns and %d resumes, want none", len(spawns), len(resumes))
+			}
+			// No claim records a process in the pod and the idle release is off, so the controller
+			// is told of the wait, naming the same.
+			if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], tc.told) {
+				t.Errorf("the pod-wait-held notices = %q, want one that says %q", notices, tc.told)
 			}
 		})
 	}
