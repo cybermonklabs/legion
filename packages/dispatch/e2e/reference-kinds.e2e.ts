@@ -11,7 +11,6 @@ import {
 import { recordClipboard } from "./clipboard";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { searchPath } from "./keyboard-palette";
 import {
   commentField,
   documentHit,
@@ -37,6 +36,7 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
+import { searchPath } from "./search";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -50,7 +50,7 @@ import { asUser } from "./users";
  * record reads as its node's name and opens that node's own page. A block of a document, a part
  * of an ask, a block of a comment and a block of a message are reached by opening the node that
  * holds them (the row's **Blocks**, or ArrowRight on it), and from a hit of the whole search that
- * names the block (R3). A document of an agent's
+ * names the block. A document of an agent's
  * conversation is reached the same way, by opening the agent's row (its **Documents**): the
  * search index holds no such file, and the agent's conversation lists them
  * (`GET /api/v1/agents/{session_id}/artifacts`).
@@ -141,7 +141,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
   const agentDocument = `dispatch://agent/${SESSION_ID}/artifact/${AGENT_SLUG}`;
 
   // The thirteen kinds, in the order one draft names them, a document in each of its three
-  // owners' forms, each reached through `[[`, the door that lists every kind (R3). A block, a
+  // owners' forms, each reached through `[[`, the door that lists every kind. A block, a
   // part and the two item blocks follow the node that holds them, and a document of an agent's
   // conversation is reached from the agent's row, because that is how they are reached.
   const kinds: readonly Kind[] = [
@@ -255,7 +255,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       row: new RegExp(`^${COMPONENT_TITLE}\\b`),
       writes: COMPONENT_REFERENCE,
     },
-    // A party is picked as its mention (R4): the mention sign and its name, which the stored
+    // A party is picked as its mention: the mention sign and its name, which the stored
     // record reads as the sign and the party's current name.
     {
       kind: "agent session",

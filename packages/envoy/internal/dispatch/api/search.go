@@ -1840,15 +1840,16 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	} else if s.deps.Embedder != nil {
 		// Reserve a slot before calling the embedder, so an overloaded request neither
 		// waits for an embedding nor sends another expensive statement to the database.
+		slots := s.meaningSearchSlots()
 		if parameters.waitForMeaning {
-			if err := s.meaningSearchSlots().Acquire(ctx, 1); err != nil {
+			if err := slots.waitForAnswerer(ctx); err != nil {
 				return model.SearchResponse{}, err
 			}
-		} else if refusal := s.admitMeaningSearch(); refusal != nil {
+		} else if refusal := slots.admitInteractive(); refusal != nil {
 			parameters.noteShape(ctx, searchShapeBusy)
 			return model.SearchResponse{}, refusal
 		}
-		defer s.meaningSearchSlots().Release(1)
+		defer slots.release()
 		vector, err := s.embedQuery(ctx, parameters.text)
 		if err != nil {
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
@@ -1884,19 +1885,6 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 		return model.SearchResponse{}, err
 	}
 	return response, nil
-}
-
-const meaningSearchLimit = 4
-const searchBusyRetryAfterSeconds = 1
-
-// admitMeaningSearch reserves a slot without making an interactive search wait.
-func (s *server) admitMeaningSearch() *apiError {
-	if s.meaningSearchSlots().TryAcquire(1) {
-		return nil
-	}
-	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
-	refusal.retryAfter = searchBusyRetryAfterSeconds
-	return refusal
 }
 
 // stampSearchPostMarks sets the marks of each comment and message hit of results whose author

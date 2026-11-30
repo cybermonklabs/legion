@@ -107,11 +107,8 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 func (s *server) relatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string, reader *displayTreeReader,
 ) ([]model.SearchResult, error) {
-	// A slot of the leg's own, beside the one its stage holds. It waits for one within ctx, which
-	// the check ends at its grace, behind all the internal work that asked before it, the stages
-	// of the same edit's later questions among them: a leg ended before it has one answers
-	// errMeaningSlotWait.
-	slot := internalMeaningSlot{slots: s.meaningSearchSlots()}
+	// The cross-project read takes its own related slot within ctx, which ends at the grace.
+	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()
 	if err := slot.take(ctx); err != nil {
 		return nil, err

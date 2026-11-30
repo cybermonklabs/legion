@@ -263,7 +263,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	e.pass = "astrolabe"
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "SLOT")
-	slots := srv.meaningSearchSlots()
+	slots := srv.meaningSearchSlots().shared
 	pick := &relatedPick{ready: make(chan struct{})}
 	answered := make(chan relatedStage, 1)
 	stopped := make(chan struct{})
@@ -296,11 +296,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		if len(answered) > 0 {
 			return true
 		}
-		if places := internalPlaces(srv); places.TryAcquire(3) {
-			places.Release(3)
-			return false
-		}
-		return true
+		return !allPlacesFree(srv.meaningSearchSlots().relatedWork, meaningSearchLimit-1)
 	})
 	select {
 	case stage := <-answered:
@@ -441,25 +437,31 @@ func concurrentReads(t *testing.T, ctx context.Context) (stage, leg context.Cont
 	return stage, leg
 }
 
-// internalPlaces is the share of the meaning slots internal work may hold, meaningSearchLimit-1
-// places, which the server makes at first use.
-func internalPlaces(srv *server) *semaphore.Weighted {
-	return srv.meaningSearchSlots().relatedWork
+// placeIsQueued uses the pinned x/sync semaphore's refusal to bypass an earlier waiter,
+// even when the new request asks for zero places.
+func placeIsQueued(places *semaphore.Weighted) bool {
+	return !places.TryAcquire(0)
+}
+
+func allPlacesFree(places *semaphore.Weighted, capacity int64) bool {
+	if !places.TryAcquire(capacity) {
+		return false
+	}
+	places.Release(capacity)
+	return true
 }
 
 // requireMeaningSlotsFree fails the test unless every meaning slot and every internal place is
 // free; after says what has ended by then.
 func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
 	t.Helper()
-	slots, places := srv.meaningSearchSlots(), internalPlaces(srv)
-	if !slots.TryAcquire(meaningSearchLimit) {
+	slots := srv.meaningSearchSlots()
+	if !allPlacesFree(slots.shared, meaningSearchLimit) {
 		t.Fatalf("a meaning slot was still held once %s", after)
 	}
-	slots.Release(meaningSearchLimit)
-	if !places.TryAcquire(meaningSearchLimit - 1) {
-		t.Fatalf("an internal place was still held once %s", after)
+	if !allPlacesFree(slots.relatedWork, meaningSearchLimit-1) {
+		t.Fatalf("a related place was still held once %s", after)
 	}
-	places.Release(meaningSearchLimit - 1)
 }
 
 // One edit's questions take the internal places in the order they ask for them, and a question's
@@ -478,7 +480,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e})
 	createSuggestionProject(t, handler, "QUEUE")
 	logged := captureLog(t)
-	places := internalPlaces(srv)
+	places := srv.meaningSearchSlots().relatedWork
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
@@ -495,7 +497,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	requireEntered(t, e, "the question's embedding, in the last internal place", relatedLegQuestion)
 	later := make(chan error, 1)
 	running.Go(func() { later <- places.Acquire(t.Context(), 1) })
-	waitUntil(t, "the later question to wait for a place", func() bool { return !places.TryAcquire(0) })
+	waitUntil(t, "the later question to wait for a place", func() bool { return placeIsQueued(places) })
 	close(embedding)
 
 	stage := testwait.Receive(t, "the question's meaning stage", answered)
@@ -507,7 +509,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 		t.Fatalf("the later question took no place once the stage gave its own back: %v", err)
 	}
 	// Every place is held now, by the case's three, so only the leg can be waiting.
-	waitUntil(t, "the leg to wait for a place", func() bool { return !places.TryAcquire(0) })
+	waitUntil(t, "the leg to wait for a place", func() bool { return placeIsQueued(places) })
 	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {
 		t.Fatalf("the check took %d results from a leg that never had a slot", len(results))
 	}
@@ -552,8 +554,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	testwait.Receive(t, "the leg to come to its read", reading)
 	// The stage has given its place back, so a free place for each of the three is a leg that
 	// reads without one.
-	if places := internalPlaces(srv); places.TryAcquire(meaningSearchLimit - 1) {
-		places.Release(meaningSearchLimit - 1)
+	if allPlacesFree(srv.meaningSearchSlots().relatedWork, meaningSearchLimit-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}
 	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {

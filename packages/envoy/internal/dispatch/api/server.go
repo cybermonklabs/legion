@@ -991,16 +991,15 @@ func (b *backgroundWork) wait() {
 	}
 }
 
-// meaningSlots bounds the meaning work this process runs at once: each query embedding and each
-// meaning statement holds one of its slots while it runs. Its semaphore is every slot,
-// meaningSearchLimit of them, which interactive and internal work share. internal is the share
-// internal work may hold, one place fewer: a related-item check's meaning stage and a question's
-// cross-project leg each take a place and then a slot (internalMeaningSlot), so that work never
-// holds the last slot, and an interactive search, which takes a slot alone and is refused rather
-// than kept waiting (admitMeaningSearch), is refused only while other searches hold it. Each
-// semaphore hands out what comes free in the order it was asked for.
+const meaningSearchLimit = 4
+const searchBusyRetryAfterSeconds = 1
+
+// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
+// searches take a shared slot or receive a refusal. The question answerer waits for a
+// shared slot within its deadline. Related checks also need one of the relatedWork places,
+// so those checks cannot occupy the final shared slot.
 type meaningSlots struct {
-	*semaphore.Weighted
+	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
 }
 
@@ -1009,39 +1008,54 @@ type meaningSlots struct {
 func (s *server) meaningSearchSlots() meaningSlots {
 	s.meaningSlotsOnce.Do(func() {
 		s.meaningSlots = meaningSlots{
-			Weighted:    semaphore.NewWeighted(meaningSearchLimit),
+			shared:      semaphore.NewWeighted(meaningSearchLimit),
 			relatedWork: semaphore.NewWeighted(meaningSearchLimit - 1),
 		}
 	})
 	return s.meaningSlots
 }
 
-// errMeaningSlotWait wraps the end of the context internalMeaningSlot.take waited within, so a
-// caller, and the warning it writes, tells work that never had a slot from work whose embedding
-// or statement did not answer.
+// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
+func (s meaningSlots) admitInteractive() *apiError {
+	if s.shared.TryAcquire(1) {
+		return nil
+	}
+	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	refusal.retryAfter = searchBusyRetryAfterSeconds
+	return refusal
+}
+
+// waitForAnswerer gives the question answerer a shared slot within its own deadline.
+func (s meaningSlots) waitForAnswerer(ctx context.Context) error {
+	return s.shared.Acquire(ctx, 1)
+}
+
+// release returns a shared slot held by the caller.
+func (s meaningSlots) release() {
+	s.shared.Release(1)
+}
+
+// errMeaningSlotWait distinguishes a related read that never took a slot from a read
+// that started and failed or ran out of time.
 var errMeaningSlotWait = errors.New("wait for a meaning-search slot")
 
-// internalMeaningSlot is one goroutine's hold on a slot for internal meaning work (meaningSlots),
-// made of the process's slots and holding nothing. take does nothing when the hold has its slot,
-// and release does nothing when it has none, so a caller defers release once, may give the slot
-// back and take it again in between, and no exit gives back what it does not hold. A hold
-// belongs to the goroutine that made it and is never shared.
-type internalMeaningSlot struct {
+// relatedMeaningSlot is a single goroutine's hold on the two places a related read needs.
+// The caller can defer release once, then release and take again between reads.
+type relatedMeaningSlot struct {
 	slots meaningSlots
 	held  bool
 }
 
-// take waits within ctx for an internal place and then a slot, since internal work has a
-// deadline of its own to wait within, and answers nil once it holds both. When ctx ends first it
-// holds neither, and answers ctx's error wrapped in errMeaningSlotWait.
-func (h *internalMeaningSlot) take(ctx context.Context) error {
+// take reserves a related place and a shared slot unless the hold already has both.
+// If the context ends before both are available, take leaves neither held.
+func (h *relatedMeaningSlot) take(ctx context.Context) error {
 	if h.held {
 		return nil
 	}
 	if err := h.slots.relatedWork.Acquire(ctx, 1); err != nil {
 		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
 	}
-	if err := h.slots.Acquire(ctx, 1); err != nil {
+	if err := h.slots.shared.Acquire(ctx, 1); err != nil {
 		h.slots.relatedWork.Release(1)
 		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
 	}
@@ -1050,12 +1064,12 @@ func (h *internalMeaningSlot) take(ctx context.Context) error {
 }
 
 // release gives back the place and the slot the hold has, if it has them.
-func (h *internalMeaningSlot) release() {
+func (h *relatedMeaningSlot) release() {
 	if !h.held {
 		return
 	}
 	h.held = false
-	h.slots.Release(1)
+	h.slots.release()
 	h.slots.relatedWork.Release(1)
 }
 

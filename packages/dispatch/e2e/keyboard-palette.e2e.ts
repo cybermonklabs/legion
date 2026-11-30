@@ -2,7 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { issueSearchIn, openAgents, plannerMention, seedAgents, shownAgentRows } from "./agents";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
-import { openIssue, searchPath } from "./keyboard-palette";
+import { openIssue } from "./keyboard-palette";
+import { searchPath } from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 

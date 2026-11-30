@@ -18,7 +18,6 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
-import { searchPath } from "./keyboard-palette";
 import {
   commentField,
   documentHit,
@@ -45,6 +44,7 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
+import { searchPath } from "./search";
 import { expect, type Locator, test } from "./test";
 import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
@@ -612,7 +612,7 @@ test("the rows are one list: equal names first, a search hit before a local row,
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
 
-    // Under R4's reading `relay_switch`, `relay-switch.md` and `Relay Switch` are one name.
+    // A separator, letter case and the file extension do not change the name match.
     const list = await openRefPicker(field, "[[relay_switch");
     const keywordRows = [
       "Documents: relay-switch.md",

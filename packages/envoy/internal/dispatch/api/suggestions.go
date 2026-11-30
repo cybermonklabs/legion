@@ -646,12 +646,8 @@ func (s *server) runRelatedCheck(
 // and starting it there gives it the most time. It reuses this stage's own embedding, so the
 // check calls the embedding service no more often than it does without it.
 //
-// The one-project response is the stage's answer whenever it has one, and the stage answers as
-// soon as it has it: it hands the leg's answer over unread (relatedStage.cross), and the check
-// waits for it (awaitCrossProject). A cross-project leg that failed, that was still waiting for
-// a slot or reading when its grace ended, or that found nothing leaves that response whole, with
-// no reason recorded and no cross-project item; the leg's warning tells the first two apart, and
-// a leg that found nothing writes none.
+// The stage returns its one-project answer without waiting for the cross-project read.
+// awaitCrossProject applies the grace, and crossProjectDropReason classifies failures.
 //
 // A meaning search this stage's own context ended, and one the server ended itself at the bound
 // beginSearchScan sets on each search statement (searchStatementBound), are the same thing to
@@ -663,21 +659,10 @@ func (s *server) runRelatedCheck(
 // would reach the writer as "meaning search failed", which is what the check says when something
 // broke.
 //
-// The stage holds a meaning slot (internalMeaningSlot) for its embedding and for its meaning
-// statement, the two calls the limit exists for, and none while it only waits: where stage 1 has
-// not picked the terms by the time the embedding answers, the stage gives its slot back for that
-// wait, which is keyword work, and takes one again only once there are terms to search. So a
-// check whose term pick is slow holds no slot a search could use. Each take waits within ctx, and
-// a stage whose meaning allowance ends first answers meaning_timeout, so the check searches by
-// keywords alone; no embedding call and no meaning statement runs without a slot. The internal
-// work of every check shares one slot less than there are, which keeps the last one for an
-// interactive search, so the five checks of one edit cannot take it; that work also waits its
-// turn for those places, and decisionBlockChecks says what that costs an edit. The cross-project
-// leg takes a slot of its own (relatedOtherProjects) once the embedding is in hand. It runs beside
-// this stage's statement only when a place is free, and otherwise waits behind whatever asked
-// before it, the stages of later checks among them. When the check stops waiting for it before
-// it answers, its warning says whether it was still waiting for a slot or its read had not
-// answered (crossProjectDropReason).
+// The stage holds a relatedMeaningSlot during embedding and the meaning statement,
+// not while it waits for keyword terms. If admission or the statement outlasts the
+// allowance, the check returns keyword results. decisionBlockChecks describes the
+// queue when one edit contains several questions.
 //
 // trees says the check's caller asked for the display trees (relatedInput.trees). The leg makes
 // a reader of its own from it rather than registering with the caller's: it runs on a goroutine
@@ -697,7 +682,7 @@ func (s *server) relatedMeaningStage(
 		}
 		return relatedStage{reason: reason}
 	}
-	slot := internalMeaningSlot{slots: s.meaningSearchSlots()}
+	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
 	defer slot.release()
 	if err := slot.take(ctx); err != nil {
 		return failed(relatedReasonMeaningTimeout, err)
