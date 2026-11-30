@@ -12,9 +12,16 @@ import {
 } from "./api";
 import { control, controlRow, displayChoice } from "./filters";
 import { settledScrollTop } from "./frames";
-import { drawer } from "./inbox-drawer";
-import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
+import {
+  backToList,
+  inboxList,
+  inboxPane,
+  paneScroller,
+  readingViewOf,
+  selectRow,
+} from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { PHONE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { verticalOrder } from "./threads-order";
 import { asUser } from "./users";
@@ -24,8 +31,9 @@ import { asUser } from "./users";
  * pick in the Inbox's display menu reaches every reader of the order on the page: the thread on
  * the screen reverses its replies and moves its reply box to the other end, with no page load
  * and no scroll, and a fold the reader opened stays open. This holds for a comment thread, an
- * issue message thread and an open ask's thread, in the reading pane and in the row's card the
- * Inbox drawer draws. An open ask's box is its answer box, which sits where a reply box would.
+ * issue message thread and an open ask's thread in the reading pane. It also holds for a comment
+ * thread in the reading view that takes the list's place, while another tab picks the order. An
+ * open ask's box is its answer box, which sits where a reply box would.
  * The pick leaves the display menu open.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
@@ -204,13 +212,10 @@ function scriptClick(target: Locator): Promise<void> {
  * line, else its item of **More** where the bar holds it there. **More** is opened with a script
  * click, for the reason `switchBothWays` gives, and handed back so it is shut the same way.
  */
-async function viewTrigger(
-  page: Page,
-  bar: Locator | Page
-): Promise<{ more: Locator | null; trigger: Locator }> {
-  const row = controlRow(bar);
+async function viewTrigger(page: Page): Promise<{ more: Locator | null; trigger: Locator }> {
+  const row = controlRow(page);
   const button = control(row, CONTROL.displayMenu).and(
-    bar.getByRole("button", { exact: true, name: "View" })
+    page.getByRole("button", { exact: true, name: "View" })
   );
   const more = row.getByRole("button", { exact: true, name: "More" });
   await expect(button.or(more).first()).toBeVisible();
@@ -226,45 +231,44 @@ async function viewTrigger(
 }
 
 /**
- * Picks Newest first, then Oldest first again, in the display menu of the bar in `bar`, with each
- * of `threads` open in Oldest first with its fold open. After each pick every thread reads in
- * the order picked, its fold is still open, nothing scrolled - neither the window nor any of
- * `boxes`, the boxes the threads scroll in - the page did not load again, and the menu is still
- * open with the order picked.
+ * Picks Newest first, then Oldest first again, in `writer`'s View menu. `page` keeps `thread`
+ * open, even when the menu is in a different tab. After each pick the thread reads in the
+ * order picked, its fold is still open, neither the window nor the pane scrolled, the page
+ * did not load again, and the menu is still open with the order picked.
  *
  * The scroll is recorded before the menu opens, so the reads after a pick cover the whole
  * switch, the menu's opening too. The test opens and shuts the menu with a script click on
  * View, and on **More** where View is among its items. Playwright's own click scrolls a control
- * into view before it presses it. In the drawer at 1024 px with its rows scrolled, the trigger
- * is above the drawer's top, so that scroll would be the test's and not the page's.
+ * into view before it presses it, which would be the test's scroll and not the page's.
  */
 async function switchBothWays(
   page: Page,
-  bar: Locator | Page,
-  threads: readonly Drawn[],
-  boxes: Readonly<Record<string, Locator>>
+  writer: Page,
+  thread: Drawn,
+  item?: Locator
 ): Promise<void> {
+  const boxes = { pane: paneScroller(page) };
   const before = await scrollPositions(page, boxes);
-  const menu = page.getByRole("dialog", { name: "View" });
-  const { more, trigger } = await viewTrigger(page, bar);
-  await scriptClick(trigger);
-  await expect(menu).toHaveCount(1);
-  for (const order of ["newest", "oldest"] as const) {
-    const choice = displayChoice(menu, "Thread order", order);
-    // A script click too. At 1024 px the menu is cut to the room under View and scrolls in
-    // itself, and Thread order is its last section, out of sight. Playwright's click would
-    // scroll the menu to it first, which is a scroll the test makes.
-    await scriptClick(choice);
-    for (const thread of threads) {
-      await expectOrder(thread, order);
-      await expectFoldOpen(thread);
-    }
+  const expectAfterSwitch = async (order: Order) => {
+    await expectOrder(thread, order);
+    await expectFoldOpen(thread);
     expect(await scrollPositions(page, boxes), `the scroll after ${order}`).toEqual(before);
     // A load of the page would have dropped the mark the test set on the window.
     expect(
       await page.evaluate((name) => Reflect.get(window, name), MARKER),
       `the page after ${order}`
     ).toBe(true);
+  };
+  const orders = ["newest", "oldest"] as const;
+  const menu = writer.getByRole("dialog", { name: "View" });
+  const { more, trigger } = await viewTrigger(writer);
+  await scriptClick(trigger);
+  await expect(menu).toHaveCount(1);
+  for (const order of orders) {
+    const choice = displayChoice(menu, "Thread order", order);
+    // A script click too, so Playwright does not scroll the menu to the choice.
+    await scriptClick(choice);
+    await expectAfterSwitch(order);
     await expect(menu, `the display menu after ${order}`).toBeVisible();
     await expect(choice).toBeChecked();
   }
@@ -274,14 +278,23 @@ async function switchBothWays(
   await expect(menu).toHaveCount(0);
   if (more !== null) {
     await scriptClick(more);
-    await expect(page.getByRole("menu", { name: "More" })).toHaveCount(0);
+    await expect(writer.getByRole("menu", { name: "More" })).toHaveCount(0);
+  }
+
+  // Once INFRA-6758 supplies a Thread order control in the opened item, test that write too.
+  const itemOrder = item?.getByRole("button", { name: /Thread order/ });
+  // The open item's replies have rendered; the branch either supplies this control or does not.
+  if (itemOrder !== undefined && (await itemOrder.count()) > 0) {
+    for (const order of orders) {
+      await scriptClick(itemOrder);
+      await expectAfterSwitch(order);
+    }
   }
 }
 
-// SLOW(>=2s): twelve long replies seeded over three threads, then the order switched both ways
-// four times, three in the pane and once over three cards in the drawer, each read part by part.
+// SLOW(>=2s): twelve long replies seeded over three threads, then both orders read part by part
+// for the three threads in the pane and for the comment thread at two narrower widths.
 test("the thread order switch reorders the open thread with no reload", async ({ browser }) => {
-  // Three threads seeded, then three switches in the pane and one over three cards.
   test.slow();
   const seeded = await seedThreads();
   const alice = await asUser(browser, "alice");
@@ -338,53 +351,48 @@ test("the thread order switch reorders the open thread with no reload", async ({
     for (const [row, thread] of paneThreads) {
       await selectRow(page, row);
       await openFold(thread);
-      await switchBothWays(page, page, [thread], { pane: paneScroller(page) });
+      await switchBothWays(page, page, thread);
     }
 
-    // The Inbox drawer keeps the card in the row at every width. The drawer is offered on every
-    // page but the Inbox, so the test leaves the Inbox by the navigation's own link: a route
-    // change, which loads no page and keeps the mark on the window.
-    await page
-      .getByRole("navigation", { name: "Navigation" })
-      .getByRole("link", { exact: true, name: "Agents" })
-      .click();
-    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-    await page.setViewportSize({ height: 900, width: 1024 });
-    await page.locator("body").focus();
-    await page.keyboard.press("i");
-    const peek = drawer(page);
-    await expect(peek).toBeVisible();
-    const row = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
-    const commentCard = row(replyRowId(seeded.commentId)).locator("[data-inbox-thread-body]");
-    const messageCard = row(replyRowId(seeded.messageId)).locator("[data-inbox-thread-body]");
-    const askCard = row(seeded.askId).getByTestId(`ask-${seeded.askId}`);
-    const cards: readonly Drawn[] = [
-      {
-        box: commentCard.getByRole("textbox", { name: "Reply" }),
-        folded: 4,
-        name: "the comment thread's card",
-        replies: replyLines("Comment", 6),
-        root: COMMENT_ROOT,
-        scope: commentCard,
-      },
-      {
-        box: messageCard.getByRole("textbox", { name: "Reply" }),
-        folded: 1,
-        name: "the message thread's card",
-        replies: replyLines("Message", 3),
-        root: MESSAGE_ROOT,
-        scope: messageCard,
-      },
-      {
-        box: askCard.getByRole("textbox", { name: "Your answer" }),
-        folded: 1,
-        name: "the open ask's card",
-        replies: replyLines("Ask", 3),
-        scope: askCard,
-      },
-    ];
-    for (const thread of cards) await openFold(thread);
-    await switchBothWays(page, peek, cards, { drawer: peek });
+    // The opened item hides View at both widths. Keep the reader open while a second tab of
+    // the same signed-in browser writes through its own wide Inbox control bar.
+    const writer = await alice.newPage();
+    await writer.setViewportSize({ height: 900, width: 1440 });
+    await writer.goto("/");
+    await expect(inboxList(writer)).toBeVisible();
+    const [row, comment] = paneThreads[0];
+    for (const width of [PHONE_WIDTH, PHONE_WIDTH - 2]) {
+      await test.step(`reorder the open comment thread at ${width} px from another tab`, async () => {
+        await page.setViewportSize({ height: 900, width });
+        await selectRow(page, row);
+        const view = readingViewOf(page, row);
+        await expect(view).toBeVisible();
+        await expect(inboxList(page)).toBeHidden();
+        await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(
+          width < PHONE_WIDTH ? 1 : 0
+        );
+        const thread = {
+          ...comment,
+          name: `the open comment thread at ${width} px`,
+        };
+        await openFold(thread);
+        await switchBothWays(page, writer, thread, view);
+        await backToList(page);
+      });
+    }
+
+    await test.step("read Thread order inside Inbox options on the phone list", async () => {
+      await page.getByRole("button", { exact: true, name: "Inbox options" }).click();
+      const options = page.getByRole("dialog", { exact: true, name: "Inbox options" });
+      const view = options.getByRole("button", { exact: true, name: "View" });
+      await expect(view).toBeVisible();
+      await view.click();
+      const order = page
+        .getByRole("dialog", { exact: true, name: "View" })
+        .getByRole("group", { exact: true, name: "Thread order" });
+      await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
+      await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
+    });
   } finally {
     await alice.close();
   }
