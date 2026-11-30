@@ -1082,9 +1082,12 @@ func (r *Runtime) setMode(ctx context.Context, s *sandbox, mode string) error {
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
 // sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
 // (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
-// ReleaseIssue keeps a Sandbox owning a kept volume), an update round's replacement (ReplacePod,
-// ReplaceIssuePod), the orphan sweep and a replacing launch. The project controller's Sandbox is
-// its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
+// ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
+// replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
+// keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
+// replaces a pod does the same and then runs that Sandbox again, deleting it only to replace it
+// for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
+// Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
