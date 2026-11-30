@@ -877,6 +877,13 @@ func TestLinearRowHelper(t *testing.T) {
 		}
 		t.Logf("%s%s: %s; %d bytes allocated", linearRowRan, text, answer, after.TotalAlloc-before.TotalAlloc)
 	case linearTimed:
+		// The process times one row and nothing else, so the collector stays stopped for it, up to
+		// windowMemoryLimit: cputest.Growth collects before each window, and a collection inside
+		// one would charge the row's goroutine assists that depend on when it lands and on how
+		// much of a core the collector's own workers get on a loaded runner, not on the row's
+		// work.
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+		defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), windowMemoryLimit)))
 		row.full = size
 		timeGrowsLinearly(t, row)
 		t.Logf("%s%s: timed", linearRowRan, text)
