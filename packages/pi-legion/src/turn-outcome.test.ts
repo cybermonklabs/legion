@@ -307,34 +307,36 @@ test("a republished clean continuation end closes the prompt without spending a 
 });
 
 // Oh My Pi saves a taken hook's end and publishes it again without another pass if its hidden
-// prompt starts no run (`session/agent-session.ts:7281-7282, 7310-7327, 7425-7439` at `67d92bb6`).
-test("a clean hook continuation counts once if dropped and twice if its run replies", async () => {
-  const outcomes = [];
-  for (const startsHiddenRun of [false, true]) {
-    const { report, runStarted, stopPassed, posted } = rig();
-    const reply = { role: "assistant", stopReason: "stop" };
-    const messages = [reply];
-    runStarted(SESSION);
-    stopPassed(SESSION, reply);
-    await report(SESSION, { messages, willContinue: true });
-    expect(posted.map((body) => body.outcome)).toEqual(["clean"]);
+// prompt starts no run (`session/agent-session.ts:7281-7282, 7310-7327, 7425-7439` at the pinned tag).
+test("a dropped clean hook continuation posts one outcome", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted.map((body) => body.outcome)).toEqual(["clean"]);
 
-    if (startsHiddenRun) {
-      const next = { ...reply };
-      runStarted(SESSION);
-      stopPassed(SESSION, next);
-      await report(SESSION, { messages: [...messages, { role: "custom" }, next] });
-    } else {
-      await report(SESSION, { messages: [...messages] });
-    }
-    outcomes.push(posted.map((body) => [body.sequence, body.outcome]));
-  }
-  expect(outcomes).toEqual([
-    [[1, "clean"]],
-    [
-      [1, "clean"],
-      [2, "clean"],
-    ],
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "clean"]]);
+});
+
+test("a clean hook continuation whose hidden run replies posts a second outcome", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted.map((body) => body.outcome)).toEqual(["clean"]);
+
+  const next = { ...reply };
+  runStarted(SESSION);
+  stopPassed(SESSION, next);
+  await report(SESSION, { messages: [...messages, { role: "custom" }, next] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
   ]);
 });
 

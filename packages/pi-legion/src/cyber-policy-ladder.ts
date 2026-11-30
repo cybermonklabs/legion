@@ -32,17 +32,17 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  *    `retry.fallbackChains` whose family is the session model's own. No rung changes family.
  *
  * The turn settles when the last rung is refused, the host takes no continuation, or the taken
- * continuation starts no run (`session/agent-session.ts:7281-7282, 7310-7327, 7401-7439` at
- * `67d92bb6`). The refusal reaches the daemon with its `cyber_policy` code, as the prompt's
+ * continuation starts no run (`session/agent-session.ts:7281-7282, 7310-7327, 7401-7439` at the
+ * pinned tag). The refusal reaches the daemon with its `cyber_policy` code, as the prompt's
  * result and as the turn's outcome, and the daemon holds the agent as before.
  *
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
  * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261130-161159). A `session_stop`
  * handler that answers a continuation the host takes makes it end the run with `willContinue`,
- * which it marks as not yielded (`session/agent-session.ts:7281-7282, 7232-7238` at `67d92bb6`).
+ * which it marks as not yielded (`session/agent-session.ts:7281-7282, 7232-7238` at the pinned tag).
  * The prompt stays open until the last rung's end or the terminal republication if that rung
- * starts no run (`session/agent-session.ts:7310-7327` at `67d92bb6`). The host stops waiting for a
+ * starts no run (`session/agent-session.ts:7310-7327` at the pinned tag). The host stops waiting for a
  * `session_stop` handler at 30 s without aborting it (`extensibility/extensions/runner.ts:152,
  * 1992-1997, 2039`), so each wait is at most `LONGEST_RUNG_WAIT_MS`, and once `SETTLE_BUDGET_MS`
  * from the handler's start has passed a rung starts no model switch and sends nothing; a switch
@@ -76,7 +76,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * cost cap (`session/agent-session.ts:4735-4740`), the usage-aware preflight (`:3294-3307`) or an
  * abort just after the hook (`agent/src/agent-loop.ts:1507-1532`). The hold is then ended with no
  * request sent; the old pin ended it earlier still, when the plugin answered the rung. The
- * compaction is asked for with the same origin (`session/agent-session.ts:9695-9699` at `67d92bb6`).
+ * compaction is asked for with the same origin (`session/agent-session.ts:9695-9699` at the pinned tag).
  * The hold stays on if the host takes no rung or if the rung starts no run
  * (`:7401-7422, 11536-11539`). A hidden turn that runs has its pre-prompt compaction before that
  * request (`:11699-11710`), under the hold: the host holds each request of that
@@ -113,8 +113,8 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * messages of the end it published yielded. A job's result that wakes the session starts a run of
  * its own, which ends on a reply of its own, so that run's pass can climb.
  *
- * At `67d92bb6`, the host can run this handler but take no continuation on some routes or at its
- * continuation cap (`session/agent-session.ts:886-897, 7389-7404, 7415-7422`). The stop event does
+ * The host can run this handler but take no continuation on some routes or at its continuation
+ * cap (`session/agent-session.ts:886-897, 7389-7404, 7415-7422`). The stop event does
  * not identify the route, so the ladder can answer with a rung. The host publishes a terminal end
  * with the same reply (`:7232-7239, 7281-7282`). If the host takes the rung, it first publishes
  * `willContinue` and saves the messages (`:7281-7282, 7425-7439`). If the hidden prompt starts no
@@ -279,7 +279,7 @@ export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
    * last assistant reply, the reply that run's deferred `session_stop` pass carries; any other end
    * forgets it. If the host took no rung or republishes the taken rung's end after its hidden
    * prompt starts no run, this closes the pass and returns the refusal for turn settlement
-   * (`session/agent-session.ts:7281-7282, 7310-7327, 7425-7439` at `67d92bb6`).
+   * (`session/agent-session.ts:7281-7282, 7310-7327, 7425-7439` at the pinned tag).
    * Neither end sends outside input to release the hold (`:12972`). */
   readonly runEnded: (event: AgentEndEvent) => AgentEndMessage | undefined;
   /** The pane moved to another session: whatever pass ran was the old session's, and a compaction
@@ -340,7 +340,7 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
    * from another run cannot decide whether this rung was taken. */
   let rungReply: unknown;
   /** The last message of a taken rung's end, saved for the next end
-   * (`session/agent-session.ts:7310-7327, 7425-7426` at `67d92bb6`). */
+   * (`session/agent-session.ts:7310-7327, 7425-7426` at the pinned tag). */
   let takenRungLast: AgentEndMessage | undefined;
   /** The text of the continuation the ladder answered with a rung, while the host has not sent
    * that continuation's first request: that request ends the host's hold (`request`). */
@@ -374,7 +374,7 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   };
 
   /** Resets the pass to the first rung and drops its pending request and saved end. It sends no
-   * outside input to release the host's hold (`session/agent-session.ts:12972` at `67d92bb6`). */
+   * outside input to release the host's hold (`session/agent-session.ts:12972` at the pinned tag). */
   const closePass = (): void => {
     next = 0;
     compactDue = false;

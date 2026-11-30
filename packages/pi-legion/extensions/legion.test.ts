@@ -2211,6 +2211,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.requests
         .filter((request) => request.path === "/legion/v1/claims/activity")
         .map((request) => request.body);
+    const turnOutcomes = (pane: ClaimPane) =>
+      daemonRequests(pane.requests)
+        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
+        .map((request) => request.body);
     /** Runs every interval callback the pane armed, as the host does when the period is up. */
     const ticks = async (pane: ClaimPane) => {
       for (const tick of pane.intervals) await tick();
@@ -2328,9 +2332,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toHaveLength(0);
 
       await worker.ends({ messages: [...messages] });
-      const outcomes = daemonRequests(worker.requests)
-        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-        .map((request) => request.body);
+      const outcomes = turnOutcomes(worker);
       expect(activityReports(worker)).toHaveLength(1);
       expect(outcomes).toHaveLength(1);
       expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "refused", code: "cyber_policy" });
@@ -2463,11 +2465,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // with, which is what the daemon judges it by.
     test("every turn's end reports its outcome to the daemon, in sequence", async () => {
       const worker = await bootStalling({});
-      const outcomes = () =>
-        daemonRequests(worker.requests)
-          .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-          .map((request) => request.body);
-
       await worker.prompted("Continue the task.");
       await worker.starts();
       await worker.ends({ messages: [{ role: "assistant", stopReason: "stop" }] });
@@ -2483,7 +2480,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       });
 
-      expect(outcomes()).toEqual([
+      expect(turnOutcomes(worker)).toEqual([
         {
           claimToken: worker.claimToken,
           sessionId: "ses_stall",
@@ -2518,9 +2515,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
       await worker.ends({ messages: [reply] });
 
-      const outcomes = daemonRequests(worker.requests)
-        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-        .map((request) => request.body);
+      const outcomes = turnOutcomes(worker);
       expect(outcomes).toHaveLength(1);
       expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean", unprompted: true });
       expect(outcomes[0]).not.toHaveProperty("message");
@@ -2535,11 +2530,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // 400 there fails the claim. The entry reads nothing of `ctx.hasPendingMessages()` for this.
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {
       const worker = await bootStalling({});
-      const outcomes = () =>
-        daemonRequests(worker.requests)
-          .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
-          .map((request) => request.body);
-
       await worker.prompted("Continue the task.");
       await worker.starts();
       await hook(worker.handlers, "agent_end")(
@@ -2558,9 +2548,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       });
 
-      expect(outcomes()[0]).toMatchObject({ sequence: 1, outcome: "clean" });
-      expect(outcomes()[0]).not.toHaveProperty("unprompted");
-      expect(outcomes()[1]).toMatchObject({
+      const outcomes = turnOutcomes(worker);
+      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean" });
+      expect(outcomes[0]).not.toHaveProperty("unprompted");
+      expect(outcomes[1]).toMatchObject({
         sequence: 2,
         outcome: "refused",
         httpStatus: 400,

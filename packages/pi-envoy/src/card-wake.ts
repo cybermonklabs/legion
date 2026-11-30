@@ -76,16 +76,21 @@ import type {
  *
  * On the normal end path the host completes post-run maintenance and runs the `session_stop`
  * pass before it publishes the extension `agent_end` (`agent-session.ts` 6189-6215, 6551-6601,
- * 7281-7282, 7217-7241). A card handed over while the run is still marked active can get a fold
- * wake. The first end for an async wait comes before its deferred stop pass (7262-7282,
- * 7330-7355). If a taken stop continuation starts no run, the host can publish a terminal end
- * from a post-prompt task without a second pass (7310-7327). Each `agent_end` clears the active
- * mark and arms another check if startup cards remain. If that check finds the host busy, it
- * keeps only startup cards for a later check.
+ * 7281-7282, 7217-7241). A card handed over while this module still tracks the run as active can
+ * get a fold wake. The first end for an async wait comes before its deferred stop pass
+ * (7262-7282, 7330-7355). If a taken stop continuation starts no run, the host can publish a
+ * terminal end from a post-prompt task without a second pass (7310-7327). Each `agent_end` ends
+ * the run this module tracks (`#runActive`) and arms another check if startup cards remain. If
+ * that check finds the host busy, it keeps only startup cards for a later check.
  *
  * An interrupt during an await in maintenance can fold a card without an aborted reply. The
- * auto-compaction and retry notifications can still mark an interrupt. Otherwise a folded card
- * handed over in the run remains eligible for a wake if the check finds the host idle.
+ * auto-compaction and retry notifications can still signal the interrupt. An interrupt can go
+ * unseen during the `session_stop` hooks, the todo reminder, or the earlier goal and empty-stop
+ * passes (`agent-session.ts` 7389-7400, 6594-6595, 6199, 6381 at the pinned tag). The host latches
+ * the interrupt while the prompt is still busy. It folds a card that the run's last step missed
+ * if the interrupt came after the send (`agent-session.ts` 14501-14515, 2257-2259, 2304-2324 at
+ * the pinned tag). If this module did not see the interrupt, that card remains eligible for a
+ * wake when the check finds the host idle.
  * A setup card the host folds with no turn and no interrupt, in plan mode, gets no wake.
  *
  * The startup phase. Oh My Pi starts the sends an extension makes from `session_start` and
@@ -126,10 +131,19 @@ import type {
  * So with mode "rpc", or in any mode while the start-turn mark holds, a card that finds the host
  * idle while the phase holds goes as a `followUp` with no `triggerTurn`. If the host is still idle
  * after the send's image normalization, it appends the card, persists it and emits `message_end`
- * without starting a turn (`agent-session.ts` 13095-13096, 13265-13299). A held send does not
- * start until the hold settles (`send-queue.ts` 40-57), so its `message_end` follows the hold.
- * That event arms a check on the host's timer. The first check that finds no unseen startup
- * card still within its wait, an idle host and no hold from the start-turn mark ends the phase.
+ * without starting a turn (`agent-session.ts` 13095-13096, 13265-13299 at the pinned tag). A held
+ * send does not start until the hold settles (`send-queue.ts` 40-57 at the pinned tag), so its
+ * `message_end` follows the hold. That event arms a check on the host's timer, a macrotask
+ * (`managed-timers.ts` 35-47 at the pinned tag). Once the tracked sends settle, the drain and the
+ * rest of `initializeExtensions` return in microtasks (`send-queue.ts` 59-73, `runtime-init.ts`
+ * 560 at the pinned tag). A send that reaches turn setup makes the host busy before the setup's
+ * first await (`agent-session.ts` 12783-12798 at the pinned tag). So an idle check normally finds
+ * the drain already over, if the caller enabled it, and the wake starts outside the drain. An
+ * idle host can still have another extension's startup send pending before turn setup, while it
+ * loads pictures or waits for deferred extensions (`agent-session.ts` 13095-13096, 4777-4781 at
+ * the pinned tag). RPC skips the drain, so the check does not wait for its goal reconciliation.
+ * The first check that finds no unseen startup card still within its wait, an idle host and no
+ * hold from the start-turn mark ends the phase.
  *
  * A startup card is unseen from its send to its `message_end`. While one is younger than
  * `STARTUP_CARD_CAP_MS`, the check waits for it. An older unseen card no longer holds the

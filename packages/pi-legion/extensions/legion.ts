@@ -1029,8 +1029,8 @@ export default function legionExtension(pi: PiApi): void {
       return;
     }
     // Settle the turn if the host took no rung or if the rung started no run
-    // (`session/agent-session.ts:7281-7282, 7310-7327, 7401-7439` at `67d92bb6`). Run the model
-    // fallback independently so it does not wait on the daemon's answer to the activity report.
+    // (`session/agent-session.ts:7281-7282, 7310-7327, 7401-7439` at the pinned tag). Run the
+    // model fallback independently so it does not wait on the daemon's answer to the activity report.
     await Promise.all([modelFallback.turnSettled(event, context), settleTurn(refused, context)]);
   });
 
@@ -1133,8 +1133,9 @@ export default function legionExtension(pi: PiApi): void {
     if (event.signal.aborted) return undefined;
     // A cyber_policy refusal climbs the ladder's next rung inside this same turn
     // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn here,
-    // which the reminder then leaves alone, as it leaves every refused turn. Where the host takes
-    // no continuation for the rung, the run's terminal `agent_end` settles the turn (above).
+    // which the reminder then leaves alone, as it leaves every refused turn. If the host takes
+    // no continuation for the rung, or takes it and the rung's hidden turn starts no run, the
+    // run's terminal `agent_end` settles the turn (above).
     if (fallbackSession) {
       const rung = await cyberPolicyLadder.settle(event, context);
       if (rung !== undefined) return rung;

@@ -24,9 +24,9 @@ export function turnGoesOn(event: AgentEndEvent): boolean {
 export type RunEnd = "republished" | "own" | "no-reply";
 
 /**
- * Tells the host's republished `agent_end` from a run's own end, for one pane. At `67d92bb6`,
- * the host saves ends it goes on from, including waits on background jobs and taken `session_stop`
- * continuations (`session/agent-session.ts:7274-7298, 7425-7438`). A saved end's array holds the
+ * Tells the host's republished `agent_end` from a run's own end, for one pane. The host saves
+ * ends it goes on from, including waits on background jobs and taken `session_stop` continuations
+ * (`session/agent-session.ts:7274-7298, 7425-7438` at the pinned tag). A saved end's array holds the
  * same message objects as the first publication (`:7239, 7296, 7326, 7352, 7426`). A matching last
  * message can mark a republication only until a run starts, which clears the saved end (`:5774-5777`).
  *
@@ -38,8 +38,6 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * that republication even if the reply is known.
  * A retry's start can precede the end it retries (`:6437-6439`). A start clears any earlier pass,
  * so such an end does not count as a taken hook continuation on the strength of that pass.
- *
- * All host line references below are at `67d92bb6`.
  *
  * A run that appends no reply ends on whatever the context last held (`:6195, 7239`), an earlier
  * run's reply, which a reader must not take for its own (`"no-reply"`). The cost cap stops such a
@@ -77,7 +75,7 @@ export function createRunEnds() {
   /** The last message of the newest end the host went on from, while no run started after it. */
   let continuingLast: AgentEndMessage | undefined;
   /** Whether the saved end waited on a job or took a hook continuation
-   * (`session/agent-session.ts:7274-7282, 7425-7438` at `67d92bb6`). */
+   * (`session/agent-session.ts:7274-7282, 7425-7438` at the pinned tag). */
   let continuingKind: "job" | "hook" | undefined;
   /** This set holds the assistant messages carried by earlier ends in this pane. */
   const knownReplies = new WeakSet<object>();
@@ -88,7 +86,7 @@ export function createRunEnds() {
 
   return {
     /** `agent_start` drops the saved end, as the host does (`session/agent-session.ts:5774-5777`
-     * at `67d92bb6`).
+     * at the pinned tag).
      * A job's result can start a run after an async-wait end (`:7262-7278`). If the cost cap stops
      * that run before its model call (`:4735-4740`), its pass has no reply (`:7393`) and its end
      * carries the same last message. Without the clear, that end reads as a republication.
