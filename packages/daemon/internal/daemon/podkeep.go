@@ -149,15 +149,18 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 // do. The controller reads it and tells a person, so it follows ASD-STE100. The read's error is the
 // far side's text as the daemon keeps it (readError).
 func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) string {
-	found := "The read found work that no branch or tag on origin holds. " +
-		strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ") +
-		" The daemon opens no other round over this pod by itself."
+	var found, remedy string
 	if failed != nil {
-		found = fmt.Sprintf("The read could not be made. The error of the read, in quotes, is: %s. The daemon can open a round over this pod again %.0f minutes after this read, and that round reads the disk again.",
+		found = fmt.Sprintf("The read could not be made. The error of the read, in quotes, is: %s. The daemon can open another round after %.0f minutes to read the disk again.",
 			readError(failed), pods.DeclineUnreadRetry.Minutes())
+		remedy = "If the launcher still cannot read the disk, see “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md. Repeating replace_pod will not make the same read succeed."
+	} else {
+		found = "The read found work that no branch or tag on origin holds. " +
+			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
+		remedy = "Push the work from the pod's disk before you request another round with replace_pod. That round replaces the pod only if the read finds nothing that origin lacks."
 	}
-	return fmt.Sprintf("A project's pause held pod %s of %s, and the launch of %s waits for the pod's update round: the runtime starts it only in the pod that replaces this one. The round read every head of the pod's disk before the replacement. %s So the round kept the pod and its disk, and ended. The daemon pushes and saves nothing. A person decides what happens to the work: push it from the pod's disk, then ask for the pod's round again (replace_pod). That round reads the disk again and replaces the pod only where the read finds nothing that origin lacks.",
-		pod, issue, strings.Join(namesOf(waiting), ", "), found)
+	return fmt.Sprintf("A project's pause held pod %s of %s. The launch of %s waits for this pod's update round. The round tried to read every head of the pod's disk. %s The round kept the pod and its disk, and ended. The daemon pushes and saves nothing. %s",
+		pod, issue, strings.Join(namesOf(waiting), ", "), found, remedy)
 }
 
 // keptMoment is the moment a round's keep records (recordPodKept): the read's own, readAt, or,

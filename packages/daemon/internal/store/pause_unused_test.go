@@ -280,9 +280,6 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 		if wantUnused && !h.UnusedSince.Equal(laterEnded) {
 			t.Errorf("the hold reads unused since %s, want the later pause's end %s", h.UnusedSince, laterEnded)
 		}
-		if !h.LetOut.Equal(laterEnded) {
-			t.Errorf("the hold's let-out = %s, want the later pause's launch at %s", h.LetOut, laterEnded)
-		}
 		wantOwed, wantOnly := []claim.Role{claim.RoleArchitect}, []claim.Token{"legion-legion-legion-208-architect"}
 		if wantUnused {
 			wantOwed, wantOnly = nil, nil

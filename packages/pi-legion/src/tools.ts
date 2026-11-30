@@ -1042,8 +1042,8 @@ export function createLegionTool(deps: {
         "needs after the resume, or only launches that wait for its round, is not refused, and its round wakes no role: " +
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
         "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
-        "that round, you get an update-stalled notice of the kept pod, again only when a later read finds something " +
-        "else, and no other round opens over it by itself. " +
+        "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
+        "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +

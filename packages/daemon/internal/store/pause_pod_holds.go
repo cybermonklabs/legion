@@ -284,13 +284,13 @@ func pauseOwesLaunch(project, issue string) string {
 // pause let out a launch of the pod after since, or whose pause still owes a role of the pod a
 // launch, by issue and then by when it began, each with its latest let-out (PausePodHold.LetOut),
 // each role its pause still owes a launch (PausePodHold.Owed), for a hold that stands over an
-// unused pod, its pause's end (PausePodHold.UnusedSince), and, for one that stands over a pod only
-// claims of the issue still need, its pause's end and those claims (PausePodHold.ClaimsOnlySince,
+// unused pod, the latest pause's end (PausePodHold.UnusedSince), and, for one that stands over a
+// pod only claims of the issue still need, the latest pause's end and those claims (PausePodHold.ClaimsOnlySince,
 // ClaimsOnly), read in the one statement: what one
 // sweep of the update rounds reads (decision 12 of dispatch://INFRA-3759). A round waits over a pod
 // a hold stands on, unless the pod is unused, and its bound moves by the time a hold kept its pod
 // after the round opened, which runs on to the let-out of the last launch its pause held for a role
-// of the pod, or, for an unused pod, to its pause's end. So since is the opening of the oldest
+// of the pod, or, for an unused pod, to the latest pause's end. So since is the opening of the oldest
 // round the sweep reads.
 //
 // now is the sweep's own reading of the clock, and it is the let-out of a launch that still waits
@@ -308,11 +308,9 @@ func pauseOwesLaunch(project, issue string) string {
 //
 // A hold's pauses (holdsPauses) are its own pause and, while it stands, each later pause of the
 // project that opened no hold of its own over the issue's pod: a later pause opens no second hold
-// over a hold that stands (OpenPausePodHoldTx), so what it owes the pod's roles is the standing
-// hold's to read, and its let-out moves that hold's count. A later pause that opened a hold of its
-// own is that hold's, so no span is counted twice (internal/daemon's podHolds.since). A hold that
-// stands counts on to the end of the latest pause of the project since its own (holdEnded), the
-// moment from which no pause stands.
+// over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
+// owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
+// A standing hold can first become unused at the end of the latest pause (holdEnded).
 func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

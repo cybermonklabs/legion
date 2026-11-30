@@ -397,8 +397,8 @@ func (h podHolds) since(opened, now time.Time) time.Duration {
 
 // heldUntil is the moment hold counts as keeping its pod to, read at now, for the round's bound
 // alone (roundClock.roundBound), which is the one reader of the latest let-out of all the roles.
-// A hold that stands over an unused pod (store.PausePodHold.UnusedSince) counts to its pause's
-// end, and any other hold that stands counts to now. A hold that ended at the resume or at a role's
+// A hold that stands over an unused pod (store.PausePodHold.UnusedSince) counts to the latest
+// pause's end, and any other standing hold counts to now. A hold that ended at the resume or at a role's
 // ready counts to the later of that end and the latest let-out of a launch its pause held for a
 // role of the pod (store.PausePodHold.LetOut), which is the sweep's own now while such a launch
 // still waits in the wake pacing's queue: a role whose launch waits its turn in the wake pacing
