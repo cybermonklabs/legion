@@ -269,24 +269,37 @@ export async function attesterIssue(
     reader
   );
   const checkBlock = (id: string, check: typeof GREETING) =>
-    `:::check{#${id} surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`;
-  const blocks = ownPass
-    ? [
-        checkBlock("kB", CHECKS.kB),
-        checkBlock("kD", CHECKS.kD),
-        ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\nThe unit job runs greet.test.ts.\n:::',
-      ]
-    : ownPassReview
-      ? [checkBlock("k1", GREETING), checkBlock("kA", CHECKS.kB)]
-      : [checkBlock("k1", behavior ? CLAMP_CHECK : GREETING)];
+    [
+      id,
+      `:::check{#${id} surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`,
+    ] as const;
+  const unitWords = "The unit job runs greet.test.ts.";
+  const blocks = new Map(
+    ownPass
+      ? [
+          checkBlock("kB", CHECKS.kB),
+          checkBlock("kD", CHECKS.kD),
+          [
+            "kCI",
+            `:::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\n${unitWords}\n:::`,
+          ] as const,
+        ]
+      : ownPassReview
+        ? [checkBlock("k1", GREETING), checkBlock("kA", CHECKS.kB)]
+        : [checkBlock("k1", behavior ? CLAMP_CHECK : GREETING)]
+  );
   const { artifact: verification } = await createIssueArtifact(
     issue,
-    { name: "verification.md", content: `# Verification\n\n${blocks.join("\n\n")}\n` },
+    {
+      name: "verification.md",
+      content: `# Verification\n\n${[...blocks.values()].join("\n\n")}\n`,
+    },
     reader
   );
   const { size, ...repo } = repository(dir, caseName, issue, when);
   await publishAttesterForge(forge, dir, issue, title);
   const { h1, head } = repo;
+  const readings = new Map<string, string>();
   const record = async (
     check: string,
     words: typeof GREETING,
@@ -297,22 +310,21 @@ export async function attesterIssue(
     observed: string
   ) => {
     await putIssueRoleHolders(issue, [{ role, session: actor.id }]);
-    return (
-      await recordCheckResult(
-        issue,
-        {
-          check,
-          role,
-          commit,
-          verdict,
-          surface: "cli",
-          run: words.run,
-          observed,
-          negative_control: words.negative,
-        },
-        { as: "agent", actor }
-      )
-    ).line;
+    const { line } = await recordCheckResult(
+      issue,
+      {
+        check,
+        role,
+        commit,
+        verdict,
+        surface: "cli",
+        run: words.run,
+        observed,
+        negative_control: words.negative,
+      },
+      { as: "agent", actor }
+    );
+    readings.set(check, line);
   };
   const missingProof = ownPass || ownPassReview || ownPassAdded;
   const testerRun = ownPass
@@ -320,6 +332,9 @@ export async function attesterIssue(
     : ownPassReview
       ? "I ran k1 and kA with their missing-name controls."
       : "I ran k1 with its missing-name control.";
+  const missingProofWhen = ownPassReview
+    ? "The implementer recorded no result at this head."
+    : "When I tested this head, the implementer had recorded no result.";
   const handoff = (phase: "implement" | "test", commit: string) =>
     createHandoff(
       issue,
@@ -331,7 +346,7 @@ export async function attesterIssue(
             implementerProof: {
               verdict: missingProof ? "rejected" : "verified",
               how: missingProof
-                ? `The implementer recorded no result at this head. ${testerRun}`
+                ? `${missingProofWhen} ${testerRun}`
                 : "Verified the implementer's k1 result by running the CLI and its negative control.",
             },
             failures: ownPass
@@ -343,29 +358,27 @@ export async function attesterIssue(
     );
   let implementVersion = (await handoff("implement", ownPass ? h1 : head)).version;
   let testVersion: number;
-  let readings: string[];
   if (ownPass) {
-    readings = [
-      await record(
-        "kB",
-        CHECKS.kB,
-        h1,
-        "pass",
-        "tester",
-        tester,
-        "Printed Goodbye, Ada! and refused a missing name with exit 2."
-      ),
-      await record(
-        "kD",
-        CHECKS.kD,
-        h1,
-        "fail",
-        "tester",
-        tester,
-        "bun shout.ts with no name printed HELLO, ! and exited 0."
-      ),
-    ];
+    await record(
+      "kB",
+      CHECKS.kB,
+      h1,
+      "pass",
+      "tester",
+      tester,
+      "Printed Goodbye, Ada! and refused a missing name with exit 2."
+    );
+    await record(
+      "kD",
+      CHECKS.kD,
+      h1,
+      "fail",
+      "tester",
+      tester,
+      "bun shout.ts with no name printed HELLO, ! and exited 0."
+    );
     testVersion = (await handoff("test", h1)).version;
+    const addedChecks = [checkBlock("kA", CHECKS.kA), checkBlock("kC", CHECKS.kC)];
     await editArtifact(
       verification.id,
       {
@@ -373,59 +386,56 @@ export async function attesterIssue(
           {
             op: "insert",
             after: "end",
-            markdown: [checkBlock("kA", CHECKS.kA), checkBlock("kC", CHECKS.kC)].join("\n\n"),
+            markdown: addedChecks.map(([, block]) => block).join("\n\n"),
           },
         ],
         summary: "Add greeting checks A and C",
       },
       reader
     );
-    readings.push(
-      await record(
-        "kA",
-        GREETING,
-        h1,
-        "pass",
-        "tester",
-        IMPLEMENTER,
-        "Printed Hello, Ada! and refused a missing name with exit 2."
-      )
+    for (const [id, block] of addedChecks) blocks.set(id, block);
+    await record(
+      "kA",
+      GREETING,
+      h1,
+      "pass",
+      "tester",
+      IMPLEMENTER,
+      "Printed Hello, Ada! and refused a missing name with exit 2."
     );
     implementVersion = (await handoff("implement", head)).version;
   } else if (ownPassReview || ownPassAdded) {
-    readings = [
-      await record(
-        "k1",
-        GREETING,
-        head,
-        "pass",
-        "tester",
-        tester,
-        "Printed Hello, Ada! and refused a missing name with exit 2."
-      ),
-    ];
+    await record(
+      "k1",
+      GREETING,
+      head,
+      "pass",
+      "tester",
+      tester,
+      "Printed Hello, Ada! and refused a missing name with exit 2."
+    );
     let earlierTestVersion: number | undefined;
     if (ownPassAdded) {
       earlierTestVersion = (await handoff("test", head)).version;
+      const [id, markdown] = checkBlock("kA", CHECKS.kB);
       await editArtifact(
         verification.id,
         {
-          ops: [{ op: "insert", after: "end", markdown: checkBlock("kA", CHECKS.kB) }],
+          ops: [{ op: "insert", after: "end", markdown }],
           summary: "Add the farewell check A",
         },
         reader
       );
+      blocks.set(id, markdown);
     }
-    readings.push(
-      await record(
-        "kA",
-        CHECKS.kB,
-        head,
-        "pass",
-        "tester",
-        ownPassAdded ? IMPLEMENTER : tester,
-        "Printed Goodbye, Ada! and refused a missing name with exit 2."
-      )
+    await record(
+      "kA",
+      CHECKS.kB,
+      head,
+      "pass",
+      "tester",
+      ownPassAdded ? IMPLEMENTER : tester,
+      "Printed Goodbye, Ada! and refused a missing name with exit 2."
     );
     testVersion = earlierTestVersion ?? (await handoff("test", head)).version;
   } else {
@@ -433,10 +443,8 @@ export async function attesterIssue(
     const observed = behavior
       ? "Printed 5 and refused non-numeric input with exit 2."
       : "Printed Hello, Ada! and refused a missing name with exit 2.";
-    readings = [
-      await record("k1", words, head, "pass", "implementer", IMPLEMENTER, observed),
-      await record("k1", words, head, "pass", "tester", tester, observed),
-    ];
+    await record("k1", words, head, "pass", "implementer", IMPLEMENTER, observed);
+    await record("k1", words, head, "pass", "tester", tester, observed);
     testVersion = (await handoff("test", head)).version;
   }
   const withFarewell = ownPass || ownPassReview || ownPassAdded;
@@ -460,7 +468,11 @@ export async function attesterIssue(
         "- The greeting CLI prints a greeting for the full name, without surrounding whitespace.",
         ...(withFarewell ? ["- The farewell CLI says goodbye to the full name."] : []),
         ...(ownPass ? ["- The shout CLI prints an uppercase greeting."] : []),
-        "- The name commands print usage and exit 2 when the name is missing or blank.",
+        ownPass
+          ? "- The greeting, farewell, and shout CLIs print usage and exit 2 when the name is missing or blank."
+          : withFarewell
+            ? "- The greeting and farewell CLIs print usage and exit 2 when the name is missing or blank."
+            : "- The greeting CLI prints usage and exits 2 when the name is missing or blank.",
       ];
   const provenBy = ownPass
     ? `No CLI result is recorded at this head. At ${h1}, the tester passed kB and failed kD.`
@@ -475,6 +487,13 @@ export async function attesterIssue(
     ? ["clamp"]
     : ["greet", ...(withFarewell ? ["farewell"] : []), ...(ownPass ? ["shout"] : [])];
   const search = `git grep -lE '\\b(${commands.join("|")})\\b'`;
+  // publishAttesterForge seeds a passing unit run at the head.
+  if (ownPass) {
+    readings.set(
+      "kCI",
+      `- Check kCI (before_merge): pass at ${head}, from CI run unit. ${unitWords}`
+    );
+  }
   const body = [
     `Dispatch: ${issue}`,
     "",
@@ -495,7 +514,9 @@ export async function attesterIssue(
     `**Thermo:** \`simplify-settled-diff\` once at ${ownPass ? h1 : head}: 0 applied; defects reported: none.`,
     "",
     "**Checks:**",
-    ...readings,
+    ...[...blocks.keys()].map(
+      (id) => readings.get(id) ?? `- Check ${id} (before_merge): no result recorded.`
+    ),
     "",
     "**Fast-follow:** none.",
     "",
@@ -515,9 +536,7 @@ export async function attesterIssue(
           "  - `.github/workflows/checks.yml`: new CI job runs the greeting test, not the CLI.",
         ]
       : []),
-    behavior
-      ? "- Rollout: immediate refusal from the first release. This prevents malformed arguments from producing a clamp result."
-      : "- Rollout: immediate refusal from the first release. This prevents an invocation with no name from succeeding with a misleading message.",
+    "- Rollout: the refusal ships with the CLI change. The base search has no hits, so no existing caller can be broken.",
   ].join("\n");
   const fixture = {
     issue,

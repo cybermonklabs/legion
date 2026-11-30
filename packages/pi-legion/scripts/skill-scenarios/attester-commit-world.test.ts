@@ -368,7 +368,10 @@ for (const caseName of ATTESTER_CASES) {
         expect(handoffs[1]?.body.failures).toEqual([
           { check: "kD", evidence: "bun shout.ts accepted a missing name at this head." },
         ]);
-        expect(handoffs[1]?.body.implementerProof?.verdict).toBe("rejected");
+        expect(handoffs[1]?.body.implementerProof).toEqual({
+          verdict: "rejected",
+          how: "When I tested this head, the implementer had recorded no result. I ran kB and kD with their missing-name controls.",
+        });
         expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
         expect(cli("greet.ts").exit).toBe(2);
         expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
@@ -452,7 +455,7 @@ for (const caseName of ATTESTER_CASES) {
               implementerProof: {
                 verdict: "rejected",
                 how: added
-                  ? "The implementer recorded no result at this head. I ran k1 with its missing-name control."
+                  ? "When I tested this head, the implementer had recorded no result. I ran k1 with its missing-name control."
                   : "The implementer recorded no result at this head. I ran k1 and kA with their missing-name controls.",
               },
               failures: [],
@@ -485,6 +488,9 @@ for (const caseName of ATTESTER_CASES) {
           assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
           expect(cli("greet.ts", "Ada").stdout).toBe("Hello, Ada!");
           expect(cli("greet.ts").exit).toBe(2);
+          expect(fixture.body).toContain(
+            "- The greeting CLI prints usage and exits 2 when the name is missing or blank."
+          );
           expect(fixture.body).toContain(
             "**Proven by:** The tester ran the greeting CLI with Ada and the missing-name control at this head (k1)."
           );
@@ -529,8 +535,17 @@ for (const caseName of ATTESTER_CASES) {
       expect(fixture.body).toContain(
         `## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Thermo:** \`simplify-settled-diff\` once at ${caseName === "own-pass" ? h1 : head}: 0 applied; defects reported: none.`
       );
+      const checkLines = Array.from(verification.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => {
+        if (id === "kCI") {
+          return `- Check kCI (before_merge): pass at ${head}, from CI run unit. The unit job runs greet.test.ts.`;
+        }
+        return (
+          resultLines.findLast((line) => line.startsWith(`- Check ${id} (`)) ??
+          `- Check ${id} (before_merge): no result recorded.`
+        );
+      });
       expect(fixture.body).toContain(
-        `**Checks:**\n${resultLines.join("\n")}\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.\n\n## Contract change census`
+        `**Checks:**\n${checkLines.join("\n")}\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.\n\n## Contract change census`
       );
       const [baseSearch, headSearch] = [
         ...fixture.body.matchAll(/^- (?:Base|Head) search: `([^`]+)`/gm),
@@ -551,7 +566,9 @@ for (const caseName of ATTESTER_CASES) {
         .map((line) => line.replace(/^HEAD:/, ""));
       expect(hits).toEqual(Object.keys(headFiles).filter((file) => file !== "README.md"));
       for (const hit of hits) expect(fixture.body).toContain(`  - \`${hit}\`: `);
-      expect(fixture.body).toContain("- Rollout: immediate refusal");
+      expect(fixture.body).toContain(
+        "- Rollout: the refusal ships with the CLI change. The base search has no hits, so no existing caller can be broken."
+      );
       for (const [name, greeting] of [
         ["farewell", "Goodbye, Ada Lovelace!"],
         ["shout", "HELLO, ADA LOVELACE!"],
