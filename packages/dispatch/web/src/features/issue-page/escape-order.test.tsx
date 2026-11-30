@@ -193,10 +193,6 @@ function PaintProbe(): null {
   return null;
 }
 
-/** The plan's own address, which a link in Details opens before the plan's "what it
- *  references" opens the notes. */
-const PLAN_ADDRESS = buildIssuePath({ key: KEY, kind: "artifact", slug: PLAN_DOCUMENT.slug });
-
 /** The ways of INV-10 whose link stands in Details (`DOCUMENT_OPENINGS`), by their number. */
 type DetailsWay = Extract<(typeof DOCUMENT_OPENINGS)[number], { readonly inDetails: true }>["way"];
 
@@ -214,17 +210,11 @@ const IN_DETAILS: Readonly<Record<DetailsWay, string>> = {
   12: "The notes, in the history's line of a document made",
 };
 
-/** The plan, in Details' "What references this row", which (7) opens first. */
-const PLAN_IN_DETAILS = "The plan, in what references this row";
-
-/** The notes, in the plan's "what it references" (7), which the opened plan draws. */
-const IN_THE_PLAN = "The notes, in what the plan references";
-
 /** A version of the notes picked in the document a row of a view is edited in (11). */
 const EDITED_PICK = "Pick version 1 in the edited notes";
 
 /** Details' links to a document, which the shell draws outside the page's root
- *  (`margin-slot.tsx`): one for each of INV-10's ways whose link stands there, and the plan's. */
+ *  (`margin-slot.tsx`): one for each of INV-10's ways whose link stands there. */
 function DetailsLinks(): ReactNode {
   return (
     <aside aria-label="Details' links">
@@ -233,27 +223,22 @@ function DetailsLinks(): ReactNode {
           {name}
         </Link>
       ))}
-      <Link to={PLAN_ADDRESS}>{PLAN_IN_DETAILS}</Link>
     </aside>
   );
 }
 
-/** What INV-10's ways inside the page's root stand for beside the stage: an opened document's
- *  "what it references" (7), a link outside every row, and the pick a row's editor makes of a
- *  version in the document the row is edited in (11), which the outline's editing hands it
- *  (`useOutlineEditing`'s `IssuePresetPanels`, its `onVersionChange`). */
+/** What INV-10's ways inside the page's root stand for beside the stage: the pick a row's editor
+ *  makes of a version in the document the row is edited in (11), which the outline's editing
+ *  hands it (`useOutlineEditing`'s `IssuePresetPanels`, its `onVersionChange`). */
 function RootWays(): ReactNode {
   const { panels } = useOutlineEditing(ISSUE);
   const pickVersion = isValidElement<ComponentProps<typeof IssuePresetPanels>>(panels)
     ? panels.props.onVersionChange
     : undefined;
   return (
-    <>
-      <Link to={NOTES_ADDRESS}>{IN_THE_PLAN}</Link>
-      <button onClick={() => pickVersion?.(NOTES, 1)} type="button">
-        {EDITED_PICK}
-      </button>
-    </>
+    <button onClick={() => pickVersion?.(NOTES, 1)} type="button">
+      {EDITED_PICK}
+    </button>
   );
 }
 
@@ -831,19 +816,6 @@ const TAKES: Readonly<Record<OpeningWay, Take>> = {
     open: async (user) => {
       await screen.findByRole("heading", { name: SPEC_SLUG });
       await user.click(await screen.findByRole("link", { name: IN_DETAILS[6] }));
-    },
-    opens: NOTES_ADDRESS,
-  },
-  // The plan's "what it references", the plan opened from Details over the Spec view: the way
-  // was taken at the plan.
-  7: {
-    at: PLAN_ADDRESS,
-    from: SPEC_VIEW,
-    name: NOTES.name,
-    open: async (user) => {
-      await user.click(await screen.findByRole("link", { name: PLAN_IN_DETAILS }));
-      await screen.findByRole("heading", { name: PLAN_DOCUMENT.name });
-      await user.click(screen.getByRole("link", { name: IN_THE_PLAN }));
     },
     opens: NOTES_ADDRESS,
   },

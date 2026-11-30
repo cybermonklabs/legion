@@ -3576,13 +3576,12 @@ interface OpeningsSeed {
 /**
  * c-reference-block's issue - a requirement of the spec, and a document of tasks uploaded as an
  * ordinary document, one task of which serves the requirement - with what each of INV-10's ways
- * opens a document from: the tasks' version named, which the version control picks; notes that
- * reference the tasks, which their list of what they reference draws, made and then renamed in
- * the issue's history; a picture uploaded, which the history's run of uploads links; the spec's
- * version named, which a pinned address names and a gate waits on; a comment anchored to words of
- * the requirement that then change, so its card offers "View original text"; the requirement
- * citing the notes, which its row draws as a chip; and the Legion state of a gate wait on the
- * spec's named version.
+ * opens a document from: the tasks' version named, which the version control picks; notes made
+ * and then renamed in the issue's history; a picture uploaded, which the history's run of uploads
+ * links; the spec's version named, which a pinned address names and a gate waits on; a comment
+ * anchored to words of the requirement that then change, so its card offers "View original
+ * text"; the requirement citing the notes, which its row draws as a chip; and the Legion state of
+ * a gate wait on the spec's named version.
  */
 async function seedEveryOpening(): Promise<OpeningsSeed> {
   await createProject({ key: "CORE", name: "Core" });
@@ -3610,13 +3609,8 @@ async function seedEveryOpening(): Promise<OpeningsSeed> {
     name: "plan-one-plan.md",
   });
   await createNamedVersion(tasks.artifact.id, "The tasks as uploaded");
-  const tasksReference = buildDispatchReference({
-    key: issue.key,
-    kind: "artifact",
-    slug: tasks.artifact.slug,
-  });
   const notes = await createIssueArtifact(issue.key, {
-    content: `# Notes\n\nThe notes read ${tasksReference}.\n`,
+    content: "# Notes\n\nThe notes.\n",
     name: "notes.md",
   });
   const renamed = "renamed-notes.md";
@@ -3686,15 +3680,16 @@ async function seedEveryOpening(): Promise<OpeningsSeed> {
 // document to Documents' list, and Escape on the list returns to the address the way was taken
 // at: the Spec view for each way taken under it, the version (13) pinned included, Conversation
 // after a cold load (2), and the document the link stood in for a comment card's "View original
-// text" (6) and an opened document's list of what it references (7). A chip's document (14)
-// keeps the control that was on, and Escape returns to the chip's row with the focus on the
-// chip. At 1440 px on chromium and at 390 px on iphone.
-// SLOW(>=2s): fourteen ways at the project's width, each a load of the page or two and up to
+// text" (6). A chip's document (14) keeps the control that was on, and Escape returns to the
+// chip's row with the focus on the chip. An opened document's "References" region is no way of
+// the list: its links land on another page (`e2e/document-openings.ts`). At 1440 px on chromium
+// and at 390 px on iphone.
+// SLOW(>=2s): thirteen ways at the project's width, each a load of the page or two and up to
 // five Escapes, each waited out for up to 2 s.
 test("every way a document opens but a chip's makes Documents the active control @phone", async ({
   browser,
 }) => {
-  // Fourteen ways, each about the red row's one reference opened and left by Escape: the bound
+  // Thirteen ways, each about the red row's one reference opened and left by Escape: the bound
   // is the red row's 120 s for each four of them.
   test.setTimeout(420_000);
   await phase(browser, seedEveryOpening, async (page, seeded) => {
@@ -3794,15 +3789,6 @@ test("every way a document opens but a chip's makes Documents the active control
         }
         await original.click();
         return seeded.spec.address;
-      },
-      7: async () => {
-        await gotoIssue(page, notes);
-        await expect(openedEditor(page), "the notes' address opens no editor").toBeVisible();
-        await openedArtifact(page)
-          .getByRole("region", { name: "References" })
-          .getByRole("link", { exact: true, name: seeded.tasks.name })
-          .click();
-        return notes;
       },
       8: async () => {
         await underSpec();

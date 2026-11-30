@@ -34,9 +34,14 @@ export interface DocumentOpening {
  * INV-10's ways, each link and navigation of the new page's code to an address of kind
  * `artifact`, by INV-10's search: every way but a chip's (14) makes Documents the active control
  * and draws no Filter beside the document, and Escape on the list it closes to returns where the
- * way was taken (`back`). Each entry's type is its own, so a reader that keeps a step for each
- * way by its number (`OpeningWay`) is held by the typecheck to keep one for every entry and for
- * no other.
+ * way was taken (`back`). The search classes an opened document's "References" region
+ * (`IssueReferenceClosure.tsx`) as a link that lands on another page, as it does a node's block:
+ * the region draws the `members` of `GET /api/v1/issues/{key}/references`, which its description
+ * calls "the documents of links", and of `links` it says "the issue and its own content are in
+ * neither", so each of its links opens a document of another issue or of a project, on that
+ * page, and none is a way of this list. Each entry's type is its own, so a reader that keeps a
+ * step for each way by its number (`OpeningWay`) is held by the typecheck to keep one for every
+ * entry and for no other.
  */
 export const DOCUMENT_OPENINGS = [
   {
@@ -74,13 +79,6 @@ export const DOCUMENT_OPENINGS = [
     name: `a comment card's "View original text", beside the document it quotes`,
     source: "margin/ThreadCard.tsx",
     way: 6,
-  },
-  {
-    back: "document",
-    inDetails: false,
-    name: "an opened document's list of what it references",
-    source: "IssueReferenceClosure.tsx",
-    way: 7,
   },
   {
     back: "view",
