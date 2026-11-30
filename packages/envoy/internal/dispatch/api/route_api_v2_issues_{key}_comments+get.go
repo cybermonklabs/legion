@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Query: issueCommentsV2Query{},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: page[shapedComment]{},
+			Status: http.StatusOK, Response: page[commentV2]{},
 			Also: []routeAnswer{{Status: http.StatusNotModified}},
 		},
 		Refusals: listRefusals(issueMissingRefusal),

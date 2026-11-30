@@ -103,12 +103,13 @@ type sessionAnswersV2Query struct {
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
-// session and the window it was read over, to null where the request named none.
+// session and the window it was read over, to null where the request named none, each item as
+// /api/v2 answers it (sessionAnswerV2).
 type sessionAnswersV2 struct {
 	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
-	page[model.SessionAnswer]
+	page[sessionAnswerV2]
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
@@ -147,10 +148,13 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: pageOf(items, query.pageQuery)}
+	listed := pageOf(items, query.pageQuery)
 	if query.MaxChars != nil {
-		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
+		listed.Items = sessionAnswersWithin(listed.Items, *query.MaxChars)
 	}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[sessionAnswerV2]{
+		Items: newSessionAnswersV2(listed.Items), Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset,
+	}}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -293,14 +297,15 @@ type searchFiltersV2 struct {
 }
 
 // searchResultsV2 is GET /api/v2/search-results's answer: GET /api/v1/search/results's, its
-// results the envelope's items, and what describes the page beside them.
+// results the envelope's items, and what describes the page beside them, each hit and the reading
+// of the query as /api/v2 answers them (searchResultV2, searchQueryReadingV2).
 type searchResultsV2 struct {
-	page[model.SearchResult]
-	Reachable int                      `json:"reachable"`
-	TookMS    int64                    `json:"took_ms"`
-	Degraded  string                   `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading `json:"query"`
-	Filters   searchFiltersV2          `json:"filters"`
+	page[searchResultV2]
+	Reachable int                  `json:"reachable"`
+	TookMS    int64                `json:"took_ms"`
+	Degraded  string               `json:"degraded,omitempty"`
+	Query     searchQueryReadingV2 `json:"query"`
+	Filters   searchFiltersV2      `json:"filters"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
@@ -341,10 +346,13 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.until != nil {
 		filters.To = parameters.until.Format(time.RFC3339Nano)
 	}
+	results := newPage(response.Results, response.Total, query.pageQuery)
 	WriteJSON(w, http.StatusOK, searchResultsV2{
-		page:      newPage(response.Results, response.Total, query.pageQuery),
+		page: page[searchResultV2]{
+			Items: newSearchResultsV2(results.Items), Total: results.Total, Limit: results.Limit, Offset: results.Offset,
+		},
 		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: response.Query, Filters: filters,
+		Query: newSearchQueryReadingV2(response.Query), Filters: filters,
 	})
 }
 

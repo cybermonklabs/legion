@@ -114,6 +114,9 @@ type askWriteV2 struct {
 
 // askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
 // answers it (askWriteV2), the priority its issue resolves to, and the members include= adds.
+// Its wording, its anchor and its approval are the read's own (v2_cut_members.go), so a read at a
+// cut can leave out what the records at the cut do not give of them (asof.AbsentFields), and a
+// write's answer (askWriteV2) keeps its own (dispatch://INFRA-6278/spec R9).
 type askV2 struct {
 	askWriteV2
 	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
@@ -121,10 +124,40 @@ type askV2 struct {
 	// (dispatch://INFRA-6278/spec R9).
 	ResolvedPriority *int    `json:"resolved_priority"`
 	PriorityFrom     *string `json:"priority_from"`
-	// Thread is the ask's thread, with include=thread.
-	Thread *askThread `json:"thread,omitempty"`
+	// Question, Options, Multiple and Urgency are the ask's wording, which a cut leaves out where a
+	// restore changed it with no event (holdWording sets each).
+	Question *string `json:"question,omitempty"`
+	*AskOptionsV2
+	Multiple *bool   `json:"multiple,omitempty"`
+	Urgency  *string `json:"urgency,omitempty"`
+	// Anchor is the ask's anchor, null for none, and Approval what an approval ask names.
+	Anchor   *anchorV2      `json:"anchor"`
+	Approval *askApprovalV2 `json:"approval,omitempty"`
+	// Thread is the ask's thread, with include=thread: thread as read, answered once the request's
+	// reader has resolved its trees (answerThreadsV2).
+	Thread *askThreadV2 `json:"thread,omitempty"`
+	thread *askThread
 	// Mark is the caller's mark on the ask, with include=mark.
 	Mark *askMarkV2 `json:"mark,omitempty"`
+}
+
+// holdWording sets the members of the row that are the read's own from its ask, once its shape is
+// taken (shapedAsk.shape): the options are the shaped ones, whose trees the request's reader
+// resolves into them.
+func (row *askV2) holdWording() {
+	question, multiple, urgency := row.Ask.Question, row.Ask.Multiple, row.Ask.Urgency
+	row.Question, row.Multiple, row.Urgency = &question, &multiple, &urgency
+	row.AskOptionsV2 = &AskOptionsV2{Options: row.shapedAsk.Options}
+	row.Anchor = newAnchorV2(row.Ask.Anchor)
+	row.Approval = newAskApprovalV2(row.Ask.Approval)
+}
+
+// answerThreadsV2 answers the thread each row read (askV2.thread), once the request's reader has
+// resolved its trees.
+func answerThreadsV2(rows []askV2) {
+	for index := range rows {
+		rows[index].Thread = newAskThreadV2(rows[index].thread)
+	}
 }
 
 // askMarkV2 is the caller's own mark on an ask, as a mark of the caller's reads (the route map's
@@ -378,13 +411,14 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []ask
 		for index := range rows {
 			read := threads[rows[index].ID]
 			read.Answers = askAnswerReads(answers[rows[index].ID], reader)
-			rows[index].Thread = &read
+			rows[index].thread = &read
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
 		return err
 	}
 	reader.resolve()
+	answerThreadsV2(rows)
 	return nil
 }
 
@@ -435,7 +469,7 @@ func askV2Pointers(rows []askV2) []*model.Ask {
 // anchorAsksV2 fills in each row's anchor block position (anchorBlock).
 func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	for index := range rows {
-		position, err := s.anchorBlock(ctx, rows[index].Anchor)
+		position, err := s.anchorBlock(ctx, rows[index].Ask.Anchor)
 		if err != nil {
 			return err
 		}
@@ -458,6 +492,7 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 		// The row's shape is taken once the ask is final: loadAskDetails has just written the
 		// part ids of its options and of its answer into the row these fields stand in front of.
 		row.shape(reader)
+		row.holdWording()
 	}
 	return nil
 }

@@ -150,10 +150,11 @@ type commentReadV2Query struct {
 // commentReadV2 is GET /api/v2/comments/{id}'s answer (the route map's J4): the comment's own
 // fields at top level, as GET /api/v1/comments/{id} answers them under comment, its replies beside
 // them, and its blocks with include=blocks, which GET /api/v1/comments/{id}/blocks answered. It is
-// a type of its own (dispatch://INFRA-4071/spec R3).
+// a type of its own (dispatch://INFRA-4071/spec R3), each comment as a /api/v2 read answers one
+// (commentV2).
 type commentReadV2 struct {
-	shapedComment
-	Replies []shapedComment `json:"replies"`
+	commentV2
+	Replies []commentV2 `json:"replies"`
 	// Blocks are the comment's current blocks, with include=blocks.
 	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
 }
@@ -189,16 +190,17 @@ type messageReadV2Query struct {
 
 // messageThreadV2 is one conversation as /api/v2 reads of messages answer it (the route
 // map's J4): the root message's own fields at top level, with its delivery attempts, and every
-// message replying to it beside them. GET /api/v1's messageRead nests the root under message; this
-// is a type of its own (dispatch://INFRA-4071/spec R3).
+// message replying to it beside them, each as a /api/v2 read answers a message (messageV2). GET
+// /api/v1's messageRead nests the root under message; this is a type of its own
+// (dispatch://INFRA-4071/spec R3).
 type messageThreadV2 struct {
-	shapedMessage
-	Replies []shapedMessage `json:"replies"`
+	messageV2
+	Replies []messageV2 `json:"replies"`
 }
 
-// messageThreadOf is read as /api/v2 answers a conversation.
+// messageThreadOf is read, whose trees its reader has resolved, as /api/v2 answers a conversation.
 func messageThreadOf(read messageRead) messageThreadV2 {
-	return messageThreadV2{shapedMessage: read.Message, Replies: read.Replies}
+	return messageThreadV2{messageV2: newMessageV2(read.Message), Replies: newMessagesV2(read.Replies)}
 }
 
 // messageReadV2 is GET /api/v2/messages/{id}'s answer: the conversation, with the blocks of the
@@ -387,7 +389,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
+	answer := commentReadV2{commentV2: newCommentV2(read.Comment), Replies: newCommentsV2(read.Replies)}
 	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
 		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
 		if err != nil {
@@ -699,7 +701,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
+	encoded, err := encodeListAnswer(newPage(newCommentsV2(reads), listed.Total, query.pageQuery))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

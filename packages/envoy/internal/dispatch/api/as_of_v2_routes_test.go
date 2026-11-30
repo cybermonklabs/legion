@@ -8,11 +8,14 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -462,4 +465,605 @@ func TestAV2CutTokenReadsAtItsCutWhateverAsOfItSends(t *testing.T) {
 			t.Errorf("GET %s as %s with %s: %s", sent.target, token.name, sent.name, difference)
 		}
 	}
+}
+
+// absentOntoV2 is where the members that one /api/v1 row of kind answers can leave out at a cut
+// (asof.AbsentFields) stand in the answer of the /api/v2 route that answers it: each rewrite takes
+// a pointer whose leading segments are the first of its pair to the second, the longest that
+// matches whole segments; gone names each member the /api/v2 answer at a cut never holds, with why.
+type absentOntoV2 struct {
+	rewrites [][2]string
+	gone     map[string]string
+}
+
+// onto is pointer, a member of the /api/v1 row's answer, in the /api/v2 answer, and false for a
+// pointer no rewrite takes.
+func (mapping absentOntoV2) onto(pointer string) (string, bool) {
+	best := -1
+	for index, rewrite := range mapping.rewrites {
+		from := rewrite[0]
+		if (pointer == from || strings.HasPrefix(pointer, from+"/")) && (best < 0 || len(from) > len(mapping.rewrites[best][0])) {
+			best = index
+		}
+	}
+	if best < 0 {
+		return "", false
+	}
+	return mapping.rewrites[best][1] + strings.TrimPrefix(pointer, mapping.rewrites[best][0]), true
+}
+
+// absentAsItStands is the mapping of a row whose answer stands in the /api/v2 answer as it is, and
+// absentAsItems that of a row whose answer is an array of what the /api/v2 list holds as its items.
+var (
+	absentAsItStands = absentOntoV2{rewrites: [][2]string{{"", ""}}}
+	absentAsItems    = absentOntoV2{rewrites: [][2]string{{"/*", "/items/*"}}}
+	absentAsOneItem  = absentOntoV2{rewrites: [][2]string{{"", "/items/*"}}}
+	absentAsBlocks   = absentOntoV2{rewrites: [][2]string{{"/*", "/items/*/blocks/*"}}}
+)
+
+// theAbsentFieldsOntoV2 is, for each /api/v1 row of kind answers, where each member its answer can
+// leave out at a cut stands in the answer of its /api/v2 successor (step 9 of
+// dispatch://INFRA-6278/plan, "Members at a cut"), written out here rather than derived, so a member
+// moved in either answer is a decision made here: a list's rows are its items; the one document a
+// slug names, and its blocks, are a list's one item and that item's blocks; the one post or ask of
+// a single read is the answer itself, its replies beside it; the reach of an ask's route is its
+// thread's (include=thread), and that of an issue's route, with its claim's liveness, the issue's
+// reach (include=reach).
+var theAbsentFieldsOntoV2 = map[string]absentOntoV2{
+	"GET /api/v1/agents/{session_id}/answers":          absentAsItStands,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": absentAsOneItem,
+	"GET /api/v1/artifacts/{id}":                       absentAsItStands,
+	"GET /api/v1/artifacts/{id}/asks":                  absentAsItems,
+	"GET /api/v1/artifacts/{id}/comments":              absentAsItems,
+	"GET /api/v1/artifacts/{id}/events":                absentAsItems,
+	"GET /api/v1/artifacts/{id}/text":                  absentAsItStands,
+	"GET /api/v1/artifacts/{id}/versions/{number}":     absentAsItStands,
+	"GET /api/v1/asks/open":                            {rewrites: [][2]string{{"/asks/*", "/items/*"}}},
+	"GET /api/v1/asks/{id}": {rewrites: [][2]string{
+		{"/ask", ""}, {"/replies", "/thread/replies"}, {"/route_status", "/thread/route_status"},
+		{"/route_holder", "/thread/route_holder"}, {"/route_status_reason", "/thread/route_status_reason"},
+	}},
+	"GET /api/v1/comments/{id}":         {rewrites: [][2]string{{"/comment", ""}, {"/replies", "/replies"}}},
+	"GET /api/v1/comments/{id}/history": absentAsItStands,
+	"GET /api/v1/events/log":            absentAsItems,
+	"GET /api/v1/inbox": {rewrites: absentAsItems.rewrites, gone: map[string]string{
+		"/*/snoozed_until": "the caller's snooze is the caller's mark on /api/v2, include=mark, which answers a cut 400 AS_OF_NOT_SERVED",
+	}},
+	"GET /api/v1/issues":         {rewrites: [][2]string{{"/*", "/items/*"}, {"/issues/*", "/items/*"}}},
+	"GET /api/v1/issues/resolve": absentAsItStands,
+	"GET /api/v1/issues/{key}": {rewrites: [][2]string{
+		{"", ""}, {"/route_status", "/reach/route_status"}, {"/route_holder", "/reach/route_holder"},
+		{"/route_status_reason", "/reach/route_status_reason"}, {"/holder_state", "/reach/holder_state"},
+		{"/last_seen", "/reach/last_seen"}, {"/takeable_at", "/reach/takeable_at"},
+	}, gone: map[string]string{
+		"/pull_request": "GET /api/v2/issues/{key} answers no pull request",
+	}},
+	"GET /api/v1/issues/{key}/artifacts":                 absentAsItems,
+	"GET /api/v1/issues/{key}/artifacts/{slug}":          absentAsOneItem,
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":   absentAsBlocks,
+	"GET /api/v1/issues/{key}/asks":                      absentAsItems,
+	"GET /api/v1/issues/{key}/comments":                  absentAsItems,
+	"GET /api/v1/issues/{key}/events":                    absentAsItems,
+	"GET /api/v1/issues/{key}/messages":                  {rewrites: [][2]string{{"/*/message", "/items/*"}, {"/*/replies", "/items/*/replies"}}},
+	"GET /api/v1/issues/{key}/messages/{id}":             {rewrites: [][2]string{{"/message", ""}, {"/replies", "/replies"}}},
+	"GET /api/v1/issues/{key}/results":                   {rewrites: [][2]string{{"/checks", "/items"}}},
+	"GET /api/v1/messages/{id}":                          {rewrites: [][2]string{{"/message", ""}, {"/replies", "/replies"}}},
+	"GET /api/v1/messages/{id}/history":                  absentAsItStands,
+	"GET /api/v1/projects/{key}/artifacts":               absentAsItems,
+	"GET /api/v1/projects/{key}/artifacts/{slug}":        absentAsOneItem,
+	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": absentAsBlocks,
+	"GET /api/v1/search":                                 {rewrites: [][2]string{{"", ""}, {"/results", "/items"}}},
+	"GET /api/v1/search/results":                         {rewrites: [][2]string{{"", ""}, {"/results", "/items"}}},
+}
+
+// TestEveryAbsentFieldOfAnAnsweringV1RowMapsOntoItsV2Route holds the asof.AbsentFields entry of
+// each /api/v2 route that answers at a cut to the entries of the /api/v1 rows of kind answers that
+// name it as their successor, or as the route that answers for their deletion: each member such a
+// row can leave out stands in the /api/v2 entry at its pointer into the /api/v2 answer
+// (theAbsentFieldsOntoV2), with the same reason, but a member the /api/v2 answer at a cut never
+// holds; and the /api/v2 entry names no member that no such row names. So a /api/v2 answer at a cut
+// leaves out what the /api/v1 answer at the same cut leaves out, and names it in
+// Dispatch-As-Of-Absent by a pointer into its own answer.
+func TestEveryAbsentFieldOfAnAnsweringV1RowMapsOntoItsV2Route(t *testing.T) {
+	t.Parallel()
+	var problems []string
+	mapped := map[string]map[string]string{}
+	rows := 0
+	for _, declaration := range v1Declarations() {
+		if declaration.Method != http.MethodGet || declaration.Read.AsOf != asOfAnswers {
+			continue
+		}
+		rows++
+		v1 := declaration.Method + " " + declaration.Pattern
+		v2 := declaration.Successor.Method + " " + versionPrefix(apiV2) + declaration.Successor.Pattern
+		mapping, written := theAbsentFieldsOntoV2[v1]
+		if !written {
+			problems = append(problems, v1+": it answers at a cut, and theAbsentFieldsOntoV2 says nothing of where its members stand in "+v2)
+			continue
+		}
+		if _, held := asof.AbsentFields[v2]; !held {
+			problems = append(problems, fmt.Sprintf("%s: %s answers for it at a cut, and asof.AbsentFields holds no entry for %s", v1, v2, v2))
+		}
+		if mapped[v2] == nil {
+			mapped[v2] = map[string]string{}
+		}
+		for _, field := range asof.AbsentFields[v1] {
+			if _, gone := mapping.gone[field.Pointer]; gone {
+				continue
+			}
+			pointer, rewritten := mapping.onto(field.Pointer)
+			if !rewritten {
+				problems = append(problems, fmt.Sprintf("%s: no rewrite of theAbsentFieldsOntoV2 takes %s into %s", v1, field.Pointer, v2))
+				continue
+			}
+			mapped[v2][pointer] = field.Reason
+			index := slices.IndexFunc(asof.AbsentFields[v2], func(held asof.AbsentField) bool { return held.Pointer == pointer })
+			switch {
+			case index < 0:
+				problems = append(problems, fmt.Sprintf("%s leaves out %s at a cut, and asof.AbsentFields holds no %s for %s", v1, field.Pointer, pointer, v2))
+			case asof.AbsentFields[v2][index].Reason != field.Reason:
+				problems = append(problems, fmt.Sprintf("%s gives %s at %s another reason than %s gives %s:\n\t%q\n\t%q", v2, pointer,
+					v2, v1, field.Pointer, asof.AbsentFields[v2][index].Reason, field.Reason))
+			}
+		}
+		for pointer := range mapping.gone {
+			if !asof.Absent(v1, pointer) {
+				problems = append(problems, fmt.Sprintf("%s: theAbsentFieldsOntoV2 says %s has no member in %s, and %s leaves out no such member", v1, pointer, v2, v1))
+			}
+		}
+	}
+	for _, v2 := range slices.Sorted(maps.Keys(mapped)) {
+		for _, field := range asof.AbsentFields[v2] {
+			if _, named := mapped[v2][field.Pointer]; !named {
+				problems = append(problems, fmt.Sprintf("%s: asof.AbsentFields holds %s, which no /api/v1 row that it answers for leaves out", v2, field.Pointer))
+			}
+		}
+	}
+	t.Logf("mapped the members of %d /api/v1 rows of kind answers onto %d /api/v2 routes", rows, len(mapped))
+	if rows != 33 || len(mapped) != 24 {
+		problems = append(problems, fmt.Sprintf("%d /api/v1 rows of kind answers name %d /api/v2 routes, and R7 counts 33 and 24", rows, len(mapped)))
+	}
+	if len(problems) > 0 {
+		t.Errorf("the /api/v2 entries of asof.AbsentFields differ from the /api/v1 rows they answer for in %d ways:\n%s",
+			len(problems), strings.Join(problems, "\n"))
+	}
+}
+
+// v2AnswerSchema is the schema the /api/v2 document declares for the 200 answer of route, a GET
+// route by its mounted name, as JSON.
+func v2AnswerSchema(document map[string]any, route string) map[string]any {
+	_, pattern, _ := strings.Cut(route, " ")
+	return openAPIAt(document, "paths", pattern, "get", "responses", "200", "content", "application/json", "schema")
+}
+
+// openAPIMemberPlace is one schema of the document that declares the member a pointer names: where
+// it is, and whether it requires the member.
+type openAPIMemberPlace struct {
+	at       string
+	required bool
+}
+
+// openAPIMemberPlaces walks schema, a schema of document at at, to the member the pointer's
+// segments name, through each $ref, allOf, anyOf and oneOf arm and each array's items (a segment
+// *), and answers each schema that declares it, and whether that schema requires it. An object
+// that names other members and closes itself to the rest (additionalProperties false) declares no
+// member it does not name; one open to the rest, and a schema that says nothing of its value,
+// declares every member and requires none it does not name.
+func openAPIMemberPlaces(document, schema map[string]any, at string, segments []string) []openAPIMemberPlace {
+	var places []openAPIMemberPlace
+	if reference, refers := schema["$ref"].(string); refers {
+		path := strings.Split(strings.TrimPrefix(reference, "#/"), "/")
+		places = append(places, openAPIMemberPlaces(document, openAPIAt(document, path...), reference, segments)...)
+	}
+	for _, combinator := range []string{"allOf", "anyOf", "oneOf"} {
+		arms, _ := schema[combinator].([]any)
+		for index, arm := range arms {
+			if arm, isObject := arm.(map[string]any); isObject {
+				places = append(places, openAPIMemberPlaces(document, arm, fmt.Sprintf("%s/%s/%d", at, combinator, index), segments)...)
+			}
+		}
+	}
+	_, typed := schema["type"]
+	_, named := schema["properties"]
+	_, listed := schema["items"]
+	_, opened := schema["additionalProperties"]
+	_, refers := schema["$ref"]
+	_, combined := schema["allOf"]
+	_, either := schema["anyOf"]
+	_, one := schema["oneOf"]
+	if !typed && !named && !listed && !opened {
+		if !refers && !combined && !either && !one {
+			// A schema that says nothing of its value takes any member.
+			places = append(places, openAPIMemberPlace{at: at})
+		}
+		return places
+	}
+	segment := segments[0]
+	if segment == "*" {
+		if items, isObject := schema["items"].(map[string]any); isObject && (!typed || openAPITypeHolds(schema["type"], "array")) {
+			places = append(places, openAPIMemberPlaces(document, items, at+"/items", segments[1:])...)
+		}
+		return places
+	}
+	if typed && !openAPITypeHolds(schema["type"], "object") {
+		return places
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	if property, declared := properties[segment].(map[string]any); declared {
+		if len(segments) == 1 {
+			required, _ := schema["required"].([]any)
+			return append(places, openAPIMemberPlace{at: at, required: slices.Contains(required, any(segment))})
+		}
+		return append(places, openAPIMemberPlaces(document, property, at+"/properties/"+segment, segments[1:])...)
+	}
+	switch additional := schema["additionalProperties"].(type) {
+	case bool:
+		if additional {
+			places = append(places, openAPIMemberPlace{at: at})
+		}
+	case map[string]any:
+		if len(segments) == 1 {
+			places = append(places, openAPIMemberPlace{at: at})
+		} else {
+			places = append(places, openAPIMemberPlaces(document, additional, at+"/additionalProperties", segments[1:])...)
+		}
+	case nil:
+		places = append(places, openAPIMemberPlace{at: at})
+	}
+	return places
+}
+
+// absentListMembers are the members of a list's envelope that a list's answer always holds (R1.4
+// of dispatch://INFRA-2946/spec): an answer at a cut whose items or total the records at the cut do
+// not give is refused 400 AS_OF_NOT_SERVED, so they stay required.
+var absentListMembers = []string{"/items", "/total"}
+
+// TestEachMemberACutCanLeaveOutIsOptionalInTheV2Document holds each pointer of the asof.AbsentFields
+// entry of each /api/v2 route that answers at a cut to the committed /api/v2 document: the schema
+// of the route's 200 answer declares the member the pointer names, and no schema that declares it
+// requires it, so an answer at a cut that leaves it out holds to the document; but a list's items
+// and total, which stay required. Each route that answers at a cut has an entry, an empty one where
+// its answer at a cut leaves out nothing.
+func TestEachMemberACutCanLeaveOutIsOptionalInTheV2Document(t *testing.T) {
+	t.Parallel()
+	var document map[string]any
+	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
+		t.Fatalf("read the committed /api/v2 document: %v", err)
+	}
+	var problems []string
+	held := 0
+	for _, route := range slices.Sorted(maps.Keys(theInventorysV2Cuts)) {
+		fields, entered := asof.AbsentFields[route]
+		if !entered {
+			problems = append(problems, route+": it answers at a cut, and asof.AbsentFields holds no entry for it")
+			continue
+		}
+		schema := v2AnswerSchema(document, route)
+		if schema == nil {
+			problems = append(problems, route+": the document declares no JSON answer of it at 200")
+			continue
+		}
+		for _, field := range fields {
+			if slices.Contains(absentListMembers, field.Pointer) {
+				continue
+			}
+			held++
+			places := openAPIMemberPlaces(document, schema, route, strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/"))
+			if len(places) == 0 {
+				problems = append(problems, fmt.Sprintf("%s: the document declares no member at %s in its answer", route, field.Pointer))
+			}
+			for _, place := range places {
+				if place.required {
+					problems = append(problems, fmt.Sprintf("%s: %s requires the member at %s, which an answer at a cut can leave out", route, place.at, field.Pointer))
+				}
+			}
+		}
+	}
+	t.Logf("held %d pointers of %d routes to the /api/v2 document", held, len(theInventorysV2Cuts))
+	if len(problems) > 0 {
+		t.Errorf("the /api/v2 document requires %d members an answer at a cut can leave out, or declares none of them:\n%s",
+			len(problems), strings.Join(problems, "\n"))
+	}
+}
+
+// absentHolders are the places in answer, a decoded JSON answer, of each object that holds the
+// member pointer names: the object at its leading segments, each * standing for every element of an
+// array, by its pointer with each index written out. A member on the way that the answer leaves
+// out, or holds as null, holds nothing.
+func absentHolders(answer any, pointer string) map[string]map[string]any {
+	segments := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
+	holders := map[string]map[string]any{}
+	var walk func(value any, at string, rest []string)
+	walk = func(value any, at string, rest []string) {
+		if len(rest) == 0 {
+			if object, isObject := value.(map[string]any); isObject {
+				holders[at] = object
+			}
+			return
+		}
+		switch held := value.(type) {
+		case []any:
+			if rest[0] == "*" {
+				for index, element := range held {
+					walk(element, fmt.Sprintf("%s/%d", at, index), rest[1:])
+				}
+			}
+		case map[string]any:
+			if member, holds := held[rest[0]]; holds && rest[0] != "*" {
+				walk(member, at+"/"+rest[0], rest[1:])
+			}
+		}
+	}
+	walk(answer, "", segments[:len(segments)-1])
+	return holders
+}
+
+// theMembersOnlyACutLeavesOut are, by the schema of dispatch-openapi-v2.json that declares them,
+// the members an asof.AbsentFields entry of a /api/v2 route names that the document required
+// before a cut could leave them out (step 9 of dispatch://INFRA-6278/plan, "Members at a cut"):
+// every present answer that holds their object holds them. Every other member such an entry names
+// is one the present answer leaves out too where its object says nothing of it, as it did before:
+// a display tree without Dispatch-Trees, a member an include adds, an anchored block's place, an
+// event's payload, an unindexed ask's revision and part ids, a document's approval request.
+var theMembersOnlyACutLeavesOut = map[string][]string{
+	"AnchorV2":             {"block_id", "orphaned"},
+	"ArtifactBlockV2":      {"id", "references", "token"},
+	"AskApprovalV2":        {"documents"},
+	"AskThreadV2":          {"route_holder", "route_status", "route_status_reason"},
+	"AskV2":                {"multiple", "options", "question", "urgency"},
+	"BlockTableCellV2":     {"id"},
+	"BlockTableRowV2":      {"id"},
+	"CheckV2":              {"compared_with", "pass_stands", "sha256", "version"},
+	"CommentDeliveryV2":    {"created_at", "delivery", "envelope_id", "reply_id", "resolve_error", "session_id", "state"},
+	"CommentReadV2":        {"body"},
+	"CommentV2":            {"body"},
+	"ComponentsV2":         {"ids", "unknown"},
+	"IssueReachV2":         {"holder_state", "last_seen", "route_holder", "route_status", "route_status_reason", "takeable_at"},
+	"IssueSummaryV2":       {"route_holder", "route_status", "route_status_reason"},
+	"MessageDeliveryV2":    {"created_at", "delivery", "envelope_id", "reply_id", "requested_by", "session_id", "state"},
+	"MessageReadV2":        {"body"},
+	"MessageThreadV2":      {"body"},
+	"MessageV2":            {"body"},
+	"ReplyBlockV2":         {"removed", "text"},
+	"SearchQueryReadingV2": {"broadened"},
+	"SearchResultV2":       {"href", "snippet"},
+	"SessionAnswerAskV2":   {"question"},
+}
+
+// TestEachMemberACutCanLeaveOutIsInThePresentAnswer sends each step of the route tour of each
+// /api/v2 route that answers at a cut, at the present time, and reads directly an issue that holds
+// most objects those members are on, and holds each answer to each pointer of the route's
+// asof.AbsentFields entry whose member the document required before a cut could leave it out
+// (theMembersOnlyACutLeavesOut): wherever the object that holds the member is in the answer, the
+// member is in it. Then it reads, on /api/v2, an ask asked with no options, which takes one option,
+// and an issue that names no component: the ask's read and its issue's list answer multiple false
+// and options [], and the issue's read and the list of issues components.ids [], as they answered
+// before those members could be left out, so a member a cut can leave out is no member that leaves
+// out false or an empty list at the present.
+func TestEachMemberACutCanLeaveOutIsInThePresentAnswer(t *testing.T) {
+	t.Parallel()
+	var document map[string]any
+	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
+		t.Fatalf("read the committed /api/v2 document: %v", err)
+	}
+	held := map[string][]asof.AbsentField{}
+	reached := map[string]bool{}
+	for _, route := range slices.Sorted(maps.Keys(theInventorysV2Cuts)) {
+		fields, entered := asof.AbsentFields[route]
+		if !entered {
+			t.Errorf("%s answers at a cut, and asof.AbsentFields holds no entry for it, so no member of its present answer is held here", route)
+			continue
+		}
+		for _, field := range fields {
+			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
+			member := segments[len(segments)-1]
+			for _, place := range openAPIMemberPlaces(document, v2AnswerSchema(document, route), route, segments) {
+				schema, named := strings.CutPrefix(place.at, "#/components/schemas/")
+				if named && slices.Contains(theMembersOnlyACutLeavesOut[schema], member) {
+					reached[schema+"."+member] = true
+					if !slices.Contains(held[route], field) {
+						held[route] = append(held[route], field)
+					}
+				}
+			}
+		}
+	}
+	for _, schema := range slices.Sorted(maps.Keys(theMembersOnlyACutLeavesOut)) {
+		for _, member := range theMembersOnlyACutLeavesOut[schema] {
+			if !reached[schema+"."+member] {
+				t.Errorf("theMembersOnlyACutLeavesOut names %s of %s, which no pointer of an asof.AbsentFields entry of a /api/v2 route reaches", member, schema)
+			}
+		}
+	}
+	tour := newRouteTour(t)
+	exercised := map[string]int{}
+	// holdAnswer holds one 200 answer of route to the members the present must hold.
+	holdAnswer := func(t *testing.T, route string, response *httptest.ResponseRecorder) {
+		t.Helper()
+		var answer any
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("answered %s, which is no JSON: %v", response.Body.String(), err)
+		}
+		for _, field := range held[route] {
+			_, member := path.Split(field.Pointer)
+			holders := absentHolders(answer, field.Pointer)
+			for _, at := range slices.Sorted(maps.Keys(holders)) {
+				exercised[route+" "+field.Pointer]++
+				if _, holds := holders[at][member]; !holds {
+					t.Errorf("at the present time %s holds the object at %s with no %s, which only a cut leaves out (%s): %s",
+						route, cmp.Or(at, "/"), member, field.Pointer, response.Body.String())
+				}
+			}
+		}
+	}
+	for _, step := range tourSteps() {
+		if step.Method != http.MethodGet || len(held[step.route()]) == 0 {
+			continue
+		}
+		t.Run(step.name(), func(t *testing.T) {
+			response := tour.send(t, tour.stepRoute(t, step), step.Setup(t, tour), "")
+			if response.Code != step.Status {
+				t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+			}
+			holdAnswer(t, step.route(), response)
+		})
+	}
+	// The tour's steps hold few of the objects these members are on: an issue that holds them reads
+	// them directly, with a mentioned comment's attempts, an anchored suggestion, a reply to a block
+	// and an ask's thread, a message answered by its session, a check with a result, an approval
+	// request, an ask with options, and a document with a table.
+	t.Run("an issue that holds every object", func(t *testing.T) {
+		alice := tourPerson("alice")
+		issue := tour.issue(t)
+		project, _, _ := strings.Cut(issue.Key, "-")
+		tour.issueDocument(t, issue.Key, "table.md", "# Table\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+		tour.suggestion(t, issue, true)
+		mentioned := tour.mentionedComment(t, issue)
+		tour.askThreadComment(t, issue)
+		if asked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			"question": "Which options?", "options": []map[string]any{{"label": "One"}, {"label": "Two"}}, "multiple": true, "urgency": "high",
+		}, "alice"); asked.Code != http.StatusCreated {
+			t.Fatalf("ask with options: %d %s", asked.Code, asked.Body.String())
+		}
+		message := tour.answeredMessage(t, issue)
+		tour.result(t, issue)
+		tour.claim(t, issue)
+		answered := tour.ask(t, issue)
+		awaitBackgroundWrites(t, tour.served)
+		if replied := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "A reply to a block.", "reply_to": mentioned, "reply_to_block": "b1",
+		}, "alice"); replied.Code != http.StatusCreated {
+			t.Fatalf("reply to a block of %s: %d %s", mentioned, replied.Code, replied.Body.String())
+		}
+		if requested := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+issue.Document+"/approval-requests",
+			map[string]any{"actor": map[string]any{"kind": "session", "id": tourSession}}); requested.Code != http.StatusCreated {
+			t.Fatalf("approval request on %s: %d %s", issue.Document, requested.Code, requested.Body.String())
+		}
+		if answer := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "Go west."}, "alice"); answer.Code != http.StatusOK {
+			t.Fatalf("answer %s: %d %s", answered, answer.Code, answer.Body.String())
+		}
+		awaitBackgroundWrites(t, tour.served)
+		ids := func(target string) []string {
+			t.Helper()
+			var listed []struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(dispatchRequest(t, tour.handler, http.MethodGet, target, nil, "alice").Body.Bytes(), &listed); err != nil {
+				t.Fatalf("list %s: %v", target, err)
+			}
+			read := make([]string, len(listed))
+			for index := range listed {
+				read[index] = listed[index].ID
+			}
+			return read
+		}
+		read := func(pattern string, wildcards map[string]string, query url.Values) {
+			t.Helper()
+			route := tour.requireMounted(t, http.MethodGet, pattern)
+			response := tour.send(t, route, tourRequest{Path: wildcards, Query: query, As: alice}, "")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s answered %d %s", pattern, response.Code, response.Body.String())
+			}
+			holdAnswer(t, route.Method+" "+route.Pattern, response)
+		}
+		key := map[string]string{"key": issue.Key}
+		read("/issues/{key}", key, url.Values{"include": {"open_asks,reach"}})
+		read("/issues", nil, url.Values{"project": {project}})
+		read("/issues/{key}/comments", key, nil)
+		for _, comment := range ids("/api/v1/issues/" + issue.Key + "/comments") {
+			read("/comments/{id}", map[string]string{"id": comment}, nil)
+		}
+		read("/issues/{key}/asks", key, url.Values{"include": {"thread"}})
+		read("/asks", nil, url.Values{"project": {project}, "state": {"all"}, "include": {"thread"}})
+		for _, ask := range ids("/api/v1/issues/" + issue.Key + "/asks") {
+			read("/asks/{id}", map[string]string{"id": ask}, url.Values{"include": {"thread"}})
+		}
+		read("/issues/{key}/messages", key, nil)
+		read("/messages/{id}", map[string]string{"id": message}, nil)
+		read("/issues/{key}/checks", key, nil)
+		read("/issues/{key}/artifacts", key, url.Values{"include": {"blocks"}})
+		for _, document := range ids("/api/v1/issues/" + issue.Key + "/artifacts") {
+			read("/artifacts/{id}", map[string]string{"id": document}, url.Values{"include": {"text,blocks"}})
+		}
+		read("/search-results", nil, url.Values{"q": {"options"}})
+		read("/agents/{session_id}/answers", map[string]string{"session_id": tourSession}, nil)
+	})
+	var unexercised []string
+	pointers := 0
+	for _, route := range slices.Sorted(maps.Keys(held)) {
+		for _, field := range held[route] {
+			pointers++
+			if exercised[route+" "+field.Pointer] == 0 {
+				unexercised = append(unexercised, route+" "+field.Pointer)
+			}
+		}
+	}
+	t.Logf("held %d pointers of %d routes to the present answers; no answer holds the object of %d of them:\n\t%s",
+		pointers, len(held), len(unexercised), strings.Join(unexercised, "\n\t"))
+
+	t.Run("multiple false, no options, no components", func(t *testing.T) {
+		issue := tour.issue(t)
+		ask := tour.ask(t, issue)
+		project, _, _ := strings.Cut(issue.Key, "-")
+		read := func(pattern string, wildcards map[string]string, query url.Values) map[string]any {
+			t.Helper()
+			response := tour.send(t, tour.requireMounted(t, http.MethodGet, pattern), tourRequest{Path: wildcards, Query: query, As: tourPerson("alice")}, "")
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s answered %d %s", pattern, response.Code, response.Body.String())
+			}
+			var answer map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("GET %s answered %s, which is no JSON object: %v", pattern, response.Body.String(), err)
+			}
+			return answer
+		}
+		onlyItem := func(what string, answer map[string]any) map[string]any {
+			t.Helper()
+			items, _ := answer["items"].([]any)
+			if len(items) != 1 {
+				t.Fatalf("%s lists %d items, want the one: %v", what, len(items), answer)
+			}
+			item, _ := items[0].(map[string]any)
+			return item
+		}
+		member := func(what string, object map[string]any, names ...string) any {
+			t.Helper()
+			value := any(object)
+			for _, name := range names {
+				held, isObject := value.(map[string]any)
+				if !isObject {
+					t.Errorf("%s holds no object around %s: %v", what, name, object)
+					return nil
+				}
+				next, holds := held[name]
+				if !holds {
+					t.Errorf("%s holds no %s, which only a cut leaves out: %v", what, strings.Join(names, "."), object)
+					return nil
+				}
+				value = next
+			}
+			return value
+		}
+		asks := map[string]map[string]any{
+			"GET /api/v2/asks/{id}":         read("/asks/{id}", map[string]string{"id": ask}, nil),
+			"GET /api/v2/issues/{key}/asks": onlyItem("GET /api/v2/issues/{key}/asks", read("/issues/{key}/asks", map[string]string{"key": issue.Key}, nil)),
+		}
+		for _, what := range slices.Sorted(maps.Keys(asks)) {
+			if multiple := member(what, asks[what], "multiple"); multiple != false {
+				t.Errorf("%s answers multiple %v of an ask asked with no options, want false", what, multiple)
+			}
+			if options, isList := member(what, asks[what], "options").([]any); !isList || len(options) != 0 {
+				t.Errorf("%s answers options %v of an ask asked with none, want []", what, asks[what]["options"])
+			}
+		}
+		issues := map[string]map[string]any{
+			"GET /api/v2/issues/{key}": read("/issues/{key}", map[string]string{"key": issue.Key}, nil),
+			"GET /api/v2/issues":       onlyItem("GET /api/v2/issues", read("/issues", nil, url.Values{"project": {project}})),
+		}
+		for _, what := range slices.Sorted(maps.Keys(issues)) {
+			if ids, isList := member(what, issues[what], "components", "ids").([]any); !isList || len(ids) != 0 {
+				t.Errorf("%s answers components %v of an issue that names none, want ids []", what, issues[what]["components"])
+			}
+		}
+	})
 }

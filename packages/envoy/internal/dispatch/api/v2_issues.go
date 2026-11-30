@@ -249,6 +249,9 @@ type issueReadV2Query struct {
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
 	model.Issue
+	// Components is the issue's component attachment as /api/v2 answers it, whose lists a cut
+	// leaves out where the present component model alone gives them (componentsV2).
+	Components componentsV2 `json:"components"`
 	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none, with
 	// include=blocks: the issue_links rows blocked_by reads, read by their target
 	// (issueBlocksStatement). It comes before the lists below, so a reader that keeps only the start
@@ -283,10 +286,11 @@ type issueReadV2 struct {
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
 // now, and what state the session holding its claim is in, each member null where there is none
-// or the listener did not answer.
+// or the listener did not answer. Each is carried by an embedded pointer, so a cut, which reads no
+// listener, leaves them out.
 type issueReachV2 struct {
-	model.IssueRouteReach
-	model.IssueClaimLiveness
+	*model.IssueRouteReach
+	*model.IssueClaimLiveness
 }
 
 // patchIssueV2Input is PATCH /api/v2/issues/{key}'s body: updateIssueInput's members, and the
@@ -536,10 +540,26 @@ type issueChecksV2Query struct {
 // compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
-// (R3).
+// (R3). Its version, its digest, what it is compared with and whether a pass stands are its own
+// (newCheckV2), so a cut, which reads no GitHub and no undated block index, leaves them out; what
+// it is compared with is never nil at the present (comparison.bases).
 type checkV2 struct {
 	model.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	ComparedNothing string                 `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	Version         *int                   `json:"version,omitempty"`
+	SHA256          *string                `json:"sha256,omitempty"`
+	ComparedWith    []model.CheckBasis     `json:"compared_with,omitzero"`
+	PassStands      *model.CheckPassStands `json:"pass_stands,omitempty"`
+}
+
+// newCheckV2 is check as GET /api/v2/issues/{key}/checks answers it, compared with nothing for
+// comparedNothing.
+func newCheckV2(check model.CheckBlock, comparedNothing string) checkV2 {
+	version, digest, passStands := check.Version, check.SHA256, check.PassStands
+	return checkV2{
+		CheckBlock: check, ComparedNothing: comparedNothing, Version: &version, SHA256: &digest,
+		ComparedWith: check.ComparedWith, PassStands: &passStands,
+	}
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -686,10 +706,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
-		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+		WriteJSON(w, http.StatusOK, newPage(newIssueSummariesV2(issues), total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(newIssueSummariesV2(issues), filters.pageQuery))
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -731,7 +751,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue, Artifacts: artifacts}
+	answer := issueReadV2{Issue: parts.issue, Components: newComponentsV2(parts.issue.Components), Artifacts: artifacts}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
 	}
@@ -761,11 +781,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		// One roster read serves both, as GET /api/v1/issues/{key} reads it, and an issue with
 		// neither a route nor a session's claim costs no listener call.
-		reach := issueReachV2{}
+		reach := issueReachV2{IssueRouteReach: &model.IssueRouteReach{}, IssueClaimLiveness: &model.IssueClaimLiveness{}}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
 			roster := s.routeRosterOrUnknown(r.Context())
-			reach.IssueRouteReach = roster.reach(parts.issue.Route)
-			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
+			*reach.IssueRouteReach = roster.reach(parts.issue.Route)
+			*reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
 		answer.Reach = &reach
 	}
@@ -1094,7 +1114,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
-		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
+		checks[index] = newCheckV2(check, comparedNothingV2(r.Context(), reader, check))
 	}
 	WriteJSON(w, http.StatusOK, issueChecksV2{
 		page: pageOf(checks, query.pageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,

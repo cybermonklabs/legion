@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -20,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		TimeFields: v2IssueTimes, CrossProject: true,
 		Query:       issueListV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[model.IssueSummary]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[issueSummaryV2]{}},
 		List:        v2IssueList,
 		Authorities: []authorityRule{issuePinnedAuthority},
 		Refusals:    issueListRefusals(issueRefInvalidRefusal),

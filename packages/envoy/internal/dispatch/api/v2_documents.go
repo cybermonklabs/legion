@@ -235,8 +235,8 @@ type artifactV2 struct {
 	// A pointer with no omitempty: the member is on every row, required and nullable.
 	Unsettled *bool `json:"unsettled"`
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
-	// from where include names text too.
-	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	// from where include names text too, each as /api/v2 answers a block (artifactBlockV2).
+	Blocks *[]artifactBlockV2 `json:"blocks,omitempty"`
 }
 
 // artifactV2Include is what include= adds to each document row.
@@ -288,7 +288,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			if err != nil {
 				return nil, err
 			}
-			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
+			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, newArtifactBlocksV2(text.Blocks)
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -299,7 +299,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			if blocks == nil {
 				blocks = []model.ArtifactBlock{}
 			}
-			row.Blocks = &blocks
+			row.Blocks = newArtifactBlocksV2(&blocks)
 		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
@@ -760,7 +760,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query))
+	encoded, err := encodeListAnswer(newPage(newCommentsV2(reads), listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

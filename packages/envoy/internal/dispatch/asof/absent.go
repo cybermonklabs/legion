@@ -107,6 +107,16 @@ const (
 //
 // The comment beside a route whose entry names no member of an ask's wording says why the route
 // gives none that can be unknown at the cut.
+//
+// Each /api/v2 route that answers at a cut (R7 of dispatch://INFRA-6278/spec) holds the members
+// of the /api/v1 rows of kind answers that name it as their successor, or as the route that answers
+// for their deletion, each at its pointer into the /api/v2 answer and with its reason: a list's
+// rows are its items, the one row of a single read is the answer itself, the reach of an issue's
+// route and its claim's liveness are its read's reach (include=reach), and an ask's thread is its
+// thread (include=thread). Two members of those rows have no /api/v2 member at a cut: the pull
+// request of an issue read, which GET /api/v2/issues/{key} does not answer, and the snooze of an
+// inbox row, which is the caller's mark (include=mark), a form a cut refuses. Each member such an
+// entry names is optional in the /api/v2 document, and is in each present answer that holds it now.
 var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/issues/{key}": slices.Concat([]AbsentField{
 		{"/route_status", reasonLiveness},
@@ -134,9 +144,9 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/issues/resolve": {},
 
 	// An ask event's payload gives the wording that the event wrote, which is a record.
-	"GET /api/v1/issues/{key}/events":   eventLogFields(),
-	"GET /api/v1/artifacts/{id}/events": eventLogFields(),
-	"GET /api/v1/events/log":            eventLogFields(),
+	"GET /api/v1/issues/{key}/events":   eventLogFields("/*"),
+	"GET /api/v1/artifacts/{id}/events": eventLogFields("/*"),
+	"GET /api/v1/events/log":            eventLogFields("/*"),
 
 	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
 	// and the text of the block that a reply names, a part of an ask too, is left out at every cut
@@ -203,8 +213,97 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},
 	},
 
-	"GET /api/v1/search":         searchFields(),
-	"GET /api/v1/search/results": searchFields(),
+	"GET /api/v1/search":         searchFields("/results/*"),
+	"GET /api/v1/search/results": searchFields("/results/*"),
+
+	// GET /api/v1/issues/{key}, with the reach of the issue's route and its claim's liveness under
+	// reach (include=reach). GET /api/v2/issues/{key} answers no pull request.
+	"GET /api/v2/issues/{key}": slices.Concat([]AbsentField{
+		{"/reach/route_status", reasonLiveness},
+		{"/reach/route_holder", reasonLiveness},
+		{"/reach/route_status_reason", reasonLiveness},
+		{"/reach/holder_state", reasonLiveness},
+		{"/reach/last_seen", reasonLiveness},
+		{"/reach/takeable_at", reasonLiveness},
+		{"/design_gates", reasonNoEvent},
+		{"/referenced_by_count", reasonGraph},
+		{"/open_asks/*/referenced_by_count", reasonGraph},
+		{"/components/ids", reasonComponents},
+		{"/components/unknown", reasonComponents},
+		{"/open_asks/*/revision", reasonParts},
+		{"/open_asks/*/options/*/id", reasonParts},
+		{"/open_asks/*/answer/id", reasonParts},
+		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
+		{"/open_asks/*/approval/documents", reasonMigrationFill},
+		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
+	}, documentFields("/artifacts/*"), askWordingFields("/open_asks/*")),
+	// GET /api/v1/issues, both its unpaged and its paged listing, and GET /api/v1/issues/resolve.
+	"GET /api/v2/issues": issueListingFields("/items/*"),
+
+	"GET /api/v2/issues/{key}/events":   eventLogFields("/items/*"),
+	"GET /api/v2/artifacts/{id}/events": eventLogFields("/items/*"),
+	"GET /api/v2/events":                eventLogFields("/items/*"),
+
+	"GET /api/v2/issues/{key}/comments":   commentFields("/items/*"),
+	"GET /api/v2/artifacts/{id}/comments": commentFields("/items/*"),
+	// GET /api/v1/comments/{id}, the comment's own members at the top.
+	"GET /api/v2/comments/{id}": slices.Concat(commentFields(""), commentFields("/replies/*"), []AbsentField{
+		{"/anchor_block", reasonAnchorBlock},
+	}),
+	"GET /api/v2/comments/{id}/corrections": {},
+	"GET /api/v2/messages/{id}/corrections": {},
+	// GET /api/v1/issues/{key}/messages, each thread's root message's members at the top of its item.
+	"GET /api/v2/issues/{key}/messages": slices.Concat(messageFields("/items/*"), messageFields("/items/*/replies/*")),
+	// GET /api/v1/messages/{id} and GET /api/v1/issues/{key}/messages/{id}, the root message's
+	// members at the top.
+	"GET /api/v2/messages/{id}": slices.Concat(messageFields(""), messageFields("/replies/*")),
+
+	// GET /api/v1/issues/{key}/asks, each ask's thread with include=thread.
+	"GET /api/v2/issues/{key}/asks":   slices.Concat(askFields("/items/*"), routeReachFields("/items/*/thread"), commentFields("/items/*/thread/replies/*")),
+	"GET /api/v2/artifacts/{id}/asks": askFields("/items/*"),
+	// GET /api/v1/asks/{id}, the ask's own members at the top and its thread with include=thread.
+	"GET /api/v2/asks/{id}": slices.Concat(askFields(""), routeReachFields("/thread"), commentFields("/thread/replies/*"), []AbsentField{
+		{"/anchor_block", reasonAnchorBlock},
+	}),
+	// GET /api/v1/asks/open and GET /api/v1/inbox, each ask's thread with include=thread. The
+	// inbox's snooze is the caller's mark, include=mark, which a cut refuses.
+	"GET /api/v2/asks": slices.Concat(askFields("/items/*"), routeReachFields("/items/*/thread"), commentFields("/items/*/thread/replies/*")),
+	"GET /api/v2/agents/{session_id}/answers": {
+		{"/items", reasonSessionPublication},
+		{"/items/*/ask/question", reasonAskWording},
+		{"/total", reasonSessionPublication},
+	},
+
+	// GET /api/v1/issues/{key}/artifacts, GET /api/v1/issues/{key}/artifacts/{slug} (slug=) and GET
+	// /api/v1/issues/{key}/artifacts/{slug}/blocks (slug= with include=blocks), and the same three
+	// of a project (issue=none).
+	"GET /api/v2/issues/{key}/artifacts":   slices.Concat(documentFields("/items/*"), blockFields("/items/*/blocks/*")),
+	"GET /api/v2/projects/{key}/artifacts": slices.Concat(documentFields("/items/*"), blockFields("/items/*/blocks/*")),
+	// GET /api/v1/agents/{session_id}/artifacts/{slug} (slug=).
+	"GET /api/v2/agents/{session_id}/artifacts": documentFields("/items/*"),
+	// GET /api/v1/artifacts/{id}, and GET /api/v1/artifacts/{id}/text (include=text, and its blocks
+	// with include=blocks).
+	"GET /api/v2/artifacts/{id}": slices.Concat(documentFields(""), []AbsentField{
+		{"/token", reasonNoToken},
+	}, blockFields("/blocks/*")),
+	"GET /api/v2/artifacts/{id}/versions/{number}": {},
+
+	// GET /api/v1/issues/{key}/results, its checks the items.
+	"GET /api/v2/issues/{key}/checks": {
+		{"/items/*/compared_with", reasonGitHub},
+		{"/items/*/compared_nothing", reasonGitHub},
+		{"/items/*/pass_stands", reasonGitHub},
+		{"/items/*/ci", reasonGitHub},
+		{"/items/*/results/*/commit_stands", reasonGitHub},
+		{"/items/*/results/*/currency", reasonGitHub},
+		{"/items/*/results/*/not_counted", reasonCurrentDeploy},
+		{"/items/*/version", reasonUndatedBlockIndex},
+		{"/items/*/sha256", reasonUndatedBlockIndex},
+		{"/items/*/results/*/check_words_moved", reasonUndatedBlockIndex},
+	},
+
+	// GET /api/v1/search and GET /api/v1/search/results, the results the items.
+	"GET /api/v2/search-results": searchFields("/items/*"),
 }
 
 // issueListingFields are the fields of an issue in the listing, each issue at prefix.
@@ -218,15 +317,15 @@ func issueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// eventLogFields are the fields of an event of the three event logs. A deleted post's own
-// events lose their body, as attachPostMarks marks them.
-func eventLogFields() []AbsentField {
+// eventLogFields are the fields of an event of the three event logs, each event at prefix. A
+// deleted post's own events lose their body, as attachPostMarks marks them.
+func eventLogFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{"/*/payload/referenced_by_count", reasonGraph},
-		{"/*/payload/revision", reasonParts},
-		{"/*/payload/options/*/id", reasonParts},
-		{"/*/payload/answer/id", reasonParts},
-		{"/*/payload/body", reasonBody},
+		{prefix + "/payload/referenced_by_count", reasonGraph},
+		{prefix + "/payload/revision", reasonParts},
+		{prefix + "/payload/options/*/id", reasonParts},
+		{prefix + "/payload/answer/id", reasonParts},
+		{prefix + "/payload/body", reasonBody},
 	}
 }
 
@@ -346,19 +445,19 @@ func blockFields(prefix string) []AbsentField {
 	}
 }
 
-// searchFields are the fields of a search answer. An ask hit's href links the ask's typed block
-// only while the block is a node of the reference graph, which is the graph now: it is left out
-// where the block's document changed after the cut. An ask hit's snippet, and its tree in an
-// answer with display trees, come from the keyword table's version of the ask at the cut, which
-// holds the wording of the ask's newest event at the cut: they are left out where the ask's
-// wording at the cut no record gives (AsksWordingUnknownStatement). The plan's list names the
+// searchFields are the fields of a search answer, each result at results. An ask hit's href links
+// the ask's typed block only while the block is a node of the reference graph, which is the graph
+// now: it is left out where the block's document changed after the cut. An ask hit's snippet, and
+// its tree in an answer with display trees, come from the keyword table's version of the ask at the
+// cut, which holds the wording of the ask's newest event at the cut: they are left out where the
+// ask's wording at the cut no record gives (AsksWordingUnknownStatement). The plan's list names the
 // snippet tree, and not the snippet.
-func searchFields() []AbsentField {
+func searchFields(results string) []AbsentField {
 	return []AbsentField{
 		{"/query/broadened", reasonBroadened},
-		{"/results/*/href", reasonGraph},
-		{"/results/*/snippet", reasonAskWording},
-		{"/results/*/snippet_tree", reasonAskWording},
+		{results + "/href", reasonGraph},
+		{results + "/snippet", reasonAskWording},
+		{results + "/snippet_tree", reasonAskWording},
 	}
 }
 
