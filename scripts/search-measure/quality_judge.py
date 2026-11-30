@@ -28,6 +28,10 @@ OPENAI_SECOND_JUDGE = "claude-opus-5-5"
 _FIELDS = re.compile(r"\{(query|project|context|item_text)\}")
 # The waits before each new try of a judge call the gateway throttled, failed or did not answer.
 _GATEWAY_WAITS = (2, 5, 15, 30, 60)
+# The judge's answer budget. The gateway's Claude models think before they answer, and the thinking
+# counts against max_tokens: at 300, 33 of 936 calls of the production run of 2026-11-30 ended at
+# the budget with no answer or a cut one, and a few thousand leaves room for both.
+_MAX_TOKENS = 4096
 
 
 class GatewayUnavailable(Exception):
@@ -210,7 +214,7 @@ def _gateway_grade(judge, user, gateway_url, key_env):
         raise ScoreRefused("give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL")
     if not key or "\r" in key or "\n" in key:
         raise ScoreRefused(f"set the gateway key environment variable {key_env}")
-    payload = json.dumps({"model": judge.model, "max_tokens": 300, "messages": [
+    payload = json.dumps({"model": judge.model, "max_tokens": _MAX_TOKENS, "messages": [
         {"role": "system", "content": judge.prompt.system}, {"role": "user", "content": user},
     ]}).encode()
     request = Request(url.rstrip("/") + "/v1/chat/completions", data=payload, method="POST",
@@ -268,7 +272,13 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
     data, token = artifacts.read_judgments(judge.filename)
     judgments = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename)
     local = _read_judgments(extra, judge.model, judge.prompt.hash, label=judge.filename)
-    missing = [pair for pair in candidates if pair not in stored and pair not in judgments and pair not in local]
+    # A pair recorded unjudged holds no grade, so a later run asks for it again: the cause can be
+    # the call's and not the pair's (a budget the answer outran).
+    def graded(rows, pair):
+        return pair in rows and rows[pair]["grade"] is not None
+
+    missing = [pair for pair in candidates
+               if pair not in stored and not graded(judgments, pair) and not graded(local, pair)]
 
     def grade(pair):
         qid, key = pair

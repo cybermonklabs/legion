@@ -235,7 +235,6 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
         for payload in self.calls:
             self.assertEqual(payload["model"], SET_MODEL)
-            self.assertEqual(payload["max_tokens"], 300)
             self.assertEqual([message["role"] for message in payload["messages"]], ["system", "user"])
             self.assertEqual(payload["messages"][0]["content"], "Give each parcel result a grade.")
             self.assertIn(context()["text"], payload["messages"][1]["content"])
@@ -319,7 +318,7 @@ class JudgeTest(unittest.TestCase):
                               ("cohere-rerank", "cohere"), ("voyage-v3", "voyage"), ("qwen3", "alibaba")):
             self.assertEqual(model_family(model), family)
 
-    def test_malformed_is_retried_once_and_rank_is_closed(self):
+    def test_malformed_is_retried_once_then_asked_again_by_a_later_run(self):
         self.script.extend([(200, '{"score": true}'), (200, self.key)])
         out, _ = self.score(line=answer("A001", EXTRA_A, ITEM))
         self.assertEqual(len(self.calls), 2)
@@ -329,10 +328,14 @@ class JudgeTest(unittest.TestCase):
         [row] = map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines())
         self.assertIsNone(row["grade"])
         self.assertEqual(row["unjudged"], "malformed answer")
+        # An unjudged pair holds no grade: the next run asks for it again and keeps the grade.
         self.calls.clear()
         out, _ = self.score(line=answer("A001", EXTRA_A, ITEM))
-        self.assertEqual(self.calls, [])
-        self.assertIn("0 judge calls; 1 unjudged pairs", out)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("1 judge calls; 0 unjudged pairs", out)
+        [row] = map(json.loads, self.artifact(SET_MODEL, version=2).read_bytes().splitlines())
+        self.assertEqual((row["item"], row["grade"]), (EXTRA_A, 2))
+        self.assertNotIn("unjudged", row)
 
     def test_local_extra_grade_does_not_switch_default_judging_off(self):
         local = self.directory / "local.jsonl"
