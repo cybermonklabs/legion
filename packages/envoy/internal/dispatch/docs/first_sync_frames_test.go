@@ -156,16 +156,6 @@ func answerFrames(t *testing.T, frames []roomFrame) []roomFrame {
 	return answer
 }
 
-// renderedRoom is doc's rendering, the markdown an upload of the document would carry.
-func renderedRoom(t *testing.T, doc *crdt.Doc) string {
-	t.Helper()
-	markdown, err := renderDocument(doc)
-	if err != nil {
-		t.Fatalf("render the document: %v", err)
-	}
-	return markdown
-}
-
 // pastedItem is the one text item the document of the row below holds that no frame can carry
 // whole: prose a browser pasted, which it writes as a single struct however long it is. Twice the
 // frame cap means the cut has to cut the item itself rather than pack it, and still leaves a
@@ -262,7 +252,7 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 	if got, want := rebuilt.StateVector(), room.StateVector(); !maps.Equal(got, want) {
 		t.Errorf("the document rebuilt from the answer holds %v, want the room's %v", got, want)
 	}
-	if got, want := renderedRoom(t, rebuilt), renderedRoom(t, room); got != want {
+	if got, want := renderedBy(t, rebuilt), renderedBy(t, room); got != want {
 		t.Errorf("the document rebuilt from the answer renders %d bytes, want the room's %d", len(got), len(want))
 	}
 	t.Logf("the answer is %d frames of %v bytes, the last a SyncStep2", len(answer), sizes)
@@ -304,7 +294,7 @@ func TestATestPeersAnswerDocHoldsTheRoomsWholeStateOfMoreThan64KiB(t *testing.T)
 	if got, want := built.StateVector(), room.StateVector(); !maps.Equal(got, want) {
 		t.Errorf("the document AnswerDoc built from the answer's %d frames holds %v, want the room's %v", len(answer), got, want)
 	}
-	if got, want := renderedRoom(t, built), renderedRoom(t, room); got != want {
+	if got, want := renderedBy(t, built), renderedBy(t, room); got != want {
 		t.Errorf("the document AnswerDoc built from the answer's %d frames renders %d bytes, want the room's %d", len(answer), len(got), len(want))
 	}
 	t.Logf("the peer's answer is %d frames, and AnswerDoc built the room's whole state from them", len(answer))
@@ -453,12 +443,11 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			// tens of milliseconds, and a Linux runner's clock moves in steps far under a millisecond
 			// (cputest's resolution), so a window there holds a single answer: the fastest of three
 			// at the small rung is one a cycle missed, while an answer at the large rung spans about
-			// a cycle's interval. Over nine CI runs of cybermonklabs/legion#2697 that job read the
-			// large rung at 34 to 99 ms and the ratio at 8.7 to 24.5, while envoy-go-race-docs read
-			// it at 11.2 to 12.4 over the same runs, and run 43599260655 failed at 24.5. So each
-			// window runs with the collector stopped, which hides nothing a quadratic walk would
-			// show: the cut walks on the goroutine that answers the socket, inside the window, and
-			// none of that walk is the collector's.
+			// a cycle's interval. Over nine CI runs that job read the large rung at 34 to 99 ms and
+			// the ratio at 8.7 to 24.5, while envoy-go-race-docs read it at 11.2 to 12.4 over the
+			// same runs; at 24.5 the row failed. So each window runs with the collector stopped,
+			// which hides nothing a quadratic walk would show: the cut walks on the goroutine that
+			// answers the socket, inside the window, and none of that walk is the collector's.
 			took, err := cputest.Measure(func(runs int) (time.Duration, error) {
 				return cputest.TimedWithoutCollections(heldMemory()+answerWindowGrowth, func() {
 					for range runs {

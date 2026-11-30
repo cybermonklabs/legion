@@ -172,11 +172,11 @@ func (s *recordingServer) dialUnreadPage(t *testing.T, artifactID string, query 
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
 	// ygo sends a joining peer the room's state only in answer to that peer's own sync step 1
-	// (sjawhar/ygo v1.55.1-sami.1, provider/websocket/server.go, reearth/ygo#342), so a page that
-	// asks for nothing is owed nothing and the writes below would never fill its buffer. The
-	// token follows it, as a provider sends it once its socket opens, so the room's answer to it
-	// is queued behind the document: a frame after the answer's SyncStep2 says the server has
-	// moved on from writing the document (waitForTheDocumentOnTheWire).
+	// (sjawhar/ygo v1.55.1-sami.1, provider/websocket/server.go), so a page that asks for nothing
+	// is owed nothing and the writes below would never fill its buffer. The token follows it, as a
+	// provider sends it once its socket opens, so the room's answer to it is queued behind the
+	// document: a frame after the answer's SyncStep2 says the server has moved on from writing the
+	// document (waitForTheDocumentOnTheWire).
 	sendSyncStep1(t, connection, artifactID)
 	sendToken(t, connection, artifactID, query.Get("schema_version"))
 	socket := s.accepted.find(connection.LocalAddr().String())
@@ -383,23 +383,18 @@ const (
 	endsAtACut serverStreamEnd = "at a cut, which the page reads as 1006"
 )
 
-// serverStream is what the bytes a server wrote to one document socket amount to: how they end,
-// the frames of the room's document in them, and the frame they stop inside, if they stop inside
-// one. ygo sends a page the document in answer to the page's sync step 1, as sync Updates of at
-// most stateFrameBytes a frame and then the SyncStep2 that ends the answer: documentFrames
-// counts those frames read whole, documentBytes is the payload they carry, answered says the
-// SyncStep2 is among them, and framesAfter counts the whole frames after it, which say the server
-// has moved on from writing the document. cutLength is the payload a frame the stream stops
-// inside declares and cutHeld how much of it the stream holds, both 0 when it stops at a frame's
-// end.
+// serverStream is what the bytes a server wrote to one document socket amount to: how they end
+// and the frames of the room's document in them. ygo sends a page the document in answer to the
+// page's sync step 1, as sync Updates of at most stateFrameBytes a frame and then the SyncStep2
+// that ends the answer: documentFrames counts those frames read whole, documentBytes is the payload
+// they carry, answered says the SyncStep2 is among them, and framesAfter counts the whole frames
+// after it, which say the server has moved on from writing the document.
 type serverStream struct {
 	end            serverStreamEnd
 	documentFrames int
 	documentBytes  int
 	answered       bool
 	framesAfter    int
-	cutLength      int
-	cutHeld        int
 }
 
 // readServerStream reads the bytes a server wrote to one document socket - its HTTP 101 response
@@ -419,7 +414,6 @@ func readServerStream(stream []byte) (serverStream, error) {
 			return serverStream{}, fmt.Errorf("%d bytes in: %w", offset, err)
 		}
 		if !frame.whole {
-			read.cutLength, read.cutHeld = frame.length, len(frame.payload)
 			return read, nil
 		}
 		if frame.opcode == opcodeClose {
@@ -486,8 +480,7 @@ func serverFrame(opcode byte, payload []byte) []byte {
 // it - Updates, then the SyncStep2 that ends the answer - among frames that are not the document,
 // which the reader must not count: the sync step 1 the server asks with and its answer to the
 // page's token. The frames after the SyncStep2 are how the slow-page test knows the server has
-// finished writing the document, and the frame a stream stops inside is the one the in-flight test
-// watches go out.
+// finished writing the document.
 func TestTheServerStreamReaderTellsARevokedPagesEndsApart(t *testing.T) {
 	t.Parallel()
 	const head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
@@ -533,8 +526,7 @@ func TestTheServerStreamReaderTellsARevokedPagesEndsApart(t *testing.T) {
 		{
 			name:   "a stream cut inside a frame of the document, which the page reads as 1006",
 			stream: stream(step1Frame, updateFrame, updateFrame[:len(updateFrame)-1000]),
-			want: serverStream{end: endsAtACut, documentFrames: 1, documentBytes: len(update),
-				cutLength: len(update), cutHeld: len(update) - 1000},
+			want:   serverStream{end: endsAtACut, documentFrames: 1, documentBytes: len(update)},
 		},
 		{
 			name:    "a close frame carrying another code",

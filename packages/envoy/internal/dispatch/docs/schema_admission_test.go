@@ -614,10 +614,10 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 //
 // A write seen stalled is not stalled for good: the page's kernel goes on taking bytes the page
 // never reads, so that write can return a while later and the writer stall again on a later one.
-// Run 44440769170 saw it: the write seen stalled returned while the fleet's new process was being
-// written to the database, 618 ms before the revoke. So the database work is done before the
-// stall is waited for, the revoke is taken the moment the stall is seen, and the write in flight
-// at the revoke is read off the record afterwards rather than taken to be the one seen stalled.
+// A CI run saw it: the write seen stalled returned while the fleet's new process was being written
+// to the database, 618 ms before the revoke. So the database work is done before the stall is
+// waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
+// revoke is read off the record afterwards rather than taken to be the one seen stalled.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
 	// (pmdoc.UseStagedBlockForTest).
