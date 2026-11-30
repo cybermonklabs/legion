@@ -101,7 +101,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one released image, holding the listener, Dispatch, the broker and `agent-secrets`
+- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -142,6 +142,56 @@ the repository root show how CI runs each.
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
+
+## Merge window conflict worker
+
+`cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
+questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
+the layer below it in a stack, adds a conflict to another pull request's head, by the method of
+`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+whether a head's new commits only merge the base in, each one a merge whose other parents the base
+holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
+the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
+`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`400` before any git runs.
+
+An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
+of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
+response stays within the size the client reads. A stacked head is judged only when the layer
+below it is one of its ancestors; otherwise the answer is `error`, naming the stack as not up to
+date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion` and the commits:
+every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
+the next request asks git again.
+
+It keeps one bare, blobless clone per repository and fetches, once for a request, only the
+commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server
+sends only what the clone does not hold. The existence probe cannot fetch: it runs without a
+promisor remote. If the batch fetch fails, each question fetches its own commits. A commit the
+origin no longer serves then fails only the questions that name it. The worker merges
+with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
+configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
+can run. After every 256 fetches, comparisons and forward-merge answers it repacks a clone's
+fetched objects into one pack, deletes the loose objects its merges wrote, and keeps the 1,024
+fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates. The
+method needs git 2.43 or later.
+
+Each request carries the token the fetch uses, and git gets it only through its environment,
+lazy blob reads included: no argument, configuration file or answer holds it. The worker has
+no authentication of its own, so its deployment admits Dispatch's pods alone.
+
+| Setting | Default |
+| --- | --- |
+| `MERGE_WINDOW_LISTEN` | `:8780` |
+| `MERGE_WINDOW_GIT_DIR` | `/var/lib/merge-window` |
+| `MERGE_WINDOW_ORIGIN` | `https://github.com` |
+| `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
+
+The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
+`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
+app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
+the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
+so an organization owner sets that package public after that first push.
 
 ## The edge listener
 

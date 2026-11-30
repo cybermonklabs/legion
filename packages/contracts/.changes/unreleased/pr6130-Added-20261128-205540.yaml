@@ -5,4 +5,4 @@ body: |-
   and `f2` name `f` as their `parent`, as a Dispatch at block schema 8 serves it.
 time: 2026-11-28T20:55:40Z
 custom:
-    Issue: INFRA-4117
+    Issue: pr6130
