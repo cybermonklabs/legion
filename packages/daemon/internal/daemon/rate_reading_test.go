@@ -1515,6 +1515,7 @@ func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.
 }
 
 func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
 	github := rateStandIn(t, installation)
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -1529,7 +1530,10 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	if len(passes) != 3 || len(passes[0]) != 1 || len(passes[1]) != 1 || len(passes[2]) != 1 {
 		t.Fatalf("want one installation in each of three passes: %+v", passes)
 	}
-	checkErrorLine(t, passes[1][0], "conflicting core rate reading")
+	checkReadLine(t, github, passes[1][0], installation)
+	if !strings.Contains(rig.logs.String(), `"msg":"`+githubrate.ConflictMsg+`"`) {
+		t.Fatalf("the conflict has no separate diagnostic: %s", rig.logs.String())
+	}
 	checkDueAt(t, "after the conflict", dues[1], github.start.Add(15*time.Minute-githubrate.BeforeReset))
 	last := passes[2][0]
 	checkReadLine(t, github, last, installation)

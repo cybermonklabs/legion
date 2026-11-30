@@ -40,12 +40,15 @@ const (
 	BeforeReset = 45 * time.Second
 )
 
-// resetDrift is the largest difference accepted between resets in one still-live window.
+// resetDrift bounds every accepted reset against the first reset of its still-live window.
 // A different window can begin only after the established window expires.
 const resetDrift = 5 * time.Minute
 
 // Msg is the message of the reading line, the name a log query filters on.
 const Msg = "github_rate_reading"
+
+// ConflictMsg is a diagnostic line, separate from a successful rate reading.
+const ConflictMsg = "github_rate_conflict"
 
 // Other is the caller kind of a call whose context no caller tagged (CallerOf).
 const Other = "other"
@@ -109,17 +112,23 @@ type window struct {
 	installation, counter string
 }
 
-// counted is one window's counts by caller kind and the largest used count GitHub named in it.
+// counted is one window's first reset, bounded expiry, calls and largest observed used count.
 type counted struct {
-	reset       time.Time
-	used, limit int
-	byKind      map[string]int
+	first, reset time.Time
+	used, limit  int
+	byKind       map[string]int
 }
 
 // NewCounter makes an empty Counter.
 func NewCounter() *Counter {
+	return NewCounterWithClock(time.Now)
+}
+
+// NewCounterWithClock makes an empty Counter whose windows and token lifetimes use now.
+// A reader using a different clock must give the Counter that same clock.
+func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
-		now: time.Now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
+		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
 		secondary: map[string]time.Time{},
 	}
 }
@@ -147,7 +156,7 @@ func (c *Counter) Register(token, installation string) {
 // whose Authorization header carries a registered token, under the counter the answer's
 // X-RateLimit-Resource names, core or graphql and no other, and the caller kind of the request's
 // context (CallerOf). A different reset starts a new window only after the held window expires;
-// an answer conflicting with a live window is ignored, so it cannot erase that hour's calls.
+// conflicting non-idle answers are ignored. Idle answers count in a live window but move none.
 // A request with no registered token, the App's JWT among them, is never counted; neither is
 // GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not
 // Modified, which GitHub charges an authenticated request nothing for. It also notes each
@@ -289,7 +298,10 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 	}
 	// Zero when the answer names no reset, which starts no window and keeps the one held.
 	reset, _ := epoch(headers.Get("X-RateLimit-Reset"))
-	used, _ := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	if err != nil {
+		used = -1 // An absent used header does not identify GitHub's explicit idle answer.
+	}
 	limit, _ := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
 	kind := CallerOf(request.Context())
 	// Hashed before the lock, so a count holds it for the map reads alone.
@@ -302,7 +314,7 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 		return
 	}
 	counts, accepted := c.observe(held.installation, resource, Bucket{Used: used, Limit: limit, Reset: reset}, now)
-	if !accepted {
+	if !accepted || counts == nil {
 		return
 	}
 	counts.byKind[kind]++
@@ -313,9 +325,15 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
 	key := window{installation: installation, counter: resource}
 	counts := c.counts[key]
+	if bucket.Used == 0 {
+		if counts != nil && now.Before(counts.reset) {
+			return counts, true
+		}
+		return nil, true
+	}
 	if counts != nil && !counts.reset.IsZero() {
 		if now.Before(counts.reset) {
-			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.reset) > resetDrift || counts.reset.Sub(bucket.Reset) > resetDrift) {
+			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
 				return counts, false
 			}
 		} else {
@@ -329,6 +347,9 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		counts = &counted{byKind: map[string]int{}}
 		c.counts[key] = counts
 	}
+	if counts.first.IsZero() {
+		counts.first = bucket.Reset
+	}
 	if bucket.Reset.After(counts.reset) {
 		counts.reset = bucket.Reset
 	}
@@ -339,19 +360,33 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	return counts, true
 }
 
-// Observe validates a counter reading against its established window. A conflict returns the
-// held counter and an error, so the reader retains its reset for scheduling. Within a window,
-// the used count never decreases. Own supplies the own-call snapshot after both counters are read.
+// Observe returns the largest used count in the accepted answer's window, with that answer's
+// reset so its last-minute reading is scheduled there. An idle answer moves no window and
+// returns the held counter when live, else itself. A non-idle conflict returns the held
+// counter and a diagnostic, which a reader logs separately from its normal reading.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	counts, accepted := c.observe(installation, resource, bucket, c.now())
+	if counts == nil {
+		return bucket, nil
+	}
 	held := Bucket{Used: counts.used, Limit: counts.limit, Reset: counts.reset}
 	if !accepted {
 		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",
 			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
 	}
+	if bucket.Used > 0 && !bucket.Reset.IsZero() {
+		held.Reset = bucket.Reset
+	}
 	return held, nil
+}
+
+// WriteConflict logs a counter conflict without marking the normal rate reading as failed.
+func WriteConflict(log *slog.Logger, installation, resource string, conflict error) {
+	if conflict != nil {
+		log.Warn(ConflictMsg, "installation_id", installation, "counter", resource, "error", conflict)
+	}
 }
 
 // bearer is the token an Authorization header carries under the two schemes GitHub reads an

@@ -430,9 +430,8 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	if core, err = r.core(ctx, installation.ID, lease.Token, state); err != nil {
 		return core, graphQL, err
 	}
-	if core, err = r.counter.Observe(installation.ID, githubrate.Core, core); err != nil {
-		return core, graphQL, err
-	}
+	core, err = r.counter.Observe(installation.ID, githubrate.Core, core)
+	githubrate.WriteConflict(r.log, installation.ID, githubrate.Core, err)
 	if err := r.secondaryHeld(installation.ID); err != nil {
 		return core, graphQL, err
 	}
@@ -443,9 +442,8 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	if graphQL, err = githubrate.GraphQLBucket(limits); err != nil {
 		return core, graphQL, fmt.Errorf("read the GraphQL counter: %w", err)
 	}
-	if graphQL, err = r.counter.Observe(installation.ID, githubrate.GraphQL, graphQL); err != nil {
-		return core, graphQL, err
-	}
+	graphQL, err = r.counter.Observe(installation.ID, githubrate.GraphQL, graphQL)
+	githubrate.WriteConflict(r.log, installation.ID, githubrate.GraphQL, err)
 	return core, graphQL, nil
 }
 

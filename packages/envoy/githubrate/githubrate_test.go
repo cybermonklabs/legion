@@ -206,44 +206,62 @@ const (
 	measuredDrift = 1795202521 - measuredReset
 )
 
-// Reset differences within five minutes retain the live window. Larger differences in either
-// direction are conflicts, not new hours, until the established window expires.
+// Resets within five minutes of the window's first reset retain its calls. A non-idle answer
+// outside that range conflicts until expiry; an idle answer moves no window at all.
 func TestCountsStartAgainAtANewReset(t *testing.T) {
 	t.Run("an hour's drift and the next hour", testCountsStartAgainAtANewReset)
 	first := time.Unix(measuredReset, 0).UTC()
 	for _, row := range []struct {
 		name  string
 		shift time.Duration
+		idle  bool
 		want  map[string]int
 	}{
-		{"a reset GitHub's measured second later", time.Duration(measuredDrift) * time.Second, map[string]int{"outbox": 2}},
-		{"a reset 4 min 59 s later", 4*time.Minute + 59*time.Second, map[string]int{"outbox": 2}},
-		{"a reset exactly 5 min later", 5 * time.Minute, map[string]int{"outbox": 2}},
-		{"a reset 5 min 1 s later", 5*time.Minute + time.Second, map[string]int{"outbox": 1}},
-		{"a reset 4 min 59 s earlier", -(4*time.Minute + 59*time.Second), map[string]int{"outbox": 2}},
-		{"a reset exactly 5 min earlier", -5 * time.Minute, map[string]int{"outbox": 2}},
-		{"a reset 5 min 1 s earlier", -(5*time.Minute + time.Second), map[string]int{"outbox": 1}},
+		{"a reset GitHub's measured second later", time.Duration(measuredDrift) * time.Second, false, map[string]int{"outbox": 2}},
+		{"a reset 4 min 59 s later", 4*time.Minute + 59*time.Second, false, map[string]int{"outbox": 2}},
+		{"a reset exactly 5 min later", 5 * time.Minute, false, map[string]int{"outbox": 2}},
+		{"a reset 5 min 1 s later conflicts before expiry and keeps the window", 5*time.Minute + time.Second, false, map[string]int{"outbox": 1}},
+		{"a reset 4 min 59 s earlier", -(4*time.Minute + 59*time.Second), false, map[string]int{"outbox": 2}},
+		{"a reset exactly 5 min earlier", -5 * time.Minute, false, map[string]int{"outbox": 2}},
+		{"a reset 5 min 1 s earlier conflicts before expiry and keeps the window", -(5*time.Minute + time.Second), false, map[string]int{"outbox": 1}},
+		{"an idle answer moves no window before expiry", time.Hour, true, map[string]int{"outbox": 2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			limits, server := newLimitServer(t, answering("core", first))
+			limits, path := newWindowServer(t)
+			limits.set(first, 4213)
 			counter := NewCounter()
 			// Half an hour before the first reset, so neither window has expired when read.
 			counter.now = func() time.Time { return first.Add(-30 * time.Minute) }
 			counter.Register("ghs_first", "101")
 			client := &http.Client{Transport: counter.Transport(nil)}
-			call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
-			limits.mu.Lock()
-			limits.answer = answering("core", first.Add(row.shift))
-			limits.mu.Unlock()
-			call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
+			call(t, client, path, "Bearer ghs_first", "outbox")
+			used := 4213
+			if row.idle {
+				used = 0
+			}
+			limits.set(first.Add(row.shift), used)
+			headers := call(t, client, path, "Bearer ghs_first", "outbox")
 			core, _ := counter.Own("101")
 			wantCounts(t, row.name, core, row.want)
+			bucket, err := CoreBucket(headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, conflict := counter.Observe("101", Core, bucket)
+			wantConflict := !row.idle && (row.shift > resetDrift || row.shift < -resetDrift)
+			if wantConflict != (conflict != nil) {
+				t.Fatalf("conflict = %v, want conflict %t", conflict, wantConflict)
+			}
+			limits.set(first, 4213)
+			call(t, client, path, "Bearer ghs_first", "outbox")
+			core, _ = counter.Own("101")
+			wantCounts(t, "the third call is still in the first window", core, map[string]int{"outbox": row.want["outbox"] + 1})
 		})
 	}
 }
 
-// Conflicting responses cannot replace a live window or discard its own-call counts.
-func TestConflictingResetsKeepTheEstablishedWindow(t *testing.T) {
+// Idle answers neither establish nor move a window, and still count calls in a live window.
+func TestIdleAnswersKeepTheEstablishedWindow(t *testing.T) {
 	at := func(value string) time.Time {
 		t.Helper()
 		parsed, err := time.Parse(time.RFC3339, value)
@@ -286,20 +304,20 @@ func TestConflictingResetsKeepTheEstablishedWindow(t *testing.T) {
 			mu.Lock()
 			responseReset, used = at(sequence.conflictReset), 0
 			mu.Unlock()
-			headers := call(t, client, path, "Bearer ghs_first", "conflicting_read")
+			headers := call(t, client, path, "Bearer ghs_first", "idle_read")
 			conflict, err := CoreBucket(headers)
 			if err != nil {
 				t.Fatal(err)
 			}
 			held, err := counter.Observe("101", Core, conflict)
-			if err == nil || !strings.Contains(err.Error(), "conflicting core rate reading") || !strings.Contains(err.Error(), sequence.conflictReset) {
-				t.Fatalf("conflicting snapshot: %v", err)
+			if err != nil {
+				t.Fatalf("an idle answer is not a conflict: %v", err)
 			}
 			if !held.Reset.Equal(reset) || held.Used != sequence.used {
 				t.Fatalf("conflict replaced the established counter: %+v", held)
 			}
 			core, _ = counter.Own("101")
-			wantCounts(t, "the conflict leaves own counts intact", core, map[string]int{"rate_reading": 1})
+			wantCounts(t, "the idle call remains in the established window", core, map[string]int{"rate_reading": 1, "idle_read": 1})
 
 			mu.Lock()
 			responseReset, used = reset, sequence.used+1
@@ -310,16 +328,16 @@ func TestConflictingResetsKeepTheEstablishedWindow(t *testing.T) {
 				t.Fatalf("the window lost its largest used count: %+v, %v", held, err)
 			}
 			core, _ = counter.Own("101")
-			wantCounts(t, "the real window still counts", core, map[string]int{"rate_reading": 1, "api": 1})
+			wantCounts(t, "the real window still counts", core, map[string]int{"rate_reading": 1, "idle_read": 1, "api": 1})
 
-			// Control: an expired window does accept a real next hour, including used=0.
+			// Control: an expired window does accept a non-idle answer from the real next hour.
 			now = reset
 			mu.Lock()
-			responseReset, used = at(sequence.next), 0
+			responseReset, used = at(sequence.next), 1
 			mu.Unlock()
 			call(t, client, path, "Bearer ghs_first", "outbox")
-			held, err = counter.Observe("101", Core, Bucket{Limit: 15000, Reset: at(sequence.next)})
-			if err != nil || held.Used != 0 || !held.Reset.Equal(at(sequence.next)) {
+			held, err = counter.Observe("101", Core, Bucket{Used: 1, Limit: 15000, Reset: at(sequence.next)})
+			if err != nil || held.Used != 1 || !held.Reset.Equal(at(sequence.next)) {
 				t.Fatalf("the next real hour: %+v, %v", held, err)
 			}
 			core, _ = counter.Own("101")

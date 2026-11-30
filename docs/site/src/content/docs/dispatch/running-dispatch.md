@@ -647,10 +647,12 @@ of this server's calls with an installation's token with a secondary limit, the 
 installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
 at most an hour), and the line carries the hold as its `error`. A reading that fails carries
 `error` in place of the counters: for example, when GitHub refuses the installation's token, does
-not answer, a counter resets before the server reads its own-call counts, or an answer's reset
-differs from the established window's by more than five minutes before that window ends.
-Conflicting answers change neither the established window nor its own-call counts. A new window
-starts only after the established reset passes. An `error` holds at
+not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
+more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic;
+the reading still carries the held counters and has no error. Accepted resets cannot extend the
+window beyond five minutes after its first reset. Each accepted answer's own reset schedules its
+last-minute reading. A new window starts only after the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
 from. So a reading logs a line for each installation listed. A list that fails, or that holds no
 installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the

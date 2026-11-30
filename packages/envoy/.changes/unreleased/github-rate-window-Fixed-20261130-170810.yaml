@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  Keep each GitHub installation's rate window until its reset passes. Conflicting resets are
-  logged as errors instead of erasing the process's own-call counts, and the used count keeps
-  the largest value observed within the window.
+  Keep idle GitHub rate answers from starting or moving installation windows. Bound reset drift
+  to five minutes from the window's first reset, preserve the largest used count and own calls,
+  and log non-idle conflicts separately while keeping the normal reading.
 time: 2026-11-30T17:08:10.000000000Z
 custom:
   Issue: github-rate-window

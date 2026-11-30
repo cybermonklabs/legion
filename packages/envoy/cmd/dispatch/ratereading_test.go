@@ -338,7 +338,14 @@ func (c *steppedClock) clock() rateClock {
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, clock *steppedClock) []map[string]any {
 	t.Helper()
 	readRates(t.Context(), client, slog.New(slog.NewJSONHandler(written, nil)), clock.clock())
-	return logtest.JSONLines(t, written.String())
+	lines := logtest.JSONLines(t, written.String())
+	readings := lines[:0]
+	for _, line := range lines {
+		if line["msg"] == githubrate.Msg {
+			readings = append(readings, line)
+		}
+	}
+	return readings
 }
 
 // installationsOf is the installation ids lines name, in order.
@@ -1022,7 +1029,7 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 			}
 		}}
 		var written logtest.Buffer
-		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())), &written, clock)
+		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().now))), &written, clock)
 		if want := 70*time.Second - githubrate.BeforeReset; clock.waits[0] != want {
 			t.Fatalf("the second pass was due %s after the first, want %s", clock.waits[0], want)
 		}
@@ -1551,7 +1558,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 		github.change(func(installations []rateInstallation) []rateInstallation {
 			if pass == 1 {
 				installations[0].coreReset = start.Add(70 * time.Minute).Unix()
-				installations[0].coreUsed = 0
+				installations[0].coreUsed = 5077
 			} else {
 				installations[0].coreReset = reset.Unix()
 				installations[0].coreUsed = 7868
@@ -1564,8 +1571,11 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("got %d readings, want three: %s", len(lines), written.String())
 	}
-	if !strings.Contains(fmt.Sprint(lines[1]["error"]), "conflicting core rate reading") || lines[1]["core_used"] != nil {
-		t.Fatalf("the conflicting response was logged as a counter: %v", lines[1])
+	if lines[1]["error"] != nil || lines[1]["core_used"] != float64(5076) || lines[1]["core_reset"] != reset.UTC().Format(time.RFC3339) {
+		t.Fatalf("the conflicting answer did not produce a normal reading of the held window: %v", lines[1])
+	}
+	if !strings.Contains(written.String(), `"msg":"`+githubrate.ConflictMsg+`"`) {
+		t.Fatalf("the conflict has no separate diagnostic: %s", written.String())
 	}
 	if clock.waits[1] != 4*time.Minute+15*time.Second {
 		t.Errorf("after the conflict, wait = %s, want the established reset's last minute", clock.waits[1])
