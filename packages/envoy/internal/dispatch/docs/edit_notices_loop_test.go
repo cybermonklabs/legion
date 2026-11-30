@@ -47,10 +47,12 @@ func runEditNoticeLoop(t *testing.T, what string, run func(ctx context.Context))
 
 // startEditNoticeHub runs a real pglisten.Hub on database's listener with the sweep's channel
 // registered, until stop is called or the test ends. It drains the hub's signal after LISTEN
-// so the next wake is a notice's notification, not the hub's startup signal.
+// so the next wake is a notice's notification, not the hub's startup signal. The hub's waits, its
+// idle wait and its ping's bound among them, run on a held clock (Hub.Clock) that this test never
+// moves, so none of them fires: the test reads the hub's signals, never one of its timers.
 func startEditNoticeHub(t *testing.T, database *store.Store) (<-chan struct{}, func()) {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "edit notices test", Dial: database.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "edit notices test", Dial: database.Pool.Listener, Clock: clocktest.Held()}
 	wake := hub.Wake(EditNoticesChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
