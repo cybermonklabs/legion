@@ -2656,8 +2656,8 @@ func searchFillOff(env settingValues) (bool, error) {
 // searchHedgeAfter reads DISPATCH_SEARCH_HEDGE_AFTER, a Go duration with whitespace at either end
 // ignored: how long a search of the present lets its meaning statement run before it starts its
 // keyword statement beside it. Unset or empty, it is 0, no hedge, and search runs the meaning
-// statement under its whole bound and then one keyword read of 1 s, as before the setting
-// existed. A value that is not a positive duration below api.SearchStatementBound refuses the
+// statement under its whole bound and then one keyword read of 1 s, the fallback after the
+// bound. A value that is not a positive duration below api.SearchStatementBound refuses the
 // boot, naming the variable: a hedge at or past the bound would leave the keyword statement no
 // time inside it.
 func searchHedgeAfter(env settingValues) (time.Duration, error) {

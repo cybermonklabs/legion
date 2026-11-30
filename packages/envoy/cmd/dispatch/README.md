@@ -79,7 +79,7 @@ Each item below names a variable, then its purpose.
 
   How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it: a Go duration below 15 s, such as `9s`.
   It is off by default.
-  Unset or empty, a meaning statement that runs out its 15 s `statement_timeout` is followed by one keyword read of 1 s, as before the setting existed (`GET /api/v1/search`, Routes, below).
+  Unset or empty, a meaning statement that runs out its 15 s `statement_timeout` is followed by one keyword read of 1 s, the fallback after the bound (`GET /api/v1/search`, Routes, below).
   Set, the keyword statement runs on a second connection of the pool, in a read transaction of its own, under a `statement_timeout` of what is left of the 15 s, so both statements end within the bound (`runHedgedMeaningSearch`, `internal/dispatch/api/search.go`).
   The meaning answer wins whenever it comes within the bound: the search answers it in full and cancels the keyword statement if it still runs, whose connection pgx then closes and whose backend Postgres ends within its 1 s `client_connection_check_interval`.
   A meaning statement that runs out is answered, once Postgres has ended it, by the keyword hits, marked `degraded: "meaning_timeout"`, or by `503 SEARCH_TIMEOUT` naming the meaning statement's bound where the keyword read failed or found nothing.

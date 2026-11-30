@@ -1648,8 +1648,8 @@ func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
 // The meaning statement is held (holdMeaningStatements), so its bound ends it; the keyword
 // statement is not, and answers once the hedge sends it, milliseconds into the 1.9 s between the
 // hedge and the bound. Without the hedge the keyword statement starts only after the meaning
-// statement ended (TestASearchWithNoHedgeRunsTodaysFallback), which the order of the statements
-// read here fails.
+// statement ended (TestASearchWithNoHedgeFallsBackAfterTheBound), which the order of the
+// statements read here fails.
 func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound(t *testing.T) {
 	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt),
 	// and it swaps the default logger (captureLog, logtest.SetDefault).
@@ -1756,26 +1756,26 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 }
 
 // keywordStatementHeldPastTheFallback is how long
-// TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff holds the keyword
-// statement once Postgres shows it waiting: 2 s, past the 1 s today's fallback gives it
-// (searchTimeoutFallbackBudget) and inside the 3 s the hedge leaves it there. It stands for a
-// broad word's keyword statement, which took 3.7 s on production.
+// TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff holds the
+// keyword statement once Postgres shows it waiting: 2 s, past the 1 s the fallback after the
+// bound gives it (searchTimeoutFallbackBudget) and inside the 3 s the hedge leaves it there. It
+// stands for a broad word's keyword statement, which took 3.7 s on production.
 const keywordStatementHeldPastTheFallback = 2 * time.Second
 
 // A hedged search gives its keyword statement the time its bound has left after the hedge, which
-// outlasts a keyword statement that takes seconds; today's fallback after the whole bound gives it
-// 1 s. Both rows run the same search with its meaning statement held past its bound
+// outlasts a keyword statement that takes seconds; the fallback after the bound gives it 1 s.
+// Both rows run the same search with its meaning statement held past its bound
 // (holdMeaningStatements) and its keyword statement held, once Postgres shows it waiting on
 // messages (holdKeywordStatements), keywordStatementHeldPastTheFallback longer or until the search
 // answers. The bound is the hedge plus 3 s. The hedged search answers the keyword hits marked
 // meaning_timeout; the control, a server with no hedge (Deps.SearchHedgeAfter unset), cuts its 1 s
 // fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
-func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff(t *testing.T) {
+func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff(t *testing.T) {
 	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt).
 	const hedge = 100 * time.Millisecond
 	bound := hedge + 3*time.Second
 	if keywordStatementHeldPastTheFallback <= searchTimeoutFallbackBudget || keywordStatementHeldPastTheFallback >= bound-hedge {
-		t.Fatalf("the keyword statement is held %s, want longer than today's %s fallback and shorter than the %s the hedge leaves",
+		t.Fatalf("the keyword statement is held %s, want longer than the %s the fallback after the bound gives it and shorter than the %s the hedge leaves",
 			keywordStatementHeldPastTheFallback, searchTimeoutFallbackBudget, bound-hedge)
 	}
 	_, keyword := hedgeStatements()
@@ -1785,7 +1785,7 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff(t 
 		marked     bool
 	}{
 		{"the hedge", hedge, true},
-		{"the control: no hedge, today's 1 s fallback after the bound", 0, false},
+		{"the control: no hedge, the fallback after the bound gives it 1 s", 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newHedgeWorld(t, row.hedgeAfter)
@@ -1807,11 +1807,13 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff(t 
 }
 
 // A search on a server that sets no hedge (Deps.SearchHedgeAfter zero, DISPATCH_SEARCH_HEDGE_AFTER
-// unset, as every deployment that has not set it) does what it did before the setting existed.
+// unset, as every deployment that has not set it) runs its meaning statement alone under its whole
+// bound, and then, where the bound ended it, the fallback after the bound.
 //
 // A meaning statement its bound ends is followed by one keyword statement, which starts only once
-// the meaning statement has ended, under today's 1 s (searchTimeoutFallbackBudget), and whose hits
-// are answered marked meaning_timeout, the request line naming search_fallback=keyword.
+// the meaning statement has ended, under the 1 s of the fallback after the bound
+// (searchTimeoutFallbackBudget), and whose hits are answered marked meaning_timeout, the request
+// line naming search_fallback=keyword.
 //
 // A meaning answer that is slow runs no second statement: the search's meaning answer is held
 // (searchTrace.holdRollbackAfter), and the same search on a hedged server, started after it with
@@ -1819,7 +1821,7 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTodaysFallbackCutsOff(t 
 // (searchTrace.holdStart). The search with no hedge has then waited for its meaning answer longer
 // than the hedged one had when its hedge started, and has started no keyword statement; let go, it
 // answers in full, having run the meaning statement alone.
-func TestASearchWithNoHedgeRunsTodaysFallback(t *testing.T) {
+func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt),
 	// and it swaps the default logger (captureLog, logtest.SetDefault).
 	meaning, keyword := hedgeStatements()
@@ -1839,7 +1841,8 @@ func TestASearchWithNoHedgeRunsTodaysFallback(t *testing.T) {
 				"want the keyword statement started only after the meaning statement ended: %+v", meaningEnded, keywordStarted, events)
 		}
 		if timeout, set := searchTimeoutBefore(events, keywordStarted); !set || timeout > searchTimeoutFallbackBudget {
-			t.Errorf("the keyword statement ran under statement_timeout %s (set %t), want at most today's %s", timeout, set, searchTimeoutFallbackBudget)
+			t.Errorf("the keyword statement ran under statement_timeout %s (set %t), want at most the %s of the fallback after the bound",
+				timeout, set, searchTimeoutFallbackBudget)
 		}
 		if fallback := searchFallbackOn(t, logged, before); fallback != searchFallbackKeyword {
 			t.Errorf("the request line names search_fallback=%q, want %q", fallback, searchFallbackKeyword)

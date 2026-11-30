@@ -179,8 +179,8 @@ type Deps struct {
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
 	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
-	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, as before the
-	// setting existed. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
+	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
+	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
