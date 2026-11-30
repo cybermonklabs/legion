@@ -1411,7 +1411,10 @@ in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
-360 and 1280 px, and each issue tab whole inside its list and the viewport. A row fails on every
+360 and 1280 px, and each issue tab whole inside its list and the viewport.
+`e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
+and 1440 px, from its loading skeleton to its document's text, and fails on a frame whose content
+is shorter than one before it: a reader's place in it never moves (point 6). A row fails on every
 breach a reading finds, each named by the locator the row prints (for a page that scrolls
 sideways, that of the deepest element past the viewport), on a group the route must mark and the
 page does not, and on a page whose own region drew fewer than 100 elements (or the route's own
