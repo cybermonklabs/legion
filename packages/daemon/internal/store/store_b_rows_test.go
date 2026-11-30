@@ -121,7 +121,6 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 		{key, record.MergeQueueRead{Number: number, Head: head}},
 		{key, record.MergeQueueRemoval{Number: number, Head: head, Unread: true}},
 		{key, record.RoleHoldersPublish{Issue: key}},
-		{"ACME", record.MergeHoldsChanged{Project: "ACME"}},
 		{key, record.StepRecord{ID: uuid.NewString(), Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation",
 			Agent: "legion-acme-" + strings.ToLower(key) + "-implementer", Generation: 1, StartedAt: &at}},
 		{key, record.ConflictConfirm{Number: number, Head: head, FirstReadAt: at.Add(-time.Minute)}},

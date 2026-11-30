@@ -398,13 +398,14 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (rec
 }
 
 // awaitVerdictWrites holds a merge-state read of issues until no write of legion-verdict asked for
-// on their heads is queued or being made, or the writer's bound passes, which is logged: GitHub
-// answers `blocked` until the required check exists, so a read made before the write a verdict
-// asked for on the same commit would hold the round on a check about to be written (spec R4). The
-// per-issue read (readMergeState) and a base's batch (readBase) both call it. It answers ctx's
-// error once ctx ends.
+// on their heads is queued or being made that can be made now, or the writer's bound passes, which
+// is logged: GitHub answers `blocked` until the required check exists, so a read made before the
+// write a verdict asked for on the same commit would hold the round on a check about to be written
+// (spec R4). A write GitHub's rate limit holds on its owner cannot be made within the bound, so no
+// read waits on it (verdictWriter.await). The per-issue read (readMergeState) and a base's batch
+// (readBase) both call it. It answers ctx's error once ctx ends.
 func (w *workflowRuntime) awaitVerdictWrites(ctx context.Context, issues ...string) error {
-	ended, err := w.verdicts.await(ctx, issues...)
+	ended, err := w.verdicts.await(ctx, w.verdictOwner, issues...)
 	if err != nil {
 		return err
 	}

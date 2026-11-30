@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -70,10 +71,12 @@ func latestOpinionated(reviews []sweptReview) []sweptReview {
 // checkSuites or status, that GitHub answers null, with an error naming each, as GitHub answers a
 // field a token may not read; refuseNumber, where it is not 0, is the one pull request whose head it
 // refuses. morePages names, for a head, the connection of its checks, checkSuites or checkRuns, that
-// GitHub answers with another page after it.
+// GitHub answers with another page after it. gadgets is the open pull requests of beta/gadgets, a
+// repository of another owner, listed the same way, whose merge queue holds no group.
 type sweepGitHub struct {
 	*verdictGitHub
 	open         []sweptPull
+	gadgets      []sweptPull
 	groups       map[string]string
 	lists        int
 	perPage      int
@@ -104,8 +107,10 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 			if err := json.NewEncoder(w).Encode(pullsAtCommit(commit, pulls)); err != nil {
 				t.Errorf("encode the pull requests at %s: %v", commit, err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/matching-refs/heads/gh-readonly-queue/":
-			if r.Header.Get("Authorization") != "Bearer "+readToken("acme") {
+		case r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/widgets/git/matching-refs/heads/gh-readonly-queue/" ||
+			r.URL.Path == "/repos/beta/gadgets/git/matching-refs/heads/gh-readonly-queue/"):
+			owner, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
+			if r.Header.Get("Authorization") != "Bearer "+readToken(owner) {
 				t.Errorf("the merge queue's refs were listed with %q, want the read token", r.Header.Get("Authorization"))
 			}
 			g.mu.Lock()
@@ -116,7 +121,9 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 			}
 			refs := []map[string]any{}
 			for ref, group := range g.groups {
-				refs = append(refs, map[string]any{"ref": ref, "object": map[string]any{"sha": group, "type": "commit"}})
+				if owner == "acme" {
+					refs = append(refs, map[string]any{"ref": ref, "object": map[string]any{"sha": group, "type": "commit"}})
+				}
 			}
 			if err := json.NewEncoder(w).Encode(refs); err != nil {
 				t.Errorf("encode the refs: %v", err)
@@ -127,10 +134,11 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 	}
 }
 
-// listOpen answers the sweep's GraphQL read of the open pull requests of acme/widgets, perPage to a
-// page from the cursor after, as GitHub answers it: a bot's login without its [bot], each author's
-// last opinionated review only where the query's reviews variable asks for them, and the head
-// commit's checks (headChecks), with the points GitHub charges the query (sweepCost).
+// listOpen answers the sweep's GraphQL read of the open pull requests of acme/widgets, or of
+// beta/gadgets, perPage to a page from the cursor after, as GitHub answers it: a bot's login
+// without its [bot], each author's last opinionated review only where the query's reviews variable
+// asks for them, and the head commit's checks (headChecks), with the points GitHub charges the
+// query (sweepCost).
 func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var sent struct {
 		Query     string         `json:"query"`
@@ -139,9 +147,15 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 		t.Errorf("decode the GraphQL query: %v", err)
 	}
-	if r.Header.Get("Authorization") != "Bearer "+readToken("acme") || sent.Variables["owner"] != "acme" || sent.Variables["name"] != "widgets" ||
-		!strings.Contains(sent.Query, "states:OPEN") {
-		t.Errorf("the GraphQL read = %q with %v under %q, want the open pull requests of acme/widgets with the read token",
+	owner, _ := sent.Variables["owner"].(string)
+	open := g.open
+	if owner == "beta" && sent.Variables["name"] == "gadgets" {
+		open = g.gadgets
+	} else if owner != "acme" || sent.Variables["name"] != "widgets" {
+		t.Errorf("the GraphQL read names %v, want acme/widgets or beta/gadgets", sent.Variables)
+	}
+	if r.Header.Get("Authorization") != "Bearer "+readToken(owner) || !strings.Contains(sent.Query, "states:OPEN") {
+		t.Errorf("the GraphQL read = %q with %v under %q, want the open pull requests with the read token",
 			sent.Query, sent.Variables, r.Header.Get("Authorization"))
 	}
 	if sent.Variables["app"] != float64(verdictAppNumber) || sent.Variables["check"] != verdict.CheckName {
@@ -162,7 +176,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	}
 	nodes := []map[string]any{}
 	var refusals []map[string]any
-	for i, pull := range g.open[min(at, len(g.open)):min(at+perPage, len(g.open))] {
+	for i, pull := range open[min(at, len(open)):min(at+perPage, len(open))] {
 		commit := g.headChecks(pull.head)
 		if g.refuse != "" && (g.refuseNumber == 0 || g.refuseNumber == pull.number) {
 			commit[g.refuse] = nil
@@ -188,7 +202,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	next := at + perPage
 	answer := map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": sweepCost(sent.Variables["reviews"] == true)},
 		"repository": map[string]any{"pullRequests": map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": next < len(g.open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}}}}
+			"pageInfo": map[string]any{"hasNextPage": next < len(open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}}}}
 	if len(refusals) > 0 {
 		answer["errors"] = refusals
 	}
@@ -1000,22 +1014,35 @@ func TestTheWriterWaitsOutGitHubsRateLimitAndMakesTheWriteAgain(t *testing.T) {
 }
 
 // GitHub's rate limit stops the sweep as it stops the writer: a query of the open pull requests that
-// GitHub refuses for its limit holds the limit for the wait GitHub asks, the sweep calls GitHub for
-// nothing until it has passed, and then reads the repository again in the same pass, so the head
-// whose verdict stands unwritten gets its run.
-func TestTheSweepWaitsOutGitHubsRateLimitAndReadsTheRepositoryAgain(t *testing.T) {
+// GitHub refuses for its limit holds the limit on the owner for the wait GitHub asks and ends that
+// repository's part of the pass. A pass within the wait calls GitHub for nothing and says it left
+// the repository to its next pass; the first pass after the wait reads the repository again, so
+// the head whose verdict stands unwritten gets its run.
+func TestTheSweepLeavesARateLimitedRepositoryToAPassAfterTheWait(t *testing.T) {
 	t.Parallel()
 	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
 	rig.github.mu.Lock()
 	rig.github.limitOnce = "POST /graphql"
 	rig.github.mu.Unlock()
 	rig.swept(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 0 {
+		t.Fatalf("legion-verdict runs on out-1 after the pass the limit cut = %+v, want none", runs)
+	}
+	rig.swept(t)
+	if _, called := rig.github.firstCallAfterLimit(); called {
+		t.Fatal("a pass within the limit's wait called GitHub, want no call")
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweepHeldLine); len(lines) != 1 || lines[0]["repository"] != "acme/widgets" {
+		t.Fatalf("%q lines = %v, want one naming acme/widgets, from the pass within the wait", sweepHeldLine, lines)
+	}
+	testwait.Eventually(t, "the limit's wait to pass", func() bool { return rig.w.verdicts.limitLeft("acme", githubrest.BudgetGraphQL) <= 0 })
+	rig.swept(t)
 	waited, called := rig.github.firstCallAfterLimit()
 	if !called || waited < 950*time.Millisecond {
 		t.Fatalf("GitHub was next asked %s after its rate limit (asked again: %v), want no call before the second it asked to pass", waited, called)
 	}
 	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
-		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success, written in the pass the limit cut", runs)
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success, written by the pass after the wait", runs)
 	}
 	if lines := loggedMessages(t, rig.logs.String(), rateLimitHeld); len(lines) != 1 || lines[0]["retry_after"] != "1s" || lines[0]["repository"] != "acme/widgets" {
 		t.Fatalf("%q lines = %v, want one naming acme/widgets and the wait of 1s", rateLimitHeld, lines)
@@ -1247,9 +1274,9 @@ func TestAVerdictRateLimitOnOneOwnerHoldsNeitherAnotherOwnerNorTheReviewApp(t *t
 }
 
 // The sweep waits only on the budget it spends: GitHub's limit of the GraphQL budget on acme, met by
-// the sweep's listing, holds the sweep's next query until the reset, while the writer's REST write
-// of another head on acme, asked for within the limit, is made at once. The sweep then reads the
-// repository again and writes out-1.
+// the sweep's listing, ends that pass of acme/widgets, while the writer's REST write of another
+// head on acme, asked for within the limit, is made at once. A pass within the limit makes no call
+// of acme's; the first pass after the reset reads the repository again and writes out-1.
 func TestASweepsGraphQLLimitLeavesTheWritersRESTCallsOnTheSameOwnerGoing(t *testing.T) {
 	t.Parallel()
 	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry},
@@ -1257,28 +1284,96 @@ func TestASweepsGraphQLLimitLeavesTheWritersRESTCallsOnTheSameOwnerGoing(t *test
 	rig.github.mu.Lock()
 	rig.github.limitOnce, rig.github.limitBudget = "POST /graphql", "graphql"
 	rig.github.mu.Unlock()
-	swept := make(chan struct{})
-	go func() {
-		defer close(swept)
-		rig.w.sweepVerdicts(context.Background())
-	}()
-	testwait.Eventually(t, "GitHub's limit of the sweep's query", func() bool { _, limited := rig.github.limitStood(); return limited })
-	reset, _ := rig.github.limitStood()
+	rig.swept(t)
+	reset, limited := rig.github.limitStood()
+	if !limited {
+		t.Fatal("GitHub answered no rate limit")
+	}
 	rig.w.queueVerdictWrite("", "acme/widgets", 93, "out-3")
 	testwait.Eventually(t, "the writer's write of out-3", func() bool { return len(rig.github.legionRuns("out-3")) == 1 })
 	if wrote, _ := rig.github.callAt("POST /repos/acme/widgets/check-runs"); !wrote.Before(reset) {
 		t.Fatalf("the write of out-3 was made at %s, want it within the GraphQL limit, which ends at %s", wrote, reset)
 	}
-	select {
-	case <-swept:
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
-		t.Fatal("the sweep did not end after the GraphQL limit")
+	rig.swept(t)
+	if _, called := rig.github.firstCallAfterLimitTo("/graphql"); called || !time.Now().Before(reset) {
+		t.Fatalf("a pass within the GraphQL limit queried GitHub (asked: %v, at %s, the limit ends at %s), want no query", called, time.Now(), reset)
 	}
-	rig.written(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 0 {
+		t.Fatalf("legion-verdict runs on out-1 within the limit = %+v, want none: no pass read the repository", runs)
+	}
+	testwait.Eventually(t, "the GraphQL limit to end", func() bool { return time.Now().After(reset) })
+	rig.swept(t)
 	if next, called := rig.github.firstCallAfterLimitTo("/graphql"); !called || next.Before(reset.Add(-10*time.Millisecond)) {
 		t.Fatalf("the sweep next queried GitHub at %s (asked: %v), want no query before the limit ends at %s", next, called, reset)
 	}
 	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
-		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success, written once the sweep read the repository again", runs)
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success, written by the first pass after the limit", runs)
+	}
+}
+
+// sweepHeldLine is what the sweep logs of a repository it leaves to its next pass while GitHub's
+// limit stands on its owner.
+const sweepHeldLine = "verdict: the writers' sweep left a verdict repository to its next pass: GitHub's rate limit stands on its owner"
+
+// A limit held on one owner ends that owner's part of a pass and holds the pass for nothing: with
+// GitHub's GraphQL limit held on acme for an hour, each of two passes over acme/widgets and
+// beta/gadgets ends at once, makes no call of acme's, says once a pass that it left acme/widgets to
+// its next pass, and sweeps beta/gadgets: its head with the CI reviewer's approval is written in
+// the first, and the second, with nothing owed there, reads beta/gadgets again.
+func TestAHeldOwnerDelaysNoOtherOwnersSweep(t *testing.T) {
+	t.Parallel()
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry, gadgetsEntry},
+		seedApprovedOutside(sweptHead{widgets, 90, "out-1"}, sweptHead{gadgets, 70, "gad-1"}), openOutside)
+	rig.sweep.gadgets = []sweptPull{{number: 70, ref: "feature/gadget", head: "gad-1"}}
+	rig.w.verdicts.hold("acme", githubrest.BudgetGraphQL, time.Hour)
+	for pass := 1; pass <= 2; pass++ {
+		swept := make(chan struct{})
+		go func() {
+			defer close(swept)
+			rig.w.sweepVerdicts(context.Background())
+		}()
+		select {
+		case <-swept:
+		case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
+			t.Fatalf("pass %d did not end while acme's limit stands: a held owner holds the pass", pass)
+		}
+		rig.written(t)
+		if lines := loggedMessages(t, rig.logs.String(), sweepHeldLine); len(lines) != pass || lines[pass-1]["repository"] != "acme/widgets" {
+			t.Fatalf("%q lines after pass %d = %v, want one a pass naming acme/widgets", sweepHeldLine, pass, lines)
+		}
+	}
+	for _, call := range rig.github.callsFrom(0) {
+		if strings.Contains(call, "/acme/") {
+			t.Fatalf("GitHub was asked %s of acme, want no call while its limit stands", call)
+		}
+	}
+	if runs := rig.github.legionRuns("gad-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+		t.Fatalf("legion-verdict runs on gad-1 = %+v, want the daemon's success", runs)
+	}
+	if queries := rig.sweep.pages(); queries != 2 {
+		t.Fatalf("GraphQL queries = %d, want one of beta/gadgets a pass", queries)
+	}
+}
+
+// A merge-state read waits on no write that a rate limit holds: a write of CAPTURE-1's head on acme,
+// queued while GitHub's core limit stands on acme for an hour, cannot be made within the read's
+// bound, so the read goes on at once rather than wait the bound out. A write of CAPTURE-2's head on
+// beta, which no limit holds, is waited on as before, and the read past the bound says so.
+func TestAMergeStateReadWaitsOnNoWriteARateLimitHolds(t *testing.T) {
+	t.Parallel()
+	writer := newVerdictWriter([]config.VerdictRepository{widgetsEntry, gadgetsEntry}, verdictAppID, nil, slog.New(slog.DiscardHandler))
+	writer.bound = 2 * time.Second
+	writer.hold("acme", githubrest.BudgetCore, time.Hour)
+	writer.add(verdictTarget{issue: "CAPTURE-1", repository: widgets, number: 86, head: "code"})
+	writer.add(verdictTarget{issue: "CAPTURE-2", repository: gadgets, number: 87, head: "gad-2"})
+	start := time.Now()
+	if ended, err := writer.await(context.Background(), ghrepo.Repository.Owner, "CAPTURE-1"); !ended || err != nil {
+		t.Fatalf("await of CAPTURE-1 = %v, %v; want it to wait on nothing, its one write held on acme", ended, err)
+	}
+	if took := time.Since(start); took >= time.Second {
+		t.Fatalf("await of CAPTURE-1 took %s, want it to answer at once", took)
+	}
+	if ended, err := writer.await(context.Background(), ghrepo.Repository.Owner, "CAPTURE-1", "CAPTURE-2"); ended || err != nil {
+		t.Fatalf("await of CAPTURE-1 and CAPTURE-2 = %v, %v; want it to wait its bound on CAPTURE-2's write, which no limit holds", ended, err)
 	}
 }

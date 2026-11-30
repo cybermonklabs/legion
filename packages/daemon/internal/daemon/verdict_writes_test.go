@@ -839,12 +839,12 @@ func TestAMergeStateReadWaitsForItsIssuesVerdictWrite(t *testing.T) {
 	t.Parallel()
 	writer := newVerdictWriter([]config.VerdictRepository{widgetsEntry}, verdictAppID, nil, slog.New(slog.DiscardHandler))
 	writer.add(verdictTarget{issue: "CAPTURE-1", repository: widgets, number: 86, head: "code"})
-	if ended, err := writer.await(context.Background(), "CAPTURE-2"); !ended || err != nil {
+	if ended, err := writer.await(context.Background(), ghrepo.Repository.Owner, "CAPTURE-2"); !ended || err != nil {
 		t.Fatalf("await of another issue = %v, %v; want it to wait on nothing", ended, err)
 	}
 	waited := make(chan bool, 1)
 	go func() {
-		ended, _ := writer.await(context.Background(), "CAPTURE-2", "CAPTURE-1")
+		ended, _ := writer.await(context.Background(), ghrepo.Repository.Owner, "CAPTURE-2", "CAPTURE-1")
 		waited <- ended
 	}()
 	if testwait.Holds(50*time.Millisecond, 5*time.Millisecond, func() bool { return len(waited) > 0 }) {
@@ -860,7 +860,7 @@ func TestAMergeStateReadWaitsForItsIssuesVerdictWrite(t *testing.T) {
 	}
 	writer.bound = 20 * time.Millisecond
 	writer.add(verdictTarget{issue: "CAPTURE-1", repository: widgets, number: 86, head: "code-2"})
-	if ended, err := writer.await(context.Background(), "CAPTURE-1"); ended || err != nil {
+	if ended, err := writer.await(context.Background(), ghrepo.Repository.Owner, "CAPTURE-1"); ended || err != nil {
 		t.Fatalf("await past the bound = %v, %v; want false and no error", ended, err)
 	}
 }

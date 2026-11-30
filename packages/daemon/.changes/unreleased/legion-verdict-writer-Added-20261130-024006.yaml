@@ -20,11 +20,12 @@ body: |-
   nothing else to write makes one REST call for each verdict repository, its read of the merge
   queue's group branches, and logs the GraphQL points it spent. When GitHub refuses a call for its
   rate limit, the writer and the sweep make no call in that budget (REST or GraphQL) on that owner
-  until the wait GitHub asks has passed, then make that call again; calls on other owners, and the
-  review App's reads, go on. The check is written
-  with a token of the implement App of its own, asking for checks and commit statuses at write; a
-  daemon in token mode writes nothing and says so once. A merge-state read waits for the write a
-  fact asked for on its issue's head, up to 30 seconds.
+  until the wait GitHub asks has passed: the writer makes that write then, and the sweep leaves
+  that repository to its first pass after the wait and sweeps the others at once. Calls on other
+  owners, and the review App's reads, go on. The check is written with a token of the implement
+  App of its own, asking for checks and commit statuses at write; a daemon in token mode writes
+  nothing and says so once. A merge-state read waits for the write a fact asked for on its issue's
+  head, up to 30 seconds, and not for one a rate limit holds.
 
   Name a repository in `verdict_repositories` only once Dispatch and the Envoy listener both run a
   build that keeps the verdict App's own `legion-verdict` runs out of a head's CI record: an

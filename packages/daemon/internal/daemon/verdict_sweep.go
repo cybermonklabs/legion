@@ -237,53 +237,39 @@ func (w *workflowRuntime) tickVerdictSweep(ctx context.Context) {
 
 // sweepVerdicts is one pass of the writers' sweep over each verdict repository (sweepRepository).
 // A repository whose pass fails is logged, and the next pass reads it again. A repository whose
-// pass GitHub's rate limit cut, or that a limit on its owner holds before a call
-// (verdictLimitStands), is set aside, the limit held on its owner in the budget GitHub named
-// (heldVerdictLimit), and the pass goes on with the others; once every other is swept it waits for
-// the soonest of those limits to end and reads each set aside again, in the same pass. So a limit
-// on one owner holds no other owner's repository, and none of the review App's reads.
+// pass GitHub's rate limit cut has the limit held on its owner in the budget GitHub named
+// (heldVerdictLimit), and one that a limit on its owner holds before a call (verdictLimitStands) is
+// logged as left to the next pass (verdictSweepHeld); the pass goes on with the others and ends
+// once each has had its turn, waiting on no limit. So a limit on one owner, which can stand until
+// GitHub's reset an hour on, holds no other owner's repository in any pass, and each pass while
+// it stands costs the held repository no call: the first pass after the wait reads it again.
 func (w *workflowRuntime) sweepVerdicts(ctx context.Context) {
-	pending := w.verdicts.entries
-	for len(pending) > 0 {
-		var held []config.VerdictRepository
-		var soonest time.Duration
-		for _, entry := range pending {
-			err := w.sweepRepository(ctx, entry)
-			if ctx.Err() != nil {
-				return
-			}
-			left := w.heldVerdictLimit(w.verdictOwner(entry.Repository), err, "repository", entry.Repository.String())
-			var stands verdictLimitStands
-			if errors.As(err, &stands) {
-				left = stands.left
-			}
-			switch {
-			case left > 0:
-				held = append(held, entry)
-				if soonest == 0 || left < soonest {
-					soonest = left
-				}
-			case err != nil:
-				w.log.Warn("verdict: the writers' sweep of a verdict repository failed; its next pass reads it again",
-					"repository", entry.Repository.String(), "error", err)
-			}
-		}
-		if pending = held; len(pending) == 0 {
+	for _, entry := range w.verdicts.entries {
+		err := w.sweepRepository(ctx, entry)
+		if ctx.Err() != nil {
 			return
 		}
-		wait := time.NewTimer(soonest)
-		select {
-		case <-ctx.Done():
-			wait.Stop()
-			return
-		case <-wait.C:
+		var stands verdictLimitStands
+		switch {
+		case errors.As(err, &stands):
+			w.log.Info(verdictSweepHeld, "repository", entry.Repository.String(), "owner", stands.owner, "budget", string(stands.budget),
+				"left", stands.left.Round(time.Second).String())
+		case w.heldVerdictLimit(w.verdictOwner(entry.Repository), err, "repository", entry.Repository.String()) > 0:
+			// Held on its owner and logged; the first pass after the wait reads it again.
+		case err != nil:
+			w.log.Warn("verdict: the writers' sweep of a verdict repository failed; its next pass reads it again",
+				"repository", entry.Repository.String(), "error", err)
 		}
 	}
 }
 
+// verdictSweepHeld is what the sweep logs of a repository it leaves to its next pass while GitHub's
+// rate limit stands on its owner, with the budget and the wait left.
+const verdictSweepHeld = "verdict: the writers' sweep left a verdict repository to its next pass: GitHub's rate limit stands on its owner"
+
 // verdictLimitStands is the sweep's answer for a call it did not make because GitHub's rate limit
 // of the budget the call spends still stands on the repository's owner (verdictWriter.limitLeft),
-// with how long it has left: sweepVerdicts sets that repository aside until then.
+// with how long it has left: sweepVerdicts leaves that repository to its next pass.
 type verdictLimitStands struct {
 	owner  string
 	budget githubrest.Budget

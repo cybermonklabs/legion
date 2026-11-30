@@ -1,6 +1,6 @@
 # The merge gate: review and the production check
 
-Read it when you review or approve, or work a look of a closed issue's production check.
+Read it when you review or approve, or work a look of a closed issue's production check; a side review is `skill://legion-worker/references/side-review.md`.
 Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
 The merger's steps are all in its role prompt.
 
@@ -82,10 +82,6 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
 ### A merge of the base is reviewed for what it changed
 
 After a forward merge, read the merge and this change's own commits since your last submitted review's footer `head` (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`, which lists your reviews).
-
-## Side reviews
-
-The controller may name you side reviewer of a pull request no Legion tree opened. Review its head as above in a `COMMENT` review, then `envoy_publish` `approve` or `changes`, with the pull request and head, to it (`reply_role`).
 
 ## The production check after the close
 

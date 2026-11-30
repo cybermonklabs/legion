@@ -278,16 +278,18 @@ func (v *verdictWriter) done(target verdictTarget) {
 	v.ended = make(chan struct{})
 }
 
-// await returns true once none of issues has a write of legion-verdict queued or being made, false
-// once the writer's bound passes with one still pending, or ctx's error once ctx ends. The
-// merge-state reads call it before each read, of one issue's pull request (readMergeState) and of
-// the pull requests of a base (readBase): GitHub answers `blocked` until the required check exists,
-// so a read made before the write that a verdict asked for on the same commit would hold the round
-// on a check about to be written (spec R4). The one writer makes every head's writes in turn, so a
-// slow GitHub or a long queue before the issue's write would hold its reads with no end: after the
-// bound the read goes on, as it did before there was a writer. A runtime with no writer waits on
-// nothing, and so does a read of no issue.
-func (v *verdictWriter) await(ctx context.Context, issues ...string) (bool, error) {
+// await returns true once none of issues has a write of legion-verdict queued or being made that
+// can be made now, false once the writer's bound passes with one still pending, or ctx's error once
+// ctx ends. The merge-state reads call it before each read, of one issue's pull request
+// (readMergeState) and of the pull requests of a base (readBase): GitHub answers `blocked` until
+// the required check exists, so a read made before the write that a verdict asked for on the same
+// commit would hold the round on a check about to be written (spec R4). The one writer makes every
+// head's writes in turn, so a slow GitHub or a long queue before the issue's write would hold its
+// reads with no end: after the bound the read goes on, as it did before there was a writer. An
+// issue whose every pending write is queued on an owner GitHub's limit holds (heldAlone, ownerOf
+// naming a target's owner) has no write that can end within the bound, so the read waits on none
+// of them. A runtime with no writer waits on nothing, and so does a read of no issue.
+func (v *verdictWriter) await(ctx context.Context, ownerOf func(ghrepo.Repository) string, issues ...string) (bool, error) {
 	if v == nil {
 		return true, nil
 	}
@@ -295,7 +297,10 @@ func (v *verdictWriter) await(ctx context.Context, issues ...string) (bool, erro
 	defer bound.Stop()
 	for {
 		v.mu.Lock()
-		pending := slices.ContainsFunc(issues, func(issue string) bool { return issue != "" && v.pending[issue] > 0 })
+		now := time.Now()
+		pending := slices.ContainsFunc(issues, func(issue string) bool {
+			return issue != "" && v.pending[issue] > 0 && !v.heldAlone(issue, ownerOf, now)
+		})
 		ended := v.ended
 		v.mu.Unlock()
 		if !pending {
@@ -309,6 +314,24 @@ func (v *verdictWriter) await(ctx context.Context, issues ...string) (bool, erro
 			return false, ctx.Err()
 		}
 	}
+}
+
+// heldAlone is whether every pending write of issue is queued on an owner GitHub's core limit holds
+// at now, none being made, v.mu held: such a write is taken only once the limit ends (next).
+func (v *verdictWriter) heldAlone(issue string, ownerOf func(ghrepo.Repository) string, now time.Time) bool {
+	held := 0
+	for _, queue := range [][]verdictTarget{v.queue, v.swept} {
+		for _, target := range queue {
+			if target.issue != issue {
+				continue
+			}
+			if v.limitLeftLocked(ownerOf(target.repository), githubrest.BudgetCore, now) <= 0 {
+				return false
+			}
+			held++
+		}
+	}
+	return held == v.pending[issue]
 }
 
 // foreignKey names a pull request in the writer's foreign set.
