@@ -1,6 +1,6 @@
 // packages/envoy/internal/cipher/requests/list_clock_test.go
-// The deep review's round 2 on cybermonklabs/legion#4779 (R2-1): one project Dispatch does not
-// answer costs a list the rows that name it, and no other, inside the time Dispatch gives a list.
+// One project Dispatch does not answer costs a list the rows that name it, and no other, inside
+// the time Dispatch gives a list.
 package requests
 
 import (

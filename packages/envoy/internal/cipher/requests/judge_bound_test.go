@@ -66,15 +66,14 @@ func (s slowAccess) States(ctx context.Context, projects []string) (map[string]p
 	return s.inner.States(ctx, projects)
 }
 
-// TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow is round 4's B8 on
-// cybermonklabs/legion#4135, the reviewer's probe. The judge's approval asks Dispatch again
-// before its transaction, and the judge writes its request.judged row on what is left of its run
-// when that approval fails. With 2 seconds of the run left and a Dispatch that takes 3 to answer,
-// the approval's reads end JudgeRowReserve before the run does (JudgeDispatch), so the approval
-// fails while there is still time to write the row, and the row is written on the same context.
-// The approval's first read is the session's person's member kind (restrictedOperator, asked
-// before the project facts so they stay the last read before the transaction), so the read cut
-// short is that one: a *projectaccess.MemberKindUncheckable whose failure is the bound's
+// TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow: the judge's approval asks Dispatch
+// again before its transaction, and the judge writes its request.judged row on what is left of its
+// run when that approval fails. With 2 seconds of the run left and a Dispatch that takes 3 to
+// answer, the approval's reads end JudgeRowReserve before the run does (JudgeDispatch), so the
+// approval fails while there is still time to write the row, and the row is written on the same
+// context. The approval's first read is the session's person's member kind (restrictedOperator,
+// asked before the project facts so they stay the last read before the transaction), so the read
+// cut short is that one: a *projectaccess.MemberKindUncheckable whose failure is the bound's
 // deadline. The control is a Dispatch that answers at once: the approval is granted, writing its
 // own row, and the second row is the one written after it.
 func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
@@ -193,14 +192,13 @@ func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Re
 	return m, enrollmentID, pendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")
 }
 
-// TestNoDispatchReadOnTheJudgesPathSkipsItsBound is round 4's class test for B7 and B8 on
-// cybermonklabs/legion#4135: every question the machine asks Dispatch for the model judge — its
-// policy check (JudgePolicy), its project check (JudgeProject) and its approval's checks before
-// the transaction (ApplyJudgeDecision) — is asked under JudgeDispatch, whatever context the
-// caller passed, so no read of a judge's run can spend the time its row needs. The request is one
-// each of them asks Dispatch about: a human-tier secret tagged TEAM, whose reason names TEAM's
-// issue. The test lists each question, and a method that asked Dispatch nothing at all is a
-// failure too, since a list without it cannot say whether its reads are bounded.
+// TestNoDispatchReadOnTheJudgesPathSkipsItsBound: every question the machine asks Dispatch for the
+// model judge — its policy check (JudgePolicy), its project check (JudgeProject) and its approval's
+// checks before the transaction (ApplyJudgeDecision) — is asked under JudgeDispatch, whatever
+// context the caller passed, so no read of a judge's run can spend the time its row needs. The
+// request is one each of them asks Dispatch about: a human-tier secret tagged TEAM, whose reason
+// names TEAM's issue. The test lists each question, and a method that asked Dispatch nothing at all
+// is a failure too, since a list without it cannot say whether its reads are bounded.
 func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 	t.Parallel()
 	m, enr, req := judgeHeldTeamRequest(t)

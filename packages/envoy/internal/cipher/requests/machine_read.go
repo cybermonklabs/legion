@@ -1690,13 +1690,13 @@ func (m *Machine) JudgeHolds(ctx context.Context, recordID string) (bool, error)
 }
 
 // Session is the two possibly-differing session ids a credential-request record can name, read
-// independently (LEGION-587): Enrollment is the id the requesting session's own enrollment stated
-// when it enrolled (enrollments.session_id — agentbox's --session-id, or the Legion daemon's
-// worker claim session), Request is the id the request itself stated as an unsigned override in
-// its body at Create time (requests.session_id). Either is empty when that id was never set; a
-// machine login (kind launcher_credential, which has no request row and no requesting enrollment)
-// always answers both empty. An id outlives its enrollment's revocation: enrollments.session_id is
-// never cleared, only revoked_at is set, so the join below still finds it.
+// independently: Enrollment is the id the requesting session's own enrollment stated when it
+// enrolled (enrollments.session_id — agentbox's --session-id, or the Legion daemon's worker claim
+// session), Request is the id the request itself stated as an unsigned override in its body at
+// Create time (requests.session_id). Either is empty when that id was never set; a machine login
+// (kind launcher_credential, which has no request row and no requesting enrollment) always answers
+// both empty. An id outlives its enrollment's revocation: enrollments.session_id is never cleared,
+// only revoked_at is set, so the join below still finds it.
 type Session struct {
 	Request    string
 	Enrollment string
@@ -1808,10 +1808,10 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // would copy recordStateSQL into the filter, the select list and the sort key and run a machine
 // login's terminal-event read once for each copy.
 //
-// The two left joins read each row's session (LEGION-587): req on requests.record_id, the same
-// column requests_record (0008_lookup_indexes.up.sql) already indexes for ReadRecord, and enr on
-// credential_requests' own enrollment_id, its primary-key lookup into enrollments. req is also
-// the request row recordStateSQL and recordDeadlineSQL read.
+// The two left joins read each row's session: req on requests.record_id, the same column
+// requests_record (0008_lookup_indexes.up.sql) already indexes for ReadRecord, and enr on
+// credential_requests' own enrollment_id, its primary-key lookup into enrollments. req is also the
+// request row recordStateSQL and recordDeadlineSQL read.
 //
 // A session's move re-points its requests row and not the append-only record, so enr is the
 // enrollment that asked and cur the one the request hangs off now. enr is read for its session id,
@@ -1938,7 +1938,7 @@ const pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // parameter. The approver scan itself is credential_requests_approver
 // (store/migrations/0011_credential_requests_approver.up.sql): with 300,000 historical rows and
 // no index, this was one sequential scan of the whole table on every 15 s poll tick of every open
-// Dispatch tab (336 ms; LEGION-575's review).
+// Dispatch tab (336 ms).
 //
 // A record whose signed request does not verify for this broker — one signed for another
 // BROKER_PUBLIC_URL, after the public URL changed while it waited or when a second broker shares
@@ -2060,27 +2060,16 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	judging.Go(func() error {
 		for i, p := range out {
 			if notify := insteadOf(i); p.Kind == record.KindAgentSecret && notify != "" {
-				readRow(&verdicts[i], func() (bool, error) {
+				m.readListRow("pending", p.RecordID, &verdicts[i], func() (bool, error) {
 					return m.listedInStead(fallback, p, approver, notify, reads[i].sessionProjects, reads[i].reason)
 				})
-				m.rowRead("pending", p.RecordID, verdicts[i].listed, verdicts[i].err)
 			}
 		}
 		return nil
 	})
 	for i, p := range out {
 		if p.Kind == record.KindAgentSecret && insteadOf(i) == "" {
-			read := func() error {
-				readRow(&verdicts[i], func() (bool, error) {
-					return m.maySeeRecord(own, approver, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
-				})
-				m.rowRead("pending", p.RecordID, verdicts[i].listed, verdicts[i].err)
-				return nil
-			}
-			if !judging.TryGo(read) {
-				m.rowWaits("pending", p.RecordID)
-				judging.Go(read)
-			}
+			m.readOwnRow(own, &judging, &verdicts[i], "pending", p.RecordID, approver, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
 		}
 	}
 	_ = judging.Wait()
@@ -2174,6 +2163,30 @@ type rowVerdict struct {
 func readRow(verdict *rowVerdict, read func() (bool, error)) {
 	defer recoverRead(&verdict.err)
 	verdict.listed, verdict.err = read()
+}
+
+// readListRow is readRow for list's row, into verdict, followed by the report that its read has
+// ended (rowRead).
+func (m *Machine) readListRow(list, row string, verdict *rowVerdict, read func() (bool, error)) {
+	readRow(verdict, read)
+	m.rowRead(list, row, verdict.listed, verdict.err)
+}
+
+// readOwnRow reads, on judging, list's row as one of its reader's own: whether login may see the
+// record naming names (maySeeRecord), asked on ctx, the list's clock for those rows, into verdict
+// (readListRow). The read takes one of judging's listRowsAtOnce places, and where none is free it
+// says so (rowWaits) and waits for one.
+func (m *Machine) readOwnRow(ctx context.Context, judging *errgroup.Group, verdict *rowVerdict, list, row, login string, names, sessionProjects []string, reason string) {
+	read := func() error {
+		m.readListRow(list, row, verdict, func() (bool, error) {
+			return m.maySeeRecord(ctx, login, names, sessionProjects, reason)
+		})
+		return nil
+	}
+	if !judging.TryGo(read) {
+		m.rowWaits(list, row)
+		judging.Go(read)
+	}
 }
 
 // rowWaits runs testRowWaits, where a test set it, for list's row whose read must wait for one of
@@ -2788,17 +2801,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 			verdicts[i].listed = true
 			continue
 		}
-		read := func() error {
-			readRow(&verdicts[i], func() (bool, error) {
-				return m.maySeeRecord(own, login, g.Names, reads[i].sessionProjects, reads[i].reason)
-			})
-			m.rowRead("grants", g.GrantID, verdicts[i].listed, verdicts[i].err)
-			return nil
-		}
-		if !judging.TryGo(read) {
-			m.rowWaits("grants", g.GrantID)
-			judging.Go(read)
-		}
+		m.readOwnRow(own, &judging, &verdicts[i], "grants", g.GrantID, login, g.Names, reads[i].sessionProjects, reads[i].reason)
 	}
 	_ = judging.Wait()
 	visible := out[:0]

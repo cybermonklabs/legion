@@ -1,7 +1,6 @@
 // packages/envoy/internal/cipher/requests/project_fact_age_test.go
-// The High of round 6 on cybermonklabs/legion#4135 (TNDeep4135 and ReviewPR4135): no decision rests
-// on an answer of Dispatch's older than projectaccess.CacheTTL at the moment it is made
-// (atDecision), however long the reads after that answer took.
+// No decision rests on an answer of Dispatch's older than projectaccess.CacheTTL at the moment it
+// is made (atDecision), however long the reads after that answer took.
 package requests
 
 import (

@@ -347,11 +347,11 @@ type Answer struct {
 	// whether it is public.
 	Visible bool `json:"visible"`
 	// SlackChannels is every Slack channel id the project's owner named, sorted, and empty for a
-	// project that names none (dispatch://INFRA-3862's #t-a-31). SlackChannelsPresent says
-	// whether the answer carried the key at all: a Dispatch from before that task carries none,
-	// and the broker fails closed on it rather than reading it as "no limit" (requests'
-	// AirlockSecret.Limited), so the two deploy in either order safely. Decoded through a
-	// pointer, which is the one way a missing key and an empty list read differently.
+	// project that names none. SlackChannelsPresent says whether the answer carried the key at all:
+	// the broker fails closed on the answer of a Dispatch that does not send the key rather than
+	// reading it as "no limit" (requests' AirlockSecret.Limited), so the two deploy in either order
+	// safely. Decoded through a pointer, which is the one way a missing key and an empty list read
+	// differently.
 	SlackChannels []string `json:"-"`
 	// SlackChannelsPresent is whether the answer carried slack_channels.
 	SlackChannelsPresent bool `json:"-"`
@@ -502,10 +502,10 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		query.Set("person", key.person)
 	}
 	asked := c.now()
-	// The answer's own fields, and slack_channels beside them through a pointer, in one decode: a
-	// Dispatch from before dispatch://INFRA-3862's #t-a-31 carries no such key, and "no key" must
-	// read differently from "an empty list", which a []string alone could not say. Answer's own
-	// SlackChannels is json:"-", so the key reaches this field and no other.
+	// The answer's own fields, and slack_channels beside them through a pointer, in one decode:
+	// "no key", the answer of a Dispatch that does not send the key, must read differently from
+	// "an empty list", which a []string alone could not say. Answer's own SlackChannels is
+	// json:"-", so the key reaches this field and no other.
 	var wire struct {
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
