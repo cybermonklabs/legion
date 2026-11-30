@@ -39,7 +39,9 @@ func TestTheGrantFixturesNameTheMachine(t *testing.T) {
 }
 
 // A granted user may publish what its grant allows and is refused anything else, while the admin
-// publishes anything; a client with no credential is refused.
+// publishes anything; a client with no credential is refused. Each connect is made again after a
+// timeout of its own (AwaitConnectSeed): the connects are the row's setup, and a loaded machine can
+// answer one later than its timeout.
 func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
@@ -50,18 +52,18 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	if strings.Contains(granted.URL(), "@") {
 		t.Fatalf("the server's URL %s names a user", granted.URL())
 	}
-	if _, err := ConnectSeed(t, granted.URL(), ""); !errors.Is(err, natsgo.ErrAuthorization) {
+	if _, err := AwaitConnectSeed(t, granted.URL(), ""); !errors.Is(err, natsgo.ErrAuthorization) {
 		t.Fatalf("a client with no credential: %v, want refused", err)
 	}
 
 	errs := make(chan error, 4)
-	user, err := ConnectSeed(t, granted.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+	user, err := AwaitConnectSeed(t, granted.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
 	t.Cleanup(user.Close)
 	// The admin's credential is in its URL, so the connect presents no seed of its own.
-	admin, err := ConnectSeed(t, granted.AdminURL, "")
+	admin, err := AwaitConnectSeed(t, granted.AdminURL, "")
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}
