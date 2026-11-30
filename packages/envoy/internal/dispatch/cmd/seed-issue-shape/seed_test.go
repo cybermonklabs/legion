@@ -30,7 +30,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,8 +78,9 @@ func TestSeedIssueShape(t *testing.T) {
 }
 
 // seedNamedDatabase refuses a database URL it cannot read or parse, without printing it, since it
-// can hold a password; reads the shape file and refuses a shape the seed cannot write; then
-// migrates the database, seeds it and prints the report, on stdout and in the test's log.
+// can hold a password; reads the shape file and refuses a shape the seed cannot write, and a file
+// that holds anything after the shape; then migrates the database, seeds it and prints the
+// report, on stdout and in the test's log.
 func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
 		t.Fatal(err)
@@ -98,6 +101,13 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&shape); err != nil {
 		t.Fatalf("decode the shape: %v", err)
+	}
+	var rest json.RawMessage
+	switch err := decoder.Decode(&rest); {
+	case err == nil:
+		t.Fatalf("the shape file %s holds a second value after the shape; a shape file holds one JSON object and nothing after it", path)
+	case !errors.Is(err, io.EOF):
+		t.Fatalf("the shape file %s holds more than the shape (%v); a shape file holds one JSON object and nothing after it", path, err)
 	}
 	if refusal := shape.refusal(); refusal != "" {
 		t.Fatalf("the shape: %s", refusal)
