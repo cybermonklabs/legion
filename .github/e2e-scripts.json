@@ -107,7 +107,8 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "CONFLICT_ACCEPTING_EVIDENCE_DIR",
-      "timeout_minutes": 25,
+      "timeout_minutes": 90,
+      "run_timeout_minutes": 43,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-accepting.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install",
       "jj": true
     },
@@ -142,7 +143,8 @@
       "bun": false,
       "omp": false,
       "evidence_variable": "CONFLICT_RETRO_EVIDENCE_DIR",
-      "timeout_minutes": 25,
+      "timeout_minutes": 90,
+      "run_timeout_minutes": 43,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/conflict-retro.sh; CI's service satisfies it, and the script starts no container, installing the nats-server it needs with go install",
       "jj": true
     },

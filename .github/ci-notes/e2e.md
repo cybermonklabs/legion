@@ -7,7 +7,7 @@ in the workflow file, or, for a value the proof job's matrix carries, in the com
 
 ## The proof step's own limit
 
-`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-four of the thirty-three hosted
+`Run the proof` runs `bash "scripts/e2e/$SCRIPT"`, and twenty-six of the thirty-five hosted
 scripts source `scripts/e2e/lib/live-daemon-proof.sh`, whose `live_daemon_proof` installs
 nats-server with `go install` through `.github/scripts/ci-retry.sh` at the 180 s module bound,
 5 x 180 + 150 = 1050 s; `scripts/e2e/dispatch-session-settings.sh` retries the same install the
@@ -27,7 +27,8 @@ Each row's measured figure is the one its `timeout_minutes` starts from (the com
 `.github/e2e-scripts.json`), derived per row below:
 
 - Sourcing `lib/live-daemon-proof.sh`, and calling `live_daemon_proof` once: behind-entry-fence.sh,
-  child-adoption.sh, claim-compaction.sh, conflict-merger.sh, conflict-no-takeover.sh,
+  child-adoption.sh, claim-compaction.sh, conflict-accepting.sh, conflict-merger.sh,
+  conflict-no-takeover.sh, conflict-retro.sh,
   experiment.sh, handoff-records.sh, late-completion.sh, left-session-claims.sh,
   merge-wait-readable.sh, owner-steps.sh,
   parent-waits.sh, plan-ratings.sh, production-check-look-id.sh, provider-error-retry.sh,
@@ -122,6 +123,13 @@ e2e.yaml runs 46218721769, 46190541803 and 46188746025 (2026-11-28 and 2026-11-2
 second call is the `--base-commit` control's, so the step carries 1500 + 1050 = 2550 s -> 43 min
 and the job install-jj's 1500 + 3866 = 5366 s -> 90 min. Its second sum is the smaller: the
 steps before install-jj took 29 s, 29 s and 33 s, and 33 + 3900 = 3933 s (dispatch://INFRA-1545).
+Main's #6192 added conflict-accepting.sh and conflict-retro.sh the same way, each with its `jj`
+true, its `bun` false, 25 minutes and no `run_timeout_minutes`, and each a single
+`live_daemon_proof` call, the shape of conflict-merger.sh beside them. So each step carries
+1500 + 1050 = 2550 s -> 43 min and each job install-jj's 1500 + 3866 = 5366 s -> 90 min, as
+conflict-merger.sh's does. No run of either is measured yet: no e2e.yaml run has made a job of
+them, and #6192 recorded them passing outside CI. Their second sums are the smaller whenever the
+steps before install-jj take under 1466 s, where the three rows above took 42 s at most.
 
 Main's #5882 added issue-pod-start-kind.sh and issue-pod-start-small-kind.sh, each
 `dispatch_only` with its `jj` and `bun` false, at 120 minutes and with no `run_timeout_minutes`;
