@@ -56,15 +56,9 @@ func tagsOf(item Item) map[string]string {
 // active is the one active item titled id, read fresh: ErrNotFound where the vault holds none, and
 // a refusal naming each where it holds more than one, which no write may choose between.
 func (w *Writer) active(ctx context.Context, id string) (Item, error) {
-	items, err := w.titled(ctx, id)
+	active, _, err := w.titled(ctx, id)
 	if err != nil {
 		return Item{}, err
-	}
-	var active []Item
-	for _, item := range items {
-		if item.State == StateActive {
-			active = append(active, item)
-		}
 	}
 	switch len(active) {
 	case 0:

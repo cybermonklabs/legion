@@ -47,9 +47,8 @@ type Item struct {
 	// Cipher is the text fields of the item's section titled "cipher", by label: the secret's
 	// tags, and CreateField, the token of the create that made it.
 	Cipher map[string]string
-	// base is the client's own record of the item as it read it, which Put writes the item's
-	// credential and cipher fields onto, so a field Cipher does not own survives the write; nil
-	// for an item no client read.
+	// base is the client's own record of the item as it read it, which Put writes onto; nil for
+	// an item no client read (ErrUnreadPut).
 	base any
 }
 
@@ -63,7 +62,10 @@ type Client interface {
 	// List answers every item of the vault, active and archived, without its fields.
 	List(ctx context.Context) ([]Overview, error)
 	// Get reads the items ids name in full, in the order of ids, in one call; an id the vault does
-	// not hold answers an error wrapping secretstore.ErrNotFound.
+	// not hold answers an error wrapping secretstore.ErrNotFound. A client may refuse the whole
+	// call where an id names an archived item, as the SDK does ("item is not in an active state",
+	// measured against the test vault, which sdkError answers as secretstore.ErrNotFound), so the
+	// store asks Get for active items alone and knows an archived one by its List overview.
 	Get(ctx context.Context, ids ...string) ([]Item, error)
 	// Create makes item, of the category API Credential, and answers it as the vault holds it.
 	Create(ctx context.Context, item Item) (Item, error)

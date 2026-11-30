@@ -58,31 +58,48 @@ func ConnectionBuild() string {
 	return "legion@" + revision
 }
 
+// Build is the parts that name the build a binary was made from, for a caller that must give them
+// in a form of its own rather than String's wording.
+type Build struct {
+	// Tag is the stamped release tag, "" for any other build.
+	Tag string
+	// Revision is the commit Go recorded when it built from a checkout (vcs.revision), "" where it
+	// recorded none, as for a release, which builds with -buildvcs=false, and a test binary.
+	Revision string
+	// Modified is whether that checkout held changes (vcs.modified).
+	Modified bool
+}
+
+// Current is this binary's Build.
+func Current() Build {
+	b := Build{Tag: tag}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return b
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			b.Revision = s.Value
+		case "vcs.modified":
+			b.Modified = s.Value == "true"
+		}
+	}
+	return b
+}
+
 // String is the stamped release tag, or "devel" for any other build, followed by the commit and
 // dirty flag Go recorded when it built from a checkout (a release builds with -buildvcs=false, so
 // it records none).
 func String() string {
-	if tag != "" {
-		return tag
-	}
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	b := Current()
+	switch {
+	case b.Tag != "":
+		return b.Tag
+	case b.Revision == "":
 		return "devel"
+	case b.Modified:
+		return "devel (" + b.Revision + ", modified)"
 	}
-	var revision, modified string
-	for _, s := range info.Settings {
-		switch s.Key {
-		case "vcs.revision":
-			revision = s.Value
-		case "vcs.modified":
-			modified = s.Value
-		}
-	}
-	if revision == "" {
-		return "devel"
-	}
-	if modified == "true" {
-		return "devel (" + revision + ", modified)"
-	}
-	return "devel (" + revision + ")"
+	return "devel (" + b.Revision + ")"
 }

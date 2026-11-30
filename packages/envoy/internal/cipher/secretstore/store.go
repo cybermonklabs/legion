@@ -159,7 +159,9 @@ type Listing struct {
 	Unfilled bool
 	// LastChanged is when the secret was last changed; Deleted is the deletion time the store
 	// names for a secret scheduled for deletion (when the delete ran, or when the store will
-	// remove it), answered only to a read with ReadOptions.IncludeDeleted; and EarliestPurge is
+	// remove it, or, for a store that records no deletion time, the secret's last change before its
+	// deletion, as 1Password's is), set, never zero, for such a secret and answered only to a read
+	// with ReadOptions.IncludeDeleted; and EarliestPurge is
 	// the earliest moment the store may remove it for good, where that is not Deleted itself. Each
 	// is the zero time where the store answers none.
 	LastChanged, Deleted, EarliestPurge time.Time

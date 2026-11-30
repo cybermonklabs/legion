@@ -14,6 +14,7 @@ import (
 
 	sdk "github.com/1password/onepassword-sdk-go"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
@@ -192,10 +193,8 @@ func TestSDKGetOfAMissingItemIsNotFound(t *testing.T) {
 	}
 }
 
-// TestAReadOfAnArchivedItemIsNotFound: the SDK refuses a read of an archived item with a plain
-// error, "item is not in an active state", that fails the whole ItemsGetAll call (measured against
-// the test vault); the client answers it as secretstore.ErrNotFound, which the store and writer
-// read as no active item of that id, and never prints its text.
+// TestAReadOfAnArchivedItemIsNotFound: the SDK's refusal of a read of an archived item
+// (Client.Get) is secretstore.ErrNotFound, and its text is never printed.
 func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
 	held := sdk.Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Category: sdk.ItemCategoryAPICredentials, VaultID: testVault}
 	client := sdkClient{items: fakeItems{items: map[string]sdk.Item{held.ID: held}, archived: map[string]bool{"item000000000000000000000b": true}}, vault: testVault}
@@ -210,29 +209,32 @@ func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
 
 // TestTheIntegrationVersionIsOneTheSDKTakes: the SDK refuses to start, and so the store with it,
 // on an integration version past 20 characters or holding a character other than a letter, a
-// digit, '.', '-' or '_' (measured against the SDK). Each name buildversion.String gives a build,
-// a release tag past 20 characters and a devel build's "devel (<commit>, modified)" among them,
-// becomes one it takes, and keeps what tells builds apart.
+// digit, '.', '-' or '_' (measured against the SDK). The version NewSDKClient gives
+// (sdkIntegrationVersion) is built from buildversion's parts, not its printed wording: a release
+// tag past 20 characters and a changed checkout's devel build each become one the SDK takes, and
+// keep what tells builds apart.
 func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	for _, row := range []struct{ build, want string }{
-		{"devel", "devel"},
-		{"devel (" + commit + ")", "devel-0123456"},
-		{"devel (" + commit + ", modified)", "devel-0123456-m"},
-		{"legion-envoy-v1.2.3", "v1.2.3"},
-		{"legion-envoy-v1.10.12", "v1.10.12"},
-		{"legion-envoy-v1.2.3-rc.1+meta", "v1.2.3-rc.1-meta"},
-		{"a release name far past the twenty characters", "a-release-name-far-p"},
-		{"", "devel"},
+	for _, row := range []struct {
+		build buildversion.Build
+		want  string
+	}{
+		{buildversion.Build{}, "devel"},
+		{buildversion.Build{Revision: commit}, "devel-0123456"},
+		{buildversion.Build{Revision: commit, Modified: true}, "devel-0123456-m"},
+		{buildversion.Build{Tag: "legion-envoy-v1.2.3"}, "v1.2.3"},
+		{buildversion.Build{Tag: "legion-envoy-v1.10.12"}, "v1.10.12"},
+		{buildversion.Build{Tag: "legion-envoy-v1.2.3-rc.1+meta"}, "v1.2.3-rc.1-meta"},
+		{buildversion.Build{Tag: "a release name far past the twenty characters"}, "a-release-name-far-p"},
 	} {
 		got := sdkIntegrationVersion(row.build)
 		if got != row.want {
-			t.Errorf("sdkIntegrationVersion(%q) = %q, want %q", row.build, got, row.want)
+			t.Errorf("sdkIntegrationVersion(%+v) = %q, want %q", row.build, got, row.want)
 		}
 		if len(got) > maxIntegrationVersion || strings.IndexFunc(got, func(r rune) bool {
 			return !(unicode.IsLetter(r) && r < unicode.MaxASCII || unicode.IsDigit(r) || strings.ContainsRune(".-_", r))
 		}) >= 0 {
-			t.Errorf("sdkIntegrationVersion(%q) = %q, which the SDK refuses", row.build, got)
+			t.Errorf("sdkIntegrationVersion(%+v) = %q, which the SDK refuses", row.build, got)
 		}
 	}
 }

@@ -136,11 +136,9 @@ func (s *Store) spend(ctx context.Context, call Spending, n int) (held bool, err
 // list lists the vault and reads in full, in one Get, each active item want picks from that List,
 // with the item the store keeps of it when it keeps one; then the List's answer is the store's
 // last, each item read is kept, and an item the List no longer answers is dropped. It reads no
-// archived item: 1Password's SDK refuses a read of one, failing the whole call ("item is not in an
-// active state", measured against the test vault), so an archived item is known by its List
-// overview alone (deletedListing). It spends each of the two calls as call before it makes it,
-// and answers held, changing nothing, where the budget holds either. The caller holds
-// s.refreshing.
+// archived item (Client.Get), which is known by its List overview alone (deletedListing). It
+// spends each of the two calls as call before it makes it, and answers held, changing nothing,
+// where the budget holds either. The caller holds s.refreshing.
 func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, kept Item, held bool) bool) (held bool, err error) {
 	if held, err := s.spend(ctx, call, ListRequests); held || err != nil {
 		return held, err
@@ -238,20 +236,14 @@ func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOpt
 				archived = append(archived, o)
 			}
 		}
-		var chosen Overview
-		switch {
-		case len(active) > 0:
-			chosen = active[0]
-		case opts.IncludeDeleted && len(archived) > 0:
-			chosen = slices.MaxFunc(archived, func(a, b Overview) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
-		default:
+		if len(active) == 0 {
+			if opts.IncludeDeleted && len(archived) > 0 {
+				last := slices.MaxFunc(archived, func(a, b Overview) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
+				listings = append(listings, s.deletedListing(title, last, opts))
+			}
 			continue
 		}
-		if chosen.State == StateArchived {
-			listings = append(listings, s.deletedListing(title, chosen, opts))
-			continue
-		}
-		item, held := s.kept[chosen.ID]
+		item, held := s.kept[active[0].ID]
 		if !held {
 			continue
 		}
@@ -291,11 +283,11 @@ func (s *Store) listing(title string, item Item, opts secretstore.ReadOptions) s
 	return ls
 }
 
-// deletedListing is the Listing of o, an archived item, under title, from its List overview alone,
-// since no read of an archived item is answered: it carries no tags and no current value, and its
-// Deleted and LastChanged are o's UpdatedAt. 1Password answers no time of the archive itself, and
-// archiving an item does not move its UpdatedAt (measured against the test vault), so Deleted is the
-// item's last change before it was archived.
+// deletedListing is the Listing of o, an archived item, under title, from its List overview alone
+// (Client.Get): it carries no tags and no current value, and its Deleted and LastChanged are o's
+// UpdatedAt. 1Password answers no time of the archive itself, and archiving an item does not move
+// its UpdatedAt (measured against the test vault), so Deleted is the item's last change before it
+// was archived.
 func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOptions) secretstore.Listing {
 	ls := secretstore.Listing{
 		ID: title, Source: Source(s.vault, o.ID), Tags: map[string]string{}, OnKey: onKey,
@@ -451,34 +443,29 @@ func (s *Store) held(id string, fresh bool) (string, bool, error) {
 }
 
 // titled lists the vault and reads in full, in one Get, every active item titled title, and
-// answers each item of that title with its state, in the order of their ids: an active one read in
-// full with a cipher map of its own, an archived one as its List overview alone (list), with no
-// credential and no cipher fields. It is the writer's read of one name, which it makes fresh for
-// each write.
-func (s *Store) titled(ctx context.Context, title string) ([]Item, error) {
+// answers them, each with a cipher map of its own, in the order of their ids, and whether the vault
+// holds an archived item of that title. It is the writer's read of one name, which it makes fresh
+// for each write.
+func (s *Store) titled(ctx context.Context, title string) (active []Item, archived bool, err error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
 	if _, err := s.list(ctx, SpendRead, func(o Overview, _ Item, _ bool) bool { return o.Title == title }); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var items []Item
 	for _, id := range slices.Sorted(maps.Keys(s.listed)) {
 		o := s.overview(s.listed[id])
-		if o.Title != title {
-			continue
+		switch {
+		case o.Title != title:
+		case o.State == StateArchived:
+			archived = true
+		default:
+			if item, kept := s.kept[id]; kept {
+				item.State, item.Cipher = o.State, maps.Clone(item.Cipher)
+				active = append(active, item)
+			}
 		}
-		if o.State == StateArchived {
-			items = append(items, Item{ID: o.ID, Title: o.Title, State: o.State, UpdatedAt: o.UpdatedAt})
-			continue
-		}
-		item, kept := s.kept[id]
-		if !kept {
-			continue
-		}
-		item.State, item.Cipher = o.State, maps.Clone(item.Cipher)
-		items = append(items, item)
 	}
-	return items, nil
+	return active, archived, nil
 }

@@ -30,22 +30,29 @@ const integrationName = "Cipher"
 // maxIntegrationVersion is the longest integration version the SDK takes.
 const maxIntegrationVersion = 20
 
-// sdkIntegrationVersion is v, buildversion.String()'s name of this build, in the form the SDK takes
-// as an integration version, whose refusal stops the store starting: at most 20 characters of
-// letters, digits, '.', '-' and '_' (measured against the SDK: it refused "devel (<commit>)" for its
-// length, its '(' and its space, "legion-envoy-v1.10.12" for its 21 characters, and a '+'). A
-// release tag drops its "legion-envoy-" prefix; a devel build keeps "devel", its commit's first
-// seven characters and "-m" for a changed checkout; any other character becomes '-', and the whole
-// is cut to 20.
-func sdkIntegrationVersion(v string) string {
-	v = strings.TrimPrefix(v, "legion-envoy-")
-	if rest, ok := strings.CutPrefix(v, "devel ("); ok {
-		revision, state, _ := strings.Cut(strings.TrimSuffix(rest, ")"), ",")
-		v = "devel-" + revision[:min(7, len(revision))]
-		if strings.TrimSpace(state) == "modified" {
+// sdkIntegrationVersion is the integration version the SDK client gives 1Password for build b: a
+// release tag without its "legion-envoy-" prefix, or "devel", with a checkout build's commit's
+// first seven characters and "-m" for a changed checkout, in the form the SDK takes (sdkVersionForm).
+func sdkIntegrationVersion(b buildversion.Build) string {
+	v := "devel"
+	switch {
+	case b.Tag != "":
+		v = strings.TrimPrefix(b.Tag, "legion-envoy-")
+	case b.Revision != "":
+		v += "-" + b.Revision[:min(7, len(b.Revision))]
+		if b.Modified {
 			v += "-m"
 		}
 	}
+	return sdkVersionForm(v)
+}
+
+// sdkVersionForm is v in the form the SDK takes as an integration version, whose refusal stops the
+// store starting: at most 20 characters of letters, digits, '.', '-' and '_' (measured against the
+// SDK: it refused "devel (<commit>)" for its length, its '(' and its space, "legion-envoy-v1.10.12"
+// for its 21 characters, and a '+'). Any other character becomes '-', the whole is cut to 20, and
+// nothing left is "devel".
+func sdkVersionForm(v string) string {
 	b := []byte(v)
 	for i, c := range b {
 		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_') {
@@ -73,7 +80,7 @@ type sdkClient struct {
 // SDK runs its core as WebAssembly in this process (extism on wazero), and its start may call
 // 1Password.
 func NewSDKClient(ctx context.Context, token, vault string) (Client, error) {
-	client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo(integrationName, sdkIntegrationVersion(buildversion.String())))
+	client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo(integrationName, sdkIntegrationVersion(buildversion.Current())))
 	if err != nil {
 		return nil, fmt.Errorf("start the 1Password SDK: %w", sdkError(err))
 	}
@@ -87,8 +94,7 @@ func NewSDKClient(ctx context.Context, token, vault string) (Client, error) {
 // item update operation" (sdkReadOnlyRefusal in client_test.go).
 var sdkDeniedWords = []string{"forbidden", "permission", "unauthorized", "not authorized"}
 
-// sdkNotActive is the SDK's whole answer to a read of an archived item, a plain-text error that
-// fails the whole call, as ItemsGetAll and ItemsGet answered it against the test vault.
+// sdkNotActive is the SDK's refusal of a read of an archived item (Client.Get).
 const sdkNotActive = "item is not in an active state"
 
 // sdkError marks err, an SDK call's error, with the class this package reads (failure.go):

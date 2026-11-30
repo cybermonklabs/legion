@@ -2279,7 +2279,7 @@ person's are the vault's permissions in the 1Password app.
 
 | Form | What it does on the vault | Service account | Person |
 | --- | --- | --- | --- |
-| `list`, `show` | Lists the vault and reads in full the items under the prefix; an item is read with its value, and no form prints one | `read_items` | View Items, View and Copy Passwords |
+| `list`, `show` | Lists the vault and reads in full the active items under the prefix; an item is read with its value, and no form prints one. A deleted secret, an archived item, is known from the vault's list alone, since 1Password reads no archived item: it prints with no tags, no value, no created time and no versions, and its DELETED time is its last change before the archive, since 1Password records no time of the archive | `read_items` | View Items, View and Copy Passwords |
 | `create` | Refuses a title an active or an archived item holds, before it reads the value; then makes an API Credential item with the value as its credential and the tags as its `cipher` section, beside a `create` field holding a random token of the create's own, which is no tag. A create whose answer was lost reads the title again and finishes with the item its token marks, so it makes no second one | `write_items` | Create Items |
 | `set` | Writes the item's credential field | `write_items` | Edit Items |
 | `retag` | Refuses, writing nothing, when the item changed since its tags were read; writes the `cipher` section's fields, keeping every other field of the item; then reads the tags back | `write_items` | Edit Items |

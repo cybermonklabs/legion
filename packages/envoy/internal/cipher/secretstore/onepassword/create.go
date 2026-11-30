@@ -34,21 +34,19 @@ type create struct {
 	lost bool
 }
 
-// held answers this create's own item among items, an earlier try's whose answer was lost, or the
-// refusal of a title another item holds: an active one, or an archived one, which a person
-// restores, or deletes for good, in the 1Password app.
-func (c *create) held(items []Item) (own *Item, err error) {
-	for i := range items {
-		if items[i].Cipher[CreateField] == c.token {
-			return &items[i], nil
+// held answers this create's own item among active, an earlier try's whose answer was lost, or the
+// refusal of a title another item holds: an active one, or, where archived, an archived one, which
+// a person restores, or deletes for good, in the 1Password app.
+func (c *create) held(active []Item, archived bool) (own *Item, err error) {
+	for i := range active {
+		if active[i].Cipher[CreateField] == c.token {
+			return &active[i], nil
 		}
 	}
-	for _, item := range items {
-		if item.State == StateActive {
-			return nil, secretstore.Failure{Call: "create", Words: c.id + " is already an item of vault " + c.w.vault}
-		}
+	if len(active) > 0 {
+		return nil, secretstore.Failure{Call: "create", Words: c.id + " is already an item of vault " + c.w.vault}
 	}
-	if len(items) > 0 {
+	if archived {
 		return nil, secretstore.Failure{Call: "create", Words: c.id + " is an archived item of vault " + c.w.vault + "; restore it, or delete it for good, from the 1Password app's Archive"}
 	}
 	return nil, nil
@@ -58,11 +56,11 @@ func (c *create) held(items []Item) (own *Item, err error) {
 func (c *create) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) {
 	ctx, cancel := c.w.deadline.Bound(ctx)
 	defer cancel()
-	items, err := c.w.titled(ctx, c.id)
+	active, archived, err := c.w.titled(ctx, c.id)
 	if err != nil {
 		return secretstore.MadeNothing, err
 	}
-	_, err = c.held(items)
+	_, err = c.held(active, archived)
 	return secretstore.MadeNothing, err
 }
 
@@ -75,11 +73,11 @@ func (c *create) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) 
 func (c *create) Store(ctx context.Context, value string) error {
 	ctx, cancel := c.w.deadline.Bound(ctx)
 	defer cancel()
-	items, err := c.w.titled(ctx, c.id)
+	active, archived, err := c.w.titled(ctx, c.id)
 	if err != nil {
 		return err
 	}
-	own, err := c.held(items)
+	own, err := c.held(active, archived)
 	if err != nil {
 		return err
 	}
@@ -99,11 +97,11 @@ func (c *create) Store(ctx context.Context, value string) error {
 	if definiteRefusal(err) {
 		return made
 	}
-	items, err = c.w.titled(ctx, c.id)
+	active, _, err = c.w.titled(ctx, c.id)
 	if err != nil {
 		return c.unsettled(made)
 	}
-	for _, item := range items {
+	for _, item := range active {
 		if item.Cipher[CreateField] == c.token {
 			return c.finish(ctx, item, value)
 		}

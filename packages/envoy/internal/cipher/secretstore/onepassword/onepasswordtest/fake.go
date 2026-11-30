@@ -1,7 +1,8 @@
 // Package onepasswordtest is the 1Password store's test support: Fake, one vault in memory behind
 // onepassword.Client, which counts the requests each call spends; Faults, which fails or loses a
-// call's answer on purpose in front of any client; and the options a writer reaches a fake
-// through (Use, Failing).
+// call's answer on purpose in front of any client; StoreRig, the store contract's rig over any
+// client, which the registry runs over the fake and the live run over a real vault; and the
+// options a writer reaches a fake through (Use, Failing).
 package onepasswordtest
 
 import (
@@ -130,9 +131,8 @@ func (f *Fake) List(ctx context.Context) ([]onepassword.Overview, error) {
 }
 
 // Get answers the items of ids, in their order, and an error wrapping secretstore.ErrNotFound for
-// an id the vault does not hold, or holds in its Archive: 1Password's SDK refuses a read of an
-// archived item, failing the whole call ("item is not in an active state", measured against the
-// test vault), which the SDK client answers as not found.
+// an id the vault does not hold, or holds in its Archive, as the SDK client refuses it
+// (onepassword.Client.Get).
 func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -190,7 +190,9 @@ func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item
 	return f.hold(held), nil
 }
 
-// Archive moves the item to the Archive, which moves its UpdatedAt.
+// Archive moves the item to the Archive, and changes its state alone: archiving an item does not
+// move its UpdatedAt (measured against the test vault), so a store that keyed a change on
+// UpdatedAt alone would not see an archive here either.
 func (f *Fake) Archive(ctx context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -201,7 +203,7 @@ func (f *Fake) Archive(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("the fake vault holds no item %s: %w", id, secretstore.ErrNotFound)
 	}
-	held.State, held.UpdatedAt = onepassword.StateArchived, f.next(held.UpdatedAt)
+	held.State = onepassword.StateArchived
 	f.items[id] = held
 	return nil
 }

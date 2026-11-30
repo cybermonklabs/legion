@@ -22,13 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two contracts against a real 1Password vault, beside the registry's runs over the fake: the
-// store contract over the SDK signed in with a service account token, and the writer contract
-// over the same. Every item they make is titled under a random prefix of their
-// own and archived at the end, so the vault's other items are untouched. They run only under the
-// tag:
+// Three tests against a real 1Password vault, beside the registry's runs over the fake: the store
+// contract over the SDK signed in with a service account token that may read and write the vault,
+// the writer contract over the same, and the read-only control
+// (TestTheLiveReadOnlyTokensCreateIsADenial), which signs in with a second service account's token
+// that may only read it. Every item they make is titled under a random prefix of their own and
+// archived at the end, so the vault's other items are untouched. They run only under the tag, with
+// both tokens; a test whose token is unset skips, which a live run counts as failed:
 //
-//	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<token> \
+//	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
+//	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
 //	  go test -tags onepasswordlive ./internal/cipher/secretstore/onepassword/ -run Live -count=1 -v
 //
 // Never point them at the vault named Agent: it holds the website logins the agents use, and these
@@ -158,6 +161,10 @@ func TestTheLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 	}
 	prefix := livePrefix(t)
 	ctx := testwait.Context(t)
+	// The read-write client is made first, so its sweep of the prefix (liveClient) is registered
+	// before any write: in the failure this control exists to catch, a read-only token that can
+	// write, the item the create made is archived when the test ends, whichever check fails.
+	readWrite := liveClient(t, vault, prefix)
 	asReadOnly := onepassword.Options{
 		SDKClient: func(ctx context.Context, _, vault string) (onepassword.Client, error) {
 			return onepassword.NewSDKClient(ctx, readOnly, vault)
@@ -189,7 +196,7 @@ func TestTheLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 		t.Fatalf("the read-only create = %v, which the writer does not read as a definite refusal", err)
 	}
 	t.Logf("the read-only create was refused: %v", err)
-	overviews, err := liveClient(t, vault, prefix).List(ctx)
+	overviews, err := readWrite.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

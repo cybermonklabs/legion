@@ -150,3 +150,25 @@ func TestTheFakeRefusesAPutOfAnItemNoGetAnswered(t *testing.T) {
 		t.Fatalf("a Put of the item Get answered = %v; want it carried out", err)
 	}
 }
+
+// TestTheFakeRefusesAReadOfAnArchivedItem: the fake refuses a Get naming an archived item as the
+// SDK client does (onepassword.Client.Get), answering secretstore.ErrNotFound for the whole call,
+// and counts the call; a Get of the active item alone is answered. It is what makes the registry's
+// contract run over the fake fail as the live run failed, for a store that reads an archived item.
+func TestTheFakeRefusesAReadOfAnArchivedItem(t *testing.T) {
+	ctx := context.Background()
+	fake := &onepasswordtest.Fake{}
+	held := fake.Hold(onepassword.Item{Title: "cipher-held", Credential: "v"})
+	gone := fake.Hold(onepassword.Item{Title: "cipher-gone", Credential: "v", State: onepassword.StateArchived})
+
+	items, err := fake.Get(ctx, held.ID, gone.ID)
+	if !errors.Is(err, secretstore.ErrNotFound) || items != nil {
+		t.Fatalf("a Get naming an archived item = %+v, %v; want no items and secretstore.ErrNotFound", items, err)
+	}
+	if calls := fake.Calls()[onepasswordtest.CallGet]; calls != 1 {
+		t.Errorf("the refused Get counted %d Gets; the call is made and refused, so it counts once", calls)
+	}
+	if items, err := fake.Get(ctx, held.ID); err != nil || len(items) != 1 {
+		t.Errorf("a Get of the active item alone = %+v, %v; want it answered", items, err)
+	}
+}
