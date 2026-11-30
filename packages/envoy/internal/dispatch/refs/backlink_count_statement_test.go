@@ -12,34 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// todaysStatement is ctx reading every count with the statement the count sent before its arms
-// read each link once (refstest.TodaysBacklinkCountSQL): the oracle the count's statement is held
-// to.
-func todaysStatement(t *testing.T, ctx context.Context) context.Context {
-	t.Helper()
-	return WithCountStatement(ctx, func(_ string, toKind string, excludeKinds []string, one bool) string {
-		today, ok := refstest.TodaysBacklinkCountSQL(toKind, excludeKinds, one)
-		if !ok {
-			t.Fatalf("no statement of today's for a %s count excluding %v", toKind, excludeKinds)
-		}
-		return today
-	})
-}
-
-// blockTuplesTwice is ctx reading every count with this build's statement, its block-tuples arm
-// read twice (refstest.WithBlockTupleArmTwice): the control a comparison with the oracle must fail
-// on, which it can only where the seed fills that arm.
-func blockTuplesTwice(t *testing.T, ctx context.Context) context.Context {
-	t.Helper()
-	return WithCountStatement(ctx, func(statement string, toKind string, _ []string, _ bool) string {
-		twice, ok := refstest.WithBlockTupleArmTwice(statement)
-		if !ok {
-			t.Fatalf("the %s count's statement holds no block-tuples arm to read twice", toKind)
-		}
-		return twice
-	})
-}
-
 // The count answers what today's statement answers. Over a seed that fills every arm, the store's
 // tuples among them - stated once, stated twice, retracted, retracted and stated again, carried by
 // no block_refs row, from a block that is gone and from one only its author sees - and for a
@@ -58,23 +30,28 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 		t.Fatalf("begin the seed's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	seed := refstest.WriteLinkSeed(t, tx, refstest.WriteLinkSeedIssues(t, tx, "SEED"))
+	issues := refstest.WriteLinkSeedIssues(t, tx, "SEED")
+	seed := refstest.WriteLinkSeed(t, tx, issues)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	cited, citing := seed.Asks[0], seed.Asks[1]
 	todaysIssueCounts := map[string]int{}
-	today, twice := todaysStatement(t, ctx), blockTuplesTwice(t, ctx)
+	today := WithCountStatement(ctx, refstest.TodaysStatement(t))
+	twice := WithCountStatement(ctx, refstest.BlockTuplesTwice(t))
 	for _, reader := range []model.Actor{seed.Author, seed.Reader} {
 		for _, count := range []struct {
 			kind     string
 			ids      []string
 			excluded []string
+			// blockTupleSource says a block-tuples arm counts a source of the count, so the
+			// control, which reads that arm twice, must count otherwise. The citing ask is cited
+			// by nothing.
+			blockTupleSource bool
 		}{
-			{kind: "issue", ids: []string{seed.Issue}},
-			{kind: "ask", ids: []string{cited, citing}, excluded: AskBacklinkExclusions},
-			{kind: "ask", ids: []string{cited}, excluded: AskBacklinkExclusions},
-			{kind: "ask", ids: []string{citing}, excluded: AskBacklinkExclusions},
+			{kind: "issue", ids: []string{issues.Issue}, blockTupleSource: true},
+			{kind: "ask", ids: []string{issues.CitedAsk, issues.CitingAsk}, excluded: AskBacklinkExclusions, blockTupleSource: true},
+			{kind: "ask", ids: []string{issues.CitedAsk}, excluded: AskBacklinkExclusions, blockTupleSource: true},
+			{kind: "ask", ids: []string{issues.CitingAsk}, excluded: AskBacklinkExclusions},
 		} {
 			subject := fmt.Sprintf("%s's count of %s %v", reader.ID, count.kind, count.ids)
 			counted := func(ctx context.Context) map[string]int {
@@ -90,9 +67,9 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 				t.Errorf("%s = %v; today's statement counts %v", subject, got, oracle)
 			}
 			if count.kind == "issue" {
-				todaysIssueCounts[reader.ID] = oracle[seed.Issue]
+				todaysIssueCounts[reader.ID] = oracle[issues.Issue]
 			}
-			if count.ids[0] != citing && maps.Equal(control, oracle) {
+			if count.blockTupleSource && maps.Equal(control, oracle) {
 				t.Errorf("%s with the block-tuples arm read twice = %v, today's count, so the seed fills no block-tuples arm the comparison can tell", subject, control)
 			}
 		}
@@ -209,17 +186,19 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if !ok {
 		t.Fatal("no statement of today's for an issue's count")
 	}
-	seen, _ := args[2].([]byte)
-	types := []string{"text", "text[]", "jsonb"}
-	literals := []string{`'COST-1'::text`, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
+	seen, _ := VisibilityArg(reader).([]byte)
+	// The second of backlinkAddressShapes is the one address, which the statement binds as itself.
+	address := backlinkAddressShapes([]string{"COST-1"})[1]
+	types := []string{address.sqlType, "text[]", "jsonb"}
+	literals := []string{address.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
 	// buffers is what text, run under mode's plan, reads in shared buffers, hit and read, with
-	// the plan's outline for a failure to print.
-	buffers := func(mode, name, text string) (float64, string) {
+	// the plan, whose outline a failure prints.
+	buffers := func(mode, name, text string) (float64, []byte) {
 		t.Helper()
 		var plan []byte
 		if mode == "generic" {
@@ -228,19 +207,19 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			plan = explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, nil, args...)
 		}
 		root := explaintest.Nodes(t, plan)[0]
-		return root.SharedHitBlocks + root.SharedReadBlocks, explaintest.Outline(t, plan)
+		return root.SharedHitBlocks + root.SharedReadBlocks, plan
 	}
 	for _, mode := range []string{"custom", "generic"} {
-		read, outline := buffers(mode, "issue_count", statement)
-		was, wasOutline := buffers(mode, "issue_count_today", today)
+		read, plan := buffers(mode, "issue_count", statement)
+		was, wasPlan := buffers(mode, "issue_count_today", today)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; today's statement reads %.0f", mode, read, was)
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
-				mode, read, issueCountBuffers[mode], outline)
+				mode, read, issueCountBuffers[mode], explaintest.Outline(t, plan))
 		}
 		if was <= issueCountBuffers[mode] {
 			t.Errorf("today's statement under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
-				mode, was, issueCountBuffers[mode], wasOutline)
+				mode, was, issueCountBuffers[mode], explaintest.Outline(t, wasPlan))
 		}
 	}
 }

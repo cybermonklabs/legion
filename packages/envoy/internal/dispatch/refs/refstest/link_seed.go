@@ -9,14 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// LinkSeed is one issue that every arm of the backlink count points at, with open asks that the
-// count's item arms point at, written by WriteLinkSeed. The tests of refs and of api count it with
-// refs's statement and with today's (TodaysBacklinkCountSQL) and hold the two to one answer.
+// LinkSeed is the two readers of the seed WriteLinkSeed writes around a LinkSeedIssues, which
+// holds the issue and the asks it counts. The tests of refs and of api count the seed with refs's
+// statement and with today's (TodaysBacklinkCountSQL) and hold the two to one answer.
 type LinkSeed struct {
-	// Issue is the counted issue's key.
-	Issue string
-	// Asks are the issue's open asks, each of which an issue read counts.
-	Asks []string
 	// Author wrote the sources that only their author sees, and Reader is another person, who
 	// does not see them: the two count the issue differently.
 	Author, Reader model.Actor
@@ -304,8 +300,6 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) LinkSeed {
 	mention("future", "x#y", "issue", issue)
 
 	return LinkSeed{
-		Issue:  issue,
-		Asks:   []string{cited, citingAsk},
 		Author: model.Actor{Kind: "user", ID: "alice"},
 		Reader: model.Actor{Kind: "user", ID: "bob"},
 	}

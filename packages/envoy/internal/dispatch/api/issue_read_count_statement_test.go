@@ -37,11 +37,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	create := func(fields map[string]any) string {
 		t.Helper()
 		fields["project"] = "SEED"
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %v: status=%d body=%s", fields["title"], response.Code, response.Body.String())
-		}
-		return decodeBody[model.Issue](t, response).Key
+		return createAdvancingIssue(t, handler, fields, "alice").Key
 	}
 	issue := create(map[string]any{"title": "Counted by every arm of its backlinks"})
 	create(map[string]any{"title": "Child of the counted issue", "parent": issue})
@@ -72,24 +68,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}
 	cut := asof.CutAt(now)
 
-	// Each rewrite that cannot answer fails the test and sends the statement it was given, so the
-	// read still runs a statement and answers.
-	today := refs.CountStatement(func(statement string, toKind string, excludeKinds []string, one bool) string {
-		oracle, ok := refstest.TodaysBacklinkCountSQL(toKind, excludeKinds, one)
-		if !ok {
-			t.Errorf("the issue read counted %s excluding %v, a count today's statements do not hold", toKind, excludeKinds)
-			return statement
-		}
-		return oracle
-	})
-	twice := refs.CountStatement(func(statement string, toKind string, _ []string, _ bool) string {
-		doubled, ok := refstest.WithBlockTupleArmTwice(statement)
-		if !ok {
-			t.Errorf("the issue read's %s count holds no block-tuples arm to read twice", toKind)
-			return statement
-		}
-		return doubled
-	})
+	today, twice := refstest.TodaysStatement(t), refstest.BlockTuplesTwice(t)
 	// read is the issue's read in one form, as reader, with the count's statement rewritten by
 	// rewrite where it is not nil.
 	read := func(reader model.Actor, target string, trees bool, rewrite refs.CountStatement) string {
@@ -116,10 +95,10 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 			trees  bool
 			live   bool
 		}{
-			{name: "a plain read", target: "/api/v1/issues/" + seed.Issue, live: true},
-			{name: "a plain read with trees", target: "/api/v1/issues/" + seed.Issue, trees: true, live: true},
-			{name: "a read at a past time", target: withAsOf(t, "/api/v1/issues/"+seed.Issue, cut)},
-			{name: "a read at a past time with trees", target: withAsOf(t, "/api/v1/issues/"+seed.Issue, cut), trees: true},
+			{name: "a plain read", target: "/api/v1/issues/" + issue, live: true},
+			{name: "a plain read with trees", target: "/api/v1/issues/" + issue, trees: true, live: true},
+			{name: "a read at a past time", target: withAsOf(t, "/api/v1/issues/"+issue, cut)},
+			{name: "a read at a past time with trees", target: withAsOf(t, "/api/v1/issues/"+issue, cut), trees: true},
 		} {
 			oracle := read(reader, form.target, form.trees, today)
 			if got := read(reader, form.target, form.trees, nil); got != oracle {

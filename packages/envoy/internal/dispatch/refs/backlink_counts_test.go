@@ -662,11 +662,13 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 					firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
 					requireNoSortForEachRow(t, plan, subject)
 					if today, ok := refstest.TodaysBacklinkCountSQL(toKind, exclusions, shape.one); ok {
-						prepared++
-						control := customPlan(t, connection, today, args)
+						var control json.RawMessage
 						if mode == "generic" {
+							prepared++
 							control = explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("backlink_count_%d", prepared), today,
 								types, literals, planSettings...)
+						} else {
+							control = customPlan(t, connection, today, args)
 						}
 						explaintest.RequireControlFails(t, "today's statement for "+subject, "the control",
 							"an arm that sorts each row's history from one that does not", control,

@@ -4,6 +4,7 @@ import (
 	"embed"
 	"slices"
 	"strings"
+	"testing"
 )
 
 // todaysBacklinkCount is the count's statement as refs.backlinkCountSQL wrote it at
@@ -73,4 +74,35 @@ func WithBlockTupleArmTwice(statement string) (string, bool) {
 		return "", false
 	}
 	return countHead + strings.Join(arms, " union all ") + countTail, true
+}
+
+// TodaysStatement is the rewrite of a count's statement (refs.CountStatement) that sends today's
+// statement (TodaysBacklinkCountSQL) in its place: the oracle the count's statement is held to. It
+// is a plain func type, which refs.WithCountStatement takes as a refs.CountStatement, since this
+// package imports nothing of refs. A count today's statements do not hold fails t and sends the
+// statement it was given, so the read still runs a statement and answers.
+func TodaysStatement(t testing.TB) func(statement, toKind string, excludeKinds []string, one bool) string {
+	return func(statement, toKind string, excludeKinds []string, one bool) string {
+		today, ok := TodaysBacklinkCountSQL(toKind, excludeKinds, one)
+		if !ok {
+			t.Errorf("no statement of today's for a %s count excluding %v; the count's own is sent", toKind, excludeKinds)
+			return statement
+		}
+		return today
+	}
+}
+
+// BlockTuplesTwice is the rewrite of a count's statement (refs.CountStatement) that sends it with
+// its block-tuples arms read twice (WithBlockTupleArmTwice): the control a comparison with the
+// oracle must fail on, which it can only where the seed fills those arms. A statement that holds
+// no such arm fails t and is sent as it is, so the read still runs a statement and answers.
+func BlockTuplesTwice(t testing.TB) func(statement, toKind string, excludeKinds []string, one bool) string {
+	return func(statement, toKind string, _ []string, _ bool) string {
+		twice, ok := WithBlockTupleArmTwice(statement)
+		if !ok {
+			t.Errorf("the %s count's statement holds no block-tuples arm to read twice; it is sent as it is", toKind)
+			return statement
+		}
+		return twice
+	}
 }
