@@ -46,6 +46,7 @@ import {
   type Entry,
   type GreyReason,
   type MoveEntry,
+  type NewVerdict,
   type Placement,
   RETYPE_KINDS,
   type RetypeKind,
@@ -392,11 +393,42 @@ export function RowMenu({
   // row, and leaves the next page's control for another press, as the outline's own reads of a
   // page do.
   const pickNew = (entry: NewEntry) => {
-    finish();
-    if (editor === undefined || readId === undefined) return;
-    void placeNewRow(client, key, editor, readId, entry, () => verdictsNow()?.[entry]).catch(
-      () => undefined
-    );
+    if (editor === undefined || readId === undefined) {
+      finish();
+      return;
+    }
+    const now = verdictsNow()?.[entry];
+    // A pick whose row this render draws, its place known now, closes the menu and gives the focus
+    // to no row: the new row's field takes it in the commit that draws the row. The row the menu
+    // was opened on, focused here, would hold the focus as that commit moves the outline's tab stop
+    // off it, and a tab stop changed on the focused element makes the browser recompute every
+    // style of the page in the middle of the commit. A place not known yet gives the focus back to
+    // the row first, as every other pick does.
+    const drawn = now?.kind === "new";
+    const opened = control.current?.closest<HTMLElement>("[data-node-row]");
+    if (drawn) closeMenu();
+    else finish();
+    // The place asked above is the one the row is made at, unless a page is read for it first,
+    // after which it is asked again.
+    let asked = false;
+    const verdictOf = (): NewVerdict | undefined => {
+      if (asked) return verdictsNow()?.[entry];
+      asked = true;
+      return now;
+    };
+    void placeNewRow(client, key, editor, readId, entry, verdictOf).catch(() => undefined);
+    // React's flush of the pick's render was queued before this microtask, so the new row's field
+    // holds the focus when it runs. A render that drew no new row - its place outside the zoom, or
+    // hidden by a folded branch until the next render - left the focus on the page's body as the
+    // menu went: it goes back to the row, where `finish` would have put it.
+    if (drawn) {
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if ((active === null || active === document.body) && opened?.isConnected === true) {
+          opened.focus();
+        }
+      });
+    }
   };
 
   const pickRetype = (kind: RetypeKind, option: RetypeOption) => {

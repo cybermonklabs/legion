@@ -4159,6 +4159,75 @@ test("New row below from the menu draws the new row with the focus in its field 
   expect(tabStopRow(live.view), "the outline holds another row").toBe(row.dataset.nodeId);
 });
 
+// This issue's R1, on the focus: New row below and New row under picked from the node menu give the
+// focus to no row of the outline before the new row's field takes it. The row the menu was opened
+// on, focused first, would hold the focus as the commit that draws the new row moves the outline's
+// tab stop off it, which makes the browser recompute every style of the page in the middle of that
+// commit. Each focus an element of the outline takes from the press on is recorded, from a listener
+// of the entry's own that hears the press before React does.
+for (const word of [CONTROL_LABELS.edit_new_below, CONTROL_LABELS.edit_new_under]) {
+  test(`${word} from the menu gives the focus to the new row's field and to no row before it`, async () => {
+    const user = userEvent.setup();
+    holdTreeReads();
+    answerNodeRoutes({ deletes: [deleted.dry_run] });
+    const opening = Promise.withResolvers<void>();
+    const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+    const opened = await openMenu(live.view, user, HEADING);
+    const tree = opened.closest<HTMLElement>('[role="tree"]');
+    if (tree === null) throw new Error("the row the menu was opened on is in no tree");
+    const took: HTMLElement[] = [];
+    const record = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) took.push(event.target);
+    };
+    const picked = entry(live.view, word);
+    picked.addEventListener("click", () => tree.addEventListener("focusin", record), {
+      capture: true,
+      once: true,
+    });
+    await user.click(picked);
+    const { field } = fieldInNewRow(live);
+    tree.removeEventListener("focusin", record);
+    const named = took.map((each) =>
+      each === field
+        ? "the new row's field"
+        : each === opened
+          ? "the row the menu was opened on"
+          : each.hasAttribute("data-node-row")
+            ? "another row"
+            : "another element of the outline"
+    );
+    expect(named, "the pick gave the focus to a row before the new row's field").toEqual([
+      "the new row's field",
+    ]);
+  });
+}
+
+// The same pick where its place is known and the outline draws no row there: New row below on the
+// row Graph's address zooms to, whose place stands under that node's parent, outside the zoom. The
+// menu closes, no row is drawn, and the focus is back on the row the menu was opened on, not on the
+// page's body.
+test("New row below from the menu on the row the zoom stands on draws no row and gives the focus back to that row", async () => {
+  const user = userEvent.setup();
+  answerTreeReads(converted, NEVER);
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const view = draw(`/issues/${KEY}/graph/${encodeURIComponent(rowId(STATEMENT_3))}`);
+  const opened = await openMenu(view, user, STATEMENT_3);
+  const before = rowIds(view);
+  await user.click(entry(view, CONTROL_LABELS.edit_new_below));
+  await waitInAct(50);
+  expect(menuOf(view), "the menu is still open").toBeNull();
+  expect(rowIds(view), "the pick drew a row").toEqual(before);
+  const holder = document.activeElement;
+  expect(
+    holder === opened
+      ? "the row the menu was opened on"
+      : holder === document.body
+        ? "the page's body"
+        : "another element",
+    "the row the menu was opened on lost the focus"
+  ).toBe("the row the menu was opened on");
+});
+
 /** `NodeRow` as its module defines it, read before a case's spy stands in for the module's
  *  export, which `TreeRows` - this file's own draws included - reads from then on. */
 const NodeRowItself = nodeRow.NodeRow;
