@@ -98,6 +98,11 @@ export interface ReplayedCase {
   complete: boolean;
 }
 
+interface ApprovedDocumentSelection {
+  documents: readonly ReplayedDocument[];
+  artifactIds: readonly string[];
+}
+
 /**
  * One case as the person saw it. Approvals use the requested version; questions use a named
  * pre-answer version, or the newest version strictly before the answer when none qualifies.
@@ -106,7 +111,7 @@ export async function replayCase(
   row: CaseRow,
   config?: DispatchConfig,
   source?: (path: string) => Promise<unknown>,
-  approvedDocuments?: ReplayedDocument[]
+  approvedDocuments?: ApprovedDocumentSelection
 ): Promise<ReplayedCase> {
   let read = source;
   if (!read) {
@@ -125,7 +130,7 @@ export async function replayCase(
 async function questionDocuments(
   row: CaseRow,
   read: (path: string) => Promise<unknown>,
-  approvedDocuments?: ReplayedDocument[]
+  approvedDocuments?: ApprovedDocumentSelection
 ): Promise<ReplayedDocument[]> {
   const paths = new Map<string, { path: string; named: number | null }>();
   const add = (path: string, named: number | null = null) =>
@@ -160,15 +165,14 @@ async function questionDocuments(
       add(`/api/v1/artifacts/${encodeURIComponent(String(primary.id))}`, named);
     }
   }
-  const documents = [...(approvedDocuments ?? [])];
-  const seen = new Set(approvedDocuments?.map((document) => document.artifactId) ?? []);
+  const documents = [...(approvedDocuments?.documents ?? [])];
+  const seen = new Set(approvedDocuments?.artifactIds ?? []);
   const metadata = new Map<string, Record<string, unknown> | null>();
   for (const { path, named } of paths.values()) {
     if (!metadata.has(path)) metadata.set(path, recordOf(await read(path)));
     const artifact = metadata.get(path);
     const id = stringOf(artifact?.id);
     if (!id) throw new Error(`Question ${row.caseId}: no artifact at ${path}`);
-    if (approvedDocuments && seen.has(id)) continue;
     const versions = (Array.isArray(artifact?.versions) ? artifact.versions : []).map(recordOf);
     const before = versions.filter(
       (version) =>

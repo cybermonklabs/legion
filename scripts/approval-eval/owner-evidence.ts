@@ -381,12 +381,13 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
         (path) => readHistoricalEvents(source, path)
       )
     : null;
-  const replayed = await replayCase(
-    row,
-    undefined,
-    (path) => source.read(path),
-    reviewed?.documents
-  );
+  const approvedSelection = reviewed
+    ? {
+        documents: reviewed.documents,
+        artifactIds: reviewed.approvals.map((event) => String(event.payload.artifact_id)),
+      }
+    : undefined;
+  const replayed = await replayCase(row, undefined, (path) => source.read(path), approvedSelection);
   if (reviewed && row.kind !== "question")
     replayed.documents = mergeDocuments(replayed.documents, reviewed.documents);
   for (const request of requestRows) {
@@ -396,7 +397,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       request.row,
       undefined,
       (path) => source.read(path),
-      reviewed?.documents
+      approvedSelection
     );
     replayed.documents = mergeDocuments(replayed.documents, additional.documents);
     replayed.complete &&= additional.complete;

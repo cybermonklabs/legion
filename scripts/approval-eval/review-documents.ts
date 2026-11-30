@@ -27,7 +27,7 @@ export async function approvedReviewDocuments(
   ].join("\n");
   const references = new Set(
     [...seeds.matchAll(/dispatch:\/\/[^\s)\]<>"'`\\&{}]+/g)].map((match) =>
-      match[0].replace(/[.,;:]+$/, "")
+      match[0].replace(/[.,;:!?*]+$/, "")
     )
   );
   const candidates = new Map<

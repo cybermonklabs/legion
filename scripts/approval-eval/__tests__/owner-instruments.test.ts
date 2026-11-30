@@ -650,6 +650,9 @@ test.each([
   "history-ask",
   "approval-kind",
   "punctuated-unreadable",
+  "question-mark",
+  "exclamation-mark",
+  "emphasis",
   "cited-history",
   "unreadable",
   "transient",
@@ -832,9 +835,15 @@ test.each([
         ? "Implements dispatch://ACME-2/spec"
         : route === "punctuated-unreadable"
           ? "Implements dispatch://ACME-2/artifact/design,"
-          : route === "approval-ask"
-            ? "Implements dispatch://ACME-2/ask/spec-approval"
-            : "Implements ACME-1.",
+          : route === "question-mark"
+            ? "Implements dispatch://ACME-2/spec?"
+            : route === "exclamation-mark"
+              ? "Does this implement dispatch://ACME-2/spec!"
+              : route === "emphasis"
+                ? "Implements **dispatch://ACME-2/spec**"
+                : route === "approval-ask"
+                  ? "Implements dispatch://ACME-2/ask/spec-approval"
+                  : "Implements ACME-1.",
     },
   });
   if (route === "transient") {
