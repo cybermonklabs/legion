@@ -5930,13 +5930,11 @@ esac
   // first by default, which is what a Job runs. A Claude run is held to the summary method here
   // (`compaction.methodOrder: [soft]`), because Anthropic's own remote compaction takes the
   // session's model alone and the two methods before the summary, snapcompact and handoff, call no
-  // model at all: measured against the live gateway on 2026-11-30, three Claude Jobs of the
-  // default order compacted by snapcompact and then handoff on the runs' model and reached no
-  // candidate walk. So the Claude guard holds the summary method, the one method of that family
-  // that walks, and the GPT guard holds the method its Jobs take. Its control, the same profile
-  // with the guard taken out of it (the widget role and the compaction model's entry), runs first
-  // and shows the walk going from the runs' model straight to a model the file does not name, so
-  // the guard's reading can fail.
+  // model at all, so a Claude Job of the default order reaches no candidate walk. So the Claude
+  // guard holds the summary method, the one method of that family that walks, and the GPT guard
+  // holds the method its Jobs take. Its control, the same profile with the guard taken out of it
+  // (the widget role and the compaction model's entry), runs first and shows the walk going from
+  // the runs' model straight to a model the file does not name, so the guard's reading can fail.
   //
   // Catches: a compaction model the walk does not try right after the runs' own.
   test.skipIf(skipOmp)(
