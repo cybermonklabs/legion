@@ -179,15 +179,15 @@ type Session struct {
 	TmuxPlace    *listenerwire.TmuxPlace `json:"tmux_place,omitempty"`
 	Roles        []string                `json:"roles"`
 	Capabilities []string                `json:"capabilities"`
-	// Projects is the listener's sorted list of the projects the session's credential names (K6):
-	// [] for a credential that names none, and nil for a session the listener sent no list for, as
-	// every listener does until it learns each session's projects. The two stay apart, because a
-	// list Dispatch does not know is no credential that names none: the route roster stores nil as
-	// no projects key and [] as "projects":[] (omitzero), and the session rule passes a session with
-	// no history and no stored list to no viewer but its own while a project is private
-	// (access.SessionClause). Dispatch reads it there and serves it to no caller: agentResponse
-	// shadows it with a field nothing sets, and the OpenAPI document declares neither
-	// (api.unservedFields).
+	// Projects is the listener's sorted list of the projects the session's credential names:
+	// [] for a credential that names none, and nil for a session the listener sent no list for,
+	// one whose entry an earlier listener build wrote or any session of a listener that predates
+	// the field. The two stay apart, because a list Dispatch does not know is no credential that
+	// names none: the route roster stores nil as no projects key and [] as "projects":[]
+	// (omitzero), and the session rule passes a session with no history and no stored list to no
+	// viewer but its own while a project is private (access.SessionClause). Dispatch reads it
+	// there and serves it to no caller: agentResponse shadows it with a field nothing sets, and
+	// the OpenAPI document declares neither (api.unservedFields).
 	Projects []string `json:"projects,omitzero"`
 	LastSeen int64    `json:"last_seen"`
 	// State is StateLive, StateUnresponsive or StateGone, as the listener judged this record

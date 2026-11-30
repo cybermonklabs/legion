@@ -267,14 +267,15 @@ func SessionClause(sessionExpr, viewerParam string) string {
 //     credential reads a private project only where its list names it (CredentialCovers), and
 //     what it read of a public project was every full member's to read then. A switch to private
 //     hides what is written in the project from the switch on; it does not withdraw what sessions
-//     read while the project was public. Where it lists none (the listener sent no list, as every
-//     listener does until it learns each session's projects), the session's people bound what its
-//     credential could read: a proved write must have tied it to somebody (session_owners), and
-//     every private project each person tied to it sees (store.PersonSeesProjectSQL) must be one
-//     the viewer sees, which holds a full member's credential that sees fewer private projects
-//     than its person off that person's own sessions. So a session only people on no private
-//     project proved is watched as before, one a private project's person proved only by a viewer
-//     who sees that project too, and one with neither a list nor a tie by nobody.
+//     read while the project was public. Where it lists none (the listener sent no list: an entry
+//     an earlier listener build wrote, or a listener that predates the list), the session's
+//     people bound what its credential could read: a proved write must have tied it to somebody
+//     (session_owners), and every private project each person tied to it sees
+//     (store.PersonSeesProjectSQL) must be one the viewer sees, which holds a full member's
+//     credential that sees fewer private projects than its person off that person's own
+//     sessions. So a session only people on no private project proved is watched as before, one
+//     a private project's person proved only by a viewer who sees that project too, and one with
+//     neither a list nor a tie by nobody.
 //
 // A listener list counts only from a stored listener answer (route_roster) that has not passed its
 // expires_at; a session of an expired answer is judged as one whose listener sent no list. The

@@ -1,10 +1,9 @@
 package outbox
 
-// rls_withhold_test.go holds the outbox rows of plan.md (INFRA-6168, "The outbox and write rows",
-// O1-O6): before the outbox publishes to a session's own subject, a role's holder or a held
-// fallback copy, it asks whether the session sees the event's project (plan D11, "Outbox"), and
-// withholds the copy, logged at Info, when it does not. The write rows of the same test name are
-// package api's (rls_session_writes_test.go).
+// rls_withhold_test.go holds the outbox rows O1 to O8: before the outbox publishes to a session's
+// own subject, a role's holder or a held fallback copy, it asks whether the session sees the
+// event's project, and withholds the copy, logged at Info, when it does not. The write rows of the
+// same test name are package api's (rls_session_writes_test.go).
 
 import (
 	"context"
@@ -77,12 +76,20 @@ func seedWithholdProject(t *testing.T, route *string, visible bool) *store.Store
 // when expired and fresh for an hour otherwise.
 func listenerRecord(t *testing.T, database *store.Store, expired bool) {
 	t.Helper()
+	listenerRecordListing(t, database, withholdListed, `["TT"]`, expired)
+}
+
+// listenerRecordListing stores the listener's answer listing session with projects, a JSON array
+// ([] for a session registered with no broker token), expired a minute ago when expired and fresh
+// for an hour otherwise.
+func listenerRecordListing(t *testing.T, database *store.Store, session, projects string, expired bool) {
+	t.Helper()
 	expires := `now() + interval '1 hour'`
 	if expired {
 		expires = `now() - interval '1 minute'`
 	}
 	withholdExec(t, database, `insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[{"session_id":"`+withholdListed+`","projects":["TT"]}]', now() - interval '1 hour', `+expires+`)`)
+		values (true, '[{"session_id":"`+session+`","projects":`+projects+`}]', now() - interval '1 hour', `+expires+`)`)
 }
 
 // commentOnT1 writes a comment of alice's on T-1 and appends its event.
@@ -263,13 +270,14 @@ func eachArm(t *testing.T, row func(t *testing.T, visible bool)) {
 	}
 }
 
-// TestOutboxAndRoutesWithholdFromHiddenSessions (plan R4, D11 "Outbox"): the outbox withholds every
-// copy bound for a session that does not see the event's project, a role forward to such a holder
-// and a held fallback copy, logging each at Info, publishes to a session whose listener list names
-// the project, refreshes an expired list before it judges by it, and with no private project and no
-// limited member withholds nothing and refreshes nothing (R5, O6). A session tied to a limited
-// member is sent no event of a public project whose list does not name that person (O7). The write
-// rows of this name are package api's.
+// TestOutboxAndRoutesWithholdFromHiddenSessions: the outbox withholds every copy bound for a
+// session that does not see the event's project, a role forward to such a holder and a held
+// fallback copy, logging each at Info, publishes to a session whose listener list names the
+// project, refreshes an expired list before it judges by it, and with no private project and no
+// limited member withholds nothing and refreshes nothing (O6). A session tied to a limited member
+// is sent no event of a public project whose list does not name that person (O7), and a session
+// tied to nobody is sent a private project's event only where its listener list names the
+// project, a list of [] naming none (O8). The write rows of this name are package api's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	follower, others := withholdDestinations()
@@ -436,6 +444,49 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
 			requireSessionArm(t, "route_session of a public project", withholdLimited, visible, recorder, publisher, database, event)
 		})
+	})
+	t.Run("O8_a_session_tied_to_nobody_is_held_to_its_listener_list", func(t *testing.T) {
+		// TT is private. A session tied to nobody is sent TT's event where its listener list names
+		// TT, the control, and not where its list is [], the list of a session registered with no
+		// broker token. For a session tied to nobody [] and no list are judged alike, so the third
+		// arm is the one where [] must not be read as no list: a session tied to a full member whom
+		// TT's list names, listed [], which with no list would be sent the event by its person's
+		// sight alone (O1's visible arm).
+		for _, arm := range []struct {
+			name     string
+			session  string
+			personOn bool
+			projects string
+			sent     bool
+		}{
+			{name: "tied_to_nobody_listed_TT_is_sent", session: withholdListed, projects: `["TT"]`, sent: true},
+			{name: "tied_to_nobody_listed_none_is_withheld", session: withholdListed, projects: `[]`},
+			{name: "tied_to_a_person_who_sees_TT_listed_none_is_withheld", session: withholdSession, personOn: true, projects: `[]`},
+		} {
+			t.Run(arm.name, func(t *testing.T) {
+				recorder := &logtest.Recorder{}
+				logtest.SetDefault(t, recorder)
+				route := "session:" + arm.session
+				database := seedWithholdProject(t, &route, arm.personOn)
+				listenerRecordListing(t, database, arm.session, arm.projects, false)
+				broker := events.NewBroker()
+				_, event := commentOnT1(t, database, broker)
+				publisher := &recordingPublisher{}
+				scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
+				reached := sentOn(publisher, contracts.LegacyAgentSubject(arm.session))
+				published, _ := eventOutcome(t, database, event.ID)
+				switch {
+				case arm.sent && reached != 1:
+					t.Fatalf("%s, listed %s, was sent TT's event %d times, want once: the row proves nothing", arm.session, arm.projects, reached)
+				case !arm.sent && reached != 0:
+					t.Errorf("%s, listed %s, was sent TT's event %d times, want it withheld", arm.session, arm.projects, reached)
+				case !arm.sent && !withheldLogged(recorder, arm.session, "TT"):
+					t.Errorf("the withheld copy logged no Info line naming %s and TT", arm.session)
+				case !published || !ownerTopicSent(publisher):
+					t.Errorf("TT's event was published %v, its owner's topic sent %v; want both", published, ownerTopicSent(publisher))
+				}
+			})
+		}
 	})
 }
 

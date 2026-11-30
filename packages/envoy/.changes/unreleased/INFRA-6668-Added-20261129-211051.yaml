@@ -14,11 +14,16 @@ body: |-
   token that names a person ties the token's session to that person, once in each Dispatch
   process, so a limited member's session is shown only the projects that person sees; a token
   that names no person ties its session to nobody, and a tie Dispatch cannot record refuses the
-  request `500 INTERNAL`. The GitHub proxy reads a repository
-  for a person only when a project the person sees maps it or, for a full member, when no issue of
-  any project maps it, answers any other repository as one the App is not installed on and asks
-  GitHub nothing for it, and, while a project is private or for a limited member, follows no
-  redirect off the repository. The live-event socket sends a viewer no event, agent frame or
+  request `500 INTERNAL`. The listener's `GET /v1/sessions` and `GET /v1/registry/<session_id>`
+  answer each session's `projects`: the list of the broker token it registered with, `[]` for a
+  registration with no broker token, and no key for a session whose entry an earlier listener
+  wrote; an edge listener answers only the projects of the caller's own token. Dispatch shows a
+  session the private projects its list names, and a session whose list is `[]` none of them. The
+  GitHub proxy reads a repository for a person only when a project the person sees maps it or,
+  for a full member, when no issue of any project maps it, answers any other repository as one
+  the App is not installed on and asks GitHub nothing for it, and, while a project is private or
+  for a limited member, follows no redirect off the repository. The live-event socket sends a
+  viewer no event, agent frame or
   delivery view of a project it does not see, and ends each subscription as `behind` when the
   viewer's sight changes (by an access event, a notification on the shared listener connection, or
   the heartbeat); the document socket answers a hidden room as one nobody holds and closes a socket

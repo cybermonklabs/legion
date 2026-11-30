@@ -73,7 +73,7 @@ An access token the secrets broker issued is the one credential that proves a se
 
 A broker-issued token that names a person ties its session to that person before the request does anything else (`tieSessionToPerson` in `broker_token.go`, which writes `session_owners` through `access.TieSession` on `Deps.System`).
 The tie is what bounds a session's sight (`access.SessionSeesProjectClause`) by what its person sees: a session tied to nobody is shown every public project, and a limited member sees only the projects whose lists name them.
-The listener lists no session's projects yet, so a tied session is bounded by its person's sight alone.
+The listener answers each session's list of projects (`envoy.Session.Projects`: the list of the broker token it registered with, `[]` for a registration with no broker token), which the route roster stores; a list decides which private projects a session is shown, within its person's sight for a tied session, and a session the listener sends no list for is bounded by its ties alone: a tied session by its person's sight, an untied one to the public projects.
 Each process writes a pair of a session and a person once, and remembers the pair only after its write returned, so the pair's first request writes it, a read as a write (`read_classes.go` lists it among the writes a read may make), and every later request of the pair writes nothing.
 A token that names a service and no person ties its session to nobody.
 A tie that cannot be written refuses the request `500 INTERNAL`, and the pair's next request writes it.
