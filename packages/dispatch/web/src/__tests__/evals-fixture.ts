@@ -1,7 +1,7 @@
 // What the Evals tab's section tests read: evals as the list read and the evals view answer them,
 // pages of an eval's rows as the items route answers them, and the page's live socket, its frames
 // and its parts as those tests find them.
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
 
 import type { EvalKind } from "../api/queries";
@@ -14,6 +14,24 @@ import type {
   LiveSubscribe,
 } from "../api/types";
 import type { EvalRange, EvalSeriesValues } from "../features/evals/chart-model";
+import type { BoxLayout } from "../features/evals/sectionSizes";
+import {
+  collapsed,
+  countLines,
+  type FlexAlign,
+  type FlexItem,
+  fixedItem,
+  floorUnit,
+  layoutUnit,
+  minContentWidth,
+  rowItem,
+  snappedWidth,
+  TEXT_CLASSES,
+  type TextFont,
+  type TextKind,
+  textLayout,
+  wrapRow,
+} from "../features/evals/textLayout";
 import type { EvalsViewState } from "../features/evals/useEvalsViews";
 import { type FakeLiveSocket, type FakeLiveSockets, snapshotFrame } from "./live-socket-harness";
 
@@ -233,6 +251,26 @@ export async function answerView(
   act(() => socket.receive(snapshotFrame(frame.sub, evalsAnswer(items))));
 }
 
+/** Dispatch answers both of the CI section's job lists `socket` holds, each the newest subscribe of
+ *  its sort, with no job. The CI section shows its box, and so draws, only once both have
+ *  answered (`useHoldBox`, `features/evals/sectionBoxes.tsx`'s `CiBox`). */
+export async function answerJobLists(socket: FakeLiveSocket): Promise<void> {
+  for (const sort of ["median", "failures"]) {
+    const frame = await waitFor(() => {
+      const sent = socket
+        .subscribes()
+        .filter(
+          (one) =>
+            one.view.kind === "items" && new URLSearchParams(one.view.query).get("sort") === sort
+        )
+        .at(-1);
+      if (sent === undefined) throw new Error(`no job list sorted by ${sort} was subscribed`);
+      return sent;
+    });
+    act(() => socket.receive(snapshotFrame(frame.sub, itemsPage([], 0, 0, 5))));
+  }
+}
+
 /** A delta of the evals view `sub` that changes `item`. */
 export function deltaOf(sub: string, item: EvalListItem): DeliveryLiveDelta {
   return {
@@ -268,29 +306,371 @@ export function marked(name: string): number {
   return performance.getEntriesByName(name, "mark").length;
 }
 
-/**
- * What `root` lays out, as markup: each element's tag, its classes, its inline style and its
- * text, which set its size, and no other attribute, which sets none. A chart's marks are left
- * out, since its frame (`svg`) is sized by its classes; so is what an element of an inline
- * height holds, which that height sizes; and a wrapper that lays out no box of its own
- * (`contents`) stands as its children. A section's box and its drawing lay out alike where this
- * reads alike (`features/evals/sectionBoxes.tsx`).
- */
-export function laidOut(root: Element): string {
-  const copy = root.cloneNode(true) as Element;
-  const strip = (element: Element): void => {
-    for (const name of element.getAttributeNames()) {
-      if (name !== "class" && name !== "style") element.removeAttribute(name);
+// ---------------------------------------------------------------------------------------------
+// The tab's layout as a browser would answer it: the unit DOM has no layout, no canvas and no
+// style sheet, so a row of the section boxes' (dispatch://INFRA-2918, the architect's (c)) stubs
+// the three reads the tab makes of them (`installTextLayout`), and reads a drawn section's height
+// off its markup through the same stub (`sectionHeight`).
+
+/** The family the stubbed computed style sets every face in. */
+const FAMILY = "Inter, sans-serif";
+
+/** How wide the stubbed canvas draws each character of a face `size` px at `weight`: one advance
+ *  a character, wider for a heavier face. */
+export function advance(size: number, weight: number): number {
+  return size * (weight >= 600 ? 0.6 : weight >= 500 ? 0.55 : 0.5);
+}
+
+/** A face's ascent and descent as the stubbed canvas's font box gives them. */
+function metricsOf(size: number): { ascent: number; descent: number } {
+  return { ascent: Math.round(size * 0.9), descent: Math.round(size * 0.25) };
+}
+
+/** The text size classes the tab's parts carry, in rem (or px), each with the line height it sets
+ *  as a multiple of its size, as Tailwind's theme defines them; one that sets none
+ *  (`text-[11px]`) keeps the multiple it inherits. */
+const SIZES: Readonly<
+  Record<string, { readonly rem?: number; readonly px?: number; readonly leading?: number }>
+> = {
+  "text-[11px]": { px: 11 },
+  "text-[15px]": { px: 15 },
+  "text-lg": { leading: 1.75 / 1.125, rem: 1.125 },
+  "text-sm": { leading: 1.25 / 0.875, rem: 0.875 },
+  "text-xs": { leading: 1 / 0.75, rem: 0.75 },
+};
+
+/** The weights the tab's parts' classes set. */
+const WEIGHTS: Readonly<Record<string, number>> = { "font-medium": 500, "font-semibold": 600 };
+
+/** One element's face as its classes and its ancestors' set it. */
+interface Face {
+  readonly size: number;
+  readonly weight: number;
+  readonly lineHeight: number;
+  /** Its baseline below the top of one of its lines. */
+  readonly above: number;
+}
+
+/** The face `element` sets its words in: its text size, its weight and its line height's multiple
+ *  each the nearest class's on it or an ancestor, else the root's 1rem, 400 and 1.5. */
+function faceOf(element: Element, rem: number): Face {
+  let size: number | undefined;
+  let weight: number | undefined;
+  let leading: number | undefined;
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    for (const name of at.classList) {
+      const sized = SIZES[name];
+      if (sized !== undefined) {
+        size ??= sized.px ?? (sized.rem ?? 1) * rem;
+        if (sized.leading !== undefined) leading ??= sized.leading;
+      }
+      weight ??= WEIGHTS[name];
     }
-    if (element.tagName.toLowerCase() === "svg" || (element as HTMLElement).style?.height) {
-      element.replaceChildren();
-      return;
-    }
-    for (const child of [...element.children]) strip(child);
-    if (element !== copy && element.getAttribute("class") === "contents") {
-      element.replaceWith(...element.childNodes);
-    }
+  }
+  const px = size ?? rem;
+  const lineHeight = layoutUnit(px * (leading ?? 1.5));
+  const { ascent, descent } = metricsOf(px);
+  return {
+    above: ascent + Math.floor((lineHeight - ascent - descent) / 2),
+    lineHeight,
+    size: px,
+    weight: weight ?? 400,
   };
-  strip(copy);
-  return copy.outerHTML;
+}
+
+/** What the stubbed canvas's font string, as the tab sets it from a computed style, says. */
+function fontOf(font: string): { size: number; weight: number } {
+  const [, weight, size] = /^\S+ (\d+) ([\d.]+)px/.exec(font) ?? [];
+  return { size: Number(size ?? 16), weight: Number(weight ?? 400) };
+}
+
+/**
+ * Answers the reads the tab's section boxes make of the page's layout, as a browser laid out at
+ * one rem of 16 px would: the tab's column `width` px wide (where `column`), a canvas whose words
+ * are `advance` a character with `metricsOf`'s font box, and each element's computed face as its
+ * classes set it (`faceOf`). The function it returns takes the stubs back.
+ */
+export function installTextLayout(width: number, { column = true } = {}): () => void {
+  const rem = 16;
+  const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => {
+    let font = "";
+    return {
+      get font() {
+        return font;
+      },
+      set font(value: string) {
+        font = value;
+      },
+      letterSpacing: "0px",
+      measureText: (text: string) => {
+        const { size, weight } = fontOf(font);
+        const { ascent, descent } = metricsOf(size);
+        return {
+          fontBoundingBoxAscent: ascent,
+          fontBoundingBoxDescent: descent,
+          width: [...text].length * advance(size, weight),
+        };
+      },
+    };
+  }) as unknown as HTMLCanvasElement["getContext"]);
+  const computed = window.getComputedStyle.bind(window);
+  const style = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    const real = computed(element, pseudo);
+    const face = faceOf(element, rem);
+    const named: Record<string, string> =
+      element === document.documentElement
+        ? { fontSize: `${rem}px` }
+        : {
+            fontFamily: FAMILY,
+            fontSize: `${face.size}px`,
+            fontStyle: "normal",
+            fontWeight: String(face.weight),
+            letterSpacing: "normal",
+            lineHeight: `${face.lineHeight}px`,
+          };
+    return new Proxy(real, {
+      get: (target, key) => {
+        if (typeof key === "string" && key in named) return named[key];
+        const value: unknown = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+  const box = column
+    ? spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element
+      ) {
+        return new DOMRect(0, 0, this.hasAttribute("data-evals-column") ? width : 0, 0);
+      })
+    : undefined;
+  return () => {
+    canvas.mockRestore();
+    style.mockRestore();
+    box?.mockRestore();
+  };
+}
+
+/** What a section's box is laid out at in a column `width` px wide (`sectionSizes.ts`), as the
+ *  tab reads it through `installTextLayout`'s stubs: each face as its classes set it
+ *  (`faceOf`), its words measured on the stubbed canvas. For a row of the size functions alone. */
+export function boxLayout(width: number): BoxLayout {
+  const rem = 16;
+  const fonts = Object.fromEntries(
+    (Object.entries(TEXT_CLASSES) as [TextKind, string][]).map(([kind, classes]) => {
+      const probe = document.createElement("span");
+      probe.className = classes;
+      const face = faceOf(probe, rem);
+      const font: TextFont = {
+        above: face.above,
+        font: `normal ${face.weight} ${face.size}px ${FAMILY}`,
+        letterSpacing: "normal",
+        lineHeight: face.lineHeight,
+      };
+      return [kind, font];
+    })
+  ) as Record<TextKind, TextFont>;
+  const measure = (font: TextFont, text: string) => {
+    const { size, weight } = fontOf(font.font);
+    return [...text].length * advance(size, weight);
+  };
+  return { rem, text: textLayout(fonts, measure), width };
+}
+
+/** A part of a drawn section, read off its markup: how wide it is at the most and at the least,
+ *  and how it lays out at a width. */
+type Part = FlexItem;
+
+/** A length a part's style or class names (`12px`, `2.25rem`), in px. */
+function lengthOf(value: string, rem: number): number {
+  return value.endsWith("rem") ? Number.parseFloat(value) * rem : Number.parseFloat(value);
+}
+
+/** The length a spacing class (`gap-1`, `px-2.5`, `h-7`, `w-px`) of `prefix` sets, in px; null for
+ *  none. */
+function spacing(classes: DOMTokenList, prefix: string, rem: number): number | null {
+  for (const name of classes) {
+    if (!name.startsWith(`${prefix}-`)) continue;
+    const step = name.slice(prefix.length + 1);
+    if (step === "px") return 1;
+    const steps = Number(step);
+    if (Number.isFinite(steps)) return steps * 0.25 * rem;
+  }
+  return null;
+}
+
+/** The gaps a flex row's classes set: across its lines and between its lines. */
+function gapsOf(classes: DOMTokenList, rem: number): { x: number; y: number } {
+  const both = spacing(classes, "gap", rem) ?? 0;
+  return { x: spacing(classes, "gap-x", rem) ?? both, y: spacing(classes, "gap-y", rem) ?? both };
+}
+
+/** How a flex row's classes align its items across a line. */
+function alignOf(classes: DOMTokenList): FlexAlign {
+  if (classes.contains("items-baseline")) return "baseline";
+  return classes.contains("items-center") ? "center" : "stretch";
+}
+
+/** A run of words in `face`, measured on the stubbed canvas, as a part. */
+function wordsPart(face: Face, text: string): Part {
+  const width = (words: string) => [...words].length * advance(face.size, face.weight);
+  return {
+    at: (room) => ({ above: face.above, height: countLines(width, text, room) * face.lineHeight }),
+    max: snappedWidth(width(collapsed(text))),
+    min: () => minContentWidth(width, text),
+  };
+}
+
+/** A block's inline content: its words in its own face, or the one button it holds on the
+ *  block's line, whose strut is the block's own face, aligned with it by the button's first
+ *  line's baseline (a button is laid out as a flex container). */
+function inlinePart(element: Element, rem: number): Part {
+  const face = faceOf(element, rem);
+  const button = element.querySelector(":scope > button");
+  if (button === null || button.textContent !== element.textContent) {
+    return wordsPart(face, element.textContent ?? "");
+  }
+  const inner = faceOf(button, rem);
+  const words = wordsPart(inner, button.textContent ?? "");
+  return {
+    ...words,
+    at: (room) => {
+      const { height } = words.at(room);
+      if (height === 0) return { above: 0, height: 0 };
+      const above = Math.max(face.above, inner.above);
+      return {
+        above,
+        height: above + Math.max(face.lineHeight - face.above, height - inner.above),
+      };
+    },
+  };
+}
+
+/** The parts a flex row lays out of `element`'s children: each element, and each run of words
+ *  between them (an anonymous item in the row's face). */
+function itemsOf(element: Element, rem: number): Part[] {
+  return [...element.childNodes].flatMap((node) => {
+    if (node instanceof Element) return [partOf(node, rem)];
+    const text = node.textContent ?? "";
+    return text.trim() === "" ? [] : [wordsPart(faceOf(element, rem), text)];
+  });
+}
+
+/** What `element` lays out inside its padding and border, as its classes say. */
+function contentOf(element: Element, rem: number): Part {
+  const classes = element.classList;
+  const children = [...element.children];
+  const tag = element.tagName.toLowerCase();
+  if (tag === "svg" || tag === "input") {
+    const side = tag === "input" ? 13 : 0;
+    return fixedItem(spacing(classes, "w", rem) ?? side, spacing(classes, "h", rem) ?? side);
+  }
+  if (classes.contains("@container")) return partOf(children[0] ?? element, rem);
+  if (classes.contains("grid") && classes.contains("@min-[42rem]:grid-cols-2")) {
+    const gap = spacing(classes, "gap", rem) ?? 0;
+    const tiles = children.map((child) => partOf(child, rem));
+    return {
+      at: (width) => {
+        const columns = width >= 42 * rem ? 2 : 1;
+        const tile = columns === 2 ? floorUnit((width - gap) / 2) : width;
+        const rows: number[] = [];
+        for (let at = 0; at < tiles.length; at += columns) {
+          rows.push(Math.max(...tiles.slice(at, at + columns).map((one) => one.at(tile).height)));
+        }
+        return { above: 0, height: stacked(rows, gap) };
+      },
+      max: 0,
+      min: () => 0,
+    };
+  }
+  if (classes.contains("grid-cols-[8rem_minmax(0,1fr)_4rem]")) {
+    const [label, bar, value] = children.map((child) => partOf(child, rem));
+    return fixedItem(
+      0,
+      Math.max(
+        label?.at(8 * rem).height ?? 0,
+        bar?.at(0).height ?? 0,
+        value?.at(4 * rem).height ?? 0
+      )
+    );
+  }
+  if (classes.contains("flex") && classes.contains("flex-col")) {
+    const gap = spacing(classes, "gap", rem) ?? 0;
+    const parts = children.map((child) => partOf(child, rem));
+    return {
+      at: (width) => ({
+        above: 0,
+        height: stacked(
+          parts.map((part) => part.at(width).height),
+          gap
+        ),
+      }),
+      max: Math.max(0, ...parts.map((part) => part.max)),
+      min: () => Math.max(0, ...parts.map((part) => part.min())),
+    };
+  }
+  if (classes.contains("flex") && classes.contains("flex-wrap")) {
+    const items = itemsOf(element, rem);
+    const { x, y } = gapsOf(classes, rem);
+    return {
+      at: (width) => wrapRow(items, width, { align: alignOf(classes), gapX: x, gapY: y }),
+      max: stacked(
+        items.map((item) => item.max),
+        x
+      ),
+      min: () => Math.max(0, ...items.map((item) => item.min())),
+    };
+  }
+  if (classes.contains("flex")) {
+    return rowItem(itemsOf(element, rem), gapsOf(classes, rem).x, alignOf(classes));
+  }
+  return inlinePart(element, rem);
+}
+
+/** `element` as a part of the section it is in: its content inside its padding and border, as
+ *  tall as its own style or its height class says where either says. */
+function partOf(element: Element, rem: number): Part {
+  const classes = element.classList;
+  const stated = (element as HTMLElement).style?.height ?? "";
+  const inline = 2 * (spacing(classes, "px", rem) ?? 0);
+  const block = 2 * (spacing(classes, "py", rem) ?? 0);
+  const border = classes.contains("border") ? 2 : 0;
+  const tag = element.tagName.toLowerCase();
+  const fixed = tag === "svg" || tag === "input" ? null : spacing(classes, "h", rem);
+  const wide = tag === "svg" ? null : spacing(classes, "w", rem);
+  if (stated !== "") return fixedItem(wide ?? 0, lengthOf(stated, rem));
+  const content = contentOf(element, rem);
+  const max = wide ?? content.max + inline + border;
+  return {
+    at: (width) => {
+      const laid = content.at(width - inline - border);
+      const height = fixed ?? laid.height + block + border;
+      return { above: laid.above + block / 2 + border / 2, height };
+    },
+    max,
+    min: () => wide ?? content.min() + inline + border,
+  };
+}
+
+/** `parts` one under another `gap` apart. */
+function stacked(parts: readonly number[], gap: number): number {
+  return parts.reduce((sum, part) => sum + part, 0) + gap * Math.max(0, parts.length - 1);
+}
+
+/**
+ * The height of what section `root` holds under its heading, `width` px wide: its box's while it
+ * shows one (`features/evals/sectionBoxes.tsx`, one element whose style states its height), else
+ * its parts' as a browser lays them out, read off their markup (`partOf`): each column's parts its
+ * gap apart inside its padding and border, each grid of boxes by its rows, each row of words that
+ * wraps as Chromium wraps a flex row, and each part's words on the lines the stubbed canvas
+ * measures them to (`installTextLayout`), in the face its classes set, `gap-2` apart as a section
+ * lays its parts out. A section's box and its drawing are one height where these read alike.
+ */
+export function sectionHeight(root: Element, width: number): number {
+  const rem = 16;
+  return stacked(
+    [...root.children]
+      .filter((part) => part.tagName.toLowerCase() !== "h2")
+      .map((part) => partOf(part, rem).at(width).height),
+    0.5 * rem
+  );
 }

@@ -40,9 +40,10 @@ function sectionState(statuses: readonly EvalsViewStatus[]): SectionState {
  * views stay open, unless the server does not serve them or refuses them.
  *
  * Once every view has answered or been refused (or none is served), and nothing in it holds its
- * box back (a CI job list still out, `useHoldBox`), the section shows its header and its box:
- * everything it draws, each chart's frame at its drawn size and none of the charts' marks
- * (`ChartsDrawn`), marked `dispatch:evals-section-box:<id>` on the page's performance timeline.
+ * box back (a CI job list still out, `useHoldBox`), the section shows its header and its box: the
+ * leading section everything it draws, any other one element of the height it draws at
+ * (`SectionBox`, `sectionSizes.ts`), marked `dispatch:evals-section-box:<id>` on the page's
+ * performance timeline.
  * It draws its charts when the tab's plan says (`useSectionDraw`: with its box where it leads the
  * page (`leads`), at once where it lies in the viewport, else in the page's idle time or as it is
  * scrolled into view, INFRA-979's ruling (A),

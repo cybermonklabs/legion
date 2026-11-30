@@ -282,6 +282,22 @@ export const PHASE_SEGMENTS: readonly (ChartStatistic & { id: keyof typeof chart
   { id: "idle", label: "Idle" },
 ];
 
+/** The phase-time segments `series`' statistics hold, which split each of its bars and its
+ *  legend names (`CategoryBars`); none for a series of plain bars. */
+export function phaseSegmentsOf(series: ChartSeries): typeof PHASE_SEGMENTS {
+  return PHASE_SEGMENTS.filter((segment) => series.statistics.some(({ id }) => id === segment.id));
+}
+
+/** What a category chart writes after each bar of `series` (`CategoryBars`): each place's value of
+ *  its first statistic, or "no data". */
+export function categoryValueTexts(series: ChartSeries): string[] {
+  const statistic = series.statistics[0]?.id ?? "";
+  const write = writerOf(series.unit, statistic);
+  return valuesOf(series, statistic, "values").map((value) =>
+    value === null ? NO_DATA : write(value)(0)
+  );
+}
+
 /** One bar per place on the axis (a Legion role) of each series' first statistic over the whole
  *  window, as long as its share of the longest bar, its value written after it. A series whose
  *  statistics hold the phase-time segments (`PHASE_SEGMENTS`) splits each bar into them, each
@@ -293,9 +309,7 @@ export function CategoryBars({ model, compare, drawn = true }: ChartRendererProp
   return model.series.map((series) => {
     const statistic = series.statistics[0]?.id;
     if (statistic === undefined) return null;
-    const segments = PHASE_SEGMENTS.filter((segment) =>
-      series.statistics.some(({ id }) => id === segment.id)
-    );
+    const segments = phaseSegmentsOf(series);
     const values = valuesOf(series, statistic, "values");
     const compared = compare ? valuesOf(series, statistic, "compare") : [];
     const longest = Math.max(
@@ -304,6 +318,7 @@ export function CategoryBars({ model, compare, drawn = true }: ChartRendererProp
     );
     const length = (value: number) => (longest > 0 ? (value / longest) * 100 : 0);
     const write = writerOf(series.unit, statistic);
+    const written = categoryValueTexts(series);
     const marks = marksOf(model, series, statistic);
     return (
       <div className="flex flex-col gap-1" key={series.name}>
@@ -372,7 +387,7 @@ export function CategoryBars({ model, compare, drawn = true }: ChartRendererProp
                 className="text-right tabular-nums"
                 {...(value === null || !drawn ? {} : valueMarks(marks, index, value, "window"))}
               >
-                {value === null ? NO_DATA : write(value)(0)}
+                {written[index]}
               </span>
             </div>
           );

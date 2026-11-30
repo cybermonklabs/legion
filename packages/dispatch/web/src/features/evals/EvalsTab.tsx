@@ -21,6 +21,7 @@ import { keepLogged } from "./logged";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
 import { SectionDrawing, useChartsDrawn, useHoldDraw } from "./sectionDraw";
+import { SectionColumn } from "./sectionLayout";
 import { TargetCards } from "./TargetCards";
 import { TimelineSection } from "./TimelineSection";
 import { narrowingQuery, useSettledSearch, useTimelineUrlState } from "./timeline-url";
@@ -242,7 +243,7 @@ function LaterSection({
   return code !== undefined && drawn ? (
     <code.LaterSectionContent id={id} project={project} scope={scope} views={views} />
   ) : (
-    <SectionBox id={id} project={project} scope={scope} views={views} />
+    <SectionBox id={id} scope={scope} views={views} />
   );
 }
 
@@ -342,7 +343,7 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
   );
   const unserved = useUnservedViews(scope, kinds, legion);
   return (
-    <div className="flex flex-col gap-6">
+    <SectionColumn className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
         <LiveHeader daemon={legion} kinds={kinds} onChange={setState} scope={scope} state={state} />
         {everySourceMissing || settings.data === null ? (
@@ -381,6 +382,6 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
           )}
         </SectionDrawing>
       </EvalPanelHost>
-    </div>
+    </SectionColumn>
   );
 }

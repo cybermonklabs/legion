@@ -5,7 +5,7 @@ import { lazy, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
-import { evalsAnswer, itemsPage } from "../../__tests__/evals-fixture";
+import { answerJobLists, evalsAnswer, itemsPage } from "../../__tests__/evals-fixture";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -189,9 +189,10 @@ test("the tab takes the route's views over once its code loads, and the route's 
 
   // The CI evals view answers: the CI section's box reads its job lists' views, which the route
   // opened and holds until the lists the section draws take them over, with no subscribe and no
-  // unsubscribe.
+  // unsubscribe. Once both lists have answered the box shows, and the section draws them.
   const ci = evalsSubscribe(socket, "ci");
   act(() => socket.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([]))));
+  await answerJobLists(socket);
   await waitFor(() => expect(document.querySelectorAll('[data-section="ci"] h3')).toHaveLength(2));
   expect(socket.subscribes()).toHaveLength(7);
   expect(socket.unsubscribes()).toHaveLength(0);
@@ -281,6 +282,8 @@ test("the route's views take the head's subscriptions over: nothing is subscribe
   await waitFor(() =>
     expect(document.querySelector('[data-section="ci"]')).toHaveAttribute("data-state", "painted")
   );
+  // The CI section draws its job lists once both of the head's items views have answered.
+  await answerJobLists(head);
   await waitFor(() => expect(document.querySelectorAll('[data-section="ci"] h3')).toHaveLength(2));
   expect(sockets.sockets).toHaveLength(1);
   expect(head.subscribes()).toHaveLength(7);

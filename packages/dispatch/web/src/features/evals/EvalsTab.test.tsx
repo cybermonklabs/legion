@@ -5,7 +5,15 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
-import { laidOut, marked, openLiveSocket, queryOf, region } from "../../__tests__/evals-fixture";
+import {
+  answerJobLists,
+  installTextLayout,
+  marked,
+  openLiveSocket,
+  queryOf,
+  region,
+  sectionHeight,
+} from "../../__tests__/evals-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
@@ -483,6 +491,9 @@ const stateRows: [string, () => Promise<void>][] = [
       expect(region("CI health")).toHaveAttribute("data-state", "subscribed");
       await answerView(socket, "ci");
       expect(region("CI health")).toHaveAttribute("data-state", "painted");
+      // The section draws its evals once its job lists have answered.
+      await answerJobLists(socket);
+      await waitFor(() => expect(region("CI health")).toHaveAttribute("data-drawn", "true"));
       expect(listed("CI health")).toEqual(["pr-ci"]);
     },
   ],
@@ -492,6 +503,8 @@ const stateRows: [string, () => Promise<void>][] = [
       renderTab();
       const socket = await openSocket();
       await answerView(socket, "ci");
+      await answerJobLists(socket);
+      await waitFor(() => expect(region("CI health")).toHaveAttribute("data-drawn", "true"));
       expect(listed("CI health")).toEqual(["pr-ci"]);
       expect(region("Legion measures")).toHaveAttribute("data-state", "subscribed");
       expect(within(region("Legion measures")).getByRole("status").textContent).toBe(
@@ -513,6 +526,9 @@ const stateRows: [string, () => Promise<void>][] = [
       expect(within(failed).getByRole("alert").textContent).toContain("CI health: could not load.");
       await answerView(socket, "delivery");
       expect(region("Deploys and lead time")).toHaveAttribute("data-state", "painted");
+      await waitFor(() =>
+        expect(region("Deploys and lead time")).toHaveAttribute("data-drawn", "true")
+      );
       expect(listed("Deploys and lead time")).toEqual(["deploy-frequency"]);
 
       // Retry subscribes the refused view again, and its answer paints the section.
@@ -546,6 +562,12 @@ const stateRows: [string, () => Promise<void>][] = [
             section.getAttribute("data-state")
           )
         ).toEqual(["painted", "painted", "painted", "painted", "closed", "painted"])
+      );
+      // Every section draws its evals, the CI section once its job lists have answered, before
+      // the delta is counted.
+      await answerJobLists(socket);
+      await waitFor(() =>
+        expect(document.querySelectorAll('[data-section][data-drawn="false"]')).toHaveLength(0)
       );
       const counts = () => {
         const byId: Record<string, number> = {};
@@ -594,6 +616,8 @@ const stateRows: [string, () => Promise<void>][] = [
       renderTab();
       const socket = await openSocket();
       const sub = await answerView(socket, "ci", ANSWERS.ci, "5");
+      await answerJobLists(socket);
+      await waitFor(() => expect(region("CI health")).toHaveAttribute("data-drawn", "true"));
       act(() => socket.restart());
       // Lost, and not yet back: the section keeps what it drew.
       expect(region("CI health")).toHaveAttribute("data-state", "painted");
@@ -959,10 +983,12 @@ const stateRows: [string, () => Promise<void>][] = [
         answer([declared, evalItem("widget-size", "experiment")])
       );
       for (const kind of ["delivery", "legion"] as const) await answerView(socket, kind);
-      await waitFor(() => expect(listed("Logged")).toEqual(["convergence", "widget-size"]));
       // Three of the four views have landed: the first paint is not over, and no detail is read.
+      expect(region("Logged")).toHaveAttribute("data-state", "subscribed");
       expect(getEval).not.toHaveBeenCalled();
       await answerView(socket, "ci");
+      await waitFor(() => expect(region("Logged")).toHaveAttribute("data-drawn", "true"));
+      expect(listed("Logged")).toEqual(["convergence", "widget-size"]);
       await waitFor(() => expect(getEval).toHaveBeenCalledTimes(1));
       expect(getEval.mock.calls.map(([, slug]) => slug)).toEqual(["convergence"]);
       // No items view of either eval of the Logged section: their rows are closed.
@@ -1369,6 +1395,8 @@ test("a view whose total exceeds 200 subscribes the next offset as a second view
   const second = await subscription(socket, "ci", 200);
   expect(queryOf(second).get("limit")).toBe("200");
   serve(socket, snapshotFrame(second.sub, answer([evalItem("production-deploy", "ci")], 250, 200)));
+  // The section draws its evals once its job lists have answered.
+  await answerJobLists(socket);
   await waitFor(() =>
     expect(listed("CI health")).toEqual(["pr-ci", "staging-e2e", "production-deploy"])
   );
@@ -1474,12 +1502,17 @@ test("in Table mode the tab holds no [data-issue-row]", async () => {
 // drawn size, and draws its charts in the page's idle time, in the order of the page, or as it is
 // scrolled into view; and nothing in a box moves when it draws (`sectionDraw.tsx`).
 
+/** How wide the tab's column lies, as each section does (`placeSections`). */
+const COLUMN_WIDTH = 1000;
+
 /** Where each section lies, from the viewport's top (happy-dom's is 768 px tall), as the page
  *  would lay it out: every element the stub does not name lies nowhere. */
 function placeSections(tops: Readonly<Record<string, number>>): void {
   const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
+    // The tab's column, as wide as its sections.
+    if (this.hasAttribute("data-evals-column")) return new DOMRect(0, 0, COLUMN_WIDTH, 0);
     const top = tops[this.getAttribute("data-section") ?? ""];
     return top === undefined ? new DOMRect() : new DOMRect(0, top, 1000, 300);
   });
@@ -1504,33 +1537,6 @@ function holdIdleCallbacks(): { run: () => void; held: () => number } {
   };
 }
 
-/** Dispatch answers both of the CI section's job lists, each with no job. */
-async function answerJobLists(socket: FakeLiveSocket): Promise<void> {
-  for (const sort of ["median", "failures"]) {
-    const frame = await waitFor(() => {
-      const sent = socket
-        .subscribes()
-        .filter(
-          (one) =>
-            one.view.kind === "items" && new URLSearchParams(one.view.query).get("sort") === sort
-        )
-        .at(-1);
-      if (sent === undefined) throw new Error(`no job list sorted by ${sort} was subscribed`);
-      return sent;
-    });
-    const body: EvalItemsResponse = {
-      compare: null,
-      items: [],
-      limit: 5,
-      min_n: null,
-      offset: 0,
-      total: 0,
-      window: WINDOW,
-    };
-    serve(socket, snapshotFrame(frame.sub, body));
-  }
-}
-
 /** The four views, each with an eval its section draws a chart of. */
 async function answerCharted(socket: FakeLiveSocket, kinds: readonly EvalKind[]): Promise<void> {
   const timing = { median: 12, n: 4, p90: 20, success_rate: 0.5 };
@@ -1548,16 +1554,17 @@ async function answerCharted(socket: FakeLiveSocket, kinds: readonly EvalKind[])
   for (const kind of kinds) await answerView(socket, kind, bodies[kind]);
 }
 
-/** Whether every chart of a section draws its marks, none does, or some do. */
-function charts(section: Element): "drawn" | "frames" | "some" {
+/** Whether every chart of a section draws its marks, or some do not. */
+function charts(section: Element): "drawn" | "some" {
   const all = [...section.querySelectorAll("svg")];
   if (all.length === 0) throw new Error("the section draws no chart");
-  if (all.every((chart) => chart.childElementCount > 0)) return "drawn";
-  return all.every((chart) => chart.childElementCount === 0) ? "frames" : "some";
+  return all.every((chart) => chart.childElementCount > 0) ? "drawn" : "some";
 }
 
 test("a section below the first screen shows its box at its drawn size, then draws its charts in the page's idle time in page order; one in it draws at once, once its code is in", async () => {
   placeSections({ cards: 0, ci: 1000, deploys: 1400, legion: 400, logged: 2200, timeline: 1800 });
+  // Each box's words measured on a canvas, and each section's read through the same one.
+  spies.push({ mockRestore: installTextLayout(COLUMN_WIDTH, { column: false }) });
   const idle = holdIdleCallbacks();
   renderTab();
   const socket = await openSocket();
@@ -1575,16 +1582,14 @@ test("a section below the first screen shows its box at its drawn size, then dra
   }
   expect(marked("dispatch:evals-section:cards")).toBe(1);
   expect(marked("dispatch:evals-section:legion")).toBe(1);
-  // Below it, the CI section's box: its header, its numbers and its job lists' headings and
-  // words, each chart's frame empty, and no job list drawn yet.
+  // Below it, the CI section's box: its header over one element of its drawn height, and no
+  // chart or job list drawn yet.
   expect(ci).toHaveAttribute("data-state", "painted");
   expect(ci).toHaveAttribute("data-drawn", "false");
-  expect(charts(ci)).toBe("frames");
-  expect(ci.querySelector('[data-window-statistic="median"]')?.textContent).toBe("12m");
-  expect(ci.querySelectorAll("h3")).toHaveLength(2);
-  expect(ci.querySelectorAll("[data-job-list]")).toHaveLength(0);
+  expect(ci.querySelectorAll("[data-section-box]")).toHaveLength(1);
+  expect(ci.querySelectorAll("svg, h3, [data-job-list]")).toHaveLength(0);
   expect(marked("dispatch:evals-section:ci")).toBe(0);
-  const box = laidOut(ci);
+  const box = sectionHeight(ci, COLUMN_WIDTH);
   const deploys = region("Deploys and lead time");
   expect(deploys).toHaveAttribute("data-drawn", "false");
 
@@ -1596,17 +1601,17 @@ test("a section below the first screen shows its box at its drawn size, then dra
   expect(charts(ci)).toBe("drawn");
   expect(ci.querySelectorAll("[data-job-list]")).toHaveLength(2);
   expect(marked("dispatch:evals-section:ci")).toBe(1);
-  expect(laidOut(ci)).toBe(box);
+  expect(sectionHeight(ci, COLUMN_WIDTH)).toBe(box);
   expect(deploys).toHaveAttribute("data-drawn", "false");
-  const deploysBox = laidOut(deploys);
+  const deploysBox = sectionHeight(deploys, COLUMN_WIDTH);
   idle.run();
   expect(deploys).toHaveAttribute("data-drawn", "true");
   expect(charts(deploys)).toBe("drawn");
-  expect(laidOut(deploys)).toBe(deploysBox);
-  const loggedBox = laidOut(region("Logged"));
+  expect(sectionHeight(deploys, COLUMN_WIDTH)).toBe(deploysBox);
+  const loggedBox = sectionHeight(region("Logged"), COLUMN_WIDTH);
   idle.run();
   expect(region("Logged")).toHaveAttribute("data-drawn", "true");
-  expect(laidOut(region("Logged"))).toBe(loggedBox);
+  expect(sectionHeight(region("Logged"), COLUMN_WIDTH)).toBe(loggedBox);
   expect(idle.held()).toBe(0);
 });
 

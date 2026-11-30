@@ -1139,3 +1139,63 @@ test("a facet narrows the pull-request numbers as the base's measures do, and a 
   );
   await expect(timed).toHaveText(String(before + 1), { timeout: 2_000 });
 });
+
+/** The sections below the target cards, each of which shows its box before it draws. */
+const BOXED_SECTIONS = ["legion", "ci", "deploys", "logged"] as const;
+
+/** The widths the boxes are held at: a phone's, where the sections' words wrap most, and a wide
+ *  screen's, two boxes a grid row. */
+const BOX_WIDTHS = [360, 1440] as const;
+
+// The architect's (c) (dispatch://INFRA-2918/comment/507a422f-1677-45c9-aa32-4be4ed45b6d1):
+// each section below the target cards shows one element of its drawn height before it draws
+// (`sectionBoxes.tsx`, `sectionSizes.ts`), its words' lines counted on a canvas in their own faces
+// at the tab's width (`textLayout.ts`) as Chromium breaks them, held here on the page Chromium lays
+// out as the bench's `boxes` line holds it (evalbench/tab/paint.ts, resized=0): each section's
+// height as the browser laid it out at the last change of the page while its box stood, and at
+// the change that drew it, at each of `BOX_WIDTHS`.
+// SLOW(>=2s): seeds every source, and opens the tab twice.
+test("each section below the target cards draws at the height of the box it showed, at 360 px and at 1440 px @evals k4", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const heights: Record<string, { box?: number; drawn?: number }> = {};
+    Object.assign(window, { __evalsBoxHeights: heights });
+    new MutationObserver(() => {
+      for (const section of document.querySelectorAll<HTMLElement>("main [data-section]")) {
+        const id = section.getAttribute("data-section") ?? "";
+        heights[id] ??= {};
+        const seen = heights[id];
+        const height = section.getBoundingClientRect().height;
+        if (section.querySelector("[data-section-box]") !== null) seen.box = height;
+        else if (
+          section.getAttribute("data-drawn") === "true" &&
+          seen.box !== undefined &&
+          seen.drawn === undefined
+        )
+          seen.drawn = height;
+      }
+    }).observe(document, { attributes: true, childList: true, subtree: true });
+  });
+  await seedEverySource();
+  for (const width of BOX_WIDTHS) {
+    await page.setViewportSize({ width, height: 900 });
+    // A new document, so the init script records this width's boxes afresh.
+    await openTab(page, EVERY_SOURCE, TAB_QUERY);
+    for (const id of BOXED_SECTIONS) await paintedSection(page, id);
+    // What the init script above recorded on the page: section id to its box's and its
+    // drawing's heights; the page holds nothing else under that name.
+    const recorded: unknown = await page.evaluate(() =>
+      "__evalsBoxHeights" in window ? window.__evalsBoxHeights : null
+    );
+    const heights = recorded as Record<string, { box?: number; drawn?: number }> | null;
+    const of = (side: "box" | "drawn") =>
+      Object.fromEntries(BOXED_SECTIONS.map((id) => [id, heights?.[id]?.[side] ?? null]));
+    // Each section showed its box before it drew, and drew at its height.
+    expect(
+      Object.values(of("box")).every((height) => height !== null && height > 0),
+      `at ${width} px: ${JSON.stringify(of("box"))}`
+    ).toBe(true);
+    expect(of("drawn"), `at ${width} px`).toEqual(of("box"));
+  }
+});

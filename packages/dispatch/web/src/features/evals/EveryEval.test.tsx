@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import {
+  answerJobLists,
   answerView,
   drawnValues,
   evalItem,
@@ -179,7 +180,14 @@ test("a logged eval of kind ci draws in the Logged section after the merge timel
     evalItem("pr-ci", "ci", []),
     logged("flaky-tests", "ci", [WIDGETS]),
   ]);
+  // A section lists its evals once it draws: the Logged section once each of the four views it
+  // reads has answered, CI health once its job lists have too.
+  for (const kind of ["delivery", "legion", "experiment"] as const) {
+    await answerView(socket, kind, []);
+  }
+  await answerJobLists(socket);
   await waitFor(() => expect(listed("Logged")).toEqual(["flaky-tests"]));
+  await waitFor(() => expect(region("CI health")).toHaveAttribute("data-drawn", "true"));
   expect(listed("CI health")).toEqual(["pr-ci"]);
   const sections = [...document.querySelectorAll("[data-section]")];
   expect(sections.at(-1)).toBe(region("Logged"));
@@ -291,11 +299,16 @@ test("the first paint reads no eval's detail, and an eval that declares charts r
     evalItem("hotfix-share", "delivery", [WIDGETS]),
   ]);
   await answerView(socket, "legion", [evalItem("legion-work-time", "legion", [])]);
-  await waitFor(() => expect(listed("Logged")).toEqual(["convergence", "widget-size"]));
+  // Three of the four views have landed: the Deploys section draws its evals, the Logged section,
+  // which reads all four, has not answered, and no eval's detail is read yet.
+  await waitFor(() =>
+    expect(region("Deploys and lead time")).toHaveAttribute("data-drawn", "true")
+  );
   expect(listed("Deploys and lead time").at(-1)).toBe("hotfix-share");
-  // Three of the four views have landed: no eval's detail is read yet.
+  expect(region("Logged")).toHaveAttribute("data-state", "subscribed");
   expect(detailReads).toEqual([]);
   await answerView(socket, "ci", [evalItem("pr-ci", "ci", [])]);
+  await waitFor(() => expect(listed("Logged")).toEqual(["convergence", "widget-size"]));
   await waitFor(() => expect(detailReads).toEqual(["convergence"]));
   // The logged evals' rows are closed: no items view of either.
   expect(
@@ -366,6 +379,11 @@ test("every eval of the list read appears on the tab", async () => {
         section.getAttribute("data-state")
       )
     ).toEqual(["painted", "painted", "painted", "painted", "closed", "painted"])
+  );
+  // Every section draws its evals, CI health once its job lists have answered.
+  await answerJobLists(socket);
+  await waitFor(() =>
+    expect(document.querySelectorAll('[data-section][data-drawn="false"]')).toHaveLength(0)
   );
 
   const drawn = new Set(

@@ -14,14 +14,15 @@ import {
   textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/classes";
-import { lastUtcDate, utcDate } from "../delivery/lib/window";
-import type {
-  ChartModel,
-  ChartPoint,
-  ChartRenderer,
-  ChartSeries,
-  ChartValue,
-  ValueState,
+import {
+  type ChartModel,
+  type ChartPoint,
+  type ChartRenderer,
+  type ChartSeries,
+  type ChartValue,
+  compareLegend,
+  seriesFigures,
+  type ValueState,
 } from "./chart-model";
 import { EvalTitle } from "./EvalPanel";
 import { EvalTable } from "./EvalTable";
@@ -78,6 +79,10 @@ export function SegmentedToggle<T extends string>(props: {
   );
 }
 
+/** The words of a chart's controls: its Graph | Table toggle's buttons and its Compare box's
+ *  label, which a section's box measures (`sectionSizes.ts`). */
+export const CONTROL_WORDS = { compare: "Compare", graph: "Graph", table: "Table" } as const;
+
 /** The Graph | Table segmented toggle every chart of the tab draws, the merge timeline's too. */
 export function ChartModeToggle({
   mode,
@@ -91,8 +96,8 @@ export function ChartModeToggle({
       label="Graph or table"
       onChange={onChange}
       options={[
-        ["graph", "Graph"],
-        ["table", "Table"],
+        ["graph", CONTROL_WORDS.graph],
+        ["table", CONTROL_WORDS.table],
       ]}
       size="h-6 px-2 text-xs"
       value={mode}
@@ -102,36 +107,31 @@ export function ChartModeToggle({
 
 /** One series' window figures, each with its change from the compare range while that is shown,
  *  then what the series says of its input (spec R18) and the rows it counts by the project's
- *  default repository (spec R15), beside the value they qualify. They stand outside the graph and
- *  the table, which draw the series a day at a time, so they name no `data-value`. */
+ *  default repository (spec R15), beside the value they qualify (`seriesFigures`). They stand
+ *  outside the graph and the table, which draw the series a day at a time, so they name no
+ *  `data-value`. */
 function SeriesFigures({ compare, series }: { compare: boolean; series: ChartSeries }): ReactNode {
   return (
     <div
       className={`flex flex-wrap items-baseline gap-x-3 gap-y-0.5 ${textPrimaryOnSurface}`}
       data-window-series={series.name}
     >
-      {series.headline.map((id, index) => {
-        const value = series.window.values[id];
-        if (value === undefined) return null;
-        const change = series.window.change?.[id];
-        const label = series.statistics.find((statistic) => statistic.id === id)?.label ?? id;
-        return (
-          <span className="flex items-baseline gap-1" key={id}>
-            <span
-              className={`${index === 0 ? "text-lg" : "text-sm"} font-semibold ${TONE[value.state]}`}
-              data-window-statistic={id}
-            >
-              {value.label}
-            </span>
-            <span className={`text-xs ${textMutedOnSurface}`}>{label.toLowerCase()}</span>
-            {compare && change !== undefined ? (
-              <span className={`text-xs ${textMutedOnSurface}`} data-window-change={id}>
-                {change.value === null ? "no change to compare" : `${change.label} vs compare`}
-              </span>
-            ) : null}
+      {seriesFigures(series, compare).map(({ change, id, label, lead, value }) => (
+        <span className="flex items-baseline gap-1" key={id}>
+          <span
+            className={`${lead ? "text-lg" : "text-sm"} font-semibold ${TONE[value.state]}`}
+            data-window-statistic={id}
+          >
+            {value.label}
           </span>
-        );
-      })}
+          <span className={`text-xs ${textMutedOnSurface}`}>{label}</span>
+          {change === null ? null : (
+            <span className={`text-xs ${textMutedOnSurface}`} data-window-change={id}>
+              {change}
+            </span>
+          )}
+        </span>
+      ))}
       {series.dataNote === null ? null : (
         <span className={`text-xs ${textMutedOnSurface}`} data-note="data">
           {series.dataNote}
@@ -306,7 +306,8 @@ function ChartGraph({
  * and of the rows it counts by default repository beside them, in a section as on a card. On the
  * Evals tab the title opens the number's panel of the eval `opensPanel` names (`EvalTitle`). A
  * declared chart's own words stand under its title (`subtitle`) and after its graph or table
- * (`footer`), in both modes.
+ * (`footer`), in both modes. Every part of it wraps its words to its width; a section below the
+ * target cards shows a box of the height it draws at before it draws (`sectionSizes.ts`).
  */
 export function EvalChart({
   beside,
@@ -337,15 +338,7 @@ export function EvalChart({
   const [hidden, setHidden] = useState(false);
   const compareRange = model.comparable ? model.compareRange : null;
   const compare = compareRange !== null && !hidden;
-  const compareEmpty =
-    compare &&
-    model.series.every(
-      (series) =>
-        series.compareEmpty ??
-        series.points.every((point) =>
-          Object.values(point.compare ?? {}).every((value) => value.value === null)
-        )
-    );
+  const legend = compareLegend(model, compare);
   return (
     <figure
       aria-labelledby={titleId}
@@ -367,7 +360,7 @@ export function EvalChart({
               onChange={(event) => setHidden(!event.target.checked)}
               type="checkbox"
             />
-            Compare
+            {CONTROL_WORDS.compare}
           </label>
         ) : null}
       </div>
@@ -375,12 +368,11 @@ export function EvalChart({
       {model.series.map((series) => (
         <SeriesFigures compare={compare} key={series.name} series={series} />
       ))}
-      {compare && compareRange !== null ? (
+      {legend === null ? null : (
         <p className={`text-[11px] ${textMutedOnSurface}`} data-compare-legend>
-          {`compare ${utcDate(compareRange.from)} to ${lastUtcDate(compareRange.to)}`}
-          {compareEmpty ? ": no data" : ""}
+          {legend}
         </p>
-      ) : null}
+      )}
       {mode === "graph" ? (
         <ChartGraph compare={compare} model={model} renderer={Renderer} />
       ) : (

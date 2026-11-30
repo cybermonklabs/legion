@@ -467,6 +467,11 @@ export function jobListEmpty(id: JobListId, answer: EvalItemsResponse): string {
     : `No job has ${floor} in the window yet.`;
 }
 
+/** What CI job list `id` says where Dispatch refused its items view, beside its Retry. */
+export function jobListRefused(id: JobListId): string {
+  return `${JOB_LIST_TITLES[id]}: could not load.`;
+}
+
 /** A CI job list table's box's border, its header row (a line of `text-xs` between its cell's
  *  padding, over its rule) and each of its rows (`h-7`), in CSS pixels, as `DataTable` lays a
  *  table of the Evals tab out (`EvalTable`). */

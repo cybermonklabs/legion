@@ -16,7 +16,7 @@ import {
   type Target,
   type WriteFigure,
 } from "../delivery/lib/target";
-import { DAY_MS, utcDate } from "../delivery/lib/window";
+import { DAY_MS, lastUtcDate, utcDate } from "../delivery/lib/window";
 
 /** One series of an eval as the list read and the evals view answer it. */
 export type EvalSeriesValues = NonNullable<EvalListItem["series"]>[number];
@@ -149,6 +149,59 @@ export interface ChartRendererProps {
 
 /** A renderer of one kind of chart. */
 export type ChartRenderer = ComponentType<ChartRendererProps>;
+
+/** The words of a chart's compare legend while its compare range is shown (`compare`): the
+ *  range's days, then ": no data" where it holds no value of any series at any day the chart
+ *  draws; null while it is hidden, or where the chart has none. A chart and its section's box
+ *  (`sectionSizes.ts`) read them alike. */
+export function compareLegend(model: ChartModel, compare: boolean): string | null {
+  const range = model.comparable ? model.compareRange : null;
+  if (!compare || range === null) return null;
+  const empty = model.series.every(
+    (series) =>
+      series.compareEmpty ??
+      series.points.every((point) =>
+        Object.values(point.compare ?? {}).every((value) => value.value === null)
+      )
+  );
+  return `compare ${utcDate(range.from)} to ${lastUtcDate(range.to)}${empty ? ": no data" : ""}`;
+}
+
+/** One of a series' window figures beside its chart: its value, the first of them drawn largest
+ *  (`lead`), its label, and its change from the compare range while that is shown. */
+export interface SeriesFigure {
+  readonly id: string;
+  readonly value: ChartValue;
+  readonly lead: boolean;
+  readonly label: string;
+  readonly change: string | null;
+}
+
+/** The window figures a chart draws of `series`, its compare range shown or not (`compare`): each
+ *  of its headline's statistics it holds a figure of. A chart and its section's box read them
+ *  alike. */
+export function seriesFigures(series: ChartSeries, compare: boolean): SeriesFigure[] {
+  return series.headline.flatMap((id, index) => {
+    const value = series.window.values[id];
+    if (value === undefined) return [];
+    const change = compare ? series.window.change?.[id] : undefined;
+    const label = series.statistics.find((statistic) => statistic.id === id)?.label ?? id;
+    return [
+      {
+        change:
+          change === undefined
+            ? null
+            : change.value === null
+              ? "no change to compare"
+              : `${change.label} vs compare`,
+        id,
+        label: label.toLowerCase(),
+        lead: index === 0,
+        value,
+      },
+    ];
+  });
+}
 
 /** The statistics a count names, written as the whole number it is. */
 const COUNTS: ReadonlySet<string> = new Set([

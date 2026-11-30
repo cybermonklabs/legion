@@ -118,8 +118,8 @@ function whenIdle(run: () => void): () => void {
 
 /**
  * The plan by which the Evals tab draws its sections (INFRA-979's ruling (A)). A section whose
- * views have answered shows its header and its box: everything it draws, each chart's frame at its
- * drawn size, and none of the charts' marks (`ChartsDrawn`). The section that leads the page draws
+ * views have answered shows its header and its box: one element of the height it draws at
+ * (`SectionBox`, `sectionSizes.ts`). The section that leads the page draws
  * its charts with its box, in the commit that shows it (`useSectionDraw`'s `leads`). Once every
  * section above it is settled, so that it lies where it stays or only moves down, any other
  * section with any part in the viewport draws its charts at once, in the commit that showed its

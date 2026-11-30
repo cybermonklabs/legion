@@ -1,18 +1,17 @@
 // The box each of the Evals tab's sections below the target cards shows before its own code has
-// loaded (dispatch://INFRA-2918), and the parts of that box the section draws in the same
-// place once it has: the tab's first chunk holds this module, and the tab loads the sections' code
-// (`laterSections.tsx`) only after its first commit. INFRA-979's ruling (A) ends the tab's first
-// paint once each section below the first screen shows its header and a box of the size it has
-// when drawn (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0): each box is
-// laid out from what the section's views answer, as the section draws it, through the same parts
-// (`EvalChart`, its renderers' frames, and the parts below), with each chart's series read without
-// their days (`chartSeries`'s `days`) and each CI job list's table a box of the height its row
-// count gives (`jobTableHeight`), so the section draws into it at the same size. A box draws only
-// what sets that size: each chart's frame and each job list's table box hold nothing (no mark, no
-// legend swatch, no title of a mark, no table), and what a frame's or a line's size depends on (a
-// title, a figure, a legend entry's words, a control) stands whole.
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useId, useMemo } from "react";
+// loaded (dispatch://INFRA-2918), and the parts the section draws once it has: the tab's first
+// chunk holds this module, and the tab loads the sections' code (`laterSections.tsx`) only after
+// its first commit. INFRA-979's ruling (A) ends the tab's first paint once each section below the
+// first screen shows its header and a box of the size it has when drawn
+// (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0). The box is one element
+// with no part in it (dispatch://INFRA-2918/comment/d51cf341-db7f-4034-a87c-a870771801f3), of the
+// height the section's parts take at the tab's width (`sectionSizes.ts`), read from what the
+// section's views answer, each chart's series without their days (`chartSeries`'s `days`), its
+// words' lines counted as the section wraps them
+// (dispatch://INFRA-2918/comment/507a422f-1677-45c9-aa32-4be4ed45b6d1). So the section draws in
+// its box's place at the box's height.
+import { type UseQueryResult, useQueries } from "@tanstack/react-query";
+import { memo, type ReactNode, useId } from "react";
 
 import { type EvalKind, itemsViewQuery } from "../../api/queries";
 import type { EvalItemRow, EvalItemsResponse, EvalListItem } from "../../api/types";
@@ -25,22 +24,15 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { fieldClass } from "../delivery/WindowControl";
-import { evalName, everyEvalModel } from "./chart-model";
-import { PerDayLine, Timing } from "./chart-renderers";
-import { EvalChart, TILE } from "./EvalChart";
-import { EvalTitle } from "./EvalPanel";
-import { IssuesLink } from "./issue-links";
+import { everyEvalModel, NO_DATA } from "./chart-model";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
-import { NarrowedChart, narrowingOf } from "./narrowing";
+import { narrowingOf } from "./narrowing";
 import {
   CI_CHARTS,
   CUTS,
   type Cut,
-  ciChartBegun,
   ciChartModel,
-  type DayChart,
   DEPLOY_CHARTS,
-  type DeployChart,
   deployChartModel,
   evalFacts,
   type HeldEval,
@@ -48,21 +40,35 @@ import {
   JOB_LIST_TITLES,
   jobListEmpty,
   jobListNote,
+  jobListRefused,
   jobTableHeight,
   type LaterSectionId,
   LEGION_CHARTS,
   legionChartModel,
-  legionHeadline,
-  legionRenderer,
   loggedEvals,
-  type RoleChart,
   unnamedEvals,
 } from "./sectionCharts";
-import { ChartsDrawn, useHoldBox } from "./sectionDraw";
-import type { EvalsScope, EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
+import { useHoldBox } from "./sectionDraw";
+import { useSectionLayout } from "./sectionLayout";
+import {
+  type BoxLayout,
+  CUT_PICKER_REM,
+  ciGap,
+  ciTileHeight,
+  deployTileHeight,
+  evalTileHeight,
+  gridHeight,
+  jobListHeight,
+  legionTileHeight,
+  sectionGap,
+  sectionNoDataHeight,
+  stackHeight,
+  TOGGLE_REM,
+} from "./sectionSizes";
+import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
 // ---------------------------------------------------------------------------------------------
-// The parts a section and its box both draw
+// The parts a section draws
 
 /** A section's charts, each in its box (`TILE`), side by side where the section is wide enough. */
 export function TileGrid({ children }: { children: ReactNode }): ReactNode {
@@ -75,26 +81,24 @@ export function TileGrid({ children }: { children: ReactNode }): ReactNode {
 
 /** What a section with no chart to draw says. */
 export function SectionNoData(): ReactNode {
-  return <p className={`text-sm ${textMutedOnCanvas}`}>no data</p>;
+  return <p className={`text-sm ${textMutedOnCanvas}`}>{NO_DATA}</p>;
 }
 
 /** What a chart's box draws where its eval holds none of the series the chart draws: its title,
- *  "no data", and what its series says of its input (`note`, marked `data-note` but in a box). */
+ *  "no data", and what its series says of its input (`note`, marked `data-note`). */
 export function NoData({
-  box = false,
   note = null,
   title,
 }: {
-  box?: boolean;
   note?: string | null;
   title: ReactNode;
 }): ReactNode {
   return (
     <>
       <span className={`text-xs ${textMutedOnSurface}`}>{title}</span>
-      <p className={`text-sm ${textMutedOnSurface}`}>no data</p>
+      <p className={`text-sm ${textMutedOnSurface}`}>{NO_DATA}</p>
       {note === null ? null : (
-        <span className={`text-xs ${textMutedOnSurface}`} data-note={box ? undefined : "data"}>
+        <span className={`text-xs ${textMutedOnSurface}`} data-note="data">
           {note}
         </span>
       )}
@@ -102,7 +106,8 @@ export function NoData({
   );
 }
 
-/** The Legion measures' pick of the issues every number counts (`Cut`). */
+/** The Legion measures' pick of the issues every number counts (`Cut`), as tall as its box says
+ *  (`CUT_PICKER_REM`) whatever its field's height. */
 export function CutPicker({
   cut,
   onChange,
@@ -112,7 +117,10 @@ export function CutPicker({
 }): ReactNode {
   const id = useId();
   return (
-    <div className={`flex items-center gap-2 text-sm ${textMutedOnCanvas}`}>
+    <div
+      className={`flex items-center gap-2 text-sm ${textMutedOnCanvas}`}
+      style={{ height: `${CUT_PICKER_REM}rem` }}
+    >
       <label htmlFor={id}>Legion issues</label>
       <select
         className={fieldClass}
@@ -131,7 +139,8 @@ export function CutPicker({
 }
 
 /** A delivery chart's method under it, closed until the reader opens it (`children`, what it
- *  holds open); marked `data-method` with the eval's slug, but in a box. */
+ *  holds open), its button's height while closed (`TOGGLE_REM`); marked `data-method` with the
+ *  eval's slug. */
 export function MethodToggle({
   children,
   expanded,
@@ -141,10 +150,14 @@ export function MethodToggle({
   children?: ReactNode;
   expanded: boolean;
   onToggle: () => void;
-  slug?: string;
+  slug: string;
 }): ReactNode {
   return (
-    <div className="flex flex-col text-xs" data-method={slug}>
+    <div
+      className="flex flex-col text-xs"
+      data-method={slug}
+      style={expanded ? undefined : { height: `${TOGGLE_REM}rem` }}
+    >
       <DisclosureToggle
         expanded={expanded}
         label="Method"
@@ -157,7 +170,8 @@ export function MethodToggle({
 }
 
 /** A logged eval's rows under its box's facts, closed until the reader opens them (`children`,
- *  what it holds open); marked `data-eval-rows` with the eval's slug, but in a box. */
+ *  what it holds open), its button's height while closed (`TOGGLE_REM`); marked
+ *  `data-eval-rows` with the eval's slug. */
 export function RowsToggle({
   children,
   expanded,
@@ -167,10 +181,14 @@ export function RowsToggle({
   children?: ReactNode;
   expanded: boolean;
   onToggle: () => void;
-  slug?: string;
+  slug: string;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-col gap-1" data-eval-rows={slug}>
+    <div
+      className="flex min-w-0 flex-col gap-1"
+      data-eval-rows={slug}
+      style={expanded ? undefined : { height: `${TOGGLE_REM}rem` }}
+    >
       <DisclosureToggle
         expanded={expanded}
         label="Rows"
@@ -182,21 +200,17 @@ export function RowsToggle({
   );
 }
 
-/** An eval's unit and target under its chart (`evalFacts`), marked `data-eval-facts` but in a
- *  box. */
-export function EvalFacts({ box = false, item }: { box?: boolean; item: EvalListItem }): ReactNode {
+/** An eval's unit and target under its chart (`evalFacts`), marked `data-eval-facts`. */
+export function EvalFacts({ item }: { item: EvalListItem }): ReactNode {
   return (
-    <div className={`text-[11px] ${textMutedOnSurface}`} data-eval-facts={box ? undefined : true}>
+    <div className={`text-[11px] ${textMutedOnSurface}`} data-eval-facts>
       {evalFacts(item)}
     </div>
   );
 }
 
 /** What a CI job list draws of its items view: its heading and words, then its table, or what it
- *  says while the view is out, refused, or answers no job. Its table (`table`, drawn from the
- *  answer and its rows) stands in a box of the height its row count gives (`jobTableHeight`),
- *  drawn or not: a box draws none. The list as the section draws it is marked `data-job-list`
- *  with its id; a box's is not, since its table is not drawn. */
+ *  says while the view is out, refused, or answers no job. Marked `data-job-list` with its id. */
 export function JobListContent({
   id,
   items,
@@ -205,16 +219,12 @@ export function JobListContent({
 }: {
   id: JobListId;
   items: UseQueryResult<EvalItemsResponse>;
-  table?: (answer: EvalItemsResponse, rows: EvalItemRow[]) => ReactNode;
+  table: (answer: EvalItemsResponse, rows: EvalItemRow[]) => ReactNode;
   windowTo: string;
 }): ReactNode {
   const title = JOB_LIST_TITLES[id];
   return (
-    <section
-      aria-label={title}
-      className="flex flex-col gap-1"
-      data-job-list={table === undefined ? undefined : id}
-    >
+    <section aria-label={title} className="flex flex-col gap-1" data-job-list={id}>
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>{title}</h3>
       <p className={`text-xs ${textMutedOnCanvas}`}>{jobListNote(id, items.data, windowTo)}</p>
       {jobListBody(id, title, items, table)}
@@ -223,19 +233,19 @@ export function JobListContent({
 }
 
 /** A job list's body under its words: its refused read with a retry, the line while it reads, the
- *  line of a list that holds no job, or its table (`table`) in a box of the height its rows give,
- *  which holds nothing where no table is drawn (a section's box). */
+ *  line of a list that holds no job, or its table (`table`) in a box of the height its rows give
+ *  (`jobTableHeight`), which the table fills rather than its rows setting it. */
 function jobListBody(
   id: JobListId,
   title: string,
   items: UseQueryResult<EvalItemsResponse>,
-  table: ((answer: EvalItemsResponse, rows: EvalItemRow[]) => ReactNode) | undefined
+  table: (answer: EvalItemsResponse, rows: EvalItemRow[]) => ReactNode
 ): ReactNode {
   if (items.isError) {
     return (
       <QueryError
         error={items.error}
-        message={`${title}: could not load.`}
+        message={jobListRefused(id)}
         onRetry={() => void items.refetch()}
       />
     );
@@ -252,342 +262,253 @@ function jobListBody(
     return <p className={`text-xs ${textMutedOnCanvas}`}>{jobListEmpty(id, items.data)}</p>;
   }
   return (
-    // The table's box fills the height, rather than its rows setting it.
     <div className="grid grid-rows-[minmax(0,1fr)]" style={{ height: jobTableHeight(rows.length) }}>
-      {table?.(items.data, rows)}
+      {table(items.data, rows)}
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------------------------
-// The boxes
+// Each section's parts, each the height it draws at
 
-/** What no box's link reads: a box is inert, so its links open nothing. */
-const readNothing = (): Promise<string[]> => Promise.resolve([]);
-
-/** What no box's control does. */
-const doNothing = (): void => {};
-
-/** Whether two draws of one eval's box read the same: the same eval, and the same window and
- *  compare range of its view's answer, which stay the same objects across a delta that moves
- *  neither. */
-function sameEval(before: HeldEval, after: HeldEval): boolean {
-  return (
-    before.item === after.item &&
-    before.answer.window === after.answer.window &&
-    before.answer.compare === after.answer.compare
+/** The grid of the evals `drawn` (`EvalBoxes`), `rows` where each has its rows' button. */
+function evalGrid(
+  layout: BoxLayout,
+  drawn: readonly HeldEval[],
+  rows: boolean,
+  now: number
+): number {
+  return gridHeight(
+    layout,
+    layout.width,
+    drawn.map(
+      ({ answer, item }) =>
+        (inner: number) =>
+          evalTileHeight(
+            layout,
+            item,
+            everyEvalModel({ compare: answer.compare, window: answer.window }, item, now, false),
+            rows,
+            inner
+          )
+    )
   );
 }
 
-/** The box of one Legion chart (`LegionChart`), with every number's cut every issue. */
-const LegionChartBox = memo(
-  function LegionChartBox({
-    answer,
-    chart,
-    item,
-    project,
-  }: HeldEval & { chart: DayChart | RoleChart; project: string }): ReactNode {
-    const { compare, window } = answer;
-    const model = useMemo(
-      () => legionChartModel(chart, item, { compare, window }, "all", Date.now(), false),
-      [chart, compare, item, window]
-    );
-    const headline = model === null ? null : legionHeadline(chart, model, "all");
-    return (
-      <article className={TILE} data-eval={chart.slug}>
-        {model === null ? (
-          <NoData box title={chart.title} />
-        ) : (
-          <EvalChart model={model} opensPanel={chart.slug} renderer={legionRenderer(chart)} />
-        )}
-        {headline === null ? null : (
-          <div>
-            <IssuesLink
-              count={headline.count}
-              label={chart.title}
-              project={project}
-              read={readNothing}
-            />
-          </div>
-        )}
-      </article>
-    );
-  },
-  (before, after) =>
-    sameEval(before, after) && before.chart === after.chart && before.project === after.project
-);
+/** The grid of `kind`'s computed evals no section draws by name (`UnnamedEvals`), none where it
+ *  holds none. */
+function unnamedPart(
+  layout: BoxLayout,
+  kind: EvalKind,
+  views: readonly EvalsViewState[],
+  now: number
+): number[] {
+  const drawn = unnamedEvals(kind, views);
+  return drawn.length === 0 ? [] : [evalGrid(layout, drawn, false, now)];
+}
 
-/** The Legion measures' box (`LegionSection`). */
-function LegionBox({
-  project,
-  views,
-}: {
-  project: string;
-  views: readonly EvalsViewState[];
-}): ReactNode {
+/** The Legion measures' parts (`LegionSection`): its pick of the issues, every issue at first,
+ *  over its charts, then its computed evals no chart names. */
+function legionParts(layout: BoxLayout, views: readonly EvalsViewState[], now: number): number[] {
   const view = views.find((candidate) => candidate.kind === "legion");
   const answer = view?.answer;
-  if (view === undefined || answer === undefined) return null;
-  const drawn = heldCharts(view, LEGION_CHARTS);
-  return (
-    <div className="flex flex-col gap-2">
-      <CutPicker cut="all" onChange={doNothing} />
-      {drawn.length === 0 ? (
-        <SectionNoData />
-      ) : (
-        <TileGrid>
-          {drawn.map(({ item, spec }) => (
-            <LegionChartBox
-              answer={answer}
-              chart={spec}
-              item={item}
-              key={spec.slug}
-              project={project}
-            />
-          ))}
-        </TileGrid>
-      )}
-    </div>
-  );
+  const own: number[] = [];
+  if (view !== undefined && answer !== undefined) {
+    const ranges = { compare: answer.compare, window: answer.window };
+    const drawn = heldCharts(view, LEGION_CHARTS);
+    own.push(
+      stackHeight(
+        [
+          CUT_PICKER_REM * layout.rem,
+          drawn.length === 0
+            ? sectionNoDataHeight(layout, layout.width)
+            : gridHeight(
+                layout,
+                layout.width,
+                drawn.map(
+                  ({ item, spec }) =>
+                    (inner: number) =>
+                      legionTileHeight(
+                        layout,
+                        spec,
+                        legionChartModel(spec, item, ranges, "all", now, false),
+                        "all",
+                        inner
+                      )
+                )
+              ),
+        ],
+        sectionGap(layout)
+      )
+    );
+  }
+  return [...own, ...unnamedPart(layout, "legion", views, now)];
 }
 
-/** The box of one CI eval's timing chart (`CiChart`). */
-const CiChartBox = memo(
-  function CiChartBox({ answer, item, title }: HeldEval & { title: string }): ReactNode {
-    const { compare, window } = answer;
-    const model = useMemo(
-      () => ciChartModel(item, { compare, window }, title, Date.now(), false),
-      [compare, item, title, window]
-    );
-    return (
-      <article className={TILE} data-eval={item.definition.slug}>
-        {model === null || !ciChartBegun(item) ? (
-          <NoData box note={model?.series[0]?.dataNote ?? null} title={title} />
-        ) : (
-          <EvalChart model={model} opensPanel={item.definition.slug} renderer={Timing} />
-        )}
-      </article>
-    );
-  },
-  (before, after) => sameEval(before, after) && before.title === after.title
-);
-
-/** The box of one CI job list (`JobList`): it reads the list's items view, whose row count sets
- *  its size, and holds the section's box back until that view has answered. The route's hold of
- *  the view (`holdFirstPaint`) stays until the list the section draws takes it over. */
-function JobListBox({
-  id,
-  scope,
-  windowTo,
-}: {
-  id: JobListId;
-  scope: EvalsScope;
-  windowTo: string;
-}): ReactNode {
-  const items = useQuery(itemsViewQuery(jobListView(id, scope)));
-  useHoldBox(items.data === undefined && !items.isError);
-  return <JobListContent id={id} items={items} windowTo={windowTo} />;
-}
-
-/** CI health's box (`CiHealth`). */
-function CiBox({
-  scope,
-  views,
-}: {
-  scope: EvalsScope;
-  views: readonly EvalsViewState[];
-}): ReactNode {
+/** CI health's parts (`CiHealth`): its timing charts over its job lists, `lists` the job lists'
+ *  items views, then its computed evals no chart names. */
+function ciParts(
+  layout: BoxLayout,
+  views: readonly EvalsViewState[],
+  lists: readonly UseQueryResult<EvalItemsResponse>[],
+  now: number
+): number[] {
   const view = views.find((candidate) => candidate.kind === "ci");
   const answer = view?.answer;
-  if (view === undefined || answer === undefined) return null;
-  const drawn = heldCharts(view, CI_CHARTS);
-  return (
-    <div className="flex flex-col gap-3">
-      {drawn.length === 0 ? (
-        <SectionNoData />
-      ) : (
-        <TileGrid>
-          {drawn.map(({ item, spec }) => (
-            <CiChartBox answer={answer} item={item} key={item.id} title={spec.title} />
-          ))}
-        </TileGrid>
-      )}
-      {JOB_LISTS.map((id) => (
-        <JobListBox id={id} key={id} scope={scope} windowTo={answer.window.to} />
-      ))}
-    </div>
-  );
+  const own: number[] = [];
+  if (view !== undefined && answer !== undefined) {
+    const ranges = { compare: answer.compare, window: answer.window };
+    const drawn = heldCharts(view, CI_CHARTS);
+    own.push(
+      stackHeight(
+        [
+          drawn.length === 0
+            ? sectionNoDataHeight(layout, layout.width)
+            : gridHeight(
+                layout,
+                layout.width,
+                drawn.map(
+                  ({ item, spec }) =>
+                    (inner: number) =>
+                      ciTileHeight(
+                        layout,
+                        item,
+                        ciChartModel(item, ranges, spec.title, now, false),
+                        spec.title,
+                        inner
+                      )
+                )
+              ),
+          ...JOB_LISTS.flatMap((id, index) => {
+            const items = lists[index];
+            return items === undefined
+              ? []
+              : [jobListHeight(layout, id, items, answer.window.to, layout.width)];
+          }),
+        ],
+        ciGap(layout)
+      )
+    );
+  }
+  return [...own, ...unnamedPart(layout, "ci", views, now)];
 }
 
-/** The box of one delivery chart (`DeployChartBox`), with what it says of the facets set. */
-const DeployChartFrame = memo(
-  function DeployChartFrame({
-    answer,
-    chart,
-    facets,
-    item,
-  }: HeldEval & { chart: DeployChart; facets: EvalsViewFacets | undefined }): ReactNode {
-    const { compare, window } = answer;
-    const model = useMemo(
-      () => deployChartModel(chart, item, { compare, window }, Date.now(), false),
-      [chart, compare, item, window]
-    );
-    const narrowing = narrowingOf(
-      facets,
-      chart.slug,
-      item.series?.find((series) => series.series === chart.series)
-    );
-    return (
-      <article className={TILE} data-eval={chart.slug}>
-        <NarrowedChart narrowing={narrowing}>
-          {model === null ? (
-            <NoData box title={chart.title} />
-          ) : (
-            <EvalChart model={model} opensPanel={chart.slug} renderer={chart.renderer} />
-          )}
-        </NarrowedChart>
-        <MethodToggle expanded={false} onToggle={doNothing} />
-      </article>
-    );
-  },
-  (before, after) =>
-    sameEval(before, after) &&
-    before.chart === after.chart &&
-    before.facets?.loading === after.facets?.loading &&
-    before.facets?.set === after.facets?.set
-);
-
-/** Deploys and lead time's box (`DeploysSection`). */
-function DeploysBox({ views }: { views: readonly EvalsViewState[] }): ReactNode {
+/** Deploys and lead time's parts (`DeploysSection`): its charts, then its computed evals no chart
+ *  names. */
+function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[], now: number): number[] {
   const view = views.find((candidate) => candidate.kind === "delivery");
   const answer = view?.answer;
-  if (view === undefined || answer === undefined) return null;
-  const drawn = heldCharts(view, DEPLOY_CHARTS);
-  if (drawn.length === 0) return <SectionNoData />;
+  const own: number[] = [];
+  if (view !== undefined && answer !== undefined) {
+    const ranges = { compare: answer.compare, window: answer.window };
+    const drawn = heldCharts(view, DEPLOY_CHARTS);
+    own.push(
+      drawn.length === 0
+        ? sectionNoDataHeight(layout, layout.width)
+        : gridHeight(
+            layout,
+            layout.width,
+            drawn.map(
+              ({ item, spec }) =>
+                (inner: number) =>
+                  deployTileHeight(
+                    layout,
+                    spec,
+                    deployChartModel(spec, item, ranges, now, false),
+                    narrowingOf(
+                      view.facets,
+                      spec.slug,
+                      item.series?.find((series) => series.series === spec.series)
+                    ),
+                    inner
+                  )
+            )
+          )
+    );
+  }
+  return [...own, ...unnamedPart(layout, "delivery", views, now)];
+}
+
+/** The Logged section's parts (`LoggedEvals`): its evals with their rows' buttons, or "no data"
+ *  once every view has answered none. */
+function loggedParts(layout: BoxLayout, views: readonly EvalsViewState[], now: number): number[] {
+  const drawn = loggedEvals(views);
+  if (drawn.length > 0) return [evalGrid(layout, drawn, true, now)];
+  return views.every((view) => view.status === "painted")
+    ? [sectionNoDataHeight(layout, layout.width)]
+    : [];
+}
+
+/** The box itself: one element as tall as `parts` one under another `gap-2` apart, as a section
+ *  lays them out; nothing where the section draws nothing. */
+function BoxOf({
+  id,
+  layout,
+  parts,
+}: {
+  id: LaterSectionId;
+  layout: BoxLayout;
+  parts: readonly number[];
+}): ReactNode {
+  if (parts.length === 0) return null;
   return (
-    <TileGrid>
-      {drawn.map(({ item, spec }) => (
-        <DeployChartFrame
-          answer={answer}
-          chart={spec}
-          facets={view.facets}
-          item={item}
-          key={spec.slug}
-        />
-      ))}
-    </TileGrid>
+    <div
+      aria-hidden
+      data-section-box={id}
+      inert
+      style={{ height: stackHeight(parts, sectionGap(layout)) }}
+    />
   );
 }
 
-/** The box of one eval no section draws by name (`EvalBox`): its per-day line, as an eval that
- *  declares charts draws until its section draws them, its facts and, where `rows`, its rows'
- *  toggle. */
-const EvalFrame = memo(
-  function EvalFrame({ answer, item, rows }: HeldEval & { rows: boolean }): ReactNode {
-    const { compare, window } = answer;
-    const model = useMemo(
-      () => everyEvalModel({ compare, window }, item, Date.now(), false),
-      [compare, item, window]
-    );
-    const slug = item.definition.slug;
-    return (
-      <article className={TILE} data-eval={slug}>
-        {model === null ? (
-          <NoData box title={<EvalTitle slug={slug} title={evalName(item)} />} />
-        ) : (
-          <EvalChart model={model} opensPanel={slug} renderer={PerDayLine} />
-        )}
-        <EvalFacts box item={item} />
-        {rows ? <RowsToggle expanded={false} onToggle={doNothing} /> : null}
-      </article>
-    );
-  },
-  (before, after) => sameEval(before, after) && before.rows === after.rows
-);
-
-/** The boxes of `drawn`, each eval's (`EvalBoxes`). */
-function EvalFrames({ drawn, rows }: { drawn: readonly HeldEval[]; rows: boolean }): ReactNode {
-  return (
-    <TileGrid>
-      {drawn.map(({ answer, item }) => (
-        <EvalFrame answer={answer} item={item} key={item.id} rows={rows} />
-      ))}
-    </TileGrid>
-  );
-}
-
-/** The box of `kind`'s computed evals no section draws by name (`UnnamedEvals`). */
-function UnnamedBox({
-  kind,
+/** CI health's box, which reads its job lists' items views, whose answers set its height, and
+ *  holds the section's box back until each has answered. The route's hold of the views
+ *  (`holdFirstPaint`) stays until the lists the section draws take them over. */
+function CiBox({
+  layout,
+  scope,
   views,
 }: {
-  kind: EvalKind;
+  layout: BoxLayout | null;
+  scope: EvalsScope;
   views: readonly EvalsViewState[];
 }): ReactNode {
-  const drawn = unnamedEvals(kind, views);
-  return drawn.length === 0 ? null : <EvalFrames drawn={drawn} rows={false} />;
-}
-
-/** The Logged section's box (`LoggedEvals`). */
-function LoggedBox({ views }: { views: readonly EvalsViewState[] }): ReactNode {
-  const drawn = loggedEvals(views);
-  if (drawn.length > 0) return <EvalFrames drawn={drawn} rows />;
-  return views.every((view) => view.status === "painted") ? <SectionNoData /> : null;
+  const answered = views.some((view) => view.kind === "ci" && view.answer !== undefined);
+  const lists = useQueries({
+    queries: answered ? JOB_LISTS.map((id) => itemsViewQuery(jobListView(id, scope))) : [],
+  });
+  useHoldBox(lists.some((items) => items.data === undefined && !items.isError));
+  if (layout === null) return null;
+  return <BoxOf id="ci" layout={layout} parts={ciParts(layout, views, lists, Date.now())} />;
 }
 
 /**
- * The box of section `id` below the target cards, laid out from its views as its code
- * (`LaterSectionContent`) draws it, with no chart's marks: what the section shows from the tab's
- * first chunk while that code has not loaded, or the plan has not drawn its charts yet
- * (`LaterSection`, EvalsTab.tsx). It is inert and hidden from assistive technology, since it reads
- * nothing out and none of its controls work; the section's code draws them in its place, at the
- * same size.
+ * The box of section `id` below the target cards: what the section shows from the tab's first
+ * chunk while its code has not loaded, or the plan has not drawn its charts yet (`LaterSection`,
+ * EvalsTab.tsx). One element of the height the section's parts take for its views at the tab's
+ * width (`BoxOf`), inert and hidden from assistive technology, since it reads nothing out; the
+ * section's code draws its parts in its place, at the same height. It holds the section's box back
+ * until the tab's column has been read (`useSectionLayout`), which it is before the first paint.
  */
 export const SectionBox = memo(function SectionBox({
   id,
-  project,
   scope,
   views,
 }: {
   id: LaterSectionId;
-  project: string;
   scope: EvalsScope;
   views: readonly EvalsViewState[];
 }): ReactNode {
-  const box = (() => {
-    switch (id) {
-      case "legion":
-        return (
-          <>
-            <LegionBox project={project} views={views} />
-            <UnnamedBox kind="legion" views={views} />
-          </>
-        );
-      case "ci":
-        return (
-          <>
-            <CiBox scope={scope} views={views} />
-            <UnnamedBox kind="ci" views={views} />
-          </>
-        );
-      case "deploys":
-        return (
-          <>
-            <DeploysBox views={views} />
-            <UnnamedBox kind="delivery" views={views} />
-          </>
-        );
-      case "logged":
-        return <LoggedBox views={views} />;
-    }
-  })();
-  // `contents`: the wrapper lays out no box of its own, so the box's parts lie in the section as
-  // the section's own do.
-  return (
-    <ChartsDrawn.Provider value={false}>
-      <div aria-hidden className="contents" inert>
-        {box}
-      </div>
-    </ChartsDrawn.Provider>
-  );
+  const layout = useSectionLayout();
+  useHoldBox(layout === null);
+  if (id === "ci") return <CiBox layout={layout} scope={scope} views={views} />;
+  if (layout === null) return null;
+  const now = Date.now();
+  const parts =
+    id === "legion"
+      ? legionParts(layout, views, now)
+      : id === "deploys"
+        ? deploysParts(layout, views, now)
+        : loggedParts(layout, views, now);
+  return <BoxOf id={id} layout={layout} parts={parts} />;
 });

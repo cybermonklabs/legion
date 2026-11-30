@@ -59,7 +59,8 @@ export function narrowingOf(
   return applied.length === 0 ? null : { applied, kind: "narrowed" };
 }
 
-function narrowingWords(narrowing: Narrowing): string {
+/** What a chart says of the facets (`NarrowedChart`), as its section's box measures it too. */
+export function narrowingWords(narrowing: Narrowing): string {
   switch (narrowing.kind) {
     case "loading":
       return "narrowing to the facets set\u2026";
