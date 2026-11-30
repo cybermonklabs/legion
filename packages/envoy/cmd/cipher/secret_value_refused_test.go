@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -37,7 +36,7 @@ import (
 // `secret set` stores a value the decoder reads, the reread it asks for writes one
 // ServableMessage line, both series are gone, and a release of the secret mints.
 func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_value_refused_test.go:78); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault at logtest.go:36); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of AGENT_SECRETS_URL, awstest.Use, useRigSession); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it sets a package variable the package's other tests read (main.useStdin, secretStdin).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	var tokensAsked atomic.Int32
@@ -185,17 +184,10 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 		t.Fatalf("after the set the broker has read %s values; want 2, one for the new version", got)
 	}
 
-	// A release mints: a machine of the operator's logs in, enrolls a session, and is granted the
+	// A release mints: an operator's session, which the rig inserts (rig.NewSession), is granted the
 	// agent-tier secret its own person owns at once.
+	enrollmentID, sessionKey := rig.NewSession(t, rig.Operator)
 	client := ciphertest.NewClient(t, rig.URL, strings.TrimPrefix(rig.URL, "http://"))
-	client.UIToken, client.DPoP = rig.UIToken, cipherclient.NewDPoPTransport
-	machineKey := ciphertest.NewSigningKey(t)
-	authorization := client.DeviceLogin(t, machineKey, rig.Operator, "value-box")
-	credentialID := client.ApproveMachineLogin(t, rig.Operator, authorization.UserCode)
-	if _, err := client.DeviceToken(t, machineKey, authorization); err != nil {
-		t.Fatalf("exchange the device code: %v", err)
-	}
-	enrollmentID, sessionKey := client.EnrollSession(t, machineKey, credentialID, "value-box-session")
 	grantID := client.RequestAgentSecret(t, sessionKey, enrollmentID, "the stored value decodes now", "APP_KEY")
 	if values := client.GrantValues(t, sessionKey, enrollmentID, grantID); !strings.Contains(values["APP_KEY"], "ghs-value-7") {
 		t.Fatalf("the release = %v; want APP_KEY minted from the installation's token", values)
