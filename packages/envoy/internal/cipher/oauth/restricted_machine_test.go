@@ -29,6 +29,7 @@ const edgeLiveCheck = 25 * time.Second
 //
 // Control: RestrictedLifetime at five minutes, and the sum is 5m55s and the row fails naming it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
+	t.Parallel()
 	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 325*time.Second {
 		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m25s",
 			projectaccess.CacheTTL, exchange.RestrictedLifetime, edgeLiveCheck, sum)
@@ -88,6 +89,7 @@ func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.
 // naming the scope; drop the lifetime cap with BROKER_ACCESS_TOKEN_SECONDS at 3600, and the
 // lifetime row fails naming the hour.
 func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		lifetime time.Duration
@@ -148,6 +150,7 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 // Control: exchangeGrant without its StartAccessLifetime, and the token expires the lifetime after
 // its mint, five seconds past the bound, named.
 func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
+	t.Parallel()
 	const hold = 5 * time.Second
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
@@ -237,6 +240,7 @@ func TestARestrictedTokensLifetimeCountsFromItsProjectCheck(t *testing.T) {
 // as they always have, a token acting as its person that names the projects it asked for, none
 // or several, living the broker's own BROKER_ACCESS_TOKEN_SECONDS.
 func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{projectaccess.MemberFull, projectaccess.MemberNone} {
 		t.Run(kind, func(t *testing.T) {
 			access := newFakeAccess()
@@ -274,6 +278,7 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 // K3 table's cannot-be-reached cells (TestK3TradesByDispatchState) and
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt.
 func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind(t *testing.T) {
+	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
 	f := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = access })

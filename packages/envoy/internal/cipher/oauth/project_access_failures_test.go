@@ -27,6 +27,7 @@ import (
 // naming no project mints through the same failure, and logs that it did. Each way Dispatch can
 // fail to answer is a row, run against the real Dispatch client.
 func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
+	// Not parallel: logtest.SetDefault
 	answering := func(status int, body string) func(*testing.T) projectaccess.Access {
 		return func(t *testing.T) projectaccess.Access {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -86,6 +87,7 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 // ask, an entry's naming a project or none and a person's naming none, is refused server_error,
 // never minted unchecked.
 func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		path func(*testing.T) string
@@ -141,6 +143,7 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 // person's trade naming none are refused server_error. The rule holds whichever Access answered
 // the kind, the real client's or another's.
 func TestAnUnknownMemberKindRefusesTheTrade(t *testing.T) {
+	t.Parallel()
 	refused := func(t *testing.T, access projectaccess.Access) {
 		t.Helper()
 		const says = "a member kind this broker does not know"

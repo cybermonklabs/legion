@@ -269,6 +269,7 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 // each row that names no kind. Every problem is collected first and the test fails once, naming
 // each of them.
 func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
+	t.Parallel()
 	// GetClient reads nothing of the store's own state: the two clients are the code's.
 	client, err := (&oauthstore.Store{}).GetClient(context.Background(), oauthwire.ExchangeClientID)
 	if err != nil {
@@ -327,6 +328,7 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 // word, and no answer holds approve. The token answer names the scope it holds and no launcher
 // credential. A machine login's trade that names a cut is held to its own golden answer.
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	type kindCase struct{ answer, kind, cut string }
 	var cases []kindCase
@@ -386,6 +388,7 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 // not RFC 3339, and the zero time, which would read as no cut at all, with or without an offset,
 // are each refused 400 invalid_request naming as_of, and no token is stored in either table.
 func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	row := narrowingRows["pod-entry"]
 	for _, c := range []struct{ name, cut, want string }{
@@ -423,6 +426,7 @@ func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
 // its token as the subject may still ask for read, alone or beside machine, and narrows; asking
 // for approve, alone or beside read, is invalid_scope and mints nothing.
 func TestTheMachineLoginTradeMayAskForRead(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	row := narrowingRows["machine-login"]
 	for _, scope := range []string{oauthwire.ScopeRead, oauthwire.ScopeRead + " " + oauthwire.Scope, oauthwire.Scope + " " + oauthwire.ScopeRead} {
@@ -467,6 +471,7 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 // person's trade naming a project with no check configured is refused naming the setting. A
 // read-named token stored with no list of projects introspects not live, as a named one does.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
+	// Not parallel: logtest.SetDefault
 	row := narrowingRows["pod-entry"]
 	both := func(t *testing.T, f *signInFixture, trade func() narrowingTrade) (map[string]any, int, map[string]any) {
 		t.Helper()
@@ -544,6 +549,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 // 400, mints nothing and writes no row in either table. The library refuses a client that trades
 // its own tokens, and every one of these is the exchange client's.
 func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	mint := func(kind, scope, cut string) (string, *ecdsa.PrivateKey) {
 		tr := narrowingRows[kind].trade(t, f)
@@ -586,6 +592,7 @@ func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
 // expires_at and its answer's expires_in all end no later than the subject, though the access
 // lifetime is fifteen minutes.
 func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	expires := func(claims map[string]any, at time.Time) { claims["exp"] = at.Unix() }
 	googleToken := func(t *testing.T, account, audience, sub string, at time.Time, extra map[string]any) string {
