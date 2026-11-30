@@ -151,6 +151,8 @@ func TestNodeWritesMarkTheirEventsWithTheirKey(t *testing.T) {
 				id := jsonInt64(t, event, "id")
 				typ, _ := event["type"].(string)
 				raw, hasKey := event["write_key"]
+				// The check reads each event's type and key off the run's log (`-v`).
+				t.Logf("%s [%s]: event id=%d type=%s write_key=%v (present=%t)", label, source.name, id, typ, raw, hasKey)
 				if wantKey == "" {
 					if hasKey {
 						t.Errorf("%s [%s]: event id=%d type=%s carries write_key=%v, want none", label, source.name, id, typ, raw)
