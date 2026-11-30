@@ -51,7 +51,7 @@ func (w *workflowRuntime) recordedVerdictWrites(ctx context.Context, target verd
 					at.statusNodes[written.NodeID] = true
 				}
 			}
-			at.newest = written.Conclusion
+			at.newest = verdict.Conclusion(written.Conclusion)
 		}
 		return err
 	})
@@ -369,7 +369,7 @@ func (w *workflowRuntime) recordVerdictWrite(ctx context.Context, target verdict
 		"head_kind", kind, "kind", string(written), "id", id, "conclusion", string(conclusion), "foreign_id", foreign)
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := store.RecordVerdictWriteTx(ctx, tx, store.VerdictWrite{Repository: target.repository, Head: target.head, Kind: written,
-			GitHubID: id, NodeID: nodeID, Conclusion: conclusion, ForeignID: foreign, WrittenAt: w.clockNow().UTC()})
+			GitHubID: id, NodeID: nodeID, Conclusion: store.VerdictConclusion(conclusion), ForeignID: foreign, WrittenAt: w.clockNow().UTC()})
 		return err
 	}); err != nil {
 		return fmt.Errorf("record the write of legion-verdict %s %d on %s at %s: %w", written, id, target.repository, target.head, err)

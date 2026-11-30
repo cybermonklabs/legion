@@ -324,7 +324,7 @@ func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepositor
 			return verdict.Inputs{}, err
 		}
 		if found && current && named.Session == given.Session {
-			in.Side = given.Verdict
+			in.Side = verdict.Word(given.Verdict)
 		}
 	}
 	var err error

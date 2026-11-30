@@ -861,7 +861,7 @@ func TestTheBootSweepTakesItsOwnUnrecordedRunToTheRightConclusion(t *testing.T) 
 				t.Fatalf("legion-verdict runs on out-1 = %+v, want run 1001 alone at %s", runs, tc.decision)
 			}
 			if recorded := verdictWrites(t, rig.pool, "out-1"); len(recorded) != 1 || recorded[0].GitHubID != 1001 || recorded[0].ForeignID != 1001 ||
-				recorded[0].Conclusion != tc.decision {
+				string(recorded[0].Conclusion) != string(tc.decision) {
 				t.Fatalf("the store records %+v, want run 1001 written over at %s, so the record holds it", recorded, tc.decision)
 			}
 		})
