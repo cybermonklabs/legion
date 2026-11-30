@@ -118,17 +118,22 @@ func TestDrainClosesTheConnectionAtItsDeadline(t *testing.T) {
 // re-subscribe afterwards, which would hand deliveries to a process that is about to exit. The
 // close starts a recovery as every close does (onClosed), and Drain stopped the client before it
 // closed the connection, so that recovery ends at its first look. Once it has logged its end
-// nothing is left that dials: nats.go never reconnects a closed connection.
+// nothing is left that dials: nats.go never reconnects a closed connection. Drain's deadline and
+// its deliveries' share of it run on the client's clock (WithClock), a held one nothing moves: no
+// verdict reads them, and their end on the real clock would fail a drain that a loaded runner had
+// only slowed. The shared wait bounds Drain itself (testwait.Returns).
 func TestDrainDoesNotReconnect(t *testing.T) {
 	t.Parallel()
 	clientLogs := captureBusLogs()
 	const name = "drain-does-not-reconnect"
-	client, release, _ := connectWithHandler(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))
+	client, release, _ := connectWithHandler(t, bus.WithName(name), bus.WithLogger(clientLogs.logger), bus.WithClock(clocktest.Held()))
 	release()
 	if _, err := client.SubscribeCore("notifications.role.>", func(*natsgo.Msg) {}, "drain-test"); err != nil {
 		t.Fatalf("subscribe role lane: %v", err)
 	}
-	if err := client.Drain(5 * time.Second); err != nil {
+	var err error
+	testwait.Returns(t, "Drain to return once the connection drained", func() { err = client.Drain(5 * time.Second) })
+	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	// Each of these lines is the last a recovery writes as it returns (recoverUntilHealthy): the
@@ -228,21 +233,28 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 }
 
 // After a drain the client stays down: a publish from a request still in flight at shutdown gets
-// an error rather than dialling a new connection nothing will drain.
+// an error rather than dialling a new connection nothing will drain. Drain's deadline and the
+// publish's bound (publishBound) run on the client's clock (WithClock), a held one nothing moves:
+// no verdict reads either, and the end of Drain's on the real clock would fail a drain that a
+// loaded runner had only slowed. The shared wait bounds each call (testwait.Returns).
 func TestAPublishAfterDrainDoesNotReconnect(t *testing.T) {
 	t.Parallel()
-	client, release, _ := connectWithHandler(t)
+	client, release, _ := connectWithHandler(t, bus.WithClock(clocktest.Held()))
 	release()
-	if err := client.Drain(5 * time.Second); err != nil {
+	var err error
+	testwait.Returns(t, "Drain to return once the connection drained", func() { err = client.Drain(5 * time.Second) })
+	if err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	err := client.Publish(contracts.Envelope{
-		EventID:       "evt-after-drain",
-		Source:        "agent",
-		SourceEventID: "source-after-drain",
-		Topic:         "notifications.role.after-drain",
-		DedupeKey:     "after-drain",
-		IssuedAt:      contracts.NowMillis(),
+	testwait.Returns(t, "the publish after Drain to return", func() {
+		err = client.Publish(contracts.Envelope{
+			EventID:       "evt-after-drain",
+			Source:        "agent",
+			SourceEventID: "source-after-drain",
+			Topic:         "notifications.role.after-drain",
+			DedupeKey:     "after-drain",
+			IssuedAt:      contracts.NowMillis(),
+		})
 	})
 	if err == nil {
 		t.Fatal("a publish after Drain succeeded")
@@ -341,11 +353,15 @@ func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 // A drain that starts while the connection is reconnecting still runs its hooks, before it closes
 // the connection, on a context that has already ended with ErrConnectionLost: each hook then ends
 // what it holds and says what it left to the server (kvwatch.Watcher.End), where a drain that ran
-// none left the listener's KV watchers unended and said nothing of them.
+// none left the listener's KV watchers unended and said nothing of them. The hooks' deadline is
+// Drain's, on the client's clock (WithClock), a held one nothing moves: no verdict reads it, and
+// on the real clock a loaded runner that reached the hooks past its end would hand them a context
+// ended by that deadline rather than by the lost connection, failing a drain that did nothing
+// wrong. The shared wait bounds Drain itself (testwait.Returns).
 func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -362,7 +378,8 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 	srv.Stop(t)
 	waitFor(t, "the client to start reconnecting", func() bool { return client.Conn.IsReconnecting() })
 
-	if err := client.Drain(5 * time.Second); !errors.Is(err, natsgo.ErrConnectionReconnecting) {
+	testwait.Returns(t, "Drain to close the reconnecting connection", func() { err = client.Drain(5 * time.Second) })
+	if !errors.Is(err, natsgo.ErrConnectionReconnecting) {
 		t.Fatalf("Drain while reconnecting = %v, want %v", err, natsgo.ErrConnectionReconnecting)
 	}
 	select {
@@ -387,12 +404,15 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // DeadlineExceeded once its wait has passed. The client waits shortReconnectWait between its
 // rounds of reconnect attempts, and its JetStream requests, the bind's lookup among them, wait to
 // the test's give-up (bus.Answered), past every wait of the row, so the lost lookup still holds
-// the bind in flight at the drain however late a loaded runner reaches it.
+// the bind in flight at the drain however late a loaded runner reaches it. Drain's deadline and its
+// deliveries' share of it run on the client's clock (WithClock), a held one nothing moves: no
+// verdict reads them, and their end on the real clock would fail a drain that a loaded runner had
+// only slowed. A Drain that waited for the bind is failed by the shared wait (testwait.Returns).
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -448,10 +468,13 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // A reconnect that came before Drain leaves the connection to the drain, even when nats.go runs its
 // callback only once the drain is under way, as a loaded process can: the drain still lets a
 // delivery in its handler finish, and returns once the connection has drained. Closing the
-// connection there would end Drain at once on the CLOSED event and cut the delivery off.
+// connection there would end Drain at once on the CLOSED event and cut the delivery off. Drain's
+// deadline runs on the client's clock (WithClock), a held one nothing moves: no verdict reads it,
+// and its end on the real clock, while the delivery is still held, would fail a drain that a loaded
+// runner had only slowed.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -512,8 +535,8 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	default:
 	}
 	finishHandler()
-	// Drain returns an error once its own 5 s deadline passes, so a Drain that waited it out fails
-	// here too.
+	// Drain's deadline never passes on the held clock, so a Drain that waited for anything past the
+	// connection's close never returns, and the wait for it fails.
 	if err := testwait.Receive(t, "Drain to return once the delivery finished", drained); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
@@ -532,13 +555,15 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 // start's read of the deployed stream's subjects (readDeployedSubjects), which waits its own
 // firstStreamSubjectsRead and is over by the time Connect returns, so nats.go's request
 // subscription holds no request in flight to drain. The test repeats the close/drain overlap and
-// requires each drain to return without an error: a drain still waiting on a state the close left
-// stale would run out its own 5 s deadline and return context.DeadlineExceeded.
+// requires each drain to return without an error. Drain's deadline runs on the client's clock
+// (WithClock), a held one nothing moves, so a drain still waiting on a state the close left stale
+// never returns, and the wait for it fails: no verdict reads the deadline, and its end on the real
+// clock would fail a drain that a loaded runner had only slowed.
 func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	for attempt := 1; attempt <= 10; attempt++ {
-		client, err := bus.Connect([]string{uri})
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clocktest.Held()))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
