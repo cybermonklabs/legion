@@ -264,6 +264,15 @@ func threadsTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				ids := []string{tour.handoff(t, issue), uuid.NewString(), tour.handoff(t, issue)}
+				return tourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"ids": {strings.Join(ids, ",")}}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Status: http.StatusCreated,
 			Setup:   on("key", issueKey, nil, map[string]any{"actor": asRecipient, "phase": "plan", "body": `{"plan":"the tour"}`}, recipient),
 			Missing: issueMissing,

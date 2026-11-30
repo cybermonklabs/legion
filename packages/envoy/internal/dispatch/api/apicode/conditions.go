@@ -677,6 +677,9 @@ var (
 	// to and from, or names one that is no dispatch:// reference: GET /api/v2/references,
 	// /reference-targets and /block-links.
 	ReferenceQueryInvalid = Condition{"reference query invalid"}
+	// QueryHandoffIDMalformed is an id of GET /api/v2/issues/{key}/handoffs/bodies's ids that is no
+	// uuid, which the read refuses as GET /api/v1/issues/{key}/handoffs/bodies refuses it.
+	QueryHandoffIDMalformed = Condition{"query handoff id malformed"}
 )
 
 // The conditions of what the caller's credential covers.

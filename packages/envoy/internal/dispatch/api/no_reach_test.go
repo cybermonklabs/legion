@@ -732,6 +732,8 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
+		// As its /api/v1 read's: a handoff id no seed writes, answered null.
+		"GET /api/v2/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 	}
 }
 

@@ -47,6 +47,13 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/nodes": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
+	"GET /api/v2/issues/{key}/handoffs/bodies": {
+		// ids is one value: refusalQuery would add a second, which the decoder refuses INVALID_QUERY.
+		{Name: "an id that is no uuid", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.Query = withQueryValue(nil, "ids", request.Query.Get("ids")+",not-a-uuid")
+			return request
+		}, Code: apicode.HandoffIDInput},
+	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
 	},

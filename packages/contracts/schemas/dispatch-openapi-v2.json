@@ -12148,6 +12148,102 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/issues/{key}/handoffs/bodies": {
+      "get": {
+        "description": "The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to 20 whole uuids, in one answer: {bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order asked, body the exact text written, or null for an id that is no handoff of this issue, another issue's handoff included. The answer adds each entry's size as sent to a count - its body as a JSON string, each \u003c, \u003e and \u0026 written as six bytes, and its field_trees where it carries them - and stops before the first entry that would take the count past 1048576 bytes: that id and each id after it are left, in the order asked, for a later request. The first id asked is always answered, whatever its size. With Dispatch-Trees: 1 each entry also carries field_trees, the tree of each text its card draws, as GET /api/v2/handoffs/{id} carries them, counted beside its body; a first entry whose body and trees together pass the limit is sent with its body and no trees. Refusals, in this order: a key no issue has, 404 ISSUE_NOT_FOUND; ids absent, empty or given twice, an empty id, or an id asked twice, 400 INVALID_QUERY; more than 20 ids, 400 INVALID_QUERY; an id that is not a uuid, 400 HANDOFF_ID_INPUT. A closed issue's read too. The route writes nothing, and reads the issue and the bodies in one read-only transaction.",
+        "operationId": "getApiV2IssuesByKeyHandoffsBodies",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffBodies"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "HANDOFF_ID_INPUT": 400,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/issues/{key}/messages": {
       "get": {
         "description": "List an issue's message threads, oldest first: the root messages of the issue, a targeted one listed like any other. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
@@ -32264,6 +32360,69 @@
           "version",
           "author",
           "created_at",
+          "body"
+        ],
+        "type": "object"
+      },
+      "HandoffBodies": {
+        "additionalProperties": false,
+        "properties": {
+          "bodies": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "left": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bodies",
+          "left"
+        ],
+        "type": "object"
+      },
+      "HandoffBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "field_trees": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+              "properties": {
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
           "body"
         ],
         "type": "object"
