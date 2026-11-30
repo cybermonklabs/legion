@@ -61,6 +61,48 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	}
 }
 
+// ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
+// backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
+// fields a person's approval decides by, read with no issue's detail.
+func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		}
+		query := r.URL.Query()
+		if got := query.Get("project"); got != "LEGION" {
+			t.Fatalf("project query = %q, want LEGION", got)
+		}
+		if got := query["label"]; !reflect.DeepEqual(got, []string{LegionLabel}) {
+			t.Fatalf("label query = %q, want [%s]", got, LegionLabel)
+		}
+		if got := query["status"]; !reflect.DeepEqual(got, []string{"backlog", "icebox"}) {
+			t.Fatalf("status query = %q, want [backlog icebox]", got)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
+			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
+		})
+	}))
+	defer server.Close()
+
+	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
+	if err != nil {
+		t.Fatalf("read the parked labelled issues: %v", err)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
+	}
+	root, child := issues[0].Issue(), issues[1].Issue()
+	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
+		t.Fatalf("first issue = %#v, want LEGION-4 in icebox with no parent, handed over, its spec artifact-4, at sequence 12", root)
+	}
+	if child.Key != "LEGION-5" || child.Status != "backlog" || child.Parent == nil || *child.Parent != "LEGION-4" || !child.HandedOver || child.PrimaryArtifactID != "" {
+		t.Fatalf("second issue = %#v, want LEGION-5 in backlog under LEGION-4, handed over, with no spec", child)
+	}
+}
+
 // release_children reads a child from the project's listing when Dispatch's detail read of it
 // fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
 // takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
@@ -68,9 +110,9 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
 	parent := "LEGION-1"
 	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
 	want := Issue{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
+		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
 	}
@@ -110,6 +152,49 @@ func TestGetIssueReturnsWorkflowFields(t *testing.T) {
 	}
 	if issue.Parent == nil || *issue.Parent != "LEGION-1" {
 		t.Fatalf("issue parent = %v, want LEGION-1", issue.Parent)
+	}
+}
+
+// Every request names the daemon and the build it runs in its User-Agent, a read and a write
+// alike, so Dispatch's access log tells the daemon's calls apart: the release or the commit the
+// caller names (Release), and `(devel)` where it names neither, which is what a build linked with
+// neither a release nor a revision hands it, and what a client made with no Release option sends.
+// Its paths stay on /api/v1.
+func TestTheClientNamesItself(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options []Option
+		want    string
+	}{
+		{name: "a release", options: []Option{Release("v4.2.0")}, want: "legion-daemon/v4.2.0"},
+		{name: "a commit", options: []Option{Release("0123456789abcdef0123456789abcdef01234567")}, want: "legion-daemon/0123456789abcdef0123456789abcdef01234567"},
+		{name: "an empty release", options: []Option{Release("")}, want: "legion-daemon/(devel)"},
+		{name: "no release option", want: "legion-daemon/(devel)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sent = append(sent, r.Method+" "+r.URL.Path+" "+r.UserAgent())
+				if r.Method == http.MethodPost {
+					writeJSON(t, w, map[string]string{"id": "message-5"})
+					return
+				}
+				writeJSON(t, w, []map[string]any{})
+			}))
+			defer server.Close()
+
+			client := New(server.URL, BearerTransport(dispatchToken, nil), tc.options...)
+			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
+				t.Fatalf("list issues: %v", err)
+			}
+			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked."); err != nil {
+				t.Fatalf("post message: %v", err)
+			}
+			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
+			if !slices.Equal(sent, want) {
+				t.Fatalf("requests = %q, want %q", sent, want)
+			}
+		})
 	}
 }
 
@@ -432,9 +517,6 @@ func TestArtifactsReadsTheSlugOfEveryArtifactOfTheIssue(t *testing.T) {
 	}
 }
 
-// The issue's artifact list is read for what each artifact is on the issue: its id, its slug, its
-// kind, its primary flag and its role, in the order Dispatch lists them, and its latest version,
-// the newest of the versions Dispatch lists (0 for an artifact listing none).
 func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testing.T) {
 	versions := func(numbers ...int) []map[string]any {
 		listed := make([]map[string]any, 0, len(numbers))
@@ -641,6 +723,13 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 }
 
+// approvedAtLatestBody is the artifact read of a Dispatch that sends no hash-gate field: LEGION-6's
+// document approved at its latest version 3 by user:alice, the review at sequence 12.
+// TestHashGateApprovalReadsTheVerdict reads it as version mode too.
+var approvedAtLatestBody = map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
+	"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
+	"by": map[string]any{"kind": "user", "id": "alice"}}}
+
 // The artifact read carries the approval Dispatch derives, who gave the review it shows, the latest
 // review's time and its event's sequence (none from a Dispatch that predates the sequence).
 func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
@@ -651,9 +740,7 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/artifacts/artifact-6":
-			writeJSON(t, w, map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
-				"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
-				"by": map[string]any{"kind": "user", "id": "alice"}}})
+			writeJSON(t, w, approvedAtLatestBody)
 		case "/api/v1/artifacts/artifact-7":
 			writeJSON(t, w, map[string]any{"id": "artifact-7", "issue_key": "LEGION-7", "approval": map[string]any{
 				"state": "awaiting", "latest_version": 4, "version": 3, "at": "2026-10-23T17:00:00Z"}})
@@ -961,7 +1048,6 @@ func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	// other.example is the other server, whatever the resolver says of the name.
 	otherAddress := strings.TrimPrefix(other.URL, "http://")
 	base := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		if address == "other.example:80" {
@@ -1104,7 +1190,7 @@ func TestMessageBodiesSinceReadsACutBodyFromItsMessage(t *testing.T) {
 	}
 }
 
-// R3 of dispatch://INFRA-1523: an issue message its author deleted keeps its message.created
+// An issue message its author deleted keeps its message.created
 // event, and every read of that event gives no part of its body: the payload carries deleted_at
 // and deleted_by in place of body. A deleted message is no notice the outbox already posted, so
 // the read passes over it and goes on; it must not refuse the whole read, which would leave the
@@ -1241,15 +1327,8 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	}
 }
 
-// daemonOfOther is the actor every write of clientWrites names from a client made with no option:
-// the session of the daemon of the project OTHER, the project of the key OTHER-7
-// (DaemonSession).
 const daemonOfOther = `{"kind":"session","id":"legion-daemon:OTHER"}`
 
-// clientWrite is one write of HTTPClient as the daemon makes it on the issue OTHER-7 (on the
-// project OTHER for PutGatedSteps): the method, the call, the request it sends ("<method>
-// <escaped path>"), the body a client made with no option sends, which is the body the client sent
-// before WritesAs, byte for byte, and what the stand-in answers ({} where it is empty).
 type clientWrite struct {
 	method string
 	call   func(ctx context.Context, client *HTTPClient) error
@@ -1258,7 +1337,6 @@ type clientWrite struct {
 	answer string
 }
 
-// clientWrites is every write of HTTPClient, one row each.
 func clientWrites() []clientWrite {
 	const step = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 	const plan = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
@@ -1434,7 +1512,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "GetIssue", "WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion",
+	reads := []string{"ListIssues", "ParkedLabelled", "GetIssue", "WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion",
 		"EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff",
 		"Whoami"}
 	listed := map[string]string{}
@@ -1460,10 +1538,6 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	}
 }
 
-// A page that holds an event the client cannot read fails the read with an *EventLogError naming
-// the event's place in the log read so far, counted from 1, here on the second page: an event
-// whose seq does not decode, with sequence 0, and an event at the sequence already read, with its
-// sequence. The error's text is the text the read gave before the type.
 func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
 	var probe struct {
 		Seq int64 `json:"seq"`
@@ -1481,8 +1555,6 @@ func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
 			text: "page issue events for LEGION-1: non-ascending sequence 209 after 209"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The first page holds sequences 8 to 207 and the second 208, 209 and the bad event,
-			// the log's 203rd.
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 				if after == 7 {

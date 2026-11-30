@@ -36,7 +36,13 @@ func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 // among them), and waits for its cache to be ready.
 func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	t.Helper()
-	st, err := Open(t.Context(), conn, logging.New("test"), append([]Option{WithReplicas(1), WithTTL(time.Hour)}, options...)...)
+	return openStoreWithTTL(t, conn, time.Hour, options...)
+}
+
+// openStoreWithTTL is openStore with the bucket's expiry ttl.
+func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
+	t.Helper()
+	st, err := Open(t.Context(), conn, logging.New("test"), append([]Option{WithReplicas(1), WithTTL(ttl)}, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}
@@ -549,11 +555,7 @@ func TestWatchEvictsMalformedState(t *testing.T) {
 	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), Key(owner, repo, number, sha), []byte("{")); err != nil {
 		t.Fatalf("put malformed state: %v", err)
 	}
-
-	testwait.Until(t, "the malformed state to leave the cache", func() ([]State, bool) {
-		list := s.List()
-		return list, len(list) == 0
-	})
+	waitCacheStateMissing(t, s, owner, repo, number, sha)
 }
 
 // An earlier listener kept each pull request's head as a record of its own kind in the same bucket.

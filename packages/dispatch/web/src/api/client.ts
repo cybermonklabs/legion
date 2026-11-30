@@ -23,6 +23,7 @@ import {
   sleep,
 } from "@legion/contracts";
 
+import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
   type Body,
@@ -123,6 +124,8 @@ interface ErrorPayload {
   error?: string;
   state?: UserIssueState;
   candidates?: readonly ErrorCandidate[];
+  changes_reason?: string;
+  refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
 }
@@ -147,6 +150,13 @@ export class ApiError extends Error {
    *  delta-seconds, as Dispatch sends with a 503 refusing excess load), in milliseconds;
    *  undefined when the response carried none. */
   readonly retryAfterMs: number | undefined;
+  /** The reason a request for changes sends to the author once Dispatch refused the person's
+   *  approval for the form of The Spec (`SPEC_FORM`); undefined on every other refusal. */
+  readonly changesReason: string | undefined;
+  /** A refusal for the form of The Spec (`SPEC_FORM`) without its next step, which Dispatch keeps
+   *  apart (`next_step`): a page that names a next step of its own shows it after these words.
+   *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
+  readonly refusal: string | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
@@ -158,6 +168,8 @@ export class ApiError extends Error {
     this.issues = payload.issues ?? undefined;
     this.changed = payload.changed ?? undefined;
     this.retryAfterMs = retryAfterMs;
+    this.changesReason = payload.changes_reason;
+    this.refusal = payload.refusal;
   }
 }
 
@@ -176,6 +188,9 @@ function isIDCandidate(candidate: ErrorCandidate): candidate is IDCandidate {
   return "id" in candidate && "kind" in candidate;
 }
 
+/** The message of a `NetworkError`. */
+export const NETWORK_ERROR_MESSAGE = "Dispatch could not be reached";
+
 /** A request the browser could not get an answer to at all: the connection failed or dropped
  *  (`fetch`'s and XHR's own error). It is no refusal - the request may have reached Dispatch - so
  *  a read is asked again by the queries' policy and a write again under its key. */
@@ -183,7 +198,7 @@ export class NetworkError extends Error {
   readonly path: string;
 
   constructor(path: string, cause: unknown) {
-    super("Dispatch could not be reached", { cause });
+    super(NETWORK_ERROR_MESSAGE, { cause });
     this.name = "NetworkError";
     this.path = path;
   }
@@ -236,6 +251,11 @@ export { REFERENCE_TARGETS_MAX };
  *  16 KB. It is set under that one known limit, not measured against the deployed Dispatch. */
 export const REFERENCE_TARGETS_MAX_QUERY_CHARS = 12_000;
 
+/** The message of a `RequestTimeoutError` given up after `deadlineMs` of silence. */
+export function requestTimeoutMessage(deadlineMs: number): string {
+  return `Dispatch did not answer within ${deadlineMs / 1000} seconds`;
+}
+
 /** A request Dispatch went silent on for its deadline, which the page then aborted. It is no
  *  refusal: the request may still have reached Dispatch, so only a read, or a write made again
  *  under its key (`writeUnderKey`), is asked again. */
@@ -243,7 +263,7 @@ export class RequestTimeoutError extends Error {
   readonly path: string;
 
   constructor(path: string, deadlineMs: number) {
-    super(`Dispatch did not answer within ${deadlineMs / 1000} seconds`);
+    super(requestTimeoutMessage(deadlineMs));
     this.name = "RequestTimeoutError";
     this.path = path;
   }
@@ -447,6 +467,13 @@ export function isCapExceeded(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "CAP_EXCEEDED";
 }
 
+// The server refusing an approval request, or a person's approval, because a text of The Spec in
+// the document breaks its form (409 `SPEC_FORM`). The refusal names each text and the rule it
+// breaks, so a page shows those words; the same document is refused again until it changes.
+export function isSpecFormRefusal(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === "SPEC_FORM";
+}
+
 // The server refusing a write because its text holds a decision block, which nobody can answer
 // where it stands (`itemblocks.DecisionBlock`, INFRA-1201). The refusal names the block and says
 // where the question belongs, so a page shows those words rather than wording of its own; a
@@ -467,6 +494,26 @@ export function isDocumentUnloadable(error: unknown): boolean {
 // instead.
 export function isReferencesTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "REFERENCES_TIMEOUT";
+}
+
+// A search whose keyword or meaning statement ran past the server's 15 s bound (`503
+// SEARCH_TIMEOUT`): a search that reaches the bound costs the database the whole of it, so sending
+// it again on its own only multiplies that cost and finds nothing more. It gets no automatic retry
+// (`isRetryableQueryError`), and no focus, reconnect or refresh of the live feed sends it again
+// (`heldAfterSearchTimeout` in `api/query-client.ts`). The bar offers its own Retry instead.
+export function isSearchTimeout(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 503 && error.code === "SEARCH_TIMEOUT";
+}
+
+// A GitHub read of a repository Dispatch holds no GitHub App installation for (`503
+// GITHUB_TOKEN_UNAVAILABLE`): no read changes it until a person installs the App, and each one
+// costs the server an installation lookup on the App's own rate limit. It gets no automatic retry
+// (`isRetryableQueryError`), and a GitHub query asks it no more on its interval (`GITHUB` in
+// `api/queries.ts`).
+export function isGitHubTokenUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 503 && error.code === "GITHUB_TOKEN_UNAVAILABLE"
+  );
 }
 
 // A stored document holding an element this Dispatch process's build cannot read: a newer build
@@ -523,10 +570,11 @@ export function isAgentListRefilling(error: unknown): boolean {
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
-// Proof's schema, a stored history that cannot load, or a reference closure cut at its bound is
-// definitive or too costly to send again at once; any other failure (dropped connection, a read
-// past its deadline, 5xx, a document holding content this build cannot read yet) is worth a
-// couple of automatic attempts before surfacing a Retry affordance to the user.
+// Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
+// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
+// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
+// document holding content this build cannot read yet) is worth a couple of automatic attempts
+// before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -535,7 +583,9 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDeliveryNotConfigured(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
-    !isReferencesTimeout(error)
+    !isReferencesTimeout(error) &&
+    !isSearchTimeout(error) &&
+    !isGitHubTokenUnavailable(error)
   );
 }
 
@@ -1719,6 +1769,17 @@ export class DispatchApiClient {
     return this.read("/api/v1/handoffs/{id}", { id });
   }
 
+  /** `GET /api/v1/issues/{key}/handoffs/bodies`: the bodies of `ids`, handoffs of the issue, in one
+   *  answer: one entry for each id answered, in the order asked, its `body` `null` for an id that is
+   *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
+   *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
+   *  `HANDOFF_BODIES_MAX_IDS` ids, each a whole uuid named once: past that the server answers
+   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
+   *  first entry whose trees would pass the limit, which this page then reads itself. */
+  getHandoffBodies(key: string, ids: readonly string[]) {
+    return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
+  }
+
   listArtifacts(key: string) {
     return this.read("/api/v1/issues/{key}/artifacts", { key });
   }
@@ -2065,9 +2126,13 @@ export class DispatchApiClient {
   }
 
   /** The signed-in person. `/auth/*` sits outside the `/api/v1` route table the document is
-   *  rendered from, so this one read names its path and its answer itself. */
-  whoAmI(): Promise<AuthenticatedUser> {
-    return this.json<AuthenticatedUser>("/auth/whoami");
+   *  rendered from, so this one read names its path and its answer itself. The origins the
+   *  answer names are the ones every dashboard URL is read against from then on
+   *  (`setDispatchOrigins`); an answer naming none leaves the page's own alone. */
+  async whoAmI(): Promise<AuthenticatedUser> {
+    const user = await this.json<AuthenticatedUser>("/auth/whoami");
+    setDispatchOrigins(user.origins ?? []);
+    return user;
   }
 
   /** The scopes the caller's own credential holds, as `GET /api/v1/whoami` names them: for a

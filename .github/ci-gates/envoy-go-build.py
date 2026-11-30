@@ -67,8 +67,12 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     # must start this job: the Run stands for what the command compiles, never for what it reads.
     ("packages/contracts/schemas/dispatch-openapi.json",
      f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
-     "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` and `packages/envoy/cmd/dispatch/subcommands.go#committedOpenAPIPath`: the first reads the "
+     "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` and `packages/envoy/cmd/dispatch/subcommands.go#committedOpenAPIPath`: the first reads each "
      "committed document to compare it, and the second only builds a candidate path for it"),
+    ("packages/contracts/schemas/dispatch-openapi-v2.json",
+     f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
+     "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` reads the committed /api/v2 document to compare it, as it reads the "
+     "/api/v1 one"),
     (CONTRACTS_SRC, "packages/contracts/scripts/gen-go.ts's imports of ../src/*"),
     (f"{ENVOY}/internal/dispatch/pmdoc/gen/**", f"{at('envoy-go-build', 'Check pmdoc fixtures are up to date')} (gen.ts --check)"),
     ("packages/proof-editor/src/**", "`packages/envoy/internal/dispatch/pmdoc/gen/gen.ts#setBlockIdGenerator`, `packages/envoy/internal/dispatch/pmdoc/gen/gen.ts#createHeadlessProof` and `packages/envoy/internal/dispatch/pmdoc/gen/gen.ts#readDocument` imports @legion/proof-editor (exports -> src/lib.ts, src/lib-headless.ts, src/document-reading.ts)"),
@@ -107,6 +111,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      f"{at('envoy-go-build', './.github/actions/spec-check')}: "
      "`.github/actions/architecture-check/check.sh#build()` and `.github/actions/spec-check/check.sh#build()` run it"),
     (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} runs it for the base it compares with"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: edited-migrations-base.sh fetches the base through it"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;
     # the read names .dispatch whole because a read that matches no file is refused, and the
     # envoy_go_build filter names .dispatch whole too.
@@ -118,4 +124,5 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
              "spec-check guard reads every file under it")
       for glob in (".github/workflows/**", ".github/actions/**", ".github/scripts/**", "scripts/**")],
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
-  + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY))
+  + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
+  + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build"))

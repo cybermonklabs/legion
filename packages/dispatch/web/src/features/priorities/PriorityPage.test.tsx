@@ -12,6 +12,7 @@ import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
+  namesStored,
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
@@ -74,6 +75,8 @@ function issue(key: string, advances: string[] = []): IssueSummary {
     title: `Work ${key}`,
     status: "in_progress",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     rank: key,
     labels: [],
     parent: null,
@@ -312,9 +315,7 @@ test("the description is a disclosure that closes, and the work fills the page b
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "Description" })).toBeNull());
   expect(screen.getByRole("button", { name: "Description, closed" })).toBeDefined();
   // The work fills the page with the description closed.
-  expect(
-    await screen.findByRole("row", { name: "CORE-1 Work CORE-1" }, { timeout: 3000 })
-  ).toBeDefined();
+  expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Description, closed" }));
   expect(await screen.findByRole("textbox", { name: "Description" })).toBeDefined();
 });
@@ -337,7 +338,7 @@ test("the description is the documents' editor, with no action on a selection, a
     expect(screen.queryByRole("button", { name })).toBeNull();
   }
   writeAtEnd(handle, " More.", "More");
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
   expect(patch.mock.calls[0]?.[0]).toBe("rocq-lean");
   expect(patch.mock.calls[0]?.[1]).toEqual({
     description: "# Rocq and Lean speed work restarted\n\nSpeedruns run again. **More**.\n",
@@ -470,13 +471,17 @@ test("an empty description is, for a writer, the prompt above the empty editor",
 });
 
 test("the owner is a chip beside the title, which opens into its field and writes the owner", async () => {
-  const user = userEvent.setup();
+  // The clock is held while the reader types, so the typing does not rest and write part of it
+  // before the reader leaves the field, however long the typing takes here.
+  const user = userEvent.setup({ delay: null });
   const { patch } = page();
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
   const owner = screen.getByRole("combobox", { name: "Owner" });
   expect(document.activeElement).toBe(owner);
-  await user.clear(owner);
-  await user.type(owner, "LINUX controller");
+  await onFakeClock(async () => {
+    await user.clear(owner);
+    await user.type(owner, "LINUX controller");
+  });
   await user.tab();
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
   expect(patch.mock.calls[0]?.[1]).toEqual({ owner: "LINUX controller" });
@@ -488,20 +493,37 @@ test("the owner is a chip beside the title, which opens into its field and write
 // The changes to one priority go out in press order (`priority:<id>`): a change made while an
 // earlier one is out waits for it, so an older write never lands after a newer one.
 test("a change made while an earlier change to the priority is out waits for it", async () => {
-  const user = userEvent.setup();
-  const { patch } = page();
+  // The clock is held while the reader types, so the typing does not rest and write part of it
+  // before the reader leaves the field, however long the typing takes here: each change is one
+  // write, written as the reader leaves the field.
+  const user = userEvent.setup({ delay: null });
+  const { client, patch } = page();
   const first = Promise.withResolvers<Priority>();
   patch.mockImplementationOnce(() => first.promise);
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
   const owner = screen.getByRole("combobox", { name: "Owner" });
-  await user.clear(owner);
-  await user.type(owner, "LINUX controller");
+  await onFakeClock(async () => {
+    await user.clear(owner);
+    await user.type(owner, "LINUX controller");
+  });
   await user.tab();
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
   const title = await openTitle(user);
-  await user.type(title, " again");
+  await onFakeClock(async () => {
+    await user.type(title, " again");
+  });
   await user.tab();
-  await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  // The title's change is pressed and waits its turn on the priority's line, never sent, while
+  // the owner's is still out: the fact the count below is read at.
+  await waitFor(() =>
+    expect(writesOf(client).rows()).toContainEqual(
+      expect.objectContaining({
+        detail: expect.objectContaining({ text: "Rocq and Lean speed work restarted again" }),
+        sent: false,
+        status: "queued",
+      })
+    )
+  );
   expect(patch).toHaveBeenCalledTimes(1);
   await act(async () => first.resolve(saved("rocq-lean")));
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
@@ -533,9 +555,7 @@ test("one link out leaves the scope, naming the issues and why", async () => {
 test("the work under the priority is the issues table, scoped and under its own prefix", async () => {
   const { listing } = page("rocq-lean", [issue("CORE-1", ["rocq-lean"]), issue("OPS-2")]);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
-  expect(
-    await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" }, { timeout: 3000 })
-  ).toBeDefined();
+  expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
   expect(listing).toHaveBeenCalledWith({ advances: ["rocq-lean"], open: true });
 });
@@ -547,7 +567,7 @@ test("the work table opens with the issue, its title, its status and its project
   const user = userEvent.setup();
   page("rocq-lean", [issue("CORE-1", ["rocq-lean"])]);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
-  await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" }, { timeout: 3000 });
+  await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.click(within(work).getByRole("button", { name: "Columns" }));
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
@@ -561,11 +581,7 @@ test("j, k, x and Enter act on the work rows, the one table the page draws", asy
   const user = userEvent.setup();
   page("rocq-lean", [issue("CORE-1", ["rocq-lean"]), issue("CORE-4", ["rocq-lean"])]);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
-  const first = await within(work).findByRole(
-    "row",
-    { name: "CORE-1 Work CORE-1" },
-    { timeout: 3000 }
-  );
+  const first = await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" });
   await within(work).findByRole("row", { name: "CORE-4 Work CORE-4" });
   const focused = () => document.activeElement?.getAttribute("data-issue-row");
   first.focus();
@@ -1040,7 +1056,7 @@ test("Use my text pressed as the field's own write leaves names that write's tit
     await user.type(title, ", more");
   });
   patch.mockImplementation(async (id, input) => {
-    if (input.expected?.title !== stored) throw PRIORITY_TITLE_CHANGED;
+    if (!namesStored(input.expected?.title, stored)) throw PRIORITY_TITLE_CHANGED;
     stored = input.title ?? stored;
     return { ...saved(id), title: stored };
   });
@@ -1051,7 +1067,8 @@ test("Use my text pressed as the field's own write leaves names that write's tit
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
   expect(patch.mock.calls.map(([, input]) => input)).toEqual([
     { expected: { title: "Written elsewhere" }, title: "Written elsewhere, more" },
-    { expected: { title: "Written elsewhere, more" }, title: mine },
+    // Over the field's own write, out as she pressed, and the text the field took in.
+    { expected: { title: ["Written elsewhere, more", "Written elsewhere"] }, title: mine },
   ]);
   await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
   expect(stored).toBe(mine);
@@ -1091,14 +1108,15 @@ const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "the server 
 
 /** Dispatch as the rows below meet it, for `attribute` of the page's priority: its answer to a
  *  write (`write`), which answers no attempt of `lost` - the network loses each - refuses one
- *  naming a text it does not hold, as another person's text refuses it, and takes any other; and
- *  a read of the priorities (`read`), which shows what it holds. */
+ *  naming no text it holds, as another person's text refuses it, and takes any other; a read of
+ *  the priorities (`read`), which shows what it holds; and another person's text (`writeOver`). */
 function dispatchLosing(
   attribute: "description" | "title",
   lost: string
 ): {
   read: () => Promise<Priorities>;
   write: (id: string, input: PatchPriorityInput) => Promise<Priority>;
+  writeOver: (theirs: string) => void;
 } {
   let stored = ROWS[1]?.[attribute] ?? "";
   const holding = () => (attribute === "title" ? { title: stored } : { description: stored });
@@ -1106,11 +1124,14 @@ function dispatchLosing(
     read: async () => writtenOver("rocq-lean", holding()),
     write: async (id, input) => {
       if (input[attribute] === lost) throw UNAVAILABLE;
-      if (input.expected?.[attribute] !== stored) {
+      if (!namesStored(input.expected?.[attribute], stored)) {
         throw attribute === "title" ? PRIORITY_TITLE_CHANGED : PRIORITY_DESCRIPTION_CHANGED;
       }
       stored = input[attribute] ?? stored;
       return { ...saved(id), ...holding() };
+    },
+    writeOver: (theirs) => {
+      stored = theirs;
     },
   };
 }
@@ -1128,13 +1149,14 @@ const RUNS = [
 ] as const;
 
 // The reader writes the title or the description on, each write made on the one before: "A",
-// then "AB" and "ABC". Dispatch answers no attempt of "A", and she stops it; the others waited
-// behind it and name a text it never took, so each is refused 409 - the limit rule 3 accepts -
-// and kept beside the field, newest first. She uses the newest: the same edit as its write, made
-// on the text the write before it was made on, and so on through the texts the click lets go,
-// down to "A". Its landing lets "A" go, from the line and from the tab, and its Retry sends
-// nothing. A field drawn again knows none of its writes, and reads what each was made on from the
-// page, which holds them.
+// then "AB" and "ABC". Dispatch answers no attempt of "A", and she stops it, as another person's
+// text takes its place: the others waited behind it, and each, naming the texts of hers it may go
+// over, is refused 409 for that text and kept beside the field, newest first. She uses the newest:
+// the same edit as its write, made on the text the write before it was made on, and so on through
+// the texts the click lets go, down to "A". It goes over the other person's text, and over "A",
+// whose end is unknown. Its landing lets "A" go, from the line and from the tab, and its Retry
+// sends nothing. A field drawn again knows none of its writes, and reads what each was made on
+// from the page, which holds them.
 test.each(
   (["title", "description"] as const).flatMap((attribute) =>
     RUNS.map(([run, count, again]) => [attribute, run, count, again] as const)
@@ -1151,6 +1173,7 @@ test.each(
       return attribute === "title" ? typed : `${typed}\n`;
     });
     const dispatch = dispatchLosing(attribute, texts[0] ?? "");
+    const theirs = attribute === "title" ? "Their title" : "Their description.\n";
     patch.mockImplementation(dispatch.write);
     priorities.mockImplementation(dispatch.read);
     if (attribute === "title") {
@@ -1160,6 +1183,7 @@ test.each(
           await user.type(title, end);
           await jump(SAVE_AFTER_MS);
         }
+        dispatch.writeOver(theirs);
         await stopTheLateWrite(client);
       });
     } else {
@@ -1170,6 +1194,7 @@ test.each(
           writeAtEnd(handle, end);
           act(() => handle.view.dom.blur());
         }
+        dispatch.writeOver(theirs);
         await stopTheLateWrite(client);
       });
     }
@@ -1193,8 +1218,8 @@ test.each(
     await waitFor(() =>
       expect(patch.mock.calls.at(-1)?.[1]).toEqual(
         attribute === "title"
-          ? { expected: { title: start }, title: used }
-          : { description: used, expected: { description: start } }
+          ? { expected: { title: [theirs, texts[0]] }, title: used }
+          : { description: used, expected: { description: [theirs, texts[0]] } }
       )
     );
     await waitFor(() =>

@@ -127,10 +127,11 @@ type copiedBlock struct {
 // - naming the copy, its source and the state it shows, never the question. A block taken for a
 // copy opens no ask and reaches nobody's Inbox, so this line is how one taken for a copy that was
 // meant as a new question is found. A copy whose attributes already agree is written nothing and
-// logged nothing, so an unchanged copy's later settlements add no line.
-func (r *settlementReconciliation) logCopiedBlocks(artifactID string) {
+// logged nothing, so an unchanged copy's later settlements add no line. The lines go to logger,
+// the settling service's (logTo).
+func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifactID string) {
 	for _, block := range r.copied {
-		slog.Info("dispatch: settled an ask block as a copy of another document's ask",
+		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
 			"artifact", artifactID, "block", block.blockID, "source_ask", block.source.ask.ID,
 			"source_document", block.source.document, "source_state", block.source.ask.State)
 	}
@@ -232,7 +233,7 @@ func (r *settlementReconciliation) nameVersion(
 		}
 	}
 	for _, ask := range r.retracted {
-		retracted, encoded, err := askResolution(ask, "retracted", fmt.Sprintf("%s %d", SettlementRetractionReason, version), SettlementActor)
+		retracted, encoded, err := askResolution(ask, "retracted", fmt.Sprintf("%s %d", SettlementRetractionReason, version), SettlementActor, time.Now())
 		if err != nil {
 			return fmt.Errorf("retract deleted ask block: %w", err)
 		}
@@ -441,7 +442,7 @@ func (s *Service) reconcileAskBlocks(
 			// this very document, which holds the question blocks they name - is named by the
 			// fields that row will hold rather than read from the row, and read only if the
 			// question names a block (refs.PendingAskDocument).
-			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.serverURL, refs.PendingAskDocument(ask))
+			reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.origins, refs.PendingAskDocument(ask))
 			changes, index, err := planAskReferences(ctx, tx, reader, ask.ID, ask.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index new ask block: %w", err)
@@ -488,7 +489,7 @@ func (s *Service) reconcileAskBlocks(
 			// the parts alone, so their step reconciles the question's references after them too
 			// and settles the forms queue there (questionReconciled false).
 			restoredAt := refs.AskPartsAt(ask)
-			changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.serverURL),
+			changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins),
 				ask, restoredAt, false, model.ReferenceChanges{})
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of restored ask %s: %w", ask.ID, err)
@@ -514,12 +515,12 @@ func (s *Service) reconcileAskBlocks(
 			changed, err := writeDecidedWording(block.node, ask)
 			switch {
 			case err != nil:
-				slog.Error("dispatch: cannot write a decided ask's wording back into its block",
+				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true
-				slog.Info("dispatch: wrote a decided ask's wording back into its block",
+				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
 			}
 		} else if !block.asks(previous) && !issueClosed {
@@ -545,7 +546,7 @@ func (s *Service) reconcileAskBlocks(
 			ask.EditedAt = askTimestamp(&editedAt)
 			recordAskBlock(ctx, tx, artifactID, ask)
 			// The question and the parts through one reader (refs.NewReader).
-			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.serverURL)
+			reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, s.origins)
 			changes, index, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
@@ -590,7 +591,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.repairAsk(block.node, block.id, ask, "", &repaired)
 		}
 	}
-	reconciled.withholdAnswers(artifactID, tree, before)
+	reconciled.withholdAnswers(s.logger, artifactID, tree, before)
 	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -1230,12 +1231,37 @@ func askInvalidAttribute(reason string) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool { return setAskInvalidAttribute(node, reason) }
 }
 
+// documentAskEvent is an event settlement writes for document artifactID of owner. An ask event of
+// a question block of the document names that document as block_artifact, as the ask's own reads
+// name it (api's askRowColumns), where the payload names none and owner was loaded with its slug
+// (lockArtifactOwner): an open page then refreshes the question map of that document alone
+// (questionMapTargets in the web app's api/event-refresh.ts), where an ask event naming a block and
+// no document refreshes every map it shows.
 func documentAskEvent(owner artifactOwner, artifactID, eventType string, actor model.Actor, payload any) model.Event {
+	switch ask := payload.(type) {
+	case model.AskEventPayload:
+		ask.BlockArtifact = blockArtifactOf(owner, artifactID, ask.Ask)
+		payload = ask
+	case model.AskEditEventPayload:
+		ask.BlockArtifact = blockArtifactOf(owner, artifactID, ask.Ask)
+		payload = ask
+	}
 	event := model.Event{IssueKey: owner.IssueKey, Type: eventType, Actor: actor, Payload: payload}
 	if owner.IssueKey == nil {
 		event.ArtifactID = &artifactID
 	}
 	return event
+}
+
+// blockArtifactOf is the block_artifact an ask event of document artifactID carries: the one ask
+// names, else, for an ask of a question block of that document, the document as owner was loaded
+// (lockArtifactOwner), else none.
+func blockArtifactOf(owner artifactOwner, artifactID string, ask model.Ask) *model.AskBlockArtifact {
+	if ask.BlockArtifact != nil || ask.BlockID == nil || owner.Slug == "" ||
+		(ask.BlockArtifactID != nil && *ask.BlockArtifactID != artifactID) {
+		return ask.BlockArtifact
+	}
+	return &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
 }
 
 // settlementEventLogins is the thread_logins an event settlement appends names: an ask.opened,

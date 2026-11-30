@@ -49,9 +49,32 @@ func openVerifyingStoreWithTTL(t *testing.T, conn *natsgo.Conn, fake *clocktest.
 	return openStore(t, conn, WithTTL(ttl), WithVerify(true), WithClock(stampsOn(fake)))
 }
 
+// newVerifyWatch is a process's watch of the verify requests (NewVerifyWatch) for a test, which the
+// test's end ends, within the shared wait's bound (testwait.Context): its context is made first, so
+// its cancel runs after the End.
+func newVerifyWatch(t *testing.T) *VerifyWatch {
+	t.Helper()
+	requests := NewVerifyWatch(logging.New("writer"))
+	ended := testwait.Context(t)
+	t.Cleanup(func() { requests.End(ended) })
+	return requests
+}
+
+// writeVerifyRequest writes a verify request of the head sha through s, as the listener's summary
+// loop does (Store.requestVerify), and answers the state it names.
+func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
+	t.Helper()
+	st := State{Owner: "verify", Repo: "requests", Number: "1", SHA: sha}
+	if _, err := s.requestVerify(t.Context(), st.head(), 1); err != nil {
+		t.Fatalf("write a verify request: %v", err)
+	}
+	return st
+}
+
 // dispatchWriter is a writer of the bucket as Dispatch's CI reconcile binds one: a store of its
-// own, with no cache. Its legacy JetStream context waits as long as testnats.MaxWait says, not
-// nats.go's five seconds, so a KV call of the writer's that takes no context (a write's read and
+// own, with no cache, and a watch of the verify requests of its own (VerifyWatch), which the test's
+// end ends. Its legacy JetStream context waits as long as testnats.MaxWait says, not nats.go's five
+// seconds, so a KV call of the writer's that takes no context (a write's read and
 // compare-and-swap, DoneVerifying's delete) is answered late on a loaded machine rather than
 // failed. Its store's waits run on the real clock, where each bounds a call answered at once in a
 // correct run; a row whose answer loses a compare-and-swap puts the writer's store on a fake it
@@ -62,7 +85,7 @@ func dispatchWriter(t *testing.T, conn *natsgo.Conn) *Writer {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	writer, err := OpenWriter(conn, js, logging.New("writer"))
+	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t))
 	if err != nil {
 		t.Fatalf("open a writer: %v", err)
 	}
@@ -283,11 +306,11 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	st, _ := recordRunsStored(t, s)
-	answered, err := s.requestVerify(context.Background(), st, st.Generation)
+	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation)
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
-	newer, err := s.requestVerify(context.Background(), st, st.Generation)
+	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
@@ -473,40 +496,50 @@ func TestAnUnansweredEpisodeIsGivenUpAndANewObservationAsksAgainAtOnce(t *testin
 	}
 }
 
-// A wait whose authorization read failed, with its claim still held, is kept and looked at again
-// after authorizationRetry rather than at its request's timeout: here the listener's own
-// connection closes after the answer reached its cache, so the fresh read at the authorization
-// point fails. Nothing is published, and the claim is kept, so no replica's claim is lost to it.
+// A wait whose read failed before it published, with its claim still held, is kept and looked at
+// again after authorizationRetry rather than at its request's timeout. Nothing is published, and
+// the claim is kept, so no replica's claim is lost to it. The read is the one from the stream leader
+// the settlement is built from (ClaimStillHeld), which the listener's own connection closing after
+// the answer reached its cache fails.
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
-	url := testnats.URL(t)
-	writerConn := testnats.Connect(t, url)
-	defer writerConn.Close()
-	storeConn := testnats.Connect(t, url)
-	defer storeConn.Close()
 	fake := verifyFake()
-	s := openVerifyingStore(t, storeConn, fake)
-	writer := dispatchWriter(t, writerConn)
-	readyHead(t, s)
-	z, pub := testSummarizer(s, 0), &recPub{}
+	s, storeConn, z, pub, _ := answeredVerifyWait(t, fake)
+	storeConn.Close()
 	now := fake.Now().UnixMilli()
 	z.pass(pub, logging.New("test"), now)
-	answer(t, writer, asked(t, z), s)
-	storeConn.Close()
-
-	z.pass(pub, logging.New("test"), now)
 	if pub.count() != 0 {
-		t.Fatalf("published %d settlements on an authorization read that failed", pub.count())
+		t.Fatalf("published %d settlements on a read that failed", pub.count())
 	}
 	wait, ok := waiting(z)
 	if !ok {
-		t.Fatal("the summary loop dropped its wait on an authorization read that failed")
+		t.Fatal("the summary loop dropped its wait on a read that failed")
 	}
 	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt() != want {
 		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(), wait.retryAt, want)
 	}
-	if st, cached := s.cachedState(verifyRecordKey); !cached || st.Claim == nil {
-		t.Fatalf("the claim is gone after an authorization read that failed: %+v", st)
+	if st, cached := s.cached(verifyRecordKey); !cached || st.Claim == nil {
+		t.Fatalf("the claim is gone after a read that failed: %+v", st)
 	}
+}
+
+// answeredVerifyWait opens a verifying store on a connection of its own, stamping on fake
+// (openVerifyingStore), readies the head, claims it with a summary pass at fake's moment and answers
+// its verify request, and returns the store, its connection, the summarizer, its publisher, and the
+// store that wrote the answer, on a connection of its own.
+func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
+	t.Helper()
+	url := testnats.URL(t)
+	writerConn := testnats.Connect(t, url)
+	t.Cleanup(writerConn.Close)
+	storeConn := testnats.Connect(t, url)
+	t.Cleanup(storeConn.Close)
+	s := openVerifyingStore(t, storeConn, fake)
+	writer := dispatchWriter(t, writerConn)
+	readyHead(t, s)
+	z, pub := testSummarizer(s, 0), &recPub{}
+	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+	answer(t, writer, asked(t, z), s)
+	return s, storeConn, z, pub, writer.store
 }
 
 // A record's VerifiedRev compares only with revisions of the stream of the bucket it was read in.
@@ -598,7 +631,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		}
 		waitHeadCached(t, func(st State) bool { return st.VerifiedRev == stamp.revision && st.VerifiedStream == stamp.stream }, s)
 		stamped, _ := recordRunsStored(t, s)
-		if held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), fresh, now.UnixMilli(), 0); err != nil || held {
+		if _, held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), fresh, now.UnixMilli(), 0); err != nil || held {
 			t.Fatalf("%s: the authorization point accepted request %d on stamp %d of stream %d: %v, %v", stamp.name, fresh, stamp.revision, stamp.stream, held, err)
 		}
 	}
@@ -688,10 +721,10 @@ func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	// Past the claim's window from the moment its store stamped it.
 	resumed := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 
-	if held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, now.UnixMilli(), 0); err != nil || !held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, now.UnixMilli(), 0); err != nil || !held {
 		t.Fatalf("the authorization point refused a live claim with its answer: %v, %v", held, err)
 	}
-	if held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, resumed.UnixMilli(), 0); err != nil || held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, resumed.UnixMilli(), 0); err != nil || held {
 		t.Fatalf("the authorization point accepted a claim past its window: %v, %v", held, err)
 	}
 

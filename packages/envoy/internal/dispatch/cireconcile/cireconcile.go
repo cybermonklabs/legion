@@ -153,7 +153,9 @@ type Reconciler struct {
 	// bucket. Every pass calls it and writes through the writer it answers with, binding afresh
 	// rather than keeping one. It fails while NATS is not connected, and while the listener has
 	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
-	// later one.
+	// later one. Every writer it binds lists the verify requests from one watch of them that its
+	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
+	// of its own.
 	Open func() (Writer, error)
 	// ReviewerAppID is the review App's id, Dispatch's DISPATCH_REVIEWER_APP_ID. A verdict check
 	// (`tester`, `architect`) is recorded only when that App created it
@@ -175,7 +177,7 @@ type Reconciler struct {
 	// runs the pass on. A pass that has not covered every head by then ends where it stands,
 	// logs its one line and leaves the next pass the cursor it reached. Zero is unbounded. A
 	// rate limit GitHub answers as the bound falls is still written to the shared ledger after
-	// it, for up to githubapp's limitRecordTimeout (5 s), so a pass's last write can end that
+	// it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last write can end that
 	// much past PassTimeout.
 	PassTimeout time.Duration
 	// Instance answers this process's row in the registry of live server processes, the id

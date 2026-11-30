@@ -52,6 +52,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
+import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
@@ -279,6 +280,7 @@ function answerDefaults(): void {
     markdown: "The live document",
     token: "sha256:spec-text",
     version: null,
+    unsettled: true,
   });
   stubs.getDocumentRead.mockImplementation(async (id) => ({
     artifact_id: id,
@@ -803,12 +805,12 @@ const MOUNTS: readonly Mount[] = [
     name: "PriorityControl and PriorityEditor, both variants, set and not",
     node: () => (
       <>
-        <PriorityControl issueKey="CORE-1" priority={0} />
-        <PriorityControl issueKey="CORE-2" priority={null} />
+        <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 0 })} />
+        <PriorityControl issueKey="CORE-2" priority={issuePriority({ priority: null })} />
         <PriorityEditor
           issueKey="CORE-3"
           variant="header"
-          write={{ ...idlePriorityWrite, shown: 1 }}
+          write={{ ...idlePriorityWrite, shown: issuePriority({ priority: 1 }) }}
         />
         <PriorityEditor issueKey="CORE-4" variant="header" write={idlePriorityWrite} />
       </>
@@ -930,6 +932,7 @@ const MOUNTS: readonly Mount[] = [
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={["api", "frontend"]}
         onSave={async () => undefined}
@@ -1235,6 +1238,7 @@ const labelsEmptyAndSaving: Mount = {
     <>
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[]}
         onSave={async () => undefined}
@@ -1243,6 +1247,7 @@ const labelsEmptyAndSaving: Mount = {
       />
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         labels={["api"]}
         onSave={async () => undefined}
         project="CORE"
@@ -1901,6 +1906,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
     node: () => (
       <IssueLabels
         disabled={false}
+        externalLinks={[]}
         issueKey="CORE-1"
         labels={[LONG.label, "api"]}
         onSave={async () => undefined}
@@ -1922,6 +1928,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
       <>
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           issueKey="CORE-1"
           labels={[]}
           onSave={async () => undefined}
@@ -1930,6 +1937,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -1937,6 +1945,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         />
         <IssueLabels
           disabled={false}
+          externalLinks={[]}
           labels={[LONG.label]}
           onSave={async () => undefined}
           project="CORE"
@@ -2333,8 +2342,8 @@ interface DrawnPair {
 }
 
 /** Whether an attribute is a class an element is drawn with: its own `className`, or the class
- *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`,
- *  `labelClassName` and `hintClassName`), which is drawn where the component is. */
+ *  a component it mounts draws one of its parts with (the shared text field's `fieldClassName`
+ *  and `labelClassName`), which is drawn where the component is. */
 const CLASS_ATTRIBUTE = /^(?:className|[a-z][A-Za-z]*ClassName)$/;
 
 /** The expression an attribute's value is: what its braces hold, or its string. */

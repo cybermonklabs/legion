@@ -24,13 +24,15 @@ import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
 import { ToolInputError } from "../tool-input-errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
-import { specCheckResultCommand } from "./issues";
+import { specCheckResultCommand } from "./spec-check-results";
 
 /** What `jobResultCommand` reads of the command's `DispatchCliIo` (dispatch-cli.ts). */
 export interface JobResultIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly resultBound?: ResultBound | undefined;
+  /** The `User-Agent` every Dispatch request of the call sends (`dispatchCommandUserAgent`). */
+  readonly userAgent?: string | undefined;
 }
 
 /**
@@ -139,6 +141,7 @@ export async function jobResultCommand(
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
       inFlightWithinMs: bound.totalMs - bound.reserveMs,
     },
+    userAgent: io.userAgent,
   });
   for (;;) {
     try {

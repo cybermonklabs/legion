@@ -2,7 +2,8 @@
 // the query-parameter structs, and the check that every route states one. Each route states its
 // own shape in its own file (routeDecl.Shape): what it takes, what it answers, and with which
 // status. Paths, auth and prose alone would describe no body, so the shapes are the data the
-// OpenAPI document is reflected out of (INFRA-1406). Nothing here changes behaviour: no handler
+// OpenAPI documents are reflected out of (INFRA-1406), and a routeRow carries the same in its own
+// Query, Body and Shape columns (routes_versions.go). Nothing here changes behaviour: no handler
 // reads a type declared below, and the query structs are declarations alone -
 // `r.URL.Query().Get` and `.Has` differ on an absent key, so moving forty handlers' reads onto a
 // struct would be a behaviour change, and is not this file's business.
@@ -17,11 +18,17 @@ import (
 type routeAnswer struct {
 	Status int
 	Body   any
+	// Advice and OtherAdvice are the advice shapes this answer carries beside Body, as
+	// routeShape's are for the success answer: nil for an answer that carries none.
+	Advice      any
+	OtherAdvice []any
 }
 
 // routeShape is what one route takes and answers, in Go types an OpenAPI document is reflected
-// out of (INFRA-1406). Each route states its own (routeDecl.Shape), and register refuses to mount
-// a route that states none (shapelessRoutes).
+// out of (INFRA-1406). Each route file states its own (routeDecl.Shape), and register refuses to
+// mount a route that states none (shapelessRoutes). A routeRow carries what it answers in its own
+// Shape column, and its request in its Query and Body columns rather than in Params and Request
+// (apiRoute.shape).
 //
 // Two conventions a reader should know. A route whose answer can carry either advice shape names
 // the richer one: writeAdvice holds every field documentWriteAdvice and suggestionsOnlyAdvice
@@ -76,6 +83,11 @@ type routeShape struct {
 	// object rather than nesting it: withAdvice and withRawAdvice in write_advice.go,
 	// withSuggestions in suggestions.go); nil for an answer that carries none.
 	Advice any
+	// OtherAdvice are the advice shapes the success answer carries in Advice's place where it
+	// carries another: withSuggestions answers suggestionsOnlyAdvice for a write with no issue
+	// state to report, or whose write advice could not be read. Empty for a route whose advice is
+	// always Advice.
+	OtherAdvice []any
 	// Refusals are this route's refusal bodies richer than errorBody, each with its status.
 	Refusals []routeAnswer
 	// Opaque is why this route's answer carries no schema, for a route that relays or pre-renders
@@ -100,10 +112,25 @@ type routeShape struct {
 // it would offer a client a parameter that cannot work. No struct here is ever a request body,
 // and the emitter reads only each field's `query` and `enum` tags and the Go type it carries.
 
+// asOfQuery is the query of a route that answers as_of (asOfAnswers, read_classes.go) and reads no
+// other key. Each query struct of a route that answers as_of declares the same AsOf field, but
+// searchRouteQuery (its comment says why). TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument
+// holds the GET rows to this: each that answers as_of declares it, and no other GET row does.
+type asOfQuery struct {
+	// AsOf is the past time that the route answers as of, the cut: RFC 3339 with an offset, with
+	// or without a fraction of a second, rounded down to the microsecond. asOfGate reads it, and
+	// no handler does. A value it cannot read, a time later than the database's now() and a
+	// repeat are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut,
+	// and asOfGate then reads no as_of.
+	AsOf string `query:"as_of"`
+}
+
 // projectArtifactsQuery is GET /api/v1/projects/{key}/artifacts's query.
 type projectArtifactsQuery struct {
 	// Unlinked, `true`, lists only the project's documents that belong to no issue.
 	Unlinked bool `query:"unlinked"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // relatedQuery is GET /api/v1/projects/{key}/related's query: the related-item check an issue
@@ -134,10 +161,10 @@ type projectPlansQuery struct {
 	Until string `query:"until"`
 }
 
-// deliveryWindowQuery is the query GET /api/v1/delivery/timeline and GET /api/v1/delivery/measures
-// share: the window, the search and the repeatable facets. The `session` facet is read by the
-// same code (deliveryFacets) and named here by no field, since `session` is the whole API's
-// parameter.
+// deliveryWindowQuery is the query GET /delivery/timeline and GET /delivery/measures share, at
+// /api/v1 and /api/v2 alike (OfINFRA979): the window, the search and the repeatable facets.
+// The `session` facet is read by the same code (deliveryFacets) and named here by no field, since
+// `session` is the whole API's parameter.
 type deliveryWindowQuery struct {
 	// From is the window's start, RFC3339; absent it is seven days before To.
 	From string `query:"from"`
@@ -152,7 +179,9 @@ type deliveryWindowQuery struct {
 	ParentAgent []string `query:"parent_agent"`
 	// Issue selects pull requests of these issues; __no_issue__ selects those naming none.
 	Issue []string `query:"issue"`
-	// Priority selects P0-P3; __no_priority__ selects an issue with none.
+	// Priority selects P0-P3, matched against the priority the pull request's issue resolves to:
+	// its own, else that of the nearest issue above it that has one; __no_priority__ selects an
+	// issue that resolves none.
 	Priority []string `query:"priority"`
 	// Component selects these components, a parent including its children;
 	// __no_component__ selects an issue with none.
@@ -172,9 +201,13 @@ type issueResultsQuery struct {
 	// leaves is the check runs of a check CI proves, read at each open pull request head, or with
 	// none open the final head of the newest merged one.
 	At string `query:"at"`
+	// AsOf is the cut the route answers as of (asOfQuery). With At it is 400 AS_OF_NOT_SERVED:
+	// At reads GitHub now, and a read at a cut reads nothing from GitHub.
+	AsOf string `query:"as_of"`
 }
 
-// deliveryPipelineQuery is GET /api/v1/delivery/pipeline's query.
+// deliveryPipelineQuery is GET /api/v1/delivery/pipeline's and GET /api/v2/delivery/pipeline's
+// query.
 type deliveryPipelineQuery struct {
 	// At fixes the day the seven-day Pipeline window ends on, RFC3339; absent it is now.
 	// A malformed value is 400 INVALID_QUERY.
@@ -202,7 +235,8 @@ type issueListQuery struct {
 	ClosedSince string `query:"closed_since"`
 	// ClosedBefore lists issues closed before this RFC3339 time.
 	ClosedBefore string `query:"closed_before"`
-	// Priority lists issues at these priorities, 0-3, or `none` for unset.
+	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
+	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
 	// Advances lists issues that advance these priorities, by their own relation or by one an
 	// issue above them states, over every project; `none` lists those that advance no live
@@ -226,6 +260,9 @@ type issueListQuery struct {
 	Limit int `query:"limit"`
 	// Offset is where the page starts, 0 or more; alone it pages at the default limit.
 	Offset int `query:"offset"`
+	// AsOf is the cut the route answers as of (asOfQuery). With RouteStatus or Pinned it is 400
+	// AS_OF_NOT_SERVED naming that key: the route roster and a person's pins keep no history.
+	AsOf string `query:"as_of"`
 }
 
 // prioritiesQuery is GET /api/v1/priorities's query. The list of priorities is the whole
@@ -244,6 +281,8 @@ type prioritiesQuery struct {
 type issueResolveQuery struct {
 	// Ref is the reference to resolve: an issue key, or owner/repo#n.
 	Ref string `query:"ref"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // eventListQuery is the query GET /api/v1/issues/{key}/events and GET /api/v1/artifacts/{id}/events
@@ -261,6 +300,12 @@ type eventListQuery struct {
 	Order string `query:"order"`
 	// Limit is how many events the page holds.
 	Limit int `query:"limit"`
+	// ExcludeTypes leaves these event types out of the page, comma-separated: at most 50 of the
+	// types Dispatch writes, before limit counts the page. Blank leaves out none; an unknown type
+	// or an empty item in the list is 400 INVALID_QUERY.
+	ExcludeTypes string `query:"exclude_types"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // eventLogQuery is GET /api/v1/events/log's query: one page of the whole event log, which is
@@ -271,6 +316,8 @@ type eventLogQuery struct {
 	After int `query:"after"`
 	// Limit is how many events the page holds, 1 to 1000, and 1000 by default.
 	Limit int `query:"limit"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // issueReferencesQuery is GET /api/v1/issues/{key}/references's query.
@@ -338,6 +385,8 @@ type postHistoryQuery struct {
 	// caller reads the page after one of 200 rows: the oldest edited_at it was answered.
 	// Anything that is not an RFC3339 time is 400 INVALID_QUERY.
 	Before string `query:"before"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // inboxQuery is GET /api/v1/inbox's query.
@@ -347,6 +396,8 @@ type inboxQuery struct {
 	// Assignee is me, unassigned (document asks included) or an email; an email nobody has
 	// signed in with is 400 ASSIGNEE_NOT_ALLOWED.
 	Assignee string `query:"assignee"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // myAnswersQuery is the offset page GET /api/v1/me/answers and
@@ -387,7 +438,9 @@ type myRepliesQuery struct {
 // already has a searchQuery of its own, the parsed query a search runs on. It names the four
 // members every build of the server has served. The handler still reads the other five on this
 // route, for a page served by a release before this one, and those five are declared on
-// GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of.
+// GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
+// not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
+// a caller sends a search at a cut to GET /api/v1/search/results.
 type searchRouteQuery struct {
 	// Q is the text searched for, at least 2 characters and at most contracts.SearchQueryMax.
 	Q string `query:"q"`
@@ -400,10 +453,11 @@ type searchRouteQuery struct {
 	Offset int `query:"offset"`
 }
 
-// searchResultsRouteQuery is GET /api/v1/search/results's query, all ten members: the four
-// searchRouteQuery names and the six a build released before them does not serve, which is why
-// that path exists. The ten are written out rather than embedded because the emitter reads a
-// query struct's own fields and refuses one carrying no query tag (openapi.go, queryParameters).
+// searchResultsRouteQuery is GET /api/v1/search/results's query, all ten members and as_of: the
+// four searchRouteQuery names, the six a build released before them does not serve, which is why
+// that path exists, and the cut. The members are written out rather than embedded because the
+// emitter reads a query struct's own fields and refuses one carrying no query tag (openapi.go,
+// queryParameters).
 type searchResultsRouteQuery struct {
 	// Q is the text searched for, at least 2 characters and at most contracts.SearchQueryMax.
 	Q string `query:"q"`
@@ -432,6 +486,8 @@ type searchResultsRouteQuery struct {
 	// with none named every kind the index holds is searched. A kind outside the five is
 	// 400 INVALID_QUERY (searchIndexedKinds, parseSearchKinds).
 	Kind []string `query:"kind" enum:"issue,document,comment,ask,message"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // relatedChecksQuery is GET /api/v1/related-checks's query.
@@ -467,6 +523,10 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
+	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
+	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
+	// 400 INVALID_QUERY, and one after the cut answers no items.
+	AsOf string `query:"as_of"`
 }
 
 // knownSessionsQuery is GET /api/v1/agents/known's query.
@@ -474,6 +534,13 @@ type knownSessionsQuery struct {
 	// ID is one session id asked about, repeated: 1 to contracts.KnownSessionsMax of them, each a
 	// session id (text.IsSessionID) of at most knownSessionIDMax bytes, the longest text names.
 	ID []string `query:"id"`
+}
+
+// handoffBodiesQuery is GET /api/v1/issues/{key}/handoffs/bodies's query.
+type handoffBodiesQuery struct {
+	// IDs is the handoffs whose bodies to read, once, separated by commas: 1 to
+	// contracts.HandoffBodiesMaxIDs whole uuids, each named once (parseHandoffBodyIDs).
+	IDs string `query:"ids"`
 }
 
 // issueAsksQuery is GET /api/v1/issues/{key}/asks's query.
@@ -493,22 +560,36 @@ type issueAsksQuery struct {
 	Before string `query:"before"`
 	// Author keeps threads the login or session ID wrote in.
 	Author string `query:"author"`
+	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
+	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
+	AsOf string `query:"as_of"`
 }
 
 // artifactAsksQuery is GET /api/v1/artifacts/{id}/asks's query.
 type artifactAsksQuery struct {
 	// State filters the list: all, open or answered.
 	State string `query:"state"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
-// artifactTextQuery is the query the three document text reads share: GET
-// /api/v1/artifacts/{id}/text, GET /api/v1/issues/{key}/artifacts/{slug}/text and
-// GET /api/v1/projects/{key}/artifacts/{slug}/text.
+// artifactTextQuery is the query the two document text reads by slug share: GET
+// /api/v1/issues/{key}/artifacts/{slug}/text and GET /api/v1/projects/{key}/artifacts/{slug}/text.
+// Neither answers as_of. GET /api/v1/artifacts/{id}/text does (artifactTextAsOfQuery).
 type artifactTextQuery struct {
 	// Blocks, `true`, carries the document's blocks beside the markdown, the token and the
 	// version, every one of them rendered from the one tree, so no write by another session
 	// splits a listing. Any other value carries no blocks.
 	Blocks bool `query:"blocks"`
+}
+
+// artifactTextAsOfQuery is GET /api/v1/artifacts/{id}/text's query: artifactTextQuery's key and
+// as_of.
+type artifactTextAsOfQuery struct {
+	// Blocks is artifactTextQuery's Blocks.
+	Blocks bool `query:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
 }
 
 // artifactChangesQuery is GET /api/v1/artifacts/{id}/changes's query: the two versions of the
@@ -520,11 +601,11 @@ type artifactChangesQuery struct {
 	To int `query:"to"`
 }
 
-// artifactVersionQuery is the query the four version reads share: GET
-// /api/v1/artifacts/{id}/versions/{number}, GET
+// artifactVersionQuery is the query the three version reads by slug share: GET
 // /api/v1/issues/{key}/artifacts/{slug}/versions/{number}, GET
 // /api/v1/projects/{key}/artifacts/{slug}/versions/{number} and GET
-// /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}.
+// /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}. None answers as_of.
+// GET /api/v1/artifacts/{id}/versions/{number} does (artifactVersionAsOfQuery).
 type artifactVersionQuery struct {
 	// Download, `true`, answers a download: `Content-Disposition: attachment` with the file's
 	// name, `Cache-Control: private, no-cache`, and a document as its Markdown rather than the
@@ -539,6 +620,18 @@ type artifactVersionQuery struct {
 	Blocks bool `query:"blocks"`
 }
 
+// artifactVersionAsOfQuery is GET /api/v1/artifacts/{id}/versions/{number}'s query:
+// artifactVersionQuery's key and as_of.
+type artifactVersionAsOfQuery struct {
+	// Download is artifactVersionQuery's Download.
+	Download bool `query:"download"`
+	// Blocks is artifactVersionQuery's Blocks: a version's blocks are read from its own text,
+	// which no later write changes, so a cut changes no block, only which versions exist.
+	Blocks bool `query:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery). A version made after the cut is 404.
+	AsOf string `query:"as_of"`
+}
+
 // openAsksQuery is GET /api/v1/asks/open's query: exactly one of the two scopes is required.
 type openAsksQuery struct {
 	// AuthorSession lists the open asks one session authored.
@@ -547,6 +640,9 @@ type openAsksQuery struct {
 	Project string `query:"project"`
 	// Since lists the asks opened at or after this one RFC3339 time.
 	Since string `query:"since"`
+	// AsOf is the cut the route answers as of (asOfQuery). At a cut the answer's as_of is the
+	// cut, and each ask's age_seconds counts from the cut.
+	AsOf string `query:"as_of"`
 }
 
 // issueCommentsQuery is GET /api/v1/issues/{key}/comments's query.
@@ -563,6 +659,9 @@ type issueCommentsQuery struct {
 	Author string `query:"author"`
 	// Person, `in`, keeps threads involving a person or on text.
 	Person string `query:"person" enum:"in"`
+	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
+	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
+	AsOf string `query:"as_of"`
 }
 
 // issueMessagesQuery is GET /api/v1/issues/{key}/messages's query.
@@ -578,6 +677,9 @@ type issueMessagesQuery struct {
 	// Person, `in`, keeps threads involving a person or with no target. `none` keeps targeted
 	// threads with no person. Both omit roots from the issue project's Legion daemon.
 	Person string `query:"person" enum:"in,none"`
+	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
+	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
+	AsOf string `query:"as_of"`
 }
 
 // credentialApproverQuery is the query GET /api/v1/credential-requests and
@@ -587,14 +689,16 @@ type credentialApproverQuery struct {
 	Approver string `query:"approver"`
 }
 
-// publishFrameQuery is POST /api/v1/agents/{session_id}/stream/_test/publish's query.
+// publishFrameQuery is POST /api/v1/agents/{session_id}/stream/_test/publish's query, and POST
+// /api/v2/_test/agents/{session_id}/stream/publish's.
 type publishFrameQuery struct {
 	// As says what the posted bytes are: `replay` a transcript frame, `drop` an ended view,
 	// `responder` the {"responding"} body; absent, one ordinary frame.
 	As string `query:"as"`
 }
 
-// liveWritePauseQuery is GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}'s query.
+// liveWritePauseQuery is the query of GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}
+// and of GET /api/v2/_test/artifacts/{id}/live-write-pauses/{point}.
 type liveWritePauseQuery struct {
 	// Wait is how long to wait for a write to park, a positive Go duration such as "10s".
 	Wait string `query:"wait"`
@@ -604,15 +708,28 @@ type liveWritePauseQuery struct {
 // Shape whose Status is 0 is one the route never stated.
 func (shape routeShape) stated() bool { return shape.Status != 0 }
 
-// shapelessRoutes names every route whose declaration states no shape. A route with no shape is a
-// route the generated document would leave out, which is how "one definition of the API" stops
-// holding: a client would be given no type for it and would hand-write one. register refuses to
-// mount such a table, as it refuses a write class it cannot decide (undecidableWrites).
+// shapelessRoutes names every mounted route with no shape: a route file whose declaration states
+// none, and the mount of a routeRow whose Shape column names no success status. A route with no
+// shape is a route the generated document would leave out, which is how "one definition of the
+// API" stops holding: a client would be given no type for it and would hand-write one. register
+// refuses to mount such a table, as it refuses a write class it cannot decide (undecidableWrites).
+// A routeRow that writes its request into Shape rather than into its Query and Body columns is
+// refused too, since the v2 decoder reads those columns, and the request it would decode is
+// not the one the document describes.
 func shapelessRoutes(routes []apiRoute) []string {
 	var shapeless []string
 	for _, route := range routes {
-		if !route.Shape.stated() {
-			shapeless = append(shapeless, route.Method+" "+route.Pattern+": no shape (its declaration's Shape)")
+		name := route.Method + " " + route.Pattern
+		shape := route.Shape
+		switch {
+		case !route.columns:
+			if !shape.stated() {
+				shapeless = append(shapeless, name+": no shape (its declaration's Shape)")
+			}
+		case shape.Status == 0:
+			shapeless = append(shapeless, name+": no shape (its Shape column names no success status)")
+		case shape.Params != nil || shape.Request != nil || shape.Multipart || shape.OptionalRequest || shape.OpaqueRequest != "":
+			shapeless = append(shapeless, name+": its Shape column declares a request; a routeRow declares it in its Query and Body columns")
 		}
 	}
 	sort.Strings(shapeless)

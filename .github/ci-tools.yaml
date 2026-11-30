@@ -8,9 +8,9 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# for crane, changie, elan and the Pulumi CLI the row is the pin itself, since install-crane,
-# install-changie, install-elan and install-pulumi hold no version of their own and install the
-# version this row names,
+# for crane, changie, gotestsum, elan and the Pulumi CLI the row is the pin itself, since
+# install-crane, install-changie, install-gotestsum, install-elan and install-pulumi hold no
+# version of their own and install the version this row names,
 # `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
@@ -54,10 +54,9 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, mise and jj publish the exact bytes nowhere but GitHub release assets, so their
-# second source is a copy in the package this repository already publishes and already reads with
-# no login, ghcr.io/cybermonklabs/legion/ci, which every CI job of this repository reaches for its
-# container images already.
+# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
+# assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
+# already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
@@ -223,6 +222,37 @@ tools:
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
     mirror_member: ""
 
+  # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
+  - name: gotestsum
+    version: 1.13.0
+    digest: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
+    digest_of: the release tarball gotestsum_1.13.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # gotestsum for an arm64 runner: the release of the row above, built for aarch64. The
+  # release's gotestsum-1.13.0-checksums.txt gives the digest of each tarball.
+  - name: gotestsum-aarch64
+    version: 1.13.0
+    digest: 7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d
+    digest_of: the release tarball gotestsum_1.13.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    mirror_member: ""
+
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools
   # stage installs the same way. The version and the digest are the `ARG MISE_VERSION` and
   # `ARG MISE_SHA256` pair of packages/daemon/docker/worker.Dockerfile, without the tag's `v`.
@@ -269,9 +299,9 @@ tools:
   # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
   # it, which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261127-111037
-    digest: 237793ea45659c2308cfcd5ec8eeaa0c11eb5f1a0d832328347fe0f729fbd893
-    digest_of: the jj binary itself, the 25843008-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261128-120945
+    digest: 5563fce2d04e98b70150ee25e56c28b51903cb39aba00c10ae86010fd9084b95
+    digest_of: the jj binary itself, the 25953792-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -279,7 +309,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261127-111037/jj-v0.46.0-sami.20261127-111037-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build mise installs there. As
@@ -287,9 +317,9 @@ tools:
   # of the binary mise installs; the release's own asset digest answers for the tarball
   # `mirror_from` names, and this one was read out of it.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261127-111037
-    digest: d0c73a9261baa9502daac755901e6271a6d7026bcffb07925d1e9295829b86df
-    digest_of: the jj binary itself, the 22047328-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261128-120945
+    digest: 9b013d0573e3195b8fc383c38006e8558790ea3908e5cee2222f41c6ec518ad3
+    digest_of: the jj binary itself, the 22146016-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -297,7 +327,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261127-111037/jj-v0.46.0-sami.20261127-111037-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
@@ -508,7 +538,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: e17f13c83beb6ccc86820fb9517e4be2011d045739900fa23830aef1b466c830
+    digest: cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

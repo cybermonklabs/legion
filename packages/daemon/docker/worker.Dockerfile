@@ -101,7 +101,8 @@ ARG MISE_VERSION=v2026.8.12
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# Sami's jj fork, at a release built from sjawhar/jj#5 on top of sjawhar/jj#4 and sjawhar/jj#3.
+# Sami's jj fork, at a release built from sjawhar/jj#9 on top of sjawhar/jj#8, sjawhar/jj#7,
+# sjawhar/jj#6, sjawhar/jj#5, sjawhar/jj#4 and sjawhar/jj#3.
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
@@ -110,9 +111,17 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
 # builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour
 # (INFRA-5926). Only the fork's tests hold #5's change: no Legion test bounds the import's time.
-# A later pin must carry all three, or one jj command on a large pack fills an issue pod again, a
-# role's merge silently reverts work, or a fresh workspace's import takes about an hour.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261127-111037
+# sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
+# new file once, with its mode, and read and write files across the process's available CPUs with
+# a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
+# symlink-safe and bounded, serializing paths a file system may alias beyond ASCII case and
+# preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
+# half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
+# disk.
+# A later pin must carry all seven, or one jj command on a large pack fills an issue pod again, a
+# role's merge silently reverts work, a fresh workspace's import takes about an hour, or a large
+# tree's checkout takes two to five times as long again.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261128-120945
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -128,8 +137,8 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that pull request's own worker-image build.
-# Oh My Pi's was read on 2026-11-27 at its 18.18.6-sami.20261127-055727 pin, jj's on 2026-11-27 at
-# its 0.46.0-sami.20261127-111037 pin and gh's on 2026-11-22 at 2.98.0, each as the `digest`
+# Oh My Pi's was read on 2026-11-28 at its 18.18.6-sami.20261128-225428 pin, jj's on 2026-11-28 at
+# its 0.46.0-sami.20261128-120945 pin and gh's on 2026-11-22 at 2.98.0, each as the `digest`
 # GitHub's API gives the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
 # '.assets[]'`), and each equals the sha256 of the archive downloaded from the address the tools
 # stage reads. gh's is also its line in the release's gh_<version>_checksums.txt, and `gh
@@ -138,8 +147,8 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`); the jj release carries no attestation (the command answers 404). A
 # bump repeats those reads.
-ARG OMP_SHA256=e17f13c83beb6ccc86820fb9517e4be2011d045739900fa23830aef1b466c830
-ARG JJ_SHA256=bde9d8cf39663db78701c6f74b137d5cbe327089ed93d75264815a3b2a18e752
+ARG OMP_SHA256=cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
+ARG JJ_SHA256=7de9194d37b14ff2c1dc9271fbfb1f72622653a686feb7f83e80c229d207e565
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -161,9 +170,9 @@ ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45
 # 2026-11-22T16:38:25Z, and a bump reads that list again. The runtime stage exports it as
 # LEGION_LEAK_CHECK_TAG, which
 # is where the launcher and each role's shim read it. Go holds the same tag once more:
-# ghReadsProvenCheck in packages/daemon/cmd/legion/gh_reads.go, the check `legion gh`'s list of
-# reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal, so
-# a bump moves both, by the steps ghReadsProvenCheck's comment gives.
+# ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
+# of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
+# so a bump moves both, by the steps that constant's comment gives.
 ARG LEAK_CHECK_TAG=leak-check-v33
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
@@ -600,15 +609,17 @@ COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # a 404 from the file proxy and falls through to the public proxy, while the `.info`, `.mod` and
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
-# The download also fetches from sum.golang.org the go.mod sums go.work.sum lacks, into the cache's
-# sumdb directory (240 lines and 487 files on 2026-11-22), and those tiles and lookups differ with
-# the hour they are read. So the RUN deletes that directory too: the cache it ships is then the same
-# bytes for the same module files, and the runtime stage's layer of it, with every layer after it,
-# is reused rather than built and pushed again on every build. A pod's go reads this cache only
-# through GOPROXY's file proxy, and a go asks a proxy for the checksum database at
-# <proxy>/sumdb/<name>/supported, which this cache has never held. A go whose own GOMODCACHE is the
-# image's (`docker run`, with no pod's GOMODCACHE) reads it as its checksum cache, and without it
-# fetches from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
+# The root go.work.sum and the two modules' go.sum files hold every checksum this download needs.
+# The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
+# asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
+# the check has not yet run on, a missing checksum can make the download fetch into that directory
+# tiles and lookups that differ with the hour they are read, so the RUN still deletes it: the
+# cache it ships is then the same bytes for the same module files, and the runtime stage's layer of
+# it, with every layer after it, is reused. A pod's go reads this cache only through GOPROXY's file
+# proxy, and a go asks a proxy for the checksum database at <proxy>/sumdb/<name>/supported, which
+# this cache has never held. A go whose own GOMODCACHE is the image's (`docker run`, with no pod's
+# GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
+# from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
 RUN go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
