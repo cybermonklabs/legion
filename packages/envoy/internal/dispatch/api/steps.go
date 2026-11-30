@@ -63,26 +63,44 @@ import (
 // putIssueStepRatingV2, putIssueStepExperimentV2), and so does the commits write at both of its
 // paths (putIssueStepCommits).
 
+// stepIdentityInput is what every step body names of its run beside its own fields: the writer,
+// and the run's identity, its task, step, kind, role, type, agent and generation, which a first
+// write of the run names to make its record. A field the body leaves out, or sends null or "",
+// states nothing. The kind's enum tag is the words of contracts' STEP_KINDS, which a tag cannot
+// name; TestTheStepRouteNamesContractsWords holds it to those.
+type stepIdentityInput struct {
+	Actor      *model.Actor `json:"actor"`
+	Task       *string      `json:"task"`
+	Step       *int         `json:"step"`
+	Kind       *string      `json:"kind" enum:"step,retro,merge"`
+	Role       *string      `json:"role"`
+	Type       *string      `json:"type"`
+	Agent      *string      `json:"agent"`
+	Generation *int64       `json:"generation"`
+}
+
+// identityWrite is the write of the identity input states, each field as the body sent it, which
+// the write of each step body adds its own fields to.
+func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
+	return workflowstore.StepWrite{
+		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
+		Generation: input.Generation, Place: input.Step,
+	}
+}
+
 // stepRecordInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
-// writer, and each field of the run the write states. A field the body leaves out, or sends null
-// or "", states nothing, so the write leaves it to the write that knows it. A first write of a run
-// names its task, step, kind, role and generation. returned_to 0 is place 0 and states it, and
-// answers [] states a run whose agent made no call (workflowstore.StepWrite). The enum tags are the
-// words of contracts' STEP_KINDS and STEP_RESULTS, which a tag cannot name;
-// TestTheStepRouteNamesContractsWords holds them to those.
+// writer and the run's identity (stepIdentityInput), and each other field of the run the write
+// states. A field the body leaves out, or sends null or "", states nothing, so the write leaves it
+// to the write that knows it. A first write of a run names its task, step, kind, role and
+// generation. returned_to 0 is place 0 and states it, and answers [] states a run whose agent made
+// no call (workflowstore.StepWrite). The result's enum tag is the words of contracts'
+// STEP_RESULTS, which a tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
-	Actor      *model.Actor       `json:"actor"`
-	Task       *string            `json:"task"`
-	Step       *int               `json:"step"`
-	Kind       *string            `json:"kind" enum:"step,retro,merge"`
-	Role       *string            `json:"role"`
-	Type       *string            `json:"type"`
-	Agent      *string            `json:"agent"`
+	stepIdentityInput
 	Session    *string            `json:"session"`
 	Model      *string            `json:"model"`
 	SetModel   *string            `json:"set_model"`
 	Answers    *[]stepAnswerInput `json:"answers"`
-	Generation *int64             `json:"generation"`
 	StartedAt  *time.Time         `json:"started_at"`
 	EndedAt    *time.Time         `json:"ended_at"`
 	Result     *string            `json:"result" enum:"passed,failed,stopped"`
@@ -103,12 +121,10 @@ type stepAnswerInput struct {
 // shares with the rating route's body, which adds the rating and its reason to it, and with the
 // experiment route's body, which adds the experiment and the variant.
 func (input stepRecordInput) write() workflowstore.StepWrite {
-	write := workflowstore.StepWrite{
-		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
-		Session: input.Session, Model: input.Model, SetModel: input.SetModel, Result: input.Result,
-		Report: input.Report, Generation: input.Generation, Place: input.Step, ReturnedTo: input.ReturnedTo,
-		StartedAt: input.StartedAt, EndedAt: input.EndedAt,
-	}
+	write := input.identityWrite()
+	write.Session, write.Model, write.SetModel = input.Session, input.Model, input.SetModel
+	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
+	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
 	if input.Answers != nil {
 		answers := make([]workflowstore.StepAnswer, len(*input.Answers))
 		for index, answer := range *input.Answers {
@@ -138,22 +154,15 @@ type stepExperimentInput struct {
 }
 
 // stepCommitsInput is the body PUT /issues/{key}/steps/{id}/commit-set takes at /api/v1 and at
-// /api/v2: the writer, the commits the run's task's head was at when the run started and when it
-// ended, the block id of the CI check a fix run fixes, and the run's identity, which makes the
-// record where its start and end have not landed yet. A field the body leaves out, or sends null
-// or "", states nothing. The kind's enum is the step route's (TestTheStepRouteNamesContractsWords).
+// /api/v2: the writer and the run's identity (stepIdentityInput), which makes the record where its
+// start and end have not landed yet, and the commits the run's task's head was at when the run
+// started and when it ended, with the block id of the CI check a fix run fixes. A field the body
+// leaves out, or sends null or "", states nothing.
 type stepCommitsInput struct {
-	Actor       *model.Actor `json:"actor"`
-	StartCommit *string      `json:"start_commit"`
-	EndCommit   *string      `json:"end_commit"`
-	FixCheck    *string      `json:"fix_check"`
-	Task        *string      `json:"task"`
-	Step        *int         `json:"step"`
-	Kind        *string      `json:"kind" enum:"step,retro,merge"`
-	Role        *string      `json:"role"`
-	Type        *string      `json:"type"`
-	Agent       *string      `json:"agent"`
-	Generation  *int64       `json:"generation"`
+	stepIdentityInput
+	StartCommit *string `json:"start_commit"`
+	EndCommit   *string `json:"end_commit"`
+	FixCheck    *string `json:"fix_check"`
 }
 
 // putIssueStep writes one run of one step of an issue and answers its record as it stands after
@@ -278,11 +287,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.writeIssueStep(w, r, workflowstore.StepWrite{
-		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
-		Generation: input.Generation, Place: input.Step,
-		StartCommit: input.StartCommit, EndCommit: input.EndCommit, FixCheck: input.FixCheck,
-	}, actor, key, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+	write := input.identityWrite()
+	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
+	s.writeIssueStep(w, r, write, actor, key, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(input, commitsHeld(input, stored), noSetterRecorded, "")
 	})
 }

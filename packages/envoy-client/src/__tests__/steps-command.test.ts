@@ -50,6 +50,9 @@ const implementer: StepRecord = {
   rating_reason: null,
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 /** The tester's run of step 3, still running: no end, no result, and no session or model, which
@@ -78,6 +81,9 @@ const tester: StepRecord = {
   rating_reason: null,
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 /**
@@ -108,6 +114,9 @@ const mergedByGitHub: StepRecord = {
   rating_reason: null,
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 /** The docs task's first run, which started before any run of task default. */
@@ -135,6 +144,9 @@ const docsDraft: StepRecord = {
   rating_reason: null,
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 /** A second run of a review of another task, sent back to step 1 of that task. */
@@ -162,6 +174,9 @@ const docsReview: StepRecord = {
   rating_reason: null,
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 /** The implementer's retro of LEG-1, which rated the plan: a retro is the one kind of run that
@@ -190,6 +205,9 @@ const ratedRetro: StepRecord = {
   rating_reason: "The plan fit the work; the review sent it back once.",
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 /** A merger's run that failed and sent its task back to place 0, the retro: a destination of 0
@@ -218,6 +236,9 @@ const mergeSentBack: StepRecord = {
   rating_reason: null,
   experiment: null,
   variant: null,
+  start_commit: null,
+  end_commit: null,
+  fix_check: null,
 };
 
 const config = {

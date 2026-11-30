@@ -76,6 +76,7 @@ const ratedOnce: FinishedIssue = {
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
+  fixes: 0,
 };
 
 /** INFRA-11's plan: its owner's, in three tasks, each after the one before it. The first task is
@@ -109,6 +110,7 @@ const unrated: FinishedIssue = {
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
+  fixes: 0,
 };
 
 /** Three retros, so three ratings, in the order the retros ran: neither by score (4, 2, 5) nor by
@@ -160,6 +162,7 @@ const neverRan: FinishedIssue = {
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
+  fixes: 0,
 };
 
 /** A finished issue whose time Dispatch cannot count: a plan and a rating, a start and an end,
@@ -215,6 +218,7 @@ const otherProject: FinishedIssue = {
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   experiment: null,
   variant: null,
+  fixes: 0,
 };
 
 const config = {

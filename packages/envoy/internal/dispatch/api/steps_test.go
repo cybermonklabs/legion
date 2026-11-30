@@ -779,7 +779,7 @@ func issueRecordWrites() []issueRecordWrite {
 			},
 			landed: func(t *testing.T, handler http.Handler, issue string) {
 				t.Helper()
-				if read := stepOf(t, handler, issue, committed); held(read.StartCommit) != headX || held(read.FixCheck) != "k-ci" {
+				if read := stepOf(t, handler, issue, committed); ptrText(read.StartCommit) != headX || ptrText(read.FixCheck) != "k-ci" {
 					t.Errorf("the run read back is %s, want start_commit %s and fix_check k-ci", asJSON(t, read), headX)
 				}
 			},

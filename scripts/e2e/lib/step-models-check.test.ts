@@ -437,6 +437,9 @@ describe("step-models-check.sh", () => {
       rating_reason: null,
       experiment: null,
       variant: null,
+      start_commit: null,
+      end_commit: null,
+      fix_check: null,
       ...fields,
     });
     const implementation = (
