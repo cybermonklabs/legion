@@ -184,6 +184,8 @@ export const realStackReasons: Record<string, string> = {
     "the answer is a write; approval is the server's computation; the withdrawal is the server's",
   "inbox-stability.e2e.ts":
     "rows move because writes land elsewhere and arrive live under the reader's hand",
+  "inbox-thread-order.e2e.ts":
+    "the test seeds comment, message and ask replies and read marks on the server, then drives the Inbox over its live thread list and reply reads, which no committed recording holds",
   "inbox-thread-pane.e2e.ts":
     "opens the document's live room; the reply is delivered and re-read; the session's turn comes from the relay",
   "inbox-threads.e2e.ts":
