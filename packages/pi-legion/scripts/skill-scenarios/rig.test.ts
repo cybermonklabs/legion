@@ -2643,7 +2643,8 @@ test("start_dispatch gives only comment worlds the batch's listener and NATS", (
   mkdirSync(path.dirname(harness), { recursive: true });
   mkdirSync(path.dirname(binary), { recursive: true });
   mkdirSync(path.join(dir, "logs"));
-  writeFileSync(tokenFile, "batch-token\n");
+  const token = fixtureSecret("batch");
+  writeFileSync(tokenFile, `${token}\n`);
   writeFileSync(
     services,
     `ENVOY_URL=http://127.0.0.1:1234\nENVOY_NATS_URL=nats://127.0.0.1:5678\nENVOY_TOKEN_FILE=${tokenFile}\n`
@@ -2658,7 +2659,7 @@ DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE=fake-token-file exec "$DISPATC
   writeFileSync(
     binary,
     `#!/usr/bin/env bash
-[ "$ENVOY_TOKEN" = batch-token ] && [ -z "\${ENVOY_ACCOUNT_TOKEN_FILE+x}" ] &&
+[ "$ENVOY_TOKEN" = "${token}" ] && [ -z "\${ENVOY_ACCOUNT_TOKEN_FILE+x}" ] &&
   [ "$NATS_URLS" = nats://127.0.0.1:5678 ] && [ -z "\${DISPATCH_NATS_DISABLED+x}" ] &&
   echo 'batch bearer and NATS'
 `,

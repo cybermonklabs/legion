@@ -30,6 +30,7 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 }
 
 func TestDecodeMergedCarriesItsBase(t *testing.T) {
+	t.Parallel()
 	const base = "legion/ACME-0"
 	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
 		mergedEventEnvelope(t, "stacked-merge", map[string]any{
