@@ -3,11 +3,11 @@
  * reads: values the server enforces, the clients refuse on, and `scripts/gen-go.ts` emits into
  * Go, so each is one literal rather than a server string and a client pattern that can drift
  * apart. Other readers take some of them: `packages/envoy-client` and `packages/pi-envoy`, and
- * `dispatch-tools.ts`, which reads `SPEC_CHECK_OBSERVED_MAX`. The ones the dashboard reads are
- * in `dispatch-api-constants.ts`, which builds no schema either, and this module takes from it
- * only the types it derives from them. A new constant of the API contract goes there as well,
- * and not here: what stays here is what the dashboard has not needed yet, and each moves there
- * the first time it does.
+ * `dispatch-tools.ts`, which reads `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`.
+ * The ones the dashboard reads are in `dispatch-api-constants.ts`, which builds no schema
+ * either, and this module takes from it only the types it derives from them. A new constant of
+ * the API contract goes there as well, and not here: what stays here is what the dashboard has
+ * not needed yet, and each moves there the first time it does.
  */
 import type {
   ASK_TURNS,
@@ -89,6 +89,13 @@ export const SPEC_CHECK_OBSERVED_START = 500;
  *  `contracts.SpecCheckObservedEnd`. */
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
+
+/**
+ * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
+ * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
+ * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
+ */
+export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
