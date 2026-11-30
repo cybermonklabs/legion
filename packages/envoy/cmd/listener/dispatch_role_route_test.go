@@ -719,8 +719,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		const role = "route-released-taken"
 		holder := rig.register(t, "ses_route_released_taken_a", "Holder A")
 		rig.claim(t, holder.id, role)
-		// Whatever the listener answered: before Dispatch waited for a holder the listener kept
-		// the send for the role's next holder, and now Dispatch sends it again until one holds it.
+		// Check receipt across the holder gap without depending on the first send's status.
 		message, _ := sendAfterRelease(t, role, "Taken message")
 		next := rig.register(t, "ses_route_released_taken_b", "Holder B")
 		rig.claim(t, next.id, role)

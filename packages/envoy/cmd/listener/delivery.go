@@ -871,12 +871,12 @@ var roleLaneRefusalLines = roleForwardRefusalLines{
 
 // refusedRoleForwardOutcome is what a forward to a role's holder that beforeForward refused is
 // owed, for either path that makes one: the role lane (roleTopicDelivery) and the kept lane's
-// drain (keptRoleForwardAllowed). An echo of the holder's own message is skipped and a copy it
+// drain (keptRoleRefusalReport). An echo of the holder's own message is skipped and a copy it
 // already took is a dedupe, each counted and logged at INFO and neither reported to its sender; a
 // payload its delivery modes do not take, and one whose mode cannot be read, are failed, counted,
 // logged at failedLevel and answered with the delivery_failed a stale holder is answered with: the
 // lane logs them at WARN, and the drain at ERROR for a copy whose end tells no one
-// (keptRoleForwardAllowed). extra is what the path adds to every line of its own, the drain's role
+// (keptRoleRefusalReport). extra is what the path adds to every line of its own, the drain's role
 // among them.
 func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, failedLevel slog.Level, extra ...slog.Attr) deliveryOutcome {
 	outcome := deliveryOutcome{sessionID: sessionID}
