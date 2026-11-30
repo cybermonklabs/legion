@@ -3133,7 +3133,8 @@ delete from outbox where kind = 'notice' and payload->>'kind' = 'base-merged' an
 ```
 
 Then start the release before.
-The delete costs the architect of each deleted notice its wake for that merge: it makes the reads of its rule for stacked work at that issue's acceptance.
+The delete costs the architect of each deleted notice its wake for that merge.
+Under the release before, an architect has no rule for stacked work, so whoever rolls back checks each stacked issue still in `accepting` by hand until the roll-forward; after the roll-forward, the rule's `Chain` clause covers that issue at its acceptance.
 This change writes no column and runs no migration, so no dump and no `alter table` belong here.
 
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
