@@ -40,9 +40,10 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // `legion git-credential` helper read the tokens the daemon holds now. It walks a snapshot of the
 // watch (trackedProcesses), takes each pane's role from its claim token (claim.Token.Role),
 // skipping a token that names no role, and renders a tree pane's credential for the pane's own
-// repository: the one its launch minted the write token for, recorded on the tracked entry. For a
-// tree pane adopted after a restart, whose launch the runtime never saw, the repository is the one
-// the claim's issue works, read from the daemon's own state (Options.ClaimRepository).
+// repository: the one its launch built the gh bundle for, whose directory (ghconfig.RouteDir) is
+// the bundle's default, recorded on the tracked entry. For a tree pane adopted after a restart,
+// whose launch the runtime never saw, the repository is the one the claim's issue works, read
+// from the daemon's own state (Options.ClaimRepository).
 //
 // The controller's bundle is fetched by owner instead (Options.ControllerCredential), the default
 // its launch recorded: it works no repository, so a bundle asked for by repository would take its

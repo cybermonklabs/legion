@@ -1915,10 +1915,10 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // bounds, and over served, the rename rule's answer of whether a repository is served
 // (repositories.servesRepository), with gh, the real gh boot resolved
 // (daemonTools), the one each pane's `legion gh` runs, and the repository each claim's issue
-// works (claimRepository over the workflow's repository), which a pane adopted after a restart
-// holds its write token for; a daemon with no GitHub Apps hands the runtime none, and its panes
-// hold no gh files. deployed is plan.deploymentApps. The private server's environment is scrubbed
-// before anything is launched on it.
+// works (claimRepository over the workflow's repository), which an adopted pane's gh bundle is
+// built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon with no GitHub
+// Apps hands the runtime none, and its panes hold no gh files. deployed is plan.deploymentApps.
+// The private server's environment is scrubbed before anything is launched on it.
 func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
 	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
@@ -1955,9 +1955,10 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 // claimRepository is the repository a claim's issue works: the claim's issue (issueOf, the
 // daemon's own claims; a token spells its issue lowercased), then the repository it works
 // (repository, the workflow's issueRepository: its record's, or, for an issue the workflow does
-// not record, the one kept for it at its first launch). It is what a tmux pane adopted after a
-// restart holds its write token for (tmux.Options.ClaimRepository), the repository its launch was
-// minted for, read from the daemon's own state and nothing a pane can write.
+// not record, the one kept for it at its first launch). It is the repository the gh bundle of a
+// tmux pane adopted after a restart is built for (tmux.Options.ClaimRepository), whose directory
+// (ghconfig.RouteDir) is the bundle's default as at its launch, read from the daemon's own state
+// and nothing a pane can write.
 func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Token) (ghrepo.Repository, error) {
 	return func(ctx context.Context, token claim.Token) (ghrepo.Repository, error) {

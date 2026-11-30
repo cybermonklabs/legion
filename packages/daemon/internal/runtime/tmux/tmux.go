@@ -84,10 +84,10 @@ type Options struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
-	// is a fresh memo (appauth.Bundles) of one directory of gh files per owner account the role's
-	// App is installed on (appauth.RoleCredential). A launch takes one and asks it for the pane's
-	// role and repository, and writes the bundle under the claim's root (runtime.GHConfigDir), the
-	// pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// is a fresh memo (appauth.Bundles) of the bundles appauth.GitHubCredential builds, whose doc
+	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository,
+	// and writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
+	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
 	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
 	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
 	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
@@ -106,10 +106,10 @@ type Options struct {
 	GH string
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
-	// workflow does not record): the repository whose write token a pane's gh bundle holds, in
-	// its owner's directory. The refresher asks it for a tree pane the runtime adopted after a
-	// restart, whose launch's repository it never saw, and never reads that from the pane's gh
-	// directory, which the pane's own user can write. Required with GitHubBundles.
+	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
+	// (ghconfig.RouteDir) is the bundle's default. The refresher asks it for a tree pane the
+	// runtime adopted after a restart, whose launch's repository it never saw, and never reads that
+	// from the pane's gh directory, which the pane's own user can write. Required with GitHubBundles.
 	ClaimRepository func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	// Launchers are how a pane runs each harness the daemon resolved at boot (Launcher), by backend:
 	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
@@ -262,13 +262,14 @@ type Runtime struct {
 
 // trackedProcess is one watched process: its locator, the issue it works on when the runtime
 // opened it (empty for one it adopted, whose window is then not offered to later panes),
-// ghRepo, the repository its launch minted the gh bundle's write token for: its spec's, or the
-// zero Repository for a launch on no repository and for the controller, whose bundle is
-// read-only throughout; and ghDefault, the default owner its launch wrote, whose directory is
-// the pane's GH_CONFIG_DIR, which is what a controller's refresh asks its bundle for
-// (Options.ControllerCredential). An adopted tree pane's repository is the daemon's record of
-// its claim (Options.ClaimRepository); an adopted controller's default is the first owner,
-// sorted, as its launch took it, since the launch this runtime never saw recorded nothing here.
+// ghRepo, the repository its launch built the gh bundle for, whose directory (ghconfig.RouteDir)
+// is the bundle's default: its spec's, or the zero Repository for a launch on no repository and
+// for the controller, whose bundle is asked for by owner; and ghDefault, the default owner its
+// launch wrote, whose directory is the pane's GH_CONFIG_DIR, which is what a controller's refresh
+// asks its bundle for (Options.ControllerCredential). An adopted tree pane's repository is the
+// daemon's record of its claim (Options.ClaimRepository); an adopted controller's default is the
+// first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
+// nothing here.
 type trackedProcess struct {
 	locator   runtime.Locator
 	issue     string
@@ -638,9 +639,10 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-// track watches the process a launch opened: the issue it works, the repository its gh bundle's
-// write token was minted for, and the default owner that bundle was written with. A record this
-// runtime already made of the same incarnation stands, since it is the launch's own.
+// track watches the process a launch opened: the issue it works, the repository its launch
+// built the gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default, and the
+// default owner that bundle was written with. A record this runtime already made of the same
+// incarnation stands, since it is the launch's own.
 func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()

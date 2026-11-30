@@ -660,7 +660,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Conns, opts.StreamURL, opts.Store = listener, address, st
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, opts.DeploymentApps)
+		app, err := appauth.AppRoleFor(role, nil)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}

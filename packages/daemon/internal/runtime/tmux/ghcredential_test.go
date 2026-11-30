@@ -49,11 +49,11 @@ func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
 
-// staticCredential is the credential of the runtime's bundles (bundlesOf) in every test that needs
-// one: a bundle of the two owners acme and sjawhar (and repo's own, when it is another), the
-// role's App's token for repo's owner (appauth.AppRoleFor) in that owner's directory — acme when
-// repo is the zero Repository — and each other owner's own lease in its own, rendered as gh's
-// files with a fixed expiry.
+// staticCredential is the credential of the runtime's bundles (appauth.BundlesOf) in every test
+// that needs one: a bundle of the two owners acme and sjawhar (and repo's own, when it is
+// another), the role's App's token for repo's owner (appauth.AppRoleFor) in that owner's
+// directory — acme when repo is the zero Repository — and each other owner's own lease in its
+// own, rendered as gh's files with a fixed expiry.
 func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	app, err := appauth.AppRoleFor(role, nil)
 	if err != nil {
@@ -94,21 +94,13 @@ type fakeServerRuntime struct {
 	argvs [][]string
 }
 
-// bundlesOf is the bundle source over credential for a deployment that defines no role of its own
-// (appauth.BundlesOf), nil for none: a runtime given nil holds no gh files.
-func bundlesOf(credential appauth.RoleCredential) func() *appauth.Bundles {
-	if credential == nil {
-		return nil
-	}
-	return appauth.BundlesOf(credential)
-}
-
 func newFakeServerRuntime(t *testing.T, credential appauth.RoleCredential, log *slog.Logger) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, credential, log, nil)
 }
 
 // newFakeServerRuntimeWith is newFakeServerRuntime over the Options change makes, when not nil.
+// A nil credential is a runtime with no bundle source, whose panes hold no gh files.
 func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
 	t.Helper()
 	bin := t.TempDir()
@@ -119,8 +111,11 @@ func newFakeServerRuntimeWith(t *testing.T, credential appauth.RoleCredential, l
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
-		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: bundlesOf(credential), ControllerCredential: staticControllerCredential,
+		Executable: func() (string, error) { return "/opt/legion", nil }, ControllerCredential: staticControllerCredential,
 		GH: fakeGH, ClaimRepository: acmeWidgets, Log: log,
+	}
+	if credential != nil {
+		opts.GitHubBundles = appauth.BundlesOf(credential)
 	}
 	if change != nil {
 		change(&opts)
@@ -386,7 +381,7 @@ func TestNewRefusesACredentialFunctionWithoutTheRealGh(t *testing.T) {
 			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 			AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
-			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: bundlesOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
+			Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential), GH: gh, ClaimRepository: acmeWidgets,
 		})
 		if err == nil || !strings.Contains(err.Error(), "real gh") {
 			t.Errorf("New with GH %q = %v, want a refusal naming the real gh", gh, err)
@@ -407,7 +402,7 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	var logs strings.Builder
 	r := &Runtime{
 		stateDir:             t.TempDir(),
-		newGitHubBundles:     bundlesOf(staticCredential),
+		newGitHubBundles:     appauth.BundlesOf(staticCredential),
 		controllerCredential: staticControllerCredential,
 		log:                  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		tracked:              map[string]*trackedProcess{},
@@ -501,7 +496,7 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseHostsAreStale(t *testing.T) {
 	// the owner of the pane's own repository is refused the same way; their siblings are still refreshed, each only
 	// for the owner that turned.
 	logs.Reset()
-	r.newGitHubBundles = bundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		switch role {
 		case claim.RoleTester:
 			return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
@@ -574,7 +569,7 @@ func TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory(t *testing.
 	controller := claim.ControllerToken("omp")
 	r := &Runtime{
 		stateDir:             t.TempDir(),
-		newGitHubBundles:     bundlesOf(staticCredential),
+		newGitHubBundles:     appauth.BundlesOf(staticCredential),
 		controllerCredential: staticControllerCredential,
 		claimRepository: func(_ context.Context, token claim.Token) (ghrepo.Repository, error) {
 			asked = append(asked, token)
@@ -644,7 +639,7 @@ func TestAControllerPaneIsRefreshedForTheOwnerItsLaunchRecorded(t *testing.T) {
 	// which sorts before it.
 	r := &Runtime{
 		stateDir: t.TempDir(),
-		newGitHubBundles: bundlesOf(func(context.Context, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+		newGitHubBundles: appauth.BundlesOf(func(context.Context, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
 			return ghconfig.Bundle{}, errors.New("the controller's bundle is not asked for by repository")
 		}),
 		controllerCredential: func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
@@ -859,7 +854,7 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		log:                  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		tracked:              map[string]*trackedProcess{},
 	}
-	r.newGitHubBundles = bundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		app, err := appauth.AppRoleFor(role, nil)
 		if err != nil {
 			return ghconfig.Bundle{}, err

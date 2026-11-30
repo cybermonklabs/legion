@@ -715,9 +715,8 @@ type launchGitHubCredential struct {
 // this launch and by the refresh of the pane it opens (refreshGitHubCredentials): it works no
 // repository, and the launch asks for no owner, which takes the first owner the project serves,
 // sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
-// records no repository for names none either, and gets a bundle that holds the role's own
-// leases as any other pane's does, its default the first owner the mint answered for, sorted
-// (appauth.RoleCredential).
+// records no repository for names none either, and gets the bundle appauth.GitHubCredential
+// builds for a call that names no repository.
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).
@@ -772,11 +771,11 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 // openPane puts the pane on the server, its caller holding the launch lock: into the window of a
 // pane of the same issue — or, for the controller, of the controller's own window — that still
 // verifies as its recorded process, else into a new window named for it (windowKey). The pane is
-// recorded — its incarnation read, the process watched with the repository its launch minted the
-// gh bundle's write token for (the zero Repository for none) and ghDefault, the bundle's default
-// owner, whose directory is the pane's GH_CONFIG_DIR ("" for a pane holding no gh files) — before
-// the lock is released, so the next spawn on the issue can share its window and no orphan sweep
-// mistakes it for one.
+// recorded — its incarnation read, the process watched with the repository its launch built the
+// gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default (the zero Repository
+// for none), and ghDefault, the bundle's default owner, whose directory is the pane's
+// GH_CONFIG_DIR ("" for a pane holding no gh files) — before the lock is released, so the next
+// spawn on the issue can share its window and no orphan sweep mistakes it for one.
 func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)

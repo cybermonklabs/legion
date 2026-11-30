@@ -24,27 +24,9 @@ import (
 // DEFAULT_OWNER_NOT_INSTALLED (internal/api's controllerGitHubCredential).
 var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App is installed on")
 
-// RoleCredential is a role's GitHub credential files for repo: a gh bundle (ghconfig.Bundle), at
-// most one directory of gh files per owner account the role's GitHub App is installed on, each
-// holding that account's installation lease asked for at the role's own permissions — the
-// implement App's write set, the review App's review set — and cut to what that installation is
-// granted; a token reaches every repository its installation holds, since the daemon names it no
-// repository (INFRA-2543). The bundle's default, which GH_CONFIG_DIR names, is the directory repo
-// routes to (ghconfig.RouteDir): its recorded owner's, or, for a repository a configured rename
-// moved, the directory of the owner it moved to. That is the whole of what repo decides: a role's
-// bundle reaches every repository its App reaches on each owner it holds a directory for.
-//
-// The daemon's is GitHubCredential, and no runtime calls it: a walk's memo does (Bundles.Bundle),
-// which a runtime takes from its bundle source (GitHubBundles) for each walk of its refresher and
-// each launch, and a test's stub stands in for it through BundlesOf. The runtime writes the bundle
-// under the agent's bundle root (LEGION_GH_OWNERS_DIR) and rewrites it at each walk from a fresh
-// memo of that source, asked for the same repository, so a lease the Manager re-mints near its
-// expiry reaches the agent. A call that names no repository takes the first owner the mint
-// answered for, sorted, as its default, which is what a tmux tree pane whose claim the daemon
-// records no repository for gets; its directories hold the role's own leases as any other call's
-// do. A controller's bundle is no call of this at all, at its launch as at its refresh: it comes
-// from ControllerCredential, which answers by owner and is the one bundle of reading leases. A
-// call for an App installed on no account that names no repository is runtime.ErrNoGitHubOwner.
+// RoleCredential is a role's gh bundle for repo. The daemon's is GitHubCredential, whose doc is
+// the contract; a runtime reaches it only through a walk's memo (Bundles.Bundle), and a test's
+// stub through BundlesOf.
 type RoleCredential func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
 // GitHubCredential is the one function every role's gh files come from (RoleCredential)
@@ -167,8 +149,7 @@ func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames g
 // own, each keying a role by the App AppRoleFor gives it among Legion's roles: a test's source
 // over a stub of its own. The memo refuses any other role (ErrRoleNotDefined) before credential
 // is asked, so a stub that answers a role of the deployment's is refused rather than keyed by
-// an App its stub may not mint it as. The daemon's source is GitHubBundles, whose memos key a
-// role over the deployment's roles its credential answers for.
+// an App its stub may not mint it as.
 func BundlesOf(credential RoleCredential) func() *Bundles { return bundlesOver(credential, nil) }
 
 // bundlesOver is the source of memos over credential, each keying a role by the App AppRoleFor
