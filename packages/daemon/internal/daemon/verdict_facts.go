@@ -86,7 +86,7 @@ func (w *workflowRuntime) recordLegionReview(ctx context.Context, tx pgx.Tx, fac
 	if !w.namesVerdictRepository(fact.Repo) || !fact.Decides() || fact.Author == w.reviewAppLogin {
 		return nil
 	}
-	pr, err := ghrepo.Under(w.renames(), fact.Repo, func(name string) (*record.PullRequest, error) {
+	pr, err := ghrepo.Under(w.repositories.renames, fact.Repo, func(name string) (*record.PullRequest, error) {
 		return w.records.PullRequestByNumber(ctx, tx, name, fact.Number)
 	})
 	if err != nil || pr == nil {
@@ -120,7 +120,7 @@ func (w *workflowRuntime) recordDismissal(ctx context.Context, tx pgx.Tx, fact i
 		return nil
 	}
 	repo, issue := fact.Repo, ""
-	pr, err := ghrepo.Under(w.renames(), fact.Repo, func(name string) (*record.PullRequest, error) {
+	pr, err := ghrepo.Under(w.repositories.renames, fact.Repo, func(name string) (*record.PullRequest, error) {
 		return w.records.PullRequestByNumber(ctx, tx, name, fact.Number)
 	})
 	if err != nil {

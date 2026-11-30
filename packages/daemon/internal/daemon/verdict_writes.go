@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -225,11 +227,8 @@ func (v *verdictWriter) limitLeftLocked(owner string, budget githubrest.Budget, 
 }
 
 // entry is the verdict_repositories entry that names repository, compared without case as GitHub
-// compares names, and whether one does. A writer of no configuration names none.
+// compares names, and whether one does.
 func (v *verdictWriter) entry(repository string) (config.VerdictRepository, bool) {
-	if v == nil {
-		return config.VerdictRepository{}, false
-	}
 	for _, entry := range v.entries {
 		if strings.EqualFold(entry.Repository.String(), repository) {
 			return entry, true
@@ -242,9 +241,6 @@ func (v *verdictWriter) entry(repository string) (config.VerdictRepository, bool
 // project's records name (heardRepositories) and decodes the outside facts of
 // (intake.ConsumerSpec.VerdictRepositories).
 func (v *verdictWriter) repositories() []ghrepo.Repository {
-	if v == nil {
-		return nil
-	}
 	repositories := make([]ghrepo.Repository, 0, len(v.entries))
 	for _, entry := range v.entries {
 		repositories = append(repositories, entry.Repository)
@@ -338,11 +334,8 @@ func (v *verdictWriter) done(target verdictTarget) {
 // reads with no end: after the bound the read goes on, as it did before there was a writer. An
 // issue whose every pending write is queued on an owner GitHub's limit holds (heldAlone, ownerOf
 // naming a target's owner) has no write that can end within the bound, so the read waits on none
-// of them. A runtime with no writer waits on nothing, and so does a read of no issue.
+// of them. A read of no issue waits on nothing.
 func (v *verdictWriter) await(ctx context.Context, ownerOf func(ghrepo.Repository) string, issues ...string) (bool, error) {
-	if v == nil {
-		return true, nil
-	}
 	bound := time.NewTimer(v.bound)
 	defer bound.Stop()
 	for {
@@ -407,11 +400,8 @@ func (v *verdictWriter) markForeign(repository string, number int) bool {
 // fact's commit (store.OnCommit), registered before the workflow's own ask for a read of the same
 // issue, so the read waits for the write. A repository no verdict entry names (verdictEntry) asks
 // nothing, since its write would write nothing and its issue's reads would wait on it; so does a
-// repository name that does not parse, which is logged, and a runtime with no writer.
+// repository name that does not parse, which is logged.
 func (w *workflowRuntime) queueVerdictWrite(issue, repo string, number int, head string) {
-	if w.verdicts == nil {
-		return
-	}
 	repository, err := ghrepo.Parse("the repository of a legion-verdict write", repo)
 	if err != nil {
 		w.log.Warn("verdict: a write of legion-verdict names no repository, so nothing is written", "repository", repo, "pull_request", number, "head", head, "error", err)
@@ -434,18 +424,17 @@ func (w *workflowRuntime) verdictEntry(repository ghrepo.Repository) (config.Ver
 	if entry, ok := w.verdicts.entry(w.repositories.serving(repository).String()); ok {
 		return entry, true
 	}
-	if partner, renamed := w.renames().Partner(repository.String()); renamed {
+	if partner, renamed := w.repositories.renames.Partner(repository.String()); renamed {
 		return w.verdicts.entry(partner.String())
 	}
 	return config.VerdictRepository{}, false
 }
 
 // namesVerdictRepository is whether repo, the name a webhook fact carries, is a verdict
-// repository under any of its names (verdictEntry). A name that does not parse is none, and so is
-// every name for a runtime with no writer.
+// repository under any of its names (verdictEntry). A name that does not parse is none.
 func (w *workflowRuntime) namesVerdictRepository(repo string) bool {
 	repository, err := ghrepo.Parse("the repository of a webhook fact", repo)
-	if err != nil || w.verdicts == nil {
+	if err != nil {
 		return false
 	}
 	_, ok := w.verdictEntry(repository)
@@ -455,7 +444,8 @@ func (w *workflowRuntime) namesVerdictRepository(repo string) bool {
 // writeVerdicts makes each write queued, one at a time and oldest first, until ctx ends. A write
 // that fails - GitHub's error, a token that could not be minted - is logged and not made again
 // here: the writers' sweep, at boot and every 10 minutes, writes each open head again. A write
-// GitHub refuses for its rate limit holds the limit on the write's owner and the budget GitHub
+// GitHub answered 401 drops the implement App's leases on its owner first (forgetRefusedLease). A
+// write GitHub refuses for its rate limit holds the limit on the write's owner and the budget GitHub
 // names (heldVerdictLimit) and goes back to the front of its queue (verdictWriter.retry). The
 // writer takes no write on an owner while a limit there stands, and makes the writes of every
 // other owner meanwhile (verdictWriter.next): GitHub warns that calls made through a limit can
@@ -483,10 +473,23 @@ func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 			"repository", target.repository.String(), "pull_request", target.number, "head", target.head, "group", target.group) > 0:
 			w.verdicts.retry(target)
 		case err != nil && ctx.Err() == nil:
+			w.forgetRefusedLease(target.repository, err)
 			w.log.Warn(verdictWriteFailed, "repository", target.repository.String(), "pull_request", target.number, "head", target.head,
 				"group", target.group, "issue", target.issue, "error", err)
 		}
 		w.verdicts.done(target)
+	}
+}
+
+// forgetRefusedLease drops the implement App's leases on the owner GitHub serves repository under
+// (appauth.Forgetter) where err is GitHub's 401: the token was revoked, or its installation
+// removed, and a cached lease would meet the same refusal until it ends. The verdict token and the
+// read token are both the implement App's, and either's refusal drops both, so the next write or
+// pass of the sweep mints anew.
+func (w *workflowRuntime) forgetRefusedLease(repository ghrepo.Repository, err error) {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) && answer.Status == http.StatusUnauthorized {
+		w.forget.Forget(appauth.Implement, w.verdictOwner(repository))
 	}
 }
 

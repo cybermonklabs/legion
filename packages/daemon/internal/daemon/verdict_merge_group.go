@@ -35,12 +35,8 @@ func (h mergeGroupHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact
 // merge_group event's checks_requested asks for it, and so does the writers' sweep for each entry
 // of the repository's merge queue that has a group commit (queueEntries). overForeign is
 // writeDecided's. A repository no verdict entry names asks nothing, as it asks nothing of
-// queueVerdictWrite, and neither does a runtime with no writer. No merge-state read waits on it: a
-// group is no head an issue's reads are of.
+// queueVerdictWrite. No merge-state read waits on it: a group is no head an issue's reads are of.
 func (w *workflowRuntime) queueMergeGroupWrite(repository ghrepo.Repository, number int, group string, overForeign bool) {
-	if w.verdicts == nil {
-		return
-	}
 	if _, ok := w.verdictEntry(repository); !ok {
 		return
 	}

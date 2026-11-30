@@ -194,7 +194,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.served1(r)
-	if g.limited(w, r) {
+	if g.limited(w, r) || g.refusedToken(w, r) {
 		return
 	}
 	g.lists++
@@ -1167,6 +1167,37 @@ func TestTheWriterWaitsOutGitHubsRateLimitAndMakesTheWriteAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub answers 401 to a token that was revoked or whose installation was removed. A write or a
+// pass of the sweep that meets one drops the implement App's leases on the owner, the verdict
+// token's and the read token's, as the implement token's other callers do, so the next write mints
+// anew rather than meet the refusal again until the cached lease ends.
+func TestAVerdictCallGitHubAnswers401DropsTheImplementAppsLeases(t *testing.T) {
+	t.Parallel()
+	t.Run("a write", func(t *testing.T) {
+		t.Parallel()
+		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedApprovedOutside(sweptHead{widgets, 90, "out-1"}))
+		rig.github.mu.Lock()
+		rig.github.refuseTokenOnce = "GET /repos/acme/widgets/commits/out-1/check-runs"
+		rig.github.mu.Unlock()
+		rig.w.queueVerdictWrite("", "acme/widgets", 90, "out-1")
+		rig.written(t)
+		if dropped := rig.forgot.dropped(); !slices.Equal(dropped, []string{"implement acme"}) {
+			t.Fatalf("the leases dropped = %v, want the implement App's on acme once", dropped)
+		}
+	})
+	t.Run("a pass of the sweep", func(t *testing.T) {
+		t.Parallel()
+		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
+		rig.github.mu.Lock()
+		rig.github.refuseTokenOnce = "POST /graphql"
+		rig.github.mu.Unlock()
+		rig.swept(t)
+		if dropped := rig.forgot.dropped(); !slices.Equal(dropped, []string{"implement acme"}) {
+			t.Fatalf("the leases dropped = %v, want the implement App's on acme once", dropped)
+		}
+	})
 }
 
 // GitHub's rate limit stops the sweep as it stops the writer: a query of the open pull requests that

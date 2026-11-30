@@ -197,7 +197,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if pull.State != "open" {
 		return verdictDecision{head: head, kind: headOutside}, nil
 	}
-	if key, legion := legionHead(pull.Head.Ref, pull.HeadIn(w.repositories.serving(repository).String(), w.renames())); legion {
+	if key, legion := legionHead(pull.Head.Ref, pull.HeadIn(w.repositories.serving(repository).String(), w.repositories.renames)); legion {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
 			return w.otherProjectsHead(repository, number, key, head), nil
 		}
@@ -225,7 +225,7 @@ func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.Verdi
 	var decided verdictDecision
 	known, other := false, ""
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := ghrepo.Under(w.renames(), repository.String(), func(name string) (*record.PullRequest, error) {
+		pr, err := ghrepo.Under(w.repositories.renames, repository.String(), func(name string) (*record.PullRequest, error) {
 			return w.records.PullRequestByNumber(ctx, tx, name, number)
 		})
 		if err != nil {
@@ -385,15 +385,6 @@ func (e gitHubReadError) Unwrap() error { return e.err }
 func gitHubReadFailed(err error) bool {
 	var read gitHubReadError
 	return errors.As(err, &read)
-}
-
-// renames is the deployment's repository renames, none for a runtime a test builds with no
-// repositories.
-func (w *workflowRuntime) renames() ghrepo.Renames {
-	if w.repositories == nil {
-		return ghrepo.Renames{}
-	}
-	return w.repositories.renames
 }
 
 // noteOtherProject logs, once per pull request, that its head is another project's issue branch,

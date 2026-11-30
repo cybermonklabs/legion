@@ -259,7 +259,7 @@ type queueEntry struct {
 // whose configuration names no verdict repository sweeps nothing. Every GitHub call a pass makes
 // counts as callerVerdictSweep's in the rate reading.
 func (w *workflowRuntime) tickVerdictSweep(ctx context.Context) {
-	if w.verdicts == nil || len(w.verdicts.entries) == 0 {
+	if len(w.verdicts.entries) == 0 {
 		return
 	}
 	ctx = githubrate.WithCaller(ctx, callerVerdictSweep)
@@ -277,7 +277,8 @@ func (w *workflowRuntime) tickVerdictSweep(ctx context.Context) {
 }
 
 // sweepVerdicts is one pass of the writers' sweep over each verdict repository (sweepRepository).
-// A repository whose pass fails is logged, and the next pass reads it again. A repository whose
+// A repository whose pass fails is logged, and the next pass reads it again; one GitHub answered
+// 401 drops the implement App's leases on its owner first (forgetRefusedLease). A repository whose
 // pass GitHub's rate limit cut has the limit held on its owner in the budget GitHub named
 // (heldVerdictLimit), and one that a limit on its owner holds before a call (verdictLimitStands) is
 // logged as left to the next pass (verdictSweepHeld); the pass goes on with the others and ends
@@ -298,6 +299,7 @@ func (w *workflowRuntime) sweepVerdicts(ctx context.Context) {
 		case w.heldVerdictLimit(w.verdictOwner(entry.Repository), err, "repository", entry.Repository.String()) > 0:
 			// Held on its owner and logged; the first pass after the wait reads it again.
 		case err != nil:
+			w.forgetRefusedLease(entry.Repository, err)
 			w.log.Warn("verdict: the writers' sweep of a verdict repository failed; its next pass reads it again",
 				"repository", entry.Repository.String(), "error", err)
 		}

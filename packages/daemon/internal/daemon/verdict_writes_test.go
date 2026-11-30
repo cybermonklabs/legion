@@ -152,23 +152,27 @@ type fakeWrite struct {
 // it came in callTimes. failCreates is how many of the next creates of a check run GitHub answers
 // 502. limitOnce names, by its method and path, the one request GitHub answers with its rate limit
 // the first time it comes (limited), limitBudget the budget that limit names, and limitedAt is when
-// it did, limitReset when a primary limit ends.
+// it did, limitReset when a primary limit ends. refuseTokenOnce names, by its method and path, the
+// one request GitHub answers 401 the first time it comes (refusedToken), as it answers a token that
+// was revoked or whose installation was removed.
 type verdictGitHub struct {
-	mu          sync.Mutex
-	nextID      int64
-	runs        []fakeRun
-	statuses    []fakeStatus
-	writes      []fakeWrite
-	opened      []fakePull
-	pulls       map[int]string
-	requests    int
-	calls       []string
-	callTimes   []time.Time
-	failCreates int
-	limitOnce   string
-	limitBudget string
-	limitedAt   time.Time
-	limitReset  time.Time
+	mu              sync.Mutex
+	nextID          int64
+	runs            []fakeRun
+	statuses        []fakeStatus
+	writes          []fakeWrite
+	opened          []fakePull
+	pulls           map[int]string
+	requests        int
+	calls           []string
+	callTimes       []time.Time
+	failCreates     int
+	limitOnce       string
+	limitBudget     string
+	limitedAt       time.Time
+	limitReset      time.Time
+	refuseTokenOnce string
+	tokenRefused    bool
 }
 
 func newVerdictGitHub() *verdictGitHub {
@@ -202,7 +206,7 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.served1(r)
-		if g.limited(w, r) {
+		if g.limited(w, r) || g.refusedToken(w, r) {
 			return
 		}
 		// acme/widgets, the rigs' verdict repository, and beta/gadgets, one of another owner, whose
@@ -368,6 +372,17 @@ func (g *verdictGitHub) limited(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// refusedToken answers r 401 where r is refuseTokenOnce's request and none was answered so yet,
+// and says whether it did; g.mu is held.
+func (g *verdictGitHub) refusedToken(w http.ResponseWriter, r *http.Request) bool {
+	if g.refuseTokenOnce == "" || r.Method+" "+r.URL.Path != g.refuseTokenOnce || g.tokenRefused {
+		return false
+	}
+	g.tokenRefused = true
+	http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	return true
+}
+
 // firstCallAfterLimit is how long after the rate-limited answer GitHub was next asked anything,
 // and whether it was.
 func (g *verdictGitHub) firstCallAfterLimit() (time.Duration, bool) {
@@ -399,16 +414,37 @@ func (g *verdictGitHub) callsFrom(from int) []string {
 }
 
 // verdictRig is a workflow runtime of the project CAPTURE that writes legion-verdict on acme/widgets
-// as the verdict repository entries say, its writer running, its log kept, and the fake GitHub it
-// writes on. Its handlers are the verdict facts and the merge groups', which the runtime runs with
-// the workflow's own (openWorkflow).
+// as the verdict repository entries say, its writer running, its log kept, the leases it drops
+// recorded, and the fake GitHub it writes on. Its handlers are the verdict facts and the merge
+// groups', which the runtime runs with the workflow's own (openWorkflow).
 type verdictRig struct {
 	pool   *store.Pool
 	w      *workflowRuntime
 	github *verdictGitHub
 	logs   *syncBuffer
 	minted *atomic.Int64
+	forgot *forgottenLeases
 	n      int
+}
+
+// forgottenLeases is a runtime's appauth.Forgetter that records each lease dropped, by its App role
+// and owner.
+type forgottenLeases struct {
+	mu     sync.Mutex
+	leases []string
+}
+
+func (f *forgottenLeases) Forget(role appauth.AppRole, owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.leases = append(f.leases, string(role)+" "+owner)
+}
+
+// dropped is each lease dropped so far, by its App role and owner.
+func (f *forgottenLeases) dropped() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.leases)
 }
 
 // newVerdictRig builds a verdictRig over the store seed fills, minting with tokens, or with
@@ -417,7 +453,7 @@ type verdictRig struct {
 func newVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRepository, seed func(*testing.T, *store.Pool),
 	wrap ...func(*verdictGitHub, http.HandlerFunc) http.HandlerFunc) *verdictRig {
 	t.Helper()
-	rig := &verdictRig{pool: isolatedOutboxPool(t), github: newVerdictGitHub(), logs: &syncBuffer{}, minted: &atomic.Int64{}}
+	rig := &verdictRig{pool: isolatedOutboxPool(t), github: newVerdictGitHub(), logs: &syncBuffer{}, minted: &atomic.Int64{}, forgot: &forgottenLeases{}}
 	if tokens == nil {
 		tokens = verdictLeases{minted: rig.minted}
 	}
@@ -430,7 +466,7 @@ func newVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.Verdict
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
 	w := &workflowRuntime{
 		pool: rig.pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, repositories: servedAcme(),
-		tokens: tokens, dispatchProject: "CAPTURE", log: log, githubAPI: api, reviewAppLogin: "legion-reviewer[bot]",
+		tokens: tokens, forget: rig.forgot, dispatchProject: "CAPTURE", log: log, githubAPI: api, reviewAppLogin: "legion-reviewer[bot]",
 		verdicts: newVerdictWriter(entries, verdictAppID, verdictTokensOf(tokens), log),
 	}
 	w.handlers = []intake.Handler{w.verdictFacts(), mergeGroupHandler{w: w}}

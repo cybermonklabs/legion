@@ -125,6 +125,7 @@ func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
 	return &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, engine: engine, handlers: []intake.Handler{engine},
 		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: quietLogger(), githubAPI: api, reviewAppLogin: reviewReadApp, repositories: servedAcme(),
+		verdicts: newVerdictWriter(nil, "", nil, quietLogger()),
 	}
 }
 
