@@ -1217,6 +1217,17 @@ it skips the first issue's workflow (the proof human closes that root, which fre
 `STAGE3_UNTIL=rework` drives the first issue through its three review rounds, the per-round handoff checks, and the final review, to the reviewer's approval and the issue in `accepting`, then skips every later scenario.
 Such a run skips the status-actor check, which needs the first issue's whole history, ends `stage 3 e2e: development run from <step> finished (not the proof)` (or `until <step>`), and is never cited as the proof; only a full run is.
 
+`STAGE3_SCENARIO` says what the run proves.
+`workflow`, the default, is the durable workflow above.
+`issue-order` runs INFRA-6597's independent start-order cases (`lib/issue-order.sh`, whose header names each case) in place of the workflow's checkpoints, from `admission` to `notices-reach-architects-alone`; the closing checks from `production-untouched` on run as for the workflow.
+Its issues are the project `LEGSMOKE` of the run's own scratch Dispatch, numbered from a range the run reads from the clock and finds absent from the live Dispatch first, so no key or `legion/LEGSMOKE-<n>` branch is one the live fixture holds; the run takes Stage 4b's LEGSMOKE lock (`~/.local/state/legion/e2e/stage4b.lock`), and closes only its own range's pull requests.
+Its architects read instructions of their own: plan what the issue's spec asks, file children before the gate, and change nothing beyond one smoke file.
+`STAGE3_ORDER_CASES`, a comma list, runs some cases: `listed-order`, `real-prerequisite`, `order-unavailable`, `stale-sequence` and `architect-start`, every case when unset; a selection must include one of the first two or the last, whose agent turns the closing checks read.
+Each case is the checkpoint `order-<case>`.
+`STAGE3_FROM` and `STAGE3_UNTIL=rework` are refused with it.
+`issue-order-queue`, the activated merge-order cases, is refused as `BLOCKED`: it needs INFRA-6534's merge window evaluator and conflict worker and an approved queue test repository.
+`packages/daemon/internal/deliveryacceptance`'s opt-in `TestDeliveredStartOrder` (`LEGION_DELIVERY_ACCEPTANCE=1`, `-timeout 3h`) drives this scenario once over the cases its subtest pattern selects and reads each case's checkpoint; `LEGION_DELIVERY_EVIDENCE_DIR` names where the run keeps its evidence.
+
 Evidence survives every outcome in `STAGE3_EVIDENCE_DIR` (default a fresh `/tmp/legion-e2e3-evidence.XXXXXXXX`, printed at exit):
 `transcript.log` (the whole run), every agent transcript, the daemon, Dispatch, listener, and bridge logs, the model route's call record (`model-gateway/`:
 `hawk-token.{log,calls}` under `gateway`, `anthropic-key.{log,calls}` under `key-file` — never the key command itself, which under `key-file` lives under its own `--key-dir`, removed on every exit

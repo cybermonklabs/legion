@@ -72,6 +72,7 @@ packages/daemon:
       - internal/ompsessions                    # 3 s
       - internal/fixtureenv                     # 2 s
       - internal/blockers                       # 2 s
+      - internal/deliveryacceptance
       - internal/rolefile                       # 2 s
       - internal/testpg/testdb                  # 2 s
       - internal/ghroute                        # 2 s

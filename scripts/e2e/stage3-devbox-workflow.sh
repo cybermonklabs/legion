@@ -45,9 +45,28 @@
 # took: either is proved once to lib/app-logins.ts, which reads its bot login from GitHub
 # (read_app_logins, lib/workflow.sh). No token and no key enters this shell, a pane, an argv, or
 # this transcript.
+# STAGE3_SCENARIO says what the run proves. `workflow`, the default, is the durable workflow end to
+# end, below. `issue-order` is dispatch://INFRA-6597's independent start-order cases
+# (lib/issue-order.sh, whose comment names each case; STAGE3_ORDER_CASES, a comma list, picks some
+# of them) in the project LEGSMOKE of this run's own scratch Dispatch, numbered in a range the live
+# Dispatch does not hold, under the lock Stage 4b's LEGSMOKE runs take. `issue-order-queue`, the
+# activated merge-order cases, is refused as BLOCKED: it needs INFRA-6534's merge window evaluator
+# and conflict worker and an approved queue test repository, none of which exists yet.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+scenario=${STAGE3_SCENARIO:-workflow}
+case "$scenario" in
+workflow | issue-order) ;;
+issue-order-queue)
+  echo "BLOCKED setup: STAGE3_SCENARIO=issue-order-queue needs INFRA-6534's merge window evaluator (T5) and conflict worker (T4) and an approved queue test repository (dispatch://INFRA-6597/artifact/plan-md, t-proof-testbed and t-accept-order); none exists yet" >&2
+  exit 1
+  ;;
+*)
+  echo "FAIL setup: STAGE3_SCENARIO must be workflow, issue-order or issue-order-queue, not '$scenario'" >&2
+  exit 1
+  ;;
+esac
 # The model route first, and under box-login the one-at-a-time lock (lib/box-login.sh), before the
 # run makes its work or evidence directory or anything else: a run the lock refuses leaves nothing
 # behind.
@@ -72,6 +91,16 @@ fi
 if [ "$model_route" = box-login ] && ! take_box_login_lock; then
   echo "FAIL setup: another box-login proof is running on this box (the holder is named above)" >&2
   exit 1
+fi
+# issue-order's issues are LEGSMOKE's, and their branches legion/LEGSMOKE-<n> on the smoke
+# repository Stage 4b's LEGSMOKE runs use too: one of the two at a time, under Stage 4b's own lock.
+if [ "$scenario" = issue-order ]; then
+  mkdir -p "$HOME/.local/state/legion/e2e"
+  exec {legsmoke_lock_fd}>>"$HOME/.local/state/legion/e2e/stage4b.lock"
+  if ! flock -n "$legsmoke_lock_fd"; then
+    echo "FAIL setup: a Stage 4b run holds $HOME/.local/state/legion/e2e/stage4b.lock, the LEGSMOKE lock; one LEGSMOKE run at a time" >&2
+    exit 1
+  fi
 fi
 work=$(mktemp -d "/tmp/legion-e2e3.$$.XXXXXXXX")
 # Evidence survives every outcome: logs, captured state, negative controls, the production audit,
@@ -102,6 +131,7 @@ check=setup
 TZ=UTC printf -v check_started '%(%FT%TZ)T' -1 # when the current check began (lib/model-gateway-unserved.sh)
 project="S3$(( ($$ + $(date +%s)) % 100000000 ))"
 project=${project:0:10}
+[ "$scenario" != issue-order ] || project=LEGSMOKE
 ptoken=${project,,}
 profile="legion-e2e3-$$-$(date +%s)"
 state="$work/state"
@@ -161,6 +191,14 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/operator-dispatch.sh"
 # Nothing the run starts inherits the operator's production bearer (lib/operator-dispatch.sh).
 operator_dispatch_hold_token
+# shellcheck source-path=SCRIPTDIR source=lib/issue-order.sh
+. "$root/scripts/e2e/lib/issue-order.sh"
+if [ "$scenario" = issue-order ]; then
+  # This run's pull requests are the ones its own issues open, legion/LEGSMOKE-<n> for an n in the
+  # run's range alone (issue_order_seed_project): Stage 4b's LEGSMOKE runs open branches of that
+  # project's name on the same repository, and none of theirs is this run's to close.
+  run_pull_requests() { issue_order_run_pull_requests; }
+fi
 
 # collect_transcripts copies every OMP session the rig's profile wrote into the evidence directory
 # before the isolated profile is removed.
@@ -650,6 +688,12 @@ case "$until" in
   *) fail "STAGE3_UNTIL must be prerequisites or rework, not $until" ;;
 esac
 [ -z "$from" ] || [ -z "$until" ] || fail "set STAGE3_FROM or STAGE3_UNTIL, not both"
+if [ "$scenario" = issue-order ]; then
+  [ -z "$from" ] || fail "STAGE3_FROM is an aid of the workflow scenario; unset it for STAGE3_SCENARIO=issue-order"
+  [ "$until" != rework ] || fail "STAGE3_UNTIL=rework is an aid of the workflow scenario; STAGE3_SCENARIO=issue-order takes only prerequisites"
+  issue_order_parse_cases
+  issue_order_scratch_dispatch=1
+fi
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
 # The bridge dials the production Envoy NATS by the operator's fully-qualified name for it, never
 # a bare alias a resolver's search domain would complete. The value is never printed.
@@ -803,6 +847,21 @@ the bound's last look is the next one.
 Follow each instruction precisely, use the Go-daemon Legion tools and handoffs,
 and do not create work outside the issue's smoke branch.
 EOF
+# The issue-order cases give their architects an issue of their own to plan rather than the proof's
+# exact operations, so their instructions say only what keeps the run small and safe.
+if [ "$scenario" = issue-order ]; then
+  cat >"$work/instructions.md" <<'EOF'
+# Issue-order proof instructions
+
+This is a throwaway proof of how a root architect and a child architect record the waits between
+issues. Act on your role's own instructions and on your issue's spec, which says what to plan. A
+root whose spec does not ask for a plan of children needs only its spec and its gate: write the
+spec in the issue's own primary document, register the gate, and wait. File every child a spec
+asks for with the waits your role says, and register the gate only after the children are filed.
+Make no change to any repository beyond the one tiny smoke file a child's spec asks for, and do
+not create work outside the issue's smoke branch.
+EOF
+fi
 start_daemon
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 pane_watcher &
@@ -811,6 +870,13 @@ production_baseline
 note "production Dispatch audit baseline: event ${prod_baseline} on ${prod_dispatch_url:-<no user-level Dispatch>}"
 pass
 
+# STAGE3_SCENARIO=issue-order runs its cases (lib/issue-order.sh) in place of the workflow's
+# checkpoints, from `admission` to `notices-reach-architects-alone` below, which the default
+# scenario runs (the body of this if's else, not indented so its history reads on); the closing
+# checks from `production-untouched` on are both scenarios'.
+if [ "$scenario" = issue-order ]; then
+  issue_order_run
+else
 begin admission
 root_issue=$(new_issue "Primary durable workflow profile")
 held_issue=$(new_issue "Budget exhaustion sentinel")
@@ -1445,6 +1511,7 @@ if [ -z "$until" ]; then
   [ -n "$from" ] || status_actors
   notices_reach_architects_alone
 fi
+fi # the workflow scenario's checkpoints
 
 begin production-untouched
 "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token" >"$evidence/claims.json"
