@@ -59,8 +59,16 @@ type Query struct {
 	// and id as the read answers them (inEdgeKey). Only the paged Referenced by list sets it
 	// (referenced_by.go), to check a batch of an issue's candidate links through this read's own
 	// arms and predicates; unset, the statement and its arguments are the read's own, byte for
-	// byte (readEdgeRows).
+	// byte (edgeRowsStatement).
 	onlyEdges []inEdgeKey
+	// counted, set, makes the statement count the rows the read answers that the condition it
+	// renders also keeps, in place of answering them: it selects count(*), orders nothing, and
+	// keeps a row by that condition, written over the row's kind and its other end's kind and id
+	// (e.kind, e.other_kind, e.other_id), each value it needs bound through bind, which answers
+	// the value's placeholder. Only the Referenced by list's count sets it (ReferencedByCount),
+	// to count the rows a surface lists in one statement; unset, the statement and its arguments
+	// are the read's own, byte for byte (edgeRowsStatement).
+	counted func(bind func(value any) string) string
 }
 
 // inEdgeKey names one edge of a read by the columns its row answers them by, beside its time:
@@ -426,6 +434,33 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
 	}
+	statement, args, err := edgeRowsStatement(who, query)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read graph edges: %w", err)
+	}
+	defer rows.Close()
+	edges := []edgeRow{}
+	for rows.Next() {
+		var row edgeRow
+		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+			return nil, fmt.Errorf("scan graph edge: %w", err)
+		}
+		edges = append(edges, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate graph edges: %w", err)
+	}
+	return edges, nil
+}
+
+// edgeRowsStatement is readEdgeRows' statement for query, whose kind is one nodeKinds holds, and
+// its arguments: the rows the read lists, in the read's order, or, where query.counted is set,
+// how many of those rows the condition it renders keeps.
+func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 	kind := `'` + query.Kind + `'`
 	args := []any{query.ID}
 	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
@@ -497,10 +532,14 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen)
 	default:
-		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
+		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
+	}
+	columns := `kind, other_kind, other_id, created_at, source_seq, at_block`
+	if query.counted != nil {
+		columns = `count(*)`
 	}
 	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
+	sql.WriteString(`select ` + columns + ` from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
@@ -532,6 +571,12 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		args = append(args, *query.Through)
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
+	if query.counted != nil {
+		sql.WriteString(" and (" + query.counted(func(value any) string {
+			args = append(args, value)
+			return "$" + strconv.Itoa(len(args))
+		}) + ")")
+	}
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each
 		// an array. Each column's test of its array is a condition on one column of e, which
@@ -561,24 +606,10 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		// a batch of 32 runs in 1.2 ms beside about 6.5 ms of planning.
 		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
-	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	rows, err := q.Query(ctx, sql.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("read graph edges: %w", err)
+	if query.counted == nil {
+		sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
 	}
-	defer rows.Close()
-	edges := []edgeRow{}
-	for rows.Next() {
-		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
-			return nil, fmt.Errorf("scan graph edge: %w", err)
-		}
-		edges = append(edges, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate graph edges: %w", err)
-	}
-	return edges, nil
+	return sql.String(), args, nil
 }
 
 func foldsAnswers(query Query) bool {

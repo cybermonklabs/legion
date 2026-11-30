@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -149,72 +150,122 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 }
 
 // The count of each surface's list, for each reader, is the number of rows its pages hold
-// joined, which is the number of rows of the surface's list of the whole read.
+// joined, which is the number of rows of the surface's list of the whole read, and it is one
+// statement, which reads no node. Each surface, each reader and a read of every kind the page
+// draws, of fewer edge kinds, of fewer node kinds and of no node kind an ask, a comment, a message
+// or a block of one resolves to are counted over three seeds: the main seed
+// (newReferencedByFixture), one edge of each arm of graph_edges that can point at an issue
+// (newReferencedByArmsFixture), and the links whose rows a count decided from a row's ids rather
+// than from its resolved node could count otherwise than the pages (newReferencedByCountFixture):
+// a source of each kind the registry resolves that names no node, sources a loader finds and still
+// leaves out, deleted posts, and the issue's own comment, ask and message in their own text.
 func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
-	fixture := newReferencedByFixture(t)
 	ctx := context.Background()
-	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
-		for _, reader := range referencedByReaders {
-			t.Run(string(surface)+"/"+reader.name, func(t *testing.T) {
-				query := referencedByQueryFor(fixture.issue, surface)
-				count, err := ReferencedByCount(ctx, fixture.database.Pool, reader.who, query)
-				if err != nil {
-					t.Fatalf("count the list: %v", err)
-				}
-				joined, _ := joinPages(t, ctx, fixture.database.Pool, reader.who, query, 20)
-				want := referencedByOracle(t, fixture.database.Pool, reader.who, query)
-				if count != len(joined) || count != len(want.edges) {
-					t.Errorf("the count is %d; the pages hold %d rows and the whole read's list %d", count, len(joined), len(want.edges))
-				}
+	fixture, armsFixture, countFixture := newReferencedByFixture(t), newReferencedByArmsFixture(t), newReferencedByCountFixture(t)
+	seeds := []struct {
+		name     string
+		database *store.Store
+		issue    string
+	}{
+		{"main", fixture.database, fixture.issue},
+		{"every arm", armsFixture.database, armsFixture.issue},
+		{"rows a node read decides", countFixture.database, countFixture.issue},
+	}
+	drawn := []struct {
+		name  string
+		query func(ReferencedByQuery) ReferencedByQuery
+	}{
+		{"every kind", func(query ReferencedByQuery) ReferencedByQuery { return query }},
+		{"fewer edge kinds", func(query ReferencedByQuery) ReferencedByQuery {
+			query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
+			return query
+		}},
+		{"fewer node kinds", func(query ReferencedByQuery) ReferencedByQuery {
+			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool { return kind == "block" || kind == "comment" })
+			return query
+		}},
+		{"no node kind of an item", func(query ReferencedByQuery) ReferencedByQuery {
+			query.NodeKinds = slices.DeleteFunc(slices.Clone(query.NodeKinds), func(kind string) bool {
+				return kind == "ask" || kind == "comment" || kind == "message" || kind == "block"
 			})
+			return query
+		}},
+	}
+	for _, seed := range seeds {
+		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+			for _, reader := range referencedByReaders {
+				for _, kinds := range drawn {
+					t.Run(seed.name+"/"+string(surface)+"/"+reader.name+"/"+kinds.name, func(t *testing.T) {
+						query := kinds.query(referencedByQueryFor(seed.issue, surface))
+						count, err := ReferencedByCount(ctx, seed.database.Pool, reader.who, query)
+						if err != nil {
+							t.Fatalf("count the list: %v", err)
+						}
+						joined, _ := joinPages(t, ctx, seed.database.Pool, reader.who, query, 20)
+						want := referencedByOracle(t, seed.database.Pool, reader.who, query)
+						if count != len(joined) || count != len(want.edges) {
+							t.Errorf("the count is %d; the pages hold %d rows and the whole read's list %d: %s", count, len(joined), len(want.edges), edgeNames(want.edges))
+						}
+					})
+				}
+			}
 		}
 	}
+	// Each source the count's seed writes for resolveNodes to leave out is a row of the whole read's
+	// statement and no edge of the whole read, so the cases above count rows that only a node read,
+	// or the test of its loader that the count carries, leaves out.
+	t.Run("the count seed's sources that resolve to no node", func(t *testing.T) {
+		rows, err := readEdgeRows(ctx, countFixture.database.Pool, privateReader, Query{Direction: "in", Kind: "issue", ID: countFixture.issue})
+		if err != nil {
+			t.Fatalf("read the statement's rows: %v", err)
+		}
+		edges, err := Edges(ctx, countFixture.database.Pool, privateReader, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: countFixture.issue})
+		if err != nil {
+			t.Fatalf("read the whole list: %v", err)
+		}
+		for _, source := range countFixture.dropped {
+			stated := slices.ContainsFunc(rows, func(row edgeRow) bool {
+				return row.kind == source.kind && row.otherKind == source.fromKind && row.otherID == source.fromID
+			})
+			resolved := slices.ContainsFunc(edges, func(edge model.GraphEdge) bool {
+				return edge.Kind == source.kind && edge.Node.Kind == resolvedNodeKind(source.fromKind) && edge.Node.ID == source.fromID
+			})
+			if !stated || resolved {
+				t.Errorf("%s from %s %s: a row of the statement %v, an edge of the whole read %v; the seed means a row that resolves to no node",
+					source.kind, source.fromKind, source.fromID, stated, resolved)
+			}
+		}
+	})
+	t.Run("one statement, which reads no node", func(t *testing.T) {
+		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+			recorder := &recordingQueryer{inner: fixture.database.Pool}
+			if _, err := ReferencedByCount(ctx, recorder, privateReader, referencedByQueryFor(fixture.issue, surface)); err != nil {
+				t.Fatalf("count the list on the %s: %v", surface, err)
+			}
+			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") ||
+				!strings.Contains(recorder.statements[0], "from graph_edges g where g.to_kind = 'issue'") {
+				t.Errorf("the count of the list on the %s sent %d statements; want the one statement that counts the whole read's edges:\n%s",
+					surface, len(recorder.statements), strings.Join(recorder.statements, "\n----\n"))
+			}
+		}
+	})
+	t.Run("a test for each kind the registry resolves", func(t *testing.T) {
+		if tested := slices.Sorted(maps.Keys(referencedByNodeTests)); !slices.Equal(tested, nodeKinds) {
+			t.Errorf("the count tests that a source resolves to a node for the kinds %v, and nodeRegistry resolves %v: "+
+				"give referencedByNodeTests the test of each kind's loader", tested, nodeKinds)
+		}
+	})
 }
 
 // Every arm of graph_edges that can point at an issue feeds the list: the structural arms
 // backlinkArms declares for an issue and each of the mention arms mentionBacklinkArms reads. The
-// seed writes one edge of each, as TestBacklinkCountsReadArmByArmAgreeWithTheView's fixture
-// writes them, and each is a row of the joined pages; an arm either table gains with no edge
-// seeded here fails the case, naming the arm.
+// seed writes one edge of each (newReferencedByArmsFixture), and each is a row of the joined
+// pages; an arm either table gains with no edge seeded there fails the case, naming the arm.
 func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	fixture := newReferencedByArmsFixture(t)
 	ctx := context.Background()
-	seed := beginReferencedBySeed(t, database)
-	seed.project("ACME")
-	seed.issue("ACME-1", nil, seed.at(0))
-	seed.issue("ACME-2", new("ACME-1"), seed.at(1))
-	seed.issue("ACME-3", nil, seed.at(2))
-	seed.exec("block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-3', 'blocked_by', 'ACME-1', $1)`, seed.at(3))
-	attached, _ := seed.document("ACME-1", "attached-md", seed.at(4))
-	mentioning := seed.comment("ACME-3", nil, seed.at(5))
-	seed.mention("comment", mentioning, "ACME-1", seed.at(5))
-	oldDocument, oldRefKey := seed.document("", "old-md", seed.at(6))
-	seed.oldBlockLink(oldDocument, oldRefKey, "b1", "An old block.", "ACME-1", seed.at(6))
-	storeDocument, storeRefKey := seed.document("", "store-md", seed.at(7))
-	seed.indexedBlockLinks(storeDocument, 1, seed.at(7), "Cites dispatch://ACME-1.\n")
-	citingComment := seed.comment("ACME-3", nil, seed.at(8))
-	seed.itemBlockLink(ItemComment, citingComment, "b1", 0, "ACME-1", seed.at(8))
-	citingMessage := seed.message("ACME-3", seed.at(9))
-	seed.itemBlockLink(ItemMessage, citingMessage, "b1", 0, "ACME-1", seed.at(9))
-	citingAsk := seed.ask("ACME-3", seed.at(10))
-	seed.itemBlockLink(ItemAsk, citingAsk, "b1", 0, "ACME-1", seed.at(10))
-	seed.commit()
-
-	// What each arm's edge is in the list: its kind and its citing node, kind and id.
-	type row struct{ kind, nodeKind, nodeID string }
-	seeded := map[string]row{
-		"child_of":           {"child_of", "issue", "ACME-2"},
-		"blocked_by":         {"blocked_by", "issue", "ACME-3"},
-		"attached_to":        {"attached_to", "artifact", attached},
-		"refs":               {"mentions", "comment", mentioning},
-		"block_refs":         {"mentions", "block", oldRefKey + "#b1"},
-		"graph_tuples":       {"mentions", "block", storeRefKey + "#b1"},
-		"comment_block_refs": {"mentions", "block", "comment/" + citingComment + "#b1"},
-		"message_block_refs": {"mentions", "block", "message/" + citingMessage + "#b1"},
-		"ask_block_refs":     {"mentions", "block", "ask/" + citingAsk + "#b1"},
-	}
 	var arms []string
 	for _, arm := range backlinkArms["issue"] {
 		arms = append(arms, arm.kind)
@@ -226,15 +277,15 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 		}
 		arms = append(arms, match[1])
 	}
-	joined, _ := joinPages(t, ctx, database.Pool, privateReader, referencedByQueryFor("ACME-1", ReferencedByHeader), 3)
-	listed := map[row]bool{}
+	joined, _ := joinPages(t, ctx, fixture.database.Pool, privateReader, referencedByQueryFor(fixture.issue, ReferencedByHeader), 3)
+	listed := map[referencedByArmRow]bool{}
 	for _, edge := range joined {
-		listed[row{edge.Kind, edge.Node.Kind, edge.Node.ID}] = true
+		listed[referencedByArmRow{edge.Kind, edge.Node.Kind, edge.Node.ID}] = true
 	}
 	for _, arm := range arms {
-		want, ok := seeded[arm]
+		want, ok := fixture.arms[arm]
 		if !ok {
-			t.Errorf("graph_edges' arm %s points at an issue, and the case seeds no edge of it: seed one and name it here", arm)
+			t.Errorf("graph_edges' arm %s points at an issue, and the case seeds no edge of it: seed one in newReferencedByArmsFixture and name it there", arm)
 			continue
 		}
 		if !listed[want] {
@@ -657,6 +708,199 @@ func newReferencedByFixture(t *testing.T) referencedByFixture {
 	return referencedByFixture{database: database, issue: "ACME-1"}
 }
 
+// referencedByArmRow is what an arm's edge is in the list: its kind and its citing node, kind and
+// id.
+type referencedByArmRow struct{ kind, nodeKind, nodeID string }
+
+// referencedByArmsFixture is one edge into the issue of each arm of graph_edges that can point at
+// an issue: its database, its issue, and the row each arm's edge is, by the arm's edge kind
+// (backlinkArms) or the table it reads (mentionBacklinkArms).
+type referencedByArmsFixture struct {
+	database *store.Store
+	issue    string
+	arms     map[string]referencedByArmRow
+}
+
+// newReferencedByArmsFixture writes one edge into ACME-1 of each arm of graph_edges that can point
+// at an issue, as TestBacklinkCountsReadArmByArmAgreeWithTheView's fixture writes them.
+func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
+	t.Helper()
+	database := storetest.Open(t)
+	seed := beginReferencedBySeed(t, database)
+	seed.project("ACME")
+	seed.issue("ACME-1", nil, seed.at(0))
+	seed.issue("ACME-2", new("ACME-1"), seed.at(1))
+	seed.issue("ACME-3", nil, seed.at(2))
+	seed.exec("block ACME-1", `insert into issue_links (issue_key, kind, target_key, created_at) values ('ACME-3', 'blocked_by', 'ACME-1', $1)`, seed.at(3))
+	attached, _ := seed.document("ACME-1", "attached-md", seed.at(4))
+	mentioning := seed.comment("ACME-3", nil, seed.at(5))
+	seed.mention("comment", mentioning, "ACME-1", seed.at(5))
+	oldDocument, oldRefKey := seed.document("", "old-md", seed.at(6))
+	seed.oldBlockLink(oldDocument, oldRefKey, "b1", "An old block.", "ACME-1", seed.at(6))
+	storeDocument, storeRefKey := seed.document("", "store-md", seed.at(7))
+	seed.indexedBlockLinks(storeDocument, 1, seed.at(7), "Cites dispatch://ACME-1.\n")
+	citingComment := seed.comment("ACME-3", nil, seed.at(8))
+	seed.itemBlockLink(ItemComment, citingComment, "b1", 0, "ACME-1", seed.at(8))
+	citingMessage := seed.message("ACME-3", seed.at(9))
+	seed.itemBlockLink(ItemMessage, citingMessage, "b1", 0, "ACME-1", seed.at(9))
+	citingAsk := seed.ask("ACME-3", seed.at(10))
+	seed.itemBlockLink(ItemAsk, citingAsk, "b1", 0, "ACME-1", seed.at(10))
+	seed.commit()
+	return referencedByArmsFixture{database: database, issue: "ACME-1", arms: map[string]referencedByArmRow{
+		"child_of":           {"child_of", "issue", "ACME-2"},
+		"blocked_by":         {"blocked_by", "issue", "ACME-3"},
+		"attached_to":        {"attached_to", "artifact", attached},
+		"refs":               {"mentions", "comment", mentioning},
+		"block_refs":         {"mentions", "block", oldRefKey + "#b1"},
+		"graph_tuples":       {"mentions", "block", storeRefKey + "#b1"},
+		"comment_block_refs": {"mentions", "block", "comment/" + citingComment + "#b1"},
+		"message_block_refs": {"mentions", "block", "message/" + citingMessage + "#b1"},
+		"ask_block_refs":     {"mentions", "block", "ask/" + citingAsk + "#b1"},
+	}}
+}
+
+// referencedByCountFixture is the count's seed: its database, its issue, and the key of each row
+// of the whole read's statement it holds that resolveNodes leaves out.
+type referencedByCountFixture struct {
+	database *store.Store
+	issue    string
+	dropped  []inEdgeKey
+}
+
+// referencedByMissingSource is, for each source kind nodeRegistry resolves, the id of a source of
+// that kind that names no node, in the form that kind's ids take.
+var referencedByMissingSource = map[string]string{
+	"artifact":             referencedByMissingUUID,
+	"ask":                  referencedByMissingUUID,
+	"comment":              referencedByMissingUUID,
+	"message":              referencedByMissingUUID,
+	"ask_block":            "ask/" + referencedByMissingUUID + "#b1",
+	"comment_block":        "comment/" + referencedByMissingUUID + "#b1",
+	"message_block":        "message/" + referencedByMissingUUID + "#b1",
+	"block":                "missing-md#b1",
+	"component":            "ACME/missing",
+	"issue":                "ACME-404",
+	graphstore.KindPerson:  "missing",
+	graphstore.KindSession: "missing",
+	graphstore.KindRole:    "missing",
+	graphstore.KindPage:    "missing",
+}
+
+// referencedByMissingUUID is a uuid no row of the count's seed holds.
+const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
+
+// newReferencedByCountFixture writes ACME-1 and the links into it whose rows a count decided from
+// each row's ids, rather than from its resolved node, could count otherwise than the pages, each
+// at a minute of its own, newest first:
+//
+//   - for each source kind nodeRegistry resolves, a mention in refs from a source of that kind
+//     that names no node (referencedByMissingSource), which that kind's loader leaves out;
+//   - a mention from a person whose node is gone, which loadStoreNodes leaves out, and one from a
+//     person whose node stands;
+//   - for each item kind, mentions in refs, the one arm whose source kind is a column, from a
+//     block of an item of ACME-2 that is current and from one taken out of it, which the kind's
+//     loader leaves out (the item's own arm of block links drops such a block itself);
+//   - a block of a direct message, which loadMessageBlockNodes leaves out;
+//   - a comment of ACME-2 as its delete leaves it, its body emptied and its block, whose link
+//     stays, taken out of it; a comment of ACME-2 deleted while its own mention stands; and a
+//     message of ACME-2 deleted while its block's link stands, both of which the whole read lists;
+//   - the issue's own comment, ask and message, each in its own text, which the new page leaves
+//     out, and a comment of the issue in its own text reserved for alice;
+//   - ACME-2's ask and message in their own text, and a comment in its own text on a project
+//     document, which belongs to no issue.
+func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
+	t.Helper()
+	database := storetest.Open(t)
+	seed := beginReferencedBySeed(t, database)
+	seed.project("ACME")
+	seed.issue("ACME-1", nil, seed.at(0))
+	seed.issue("ACME-2", nil, seed.at(1))
+	minute := 100
+	next := func() time.Time {
+		minute--
+		return seed.at(minute)
+	}
+	var dropped []inEdgeKey
+
+	for _, kind := range nodeKinds {
+		id, ok := referencedByMissingSource[kind]
+		if !ok {
+			t.Fatalf("nodeRegistry resolves %q and referencedByMissingSource names no source of it: name one that names no node", kind)
+		}
+		seed.mention(kind, id, "ACME-1", next())
+		dropped = append(dropped, inEdgeKey{"mentions", kind, id})
+	}
+
+	for _, person := range []struct{ id, state string }{{"carol", graphstore.StateLive}, {"dave", graphstore.StateGone}} {
+		seed.exec("write the person "+person.id, `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ($1, $2, $1, $3, $4, $5, '{"kind":"user","id":"alice"}', 0)`,
+			graphstore.KindPerson, person.id, graphstore.VisibilityProject, person.state, seed.at(2))
+		seed.mention(graphstore.KindPerson, person.id, "ACME-1", next())
+	}
+	dropped = append(dropped, inEdgeKey{"mentions", graphstore.KindPerson, "dave"})
+
+	items := map[ItemKind]func(issue string, at time.Time) string{
+		ItemAsk:     seed.ask,
+		ItemComment: func(issue string, at time.Time) string { return seed.comment(issue, nil, at) },
+		ItemMessage: seed.message,
+	}
+	for _, kind := range itemKinds {
+		item := items[kind]("ACME-2", seed.at(3))
+		current := seed.itemBlock(kind, item, "b1", new(0), seed.at(3))
+		removed := seed.itemBlock(kind, item, "b2", nil, seed.at(3))
+		seed.mention(kind.BlockKind(), current, "ACME-1", next())
+		seed.mention(kind.BlockKind(), removed, "ACME-1", next())
+		dropped = append(dropped, inEdgeKey{"mentions", kind.BlockKind(), removed})
+	}
+
+	direct := seed.scan("send a direct message", `
+		insert into messages (author, body, target, created_at)
+		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:s1', $1) returning id::text`, seed.at(4))
+	seed.itemBlockLink(ItemMessage, direct, "b1", 0, "ACME-1", next())
+	dropped = append(dropped, inEdgeKey{"mentions", ItemMessage.BlockKind(), "message/" + direct + "#b1"})
+
+	gone := seed.comment("ACME-2", nil, seed.at(5))
+	goneAt := next()
+	seed.itemBlockLink(ItemComment, gone, "b1", 0, "ACME-1", goneAt)
+	seed.exec("delete a comment", `
+		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, gone, goneAt)
+	seed.exec("take the deleted comment's block out of it", `
+		update comment_blocks set position = null, removed_at = $2 where comment_id = $1::uuid`, gone, goneAt)
+	withdrawn := seed.comment("ACME-2", nil, seed.at(6))
+	withdrawnAt := next()
+	seed.mention("comment", withdrawn, "ACME-1", withdrawnAt)
+	seed.exec("delete a comment whose mention stands", `
+		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, withdrawn, withdrawnAt)
+	unsent := seed.message("ACME-2", seed.at(7))
+	unsentAt := next()
+	seed.itemBlockLink(ItemMessage, unsent, "b1", 0, "ACME-1", unsentAt)
+	seed.exec("delete a message whose block's link stands", `
+		update messages set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, unsent, unsentAt)
+
+	ownComment := seed.comment("ACME-1", nil, seed.at(8))
+	seed.mention("comment", ownComment, "ACME-1", next())
+	ownAsk := seed.ask("ACME-1", seed.at(9))
+	seed.mention("ask", ownAsk, "ACME-1", next())
+	ownMessage := seed.message("ACME-1", seed.at(10))
+	seed.mention("message", ownMessage, "ACME-1", next())
+	reserved := seed.comment("ACME-1", nil, seed.at(11))
+	seed.mention("comment", reserved, "ACME-1", next())
+	reserveForAuthor(t, seed.tx, "comment", reserved)
+
+	otherAsk := seed.ask("ACME-2", seed.at(12))
+	seed.mention("ask", otherAsk, "ACME-1", next())
+	otherMessage := seed.message("ACME-2", seed.at(13))
+	seed.mention("message", otherMessage, "ACME-1", next())
+	project, _ := seed.document("", "project-md", seed.at(14))
+	unowned := seed.scan("comment on a project document", `
+		insert into comments (artifact_id, author, body, created_at)
+		values ($1::uuid, '{"kind":"user","id":"alice"}', 'A comment.', $2) returning id::text`, project, seed.at(15))
+	seed.mention("comment", unowned, "ACME-1", next())
+	seed.commit()
+	return referencedByCountFixture{database: database, issue: "ACME-1", dropped: dropped}
+}
+
 // referencedBySeed writes a seed's rows in one transaction.
 type referencedBySeed struct {
 	t   *testing.T
@@ -801,18 +1045,31 @@ func (s *referencedBySeed) ask(issue string, at time.Time) string {
 func (s *referencedBySeed) itemBlockLink(kind ItemKind, item, blockID string, position int, issue string, at time.Time) {
 	s.t.Helper()
 	tables, _ := kind.tables()
-	node := string(kind) + "/" + item + "#" + blockID
-	switch kind {
-	case ItemMessage:
-		s.exec("index block "+node, `
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, $5)`, item, blockID, node, position, at)
-	default:
-		s.exec("index block "+node, `
-			insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
-			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, 1, $5)`, item, blockID, node, position, at)
-	}
+	node := s.itemBlock(kind, item, blockID, &position, at)
 	s.exec("cite "+issue+" from "+node, `
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at)
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', $5)`, item, blockID, node, issue, at)
+}
+
+// itemBlock writes block blockID of the item at position, made at at, or taken out of the item at
+// at where position is nil, and answers its node id.
+func (s *referencedBySeed) itemBlock(kind ItemKind, item, blockID string, position *int, at time.Time) string {
+	s.t.Helper()
+	tables, _ := kind.tables()
+	node := string(kind) + "/" + item + "#" + blockID
+	var removed *time.Time
+	if position == nil {
+		removed = &at
+	}
+	switch kind {
+	case ItemMessage:
+		s.exec("index block "+node, `
+			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
+			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, $5, $6)`, item, blockID, node, position, at, removed)
+	default:
+		s.exec("index block "+node, `
+			insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, removed_at)
+			values ($1::uuid, $2, $3, $4, 'paragraph', 'sha', 'A block.', $5, 1, $5, $6)`, item, blockID, node, position, at, removed)
+	}
+	return node
 }

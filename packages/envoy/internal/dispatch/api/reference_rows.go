@@ -135,8 +135,8 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getReferenceRowCountV2 answers GET /api/v2/reference-row-count (and its /api/v1 path): how many
-// rows the surface's list holds (refs.ReferencedByCount), which walks the list to its end through
-// the walk the pages take, in one check of every candidate.
+// rows the surface's list holds (refs.ReferencedByCount), in one statement that counts them from
+// each link's ids with every check the pages make, and reads no node.
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {

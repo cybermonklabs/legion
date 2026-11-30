@@ -35,6 +35,10 @@ import (
 // decides the grouping. The walk stops as soon as the page's rows and whether a row follows them
 // are decided, so the first page checks and resolves the candidates of its own sources and a batch
 // beyond, not the issue's every link.
+//
+// The count of a surface's list is one statement (ReferencedByCount): the whole read's own
+// statement counting the rows the surface lists, each decided from the row's kind and its source's
+// kind and id (ReferencedByQuery.counted), so it reads no candidate and resolves no node.
 
 // ReferencedBySurface is one of the two surfaces that draw an issue's Referenced by list.
 type ReferencedBySurface string
@@ -120,24 +124,25 @@ func ReferencedByRows(ctx context.Context, q Queryer, who model.Actor, query Ref
 }
 
 // ReferencedByCount is how many rows the surface's list of query's issue holds for who: the rows
-// of the same walk ReferencedByRows makes, made to the list's end, so it is the rows of the pages
-// joined. A walk to the end checks every candidate, so it checks them all in one read
-// (checkEvery) before it places the sources.
+// its pages hold joined. It is one statement, which reads no node: the whole read's own statement
+// (edgeRowsStatement for Query{Direction: "in", Kind: "issue", ID: query.Issue}, with every arm
+// and predicate it binds) counting the rows the surface lists (Query.counted), each decided from
+// the row's kind and its source's kind and id (ReferencedByQuery.counted) where a page decides it
+// from the node the row resolves to (resolveEdges, ReferencedByQuery.lists). Every row of that
+// statement is a candidate of the walk the pages take
+// (TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates), so the count reads no
+// candidates; TestReferencedByCountIsTheRowsItsPagesHold holds it to the pages joined.
 func ReferencedByCount(ctx context.Context, q Queryer, who model.Actor, query ReferencedByQuery) (int, error) {
-	walk, err := newReferencedByWalk(ctx, q, who, query)
+	if err := query.valid(); err != nil {
+		return 0, err
+	}
+	statement, args, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted})
 	if err != nil {
 		return 0, err
 	}
-	if err := walk.checkEvery(); err != nil {
-		return 0, err
-	}
-	sources, err := walk.place(math.MaxInt)
-	if err != nil {
-		return 0, err
-	}
-	count := 0
-	for _, source := range sources {
-		count += len(source.edges)
+	var count int
+	if err := q.QueryRow(ctx, statement, args...).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count the referenced by rows of %s: %w", query.Issue, err)
 	}
 	return count, nil
 }
@@ -444,6 +449,123 @@ func resolvedNodeKind(fromKind string) string {
 	return fromKind
 }
 
+// counted is the condition ReferencedByCount keeps a row of the whole read's statement by: that
+// the surface lists it (lists), decided from the row's kind and its source's kind and id, where a
+// page decides it from the node the row resolves to. The row's kind is one the page draws; its
+// source's kind is one the registry resolves into a node of a kind the page draws
+// (resolvedNodeKind), each such kind written into the statement as a literal, so an arm of
+// graph_edges whose own literal source kind is none of them reads nothing; and that kind's loader
+// answers a node for the row's source (referencedByNodeTests), on the new page one that is, or
+// belongs to, no ask, comment or message of the issue itself.
+func (query ReferencedByQuery) counted(bind func(value any) string) string {
+	var kinds []string
+	for _, kind := range nodeKinds {
+		if _, ok := referencedByNodeTests[kind]; ok && slices.Contains(query.NodeKinds, resolvedNodeKind(kind)) {
+			kinds = append(kinds, kind)
+		}
+	}
+	if len(kinds) == 0 {
+		return `false`
+	}
+	// The issue's key is bound where a test names it, and only there: Postgres refuses a statement
+	// with a parameter it does not read, whose type it cannot tell.
+	issue := ""
+	own := func() string {
+		if query.Surface == ReferencedByDetails && issue == "" {
+			issue = bind(query.Issue)
+		}
+		return issue
+	}
+	var condition strings.Builder
+	condition.WriteString(`e.kind = any(` + bind(query.EdgeKinds) + `) and case e.other_kind`)
+	for _, kind := range kinds {
+		condition.WriteString(`
+			when '` + kind + `' then ` + referencedByNodeTests[kind](own))
+	}
+	condition.WriteString(`
+			else false end`)
+	return condition.String()
+}
+
+// referencedByNodeTests is, for each source kind nodeRegistry resolves, the test that its loader
+// answers a node for a row's source, e.other_id: an exists over the kind's own table by the
+// conditions the loader reads its rows by (resolveNodesWith), leaving out the visibility
+// predicate, which the whole read's statement binds over the same row of graph_nodes for every
+// source (VisibleEnd), and each join the loader makes that finds a row for every row it starts
+// from, a foreign key's (a document block's document, an item block's item) or a left join's. own
+// answers "" on today's page and on the new page the placeholder of the issue's key, and the test
+// of an ask, a comment or a message, or of a block of one, then also requires that item to belong
+// to no issue or to another (listedEdges). A kind the table lacks is no row of the count;
+// TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry resolves that the table
+// lacks, and writes a source of each kind that names no node.
+var referencedByNodeTests = map[string]func(own func() string) string{
+	// loadIssueNodes.
+	"issue": func(func() string) string { return `exists (select 1 from issues x where x.key = e.other_id)` },
+	// loadArtifactNodes, by uuid, as the from side of an edge names a document.
+	"artifact": func(func() string) string { return `exists (select 1 from artifacts x where x.id::text = e.other_id)` },
+	// loadAskNodes, loadCommentNodes and loadMessageNodes.
+	"ask":     referencedByItemTest(ItemAsk),
+	"comment": referencedByItemTest(ItemComment),
+	"message": referencedByItemTest(ItemMessage),
+	// loadComponentNodes.
+	"component": func(func() string) string {
+		return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id)`
+	},
+	// loadBlockNodes: a current block of a document.
+	BlockNodeKind: func(func() string) string {
+		return `exists (select 1 from document_blocks x where x.node_id = e.other_id)`
+	},
+	// loadAskBlockNodes, loadCommentBlockNodes and loadMessageBlockNodes.
+	ItemAsk.BlockKind():     referencedByItemBlockTest(ItemAsk),
+	ItemComment.BlockKind(): referencedByItemBlockTest(ItemComment),
+	ItemMessage.BlockKind(): referencedByItemBlockTest(ItemMessage),
+	// loadStoreNodes.
+	graphstore.KindPerson:  referencedByStoreNodeTest(graphstore.KindPerson),
+	graphstore.KindSession: referencedByStoreNodeTest(graphstore.KindSession),
+	graphstore.KindRole:    referencedByStoreNodeTest(graphstore.KindRole),
+	graphstore.KindPage:    referencedByStoreNodeTest(graphstore.KindPage),
+}
+
+// referencedByItemTest is the test of an ask, a comment or a message of kind: the item, by the
+// uuid its edges name it by.
+func referencedByItemTest(kind ItemKind) func(own func() string) string {
+	tables, _ := kind.tables()
+	return func(own func() string) string {
+		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id`
+		if issue := own(); issue != "" {
+			test += ` and x.issue_key is distinct from ` + issue
+		}
+		return test + `)`
+	}
+}
+
+// referencedByItemBlockTest is the test of a block of an item of kind: a block its item holds now,
+// and of a message only where the message has an issue, since a direct message has no address and
+// loadMessageBlockNodes resolves none of its blocks.
+func referencedByItemBlockTest(kind ItemKind) func(own func() string) string {
+	tables, _ := kind.tables()
+	return func(own func() string) string {
+		join, where := "", ""
+		if kind == ItemMessage {
+			join, where = ` join messages t on t.id = x.message_id`, ` and t.issue_key is not null`
+		}
+		if issue := own(); issue != "" {
+			join = ` join ` + tables.items + ` t on t.id = x.` + tables.item
+			where += ` and t.issue_key is distinct from ` + issue
+		}
+		return `exists (select 1 from ` + tables.blocks + ` x` + join + ` where x.node_id = e.other_id and ` +
+			`x.position is not null` + where + `)`
+	}
+}
+
+// referencedByStoreNodeTest is the test of a node of kind the store holds itself: its row, live.
+func referencedByStoreNodeTest(kind string) func(own func() string) string {
+	return func(func() string) string {
+		return `exists (select 1 from graph_nodes x where x.kind = '` + kind + `' and x.id = e.other_id and x.state = '` +
+			graphstore.StateLive + `')`
+	}
+}
+
 // referencedByWalk is one walk of a surface's list: the issue's candidates and what checking
 // them has found.
 type referencedByWalk struct {
@@ -477,12 +599,21 @@ type placedSource struct {
 	nodes int
 }
 
-func newReferencedByWalk(ctx context.Context, q Queryer, who model.Actor, query ReferencedByQuery) (*referencedByWalk, error) {
+// valid refuses a query whose surface is neither ReferencedByHeader nor ReferencedByDetails, and
+// one that names no issue.
+func (query ReferencedByQuery) valid() error {
 	if query.Surface != ReferencedByHeader && query.Surface != ReferencedByDetails {
-		return nil, fmt.Errorf("read the referenced by list of %s: surface %q is neither %q nor %q", query.Issue, query.Surface, ReferencedByHeader, ReferencedByDetails)
+		return fmt.Errorf("read the referenced by list of %s: surface %q is neither %q nor %q", query.Issue, query.Surface, ReferencedByHeader, ReferencedByDetails)
 	}
 	if query.Issue == "" {
-		return nil, errors.New("read the referenced by list of an issue: no issue named")
+		return errors.New("read the referenced by list of an issue: no issue named")
+	}
+	return nil
+}
+
+func newReferencedByWalk(ctx context.Context, q Queryer, who model.Actor, query ReferencedByQuery) (*referencedByWalk, error) {
+	if err := query.valid(); err != nil {
+		return nil, err
 	}
 	candidates, err := readReferencedByCandidates(ctx, q, candidatesStatement, query.Issue)
 	if err != nil {
@@ -617,48 +748,21 @@ func (w *referencedByWalk) candidatesOf(source string) int {
 	return count
 }
 
-// check checks the candidates at places: the whole read's statement restricted to their keys,
-// each row resolved as the whole read resolves it (resolveEdges), and each row the surface lists
-// kept beside its candidate with its source key.
+// check checks the candidates at places: the whole read's statement restricted to their keys
+// (Query.onlyEdges), each row resolved as the whole read resolves it (resolveEdges), and each row
+// the surface lists kept beside its candidate, with its source key. A row is found again by its
+// kind and its resolved node, whose id is the source's own and whose kind is the one the source's
+// kind resolves to: a block of an item and a block of a document have ids of different forms, so
+// no two candidates share one, and the restricted read answers no row of another candidate.
 func (w *referencedByWalk) check(places []int) error {
 	if len(places) == 0 {
 		return nil
 	}
 	only := make([]inEdgeKey, len(places))
-	for index, at := range places {
-		only[index] = w.candidates[at].key
-	}
-	return w.keep(places, only)
-}
-
-// checkEvery checks every candidate not checked yet in one read: the whole read's statement as it
-// stands, which answers what a restriction to every candidate answers, but for a link written
-// since the candidates were read, which is no candidate and so no row, as it is no row of a page.
-// It is the read ReferencedByCount walks to the list's end by, one statement and one read of each
-// kind's nodes where batches of candidates would plan the whole read and resolve again for each.
-func (w *referencedByWalk) checkEvery() error {
-	var places []int
-	for at := range w.candidates {
-		if !w.checked[at] {
-			places = append(places, at)
-		}
-	}
-	if len(places) == 0 {
-		return nil
-	}
-	return w.keep(places, nil)
-}
-
-// keep reads the edges of the candidates at places, restricted to only where only names any, and
-// keeps each row the surface lists beside its candidate, with its source key. A row is found again
-// by its kind and its resolved node, whose id is the source's own and whose kind is the one the
-// source's kind resolves to: a block of an item and a block of a document have ids of different
-// forms, so no two candidates share one. A restricted read answers no row of another candidate; an
-// unrestricted one's rows of no candidate at places are left out.
-func (w *referencedByWalk) keep(places []int, only []inEdgeKey) error {
 	back := make(map[[3]string]int, len(places))
-	for _, at := range places {
+	for index, at := range places {
 		key := w.candidates[at].key
+		only[index] = key
 		back[[3]string{key.kind, resolvedNodeKind(key.fromKind), key.fromID}] = at
 		w.checked[at] = true
 	}
@@ -668,9 +772,6 @@ func (w *referencedByWalk) keep(places []int, only []inEdgeKey) error {
 	}
 	for _, edge := range edges {
 		at, found := back[[3]string{edge.Kind, edge.Node.Kind, edge.Node.ID}]
-		if !found && only == nil {
-			continue
-		}
 		if !found {
 			return fmt.Errorf("check the referenced by candidates of %s: the read answered %s from %s %s, which the batch did not name",
 				w.query.Issue, edge.Kind, edge.Node.Kind, edge.Node.ID)

@@ -12,7 +12,8 @@ body: |-
   beside it `node`, `sources` and `more`. `GET /api/v2/reference-row-count` (and
   `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined. A first
   page reads, resolves and shapes its own rows, where the whole read reads every link of the issue;
-  the count checks every link. The migration `20261130175202_block_refs_node_link` builds
+  the count is one statement that counts the list's rows from each link's ids, with every check the
+  whole read makes and no read of a node. The migration `20261130175202_block_refs_node_link` builds
   `block_refs_node_link` on `block_refs (node_kind, node_address, kind, to_kind, to_id)`
   concurrently, so `graph_edges`' tuple arm reads the one `block_refs` row each of a node's block
   links asks for, where it read every block link into the node once for each; it changes no answer.

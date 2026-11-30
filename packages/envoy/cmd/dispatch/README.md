@@ -6523,7 +6523,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/reference-row-count?to=&surface=&kind=&node_kind=` (GET; cookie, trusted header, or bearer)
 
   How many rows an issue's Referenced by list holds on one surface, `{count}`, served at `/api/v2/reference-row-count` too: the rows the pages of `GET /api/v1/reference-rows` with the same parameters hold joined, refused as that route refuses them.
-  It checks every candidate link of the issue in one read (`refs.ReferencedByCount`), so it costs about what `GET /api/v1/references?to=<the issue>` costs, without that read's shaping and encoding of every row.
+  It is one statement (`refs.ReferencedByCount`): the statement of `GET /api/v1/references?to=<the issue>` counting the rows the surface lists, each decided from its link's ids and the tables of the items they name, with every check that read makes and no read of a node, so it costs about what that read's statement costs, without its node reads, shaping and encoding.
 
 - `/api/v1/block-links?from=&to=` (GET; cookie, trusted header, or bearer)
 
