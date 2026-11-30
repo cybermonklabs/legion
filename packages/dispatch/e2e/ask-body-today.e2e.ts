@@ -13,7 +13,6 @@ import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
-  baseUrl,
   createAsk,
   createIssue,
   createProject,
@@ -465,25 +464,13 @@ const THREAD_QUESTION = "Which orders work for the next batch?";
  *  assignee, the reader. */
 async function askAsCarol(key: string): Promise<string> {
   const token = await mintAgentToken("rollout helper", "carol");
-  const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
-    body: JSON.stringify({
-      actor: { id: "e2e-carol-helper", kind: "session" },
-      question: LONG_QUESTION,
-    }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  const created: unknown = await response.json();
-  if (
-    response.status !== 201 ||
-    typeof created !== "object" ||
-    created === null ||
-    !("id" in created) ||
-    typeof created.id !== "string"
-  ) {
-    throw new Error(`carol's ask was not created: ${response.status} ${JSON.stringify(created)}`);
-  }
-  return created.id;
+  return (
+    await createAsk(
+      key,
+      { question: LONG_QUESTION },
+      { actor: { id: "e2e-carol-helper", kind: "session" }, as: "agent", token }
+    )
+  ).id;
 }
 
 /** One surface R1 names, opened at the project's own width - 1440 px in chromium, a phone's

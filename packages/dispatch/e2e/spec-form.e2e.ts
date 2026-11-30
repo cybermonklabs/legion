@@ -19,6 +19,7 @@ import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
+import { watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 
@@ -224,20 +225,6 @@ async function seedApprovedTerms(page: Page, home: string): Promise<{ terms: str
   return { terms: terms.artifact.id };
 }
 
-/** Every body the page sends to answer this approval request. */
-function watchAnswers(page: Page, askId: string): unknown[] {
-  const sent: unknown[] = [];
-  page.on("request", (request) => {
-    if (
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${askId}/answer`
-    ) {
-      sent.push(request.postDataJSON());
-    }
-  });
-  return sent;
-}
-
 // SLOW(>=2s): eight cold `bun` starts of the real `dispatch` command around one Inbox page load.
 test("an agent's request of a broken statement under the root is refused with the finding, spec-form lists it, and the request of the fixed statement reaches the person", async ({
   page,
@@ -417,7 +404,7 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
       .poll(async () => (await getArtifact(specId, { login: "alice" })).approval)
       .toMatchObject({ ask_id: askId, state: "awaiting" });
 
-    const sent = watchAnswers(page, askId);
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     const pane = inboxPane(page);
@@ -431,7 +418,9 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     await pane.getByRole("button", { exact: true, name: "Request changes" }).click();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
-    expect(sent).toEqual([expect.objectContaining({ selected: ["Approve"] })]);
+    expect(sent.map(({ input }) => input)).toEqual([
+      expect.objectContaining({ selected: ["Approve"] }),
+    ]);
 
     await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
     await expect
@@ -500,7 +489,7 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
     .poll(async () => (await getArtifact(verificationId, alice)).approval)
     .toMatchObject({ ask_id: ask.id, latest_version: 2, state: "awaiting" });
 
-  const sent = watchAnswers(page, ask.id);
+  const sent = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(inboxAt(ask.id));
   const pane = inboxPane(page);
@@ -512,7 +501,9 @@ test("the person's Approve in the Inbox's reading column of a request whose appr
   await expect(alert).toContainText(
     '- claim shows-request in verification.md version 2: ASD-STE100 does not permit a semicolon: ";".'
   );
-  expect(sent).toEqual([expect.objectContaining({ selected: ["Approve"] })]);
+  expect(sent.map(({ input }) => input)).toEqual([
+    expect.objectContaining({ selected: ["Approve"] }),
+  ]);
   expect((await getAsk(ask.id, alice)).ask.state).toBe("open");
   const specReviews = await page.request.get(`/api/v1/artifacts/${specId}/reviews`);
   await expect(specReviews).toBeOK();
