@@ -46,6 +46,10 @@ export const VIEW_LOADING_LINES = freeze({
     results: "the results",
     statements: "the statements",
   },
+  /** Threads' reads, its rows and its marks, named as one (`threads/ThreadList.tsx`). */
+  threads: {
+    threads: "the threads",
+  },
   /** The Verification view's three reads (`view-verification.tsx`). */
   verification: {
     blocks: "the verification document",

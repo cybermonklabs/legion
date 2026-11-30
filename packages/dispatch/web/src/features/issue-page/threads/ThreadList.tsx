@@ -25,9 +25,10 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildIssuePath } from "../../refs/routes";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
-import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS, VIEW_LOADING_LINES } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useWhoIsReading } from "../useIssueTree";
+import { ViewLoadingLine } from "../view-loading-line";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
@@ -513,7 +514,10 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
  * The list column (dispatch://INFRA-5704/spec#b-r-view, R2): the four choices, then the rows of
  * the choice that is on, then the control that shows the next 20 while rows are left, then New
  * thread. A failed read draws the page's failed-read line with its Retry above the rows, an
- * older build's answer its one sentence, and a choice with no row its empty line.
+ * older build's answer its one sentence, and a choice with no row its empty line. While the rows
+ * or their marks are out, and no read stands failed or answered as an older build, the line that
+ * says it loads the threads stands in the rows' place; rows drawn stay drawn while their reads
+ * are read again or a next page is read.
  *
  * Its groups, top to bottom: the choices; the lines of a read; the rows; the control under them;
  * New thread.
@@ -547,7 +551,11 @@ export function ThreadList({
           {ANSWER_LINES.threads_older_build}
         </p>
       ) : null}
-      {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
+      {view.rows === undefined || marks === undefined ? (
+        view.failed.length === 0 && !view.olderBuild ? (
+          <ViewLoadingLine names={[VIEW_LOADING_LINES.threads.threads]} />
+        ) : null
+      ) : view.rows.length === 0 ? (
         view.failed.length === 0 ? (
           <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
             {EMPTY_LINES[choice]}
