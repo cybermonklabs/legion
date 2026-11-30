@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -180,10 +179,11 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 
 // A settlement its timer started runs on the timer's goroutine under the timer's settleWG count.
 // Held once its transaction has ended, it holds no lock and no peer's read loop, and the document
-// it settled owes nothing, so Shutdown's drain neither settles the room nor waits on it, and a room
-// with no editor connected is not closed: Shutdown's join of the settlements under way
-// (waitSettles) is the one thing that keeps it from returning - stopping ygo, and leaving the store
-// to its caller to close - while that settlement still runs.
+// it settled owes nothing, so Shutdown's room workers neither settle the room nor wait on it, and a
+// room with no editor connected is not closed. Shutdown's budgeted wait for the settlements under
+// way (waitGroup(drainCtx, &s.settleWG)) waits on it only until the drain budget ends; after that,
+// Shutdown's join of them (waitSettles) is the one thing that keeps it from returning - stopping
+// ygo, and leaving the store to its caller to close - while that settlement still runs.
 //
 // The settle timer runs at production's delay (DefaultSettle) on Deps.Clock, a fake here
 // (drainClock), which the test moves to the timer's deadline to fire it: off the test goroutine
@@ -202,7 +202,6 @@ func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
 	drainClock := clocktest.New(time.Now())
 	service := newShutdownTestServiceOn(t, database, nil, drainClock, nil)
 	hold := holdSettlementsPastTheirTransaction(service)
-	testcleanup.Add(t, hold.let)
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	// The edit arms the room's settlement at production's settle delay, on the fake, in place of
@@ -232,17 +231,14 @@ func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
 	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
 	drainClock.Advance(ShutdownDrainBudget)
-	// One buffer for every snapshot the wait reads, which every goroutine of a run of the whole
-	// package fits in.
-	stacks := make([]byte, 1<<24)
-	starter := ownGoroutine(stacks)
+	starter := goroutinetest.ID()
 	testwait.Until(t, "Shutdown, its drain budget over, to be parked in its join of the settlements under way (waitSettles)", func() (string, bool) {
 		select {
 		case got := <-shutdown:
 			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while the timer's settlement was still under way", got.err)
 		default:
 		}
-		return shutdownInItsSettlementJoin(t, stacks, starter)
+		return shutdownInItsSettlementJoin(starter)
 	})
 	hold.let()
 	got := testwait.Receive(t, "Shutdown to answer once the timer's settlement could go on", shutdown)
@@ -289,17 +285,10 @@ func (hold *settlementHold) let() {
 	hold.release.Do(func() { close(hold.proceed) })
 }
 
-// ownGoroutine is the number of the goroutine that calls it, as the header of its own stack
-// (runtime.Stack), read into buffer, names it: "goroutine <number> [running]:".
-func ownGoroutine(buffer []byte) string {
-	header, _, _ := bytes.Cut(buffer[:runtime.Stack(buffer, false)], []byte(" ["))
-	return string(bytes.TrimPrefix(header, []byte("goroutine ")))
-}
-
-// shutdownInItsSettlementJoin reads, from one snapshot of every goroutine (runtime.Stack) taken
-// into buffer, whether the Shutdown that shutdownOnTheSide started from goroutine starter, the
-// test's own, is parked in its join of the settlements under way, and names what it saw of that
-// goroutine: its header and its functions, innermost first. Each part of the match is needed:
+// shutdownInItsSettlementJoin reads, from one snapshot of every goroutine (goroutinetest.Traces),
+// whether the Shutdown that shutdownOnTheSide started from goroutine starter, the test's own, is
+// parked in its join of the settlements under way, and names what it saw of that goroutine: its
+// header and its functions, innermost first. Each part of the match is needed:
 //
 //   - its "created by docs.shutdownOnTheSide in goroutine <starter>" line tells this test's
 //     Shutdown from another test's: the package's tests run in parallel, each shuts its own service
@@ -311,24 +300,17 @@ func ownGoroutine(buffer []byte) string {
 //     three other places, none of them under waitSettles: its join of its room workers and its
 //     drain's budgeted wait for the same settlements (waitGroup(drainCtx, &s.settleWG)), both
 //     called from Shutdown itself, and its join of the evictions (waitEvictions).
-//
-// It fails t by name if the snapshot filled buffer, since the goroutines past the cut go unread.
-func shutdownInItsSettlementJoin(t *testing.T, buffer []byte, starter string) (string, bool) {
-	t.Helper()
-	n := runtime.Stack(buffer, true)
-	if n == len(buffer) {
-		t.Fatalf("the snapshot of every goroutine filled its %d-byte buffer, leaving the goroutines past the cut unread", len(buffer))
-	}
-	createdBy := []byte("docs.shutdownOnTheSide in goroutine " + starter + "\n")
-	for stack := range bytes.SplitSeq(buffer[:n], []byte("\n\n")) {
-		header, frames, _ := bytes.Cut(stack, []byte("\n"))
-		if !bytes.Contains(frames, createdBy) {
+func shutdownInItsSettlementJoin(starter uint64) (string, bool) {
+	createdBy := fmt.Sprintf("docs.shutdownOnTheSide in goroutine %d\n", starter)
+	for _, stack := range goroutinetest.Traces() {
+		header, frames, _ := strings.Cut(stack, "\n")
+		if !strings.Contains(frames, createdBy) {
 			continue
 		}
 		// A frame is its function's line, then its file's, which a tab opens; the function is
 		// named without its arguments or its package's path.
 		var functions []string
-		for line := range strings.SplitSeq(string(frames), "\n") {
+		for line := range strings.SplitSeq(frames, "\n") {
 			if line == "" || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "created by ") {
 				continue
 			}
@@ -341,11 +323,11 @@ func shutdownInItsSettlementJoin(t *testing.T, buffer []byte, starter string) (s
 		for len(own) > 0 && strings.HasPrefix(own[0], "runtime.") {
 			own = own[1:]
 		}
-		joined := bytes.Contains(header, []byte("[select")) &&
+		joined := strings.Contains(header, "[select") &&
 			strings.HasPrefix(strings.Join(own, " < "), "docs.waitGroup < docs.(*Service).waitSettles < docs.(*Service).Shutdown < ")
-		return string(header) + " " + strings.Join(functions, " < "), joined
+		return header + " " + strings.Join(functions, " < "), joined
 	}
-	return "no goroutine that shutdownOnTheSide started from goroutine " + starter + " in the snapshot", false
+	return fmt.Sprintf("no goroutine that shutdownOnTheSide started from goroutine %d in the snapshot", starter), false
 }
 
 // shutdownAnswer is what shutdownOnTheSide's Shutdown answered: its error, and held, whether the
