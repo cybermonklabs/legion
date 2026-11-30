@@ -20,10 +20,24 @@ const ASK_CARD = "[data-ask-card]";
  *  the page's keys work on its Change answer and Show earlier answers, as they do on `main`. */
 const ASK_ANSWERING = "[data-ask-answering]";
 
+/** The mark of an item of Dashboard's list of what waits (`dashboard/WaitingList.tsx`), which
+ *  takes the focus and is no Tab stop: the focus goes to the item itself once the item before it
+ *  leaves, and stands around the ask body the item holds, not inside it. */
+export const WAITING_ITEM_ATTRIBUTE = "data-waiting-item";
+
 /** Whether the reader is outside every ask card, so a page-level key is the page's to act on. */
 export function outsideAskCard(): boolean {
+  const focused = document.activeElement;
   // The focus on an ask's answering controls is inside an ask, whether a card stands around them
-  // or not; anywhere else, only a card's own article holds the page's keys off.
-  if (document.activeElement?.closest(ASK_ANSWERING) != null) return false;
-  return document.activeElement?.closest(ASK_CARD) == null;
+  // or not, and so is the focus on an item of Dashboard's list that holds such an ask: the item
+  // itself, and no element that merely holds asks, such as the page's main region. Anywhere
+  // else, only a card's own article holds the page's keys off.
+  if (focused?.closest(ASK_ANSWERING) != null) return false;
+  if (
+    focused?.hasAttribute(WAITING_ITEM_ATTRIBUTE) === true &&
+    focused.querySelector(ASK_ANSWERING) !== null
+  ) {
+    return false;
+  }
+  return focused?.closest(ASK_CARD) == null;
 }

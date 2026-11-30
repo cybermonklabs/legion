@@ -7,9 +7,6 @@ import type { UseQueryResult } from "@tanstack/react-query";
  * read that failed draws the line that says so, with its Retry (`CountWaitLine.tsx`); once every
  * read has answered, an empty answer among them, the count is drawn, and it stays drawn while its
  * reads are read again.
- *
- * Children done reads the issue read alone, which has answered wherever the tiles are drawn
- * (`DashboardTab.tsx`), so it waits for none (`ProgressTiles.tsx`'s `TILE_READS`).
  */
 
 /** A read Dashboard's counts are made from, by the key the word list names it under
@@ -30,13 +27,14 @@ export type DashboardRead =
 /** A read as its TanStack query answers it: the fields its standing is made from. */
 export type QueryRead = Pick<
   UseQueryResult<unknown, unknown>,
-  "data" | "errorUpdateCount" | "isError" | "isFetching" | "refetch"
+  "data" | "errorUpdateCount" | "isFetching" | "refetch"
 >;
 
 /** How one read stands for the counts made from it: `answered` once the read holds an answer,
- *  which it keeps while it is read again and after a read again that failed; `out` while its
- *  first answer has not come; `failed` where it failed before it first answered, with what its
- *  line draws its Retry from. */
+ *  which it keeps while it is read again and after a read again that failed; `failed` once it has
+ *  failed with no answer held, which it stays while its Retry reads it again and until it
+ *  answers, with what its line draws its Retry from; `out` while it has neither answered nor
+ *  failed. */
 type ReadStanding =
   | { readonly state: "answered" | "out" }
   | {
@@ -44,7 +42,8 @@ type ReadStanding =
       /** The read's own count of failures (`errorUpdateCount`), which keys its line's alert, so
        *  a screen reader says each failure again. */
       readonly failure: number;
-      /** Whether the read runs again (`isFetching`), while its Retry reads busy. */
+      /** Whether the read runs again (`isFetching`), as after a press of its Retry: its Retry
+       *  reads busy meanwhile. */
       readonly retrying: boolean;
       /** Reads that read alone again (the query's `refetch`), and nothing else. */
       readonly retry: () => void;
@@ -58,10 +57,12 @@ const OUT: ReadStanding = { state: "out" };
 
 /** How `query` stands (`ReadStanding`). Its state is read first, and the fields of a failed read
  *  only for a failed read: a query's result tracks the fields its observer reads, so a read again
- *  of an answered read draws Dashboard nothing anew. */
+ *  of an answered read draws Dashboard nothing anew. A read that runs again after a failure holds
+ *  no error while it runs (TanStack Query's `pending` status), so its failures are counted, not
+ *  its error read: one that has failed (`errorUpdateCount`) and holds no answer stands failed. */
 export function readStanding(query: QueryRead): ReadStanding {
   if (query.data !== undefined) return ANSWERED;
-  if (!query.isError) return OUT;
+  if (query.errorUpdateCount === 0) return OUT;
   return {
     failure: query.errorUpdateCount,
     retry: () => void query.refetch(),

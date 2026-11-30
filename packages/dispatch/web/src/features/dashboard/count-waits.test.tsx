@@ -57,8 +57,9 @@ const KEY = "ACME-1";
 const READER = "alice";
 
 /** How a read answers one request: with the captured entries, with an empty answer, with a
- *  refusal (a 500), or not until the case lets it go, and then as the read's answers do. */
-type Mode = "entries" | "empty" | "failed" | "held";
+ *  refusal (a 500), not until the case lets it go and then as the read's answers do, or not until
+ *  the case lets it go and then with a refusal. */
+type Mode = "entries" | "empty" | "failed" | "held" | "held, then failed";
 
 const ISSUE = issueBody as unknown as IssueDetails;
 const DECISIONS = decisionsBody as unknown as IssueDecisions;
@@ -165,8 +166,8 @@ function serve({
       spyOn(client, METHODS[read] as string).mockImplementation(async () => {
         one.calls += 1;
         const mode = one.modes.shift() ?? settled;
-        if (mode === "held") await gate.promise;
-        if (mode === "failed") {
+        if (mode === "held" || mode === "held, then failed") await gate.promise;
+        if (mode === "failed" || mode === "held, then failed") {
           throw new ApiError(500, { code: "INTERNAL", error: "The read failed." });
         }
         const body = mode === "empty" ? "empty" : settled;
@@ -236,15 +237,15 @@ function tileOf(name: string): HTMLElement {
   return box;
 }
 
-/** One count under test: where it is drawn, the reads it is made from in R2's order, the line it
- *  draws while each of them is out, the number its words read, and what it counts. */
+/** One count under test: where it is drawn, the reads it is made from in the count's order, the
+ *  line it draws while each of them is out, the number its words read, and what it counts. */
 interface Count {
   readonly name: string;
   readonly reads: readonly DashboardRead[];
   /** The line while every read but the issue's is out, the issue's among them for Waiting on
    *  you, which the decisions document's comments join once the decisions have answered. */
   readonly line: string;
-  /** The read whose failure M2 reads. */
+  /** The read that fails where a case fails one. */
   readonly fails: DashboardRead;
   /** The words of the read that failed, as its line says them. */
   readonly failed: string;
@@ -462,6 +463,38 @@ for (const count of COUNTS) {
     }
   });
 
+  test(`${count.name}: a Retry keeps the failed line, with a busy Retry and the focus on it, while its read runs again, and again when the read fails again`, async () => {
+    const served = serve({ modes: { [count.fails]: ["failed", "held, then failed"] } });
+    const { view } = draw();
+    try {
+      await drawn();
+      const failedLine = () => count.place().querySelector<HTMLElement>("[data-failed-read]");
+      const retry = within(count.place()).getByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      await userEvent.setup().keyboard("{Enter}");
+      // The read again is held, so the place has had the time to draw a loading line.
+      await drawn();
+      expect(served[count.fails].calls, "Retry did not read the failed read again").toBe(2);
+      expect(failedLine(), "the failed line left while its read ran again").not.toBeNull();
+      expect(lineOf(count), "a loading line stands while the failed read runs again").toBeNull();
+      expect(retry.getAttribute("aria-busy"), "the Retry does not read busy").toBe("true");
+      expect(document.activeElement, "the focus left the Retry while its read ran again").toBe(
+        retry
+      );
+      // The read fails again.
+      await release(served, count.fails);
+      const line = failedLine();
+      expect(line, "the failed line left when its read failed again").not.toBeNull();
+      expect(within(line as HTMLElement).getByRole("alert").textContent).toBe(count.failed);
+      expect(retry.getAttribute("aria-busy"), "the Retry reads busy after the failure").toBeNull();
+      expect(document.activeElement, "the focus left the Retry when its read failed again").toBe(
+        retry
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
   test(`${count.name} draws its number once its reads answer empty`, async () => {
     serve({ settled: "empty" });
     const { view } = draw();
@@ -516,6 +549,75 @@ for (const count of COUNTS) {
 }
 
 const WAITING = COUNTS[0] as Count;
+
+/** The test id of each item Waiting on you draws, in the order drawn. */
+function waitingIds(): string[] {
+  return [...WAITING.place().querySelectorAll('[data-testid^="dashboard-item-"]')].map(
+    (item) => item.getAttribute("data-testid") ?? ""
+  );
+}
+
+test("a decisions document that appears while Waiting on you is drawn keeps its count, its items and the focus in one of them while the decision changes read is out, then the count changes once", async () => {
+  // The issue has no decisions document at first: its decisions read names none.
+  const none = { ...DECISIONS, document: null } as unknown as IssueDecisions;
+  const bodies: Partial<Record<DashboardRead, unknown>> = { decisions: none };
+  const served = serve({ bodies });
+  const { client, view } = draw();
+  const numbers: (string | null)[] = [];
+  const observer = new MutationObserver(() => {
+    const number = WAITING.number();
+    if (numbers.at(-1) !== number) numbers.push(number);
+  });
+  try {
+    await drawn();
+    const before = String(
+      waitingItems({
+        asks: BODIES.asks.entries as IssueAskRow[],
+        changes: undefined,
+        coverage: BODIES.coverage.entries as IssueCoverage,
+        decisions: none,
+        issue: ISSUE,
+        replies: BODIES.replies.entries as MyRepliesResponse,
+        viewer: READER,
+      }).length
+    );
+    const after = WAITING.counts();
+    expect(before, "the decision changes would not change the count").not.toBe(after);
+    expectCounted(WAITING, before);
+    const items = waitingIds();
+    const focused = WAITING.place().querySelector<HTMLElement>('[data-testid^="dashboard-item-"]');
+    act(() => focused?.focus());
+    expect(document.activeElement, "no item of Waiting on you took the focus").toBe(focused);
+    numbers.push(WAITING.number());
+    observer.observe(WAITING.place(), { characterData: true, childList: true, subtree: true });
+    // A later read of the decisions names the document, whose changes read is then held.
+    bodies.decisions = DECISIONS;
+    served.changes.modes.push("held");
+    act(() => {
+      void client.invalidateQueries({ exact: true, queryKey: QUERY_KEYS.decisions });
+    });
+    await drawn();
+    expect(served.changes.calls, "the decisions document's changes were not read").toBe(1);
+    expect(
+      WAITING.number(),
+      "Waiting on you took back its count while the decision changes read was out"
+    ).toBe(before);
+    expect(
+      lineOf(WAITING),
+      "a status line stands while the decision changes read is out"
+    ).toBeNull();
+    expect(waitingIds(), "the items changed while the decision changes read was out").toEqual(
+      items
+    );
+    expect(document.activeElement, "the focus left the item while the read was out").toBe(focused);
+    await release(served, "changes");
+    expectCounted(WAITING, after);
+    expect(numbers, "the count did not change once").toEqual([before, after]);
+  } finally {
+    observer.disconnect();
+    view.unmount();
+  }
+});
 
 test("Waiting on you waits on the decision changes read where the issue has a decisions document, and names it", async () => {
   const served = serve({ modes: { changes: ["held"] } });

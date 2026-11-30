@@ -17,7 +17,7 @@ import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
-import { CountWaitLine, useRetryHandOff } from "./CountWaitLine";
+import { CountWaitLine, useFailedLineHandOff } from "./CountWaitLine";
 import { type CountWait, countWait, type DashboardRead, type ReadStandings } from "./count-waits";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
@@ -216,12 +216,12 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
  *  the line that names the reads still out, or that says a read failed, in a plain box of the
  *  tile's border, with no button, no bar and no number: a status inside a button is not read as
  *  a status. A failed line that leaves with the focus on its Retry hands the focus to the
- *  button once the button is drawn (`useRetryHandOff`). */
+ *  button once the button is drawn (`useFailedLineHandOff`). */
 function Tile({ tile, wait }: { tile: TileView; wait: CountWait }): ReactNode {
   const [open, setOpen] = useState(false);
   const listId = useId();
   const button = useRef<HTMLButtonElement>(null);
-  const retryLeaves = useRetryHandOff(button);
+  const failedLine = useFailedLineHandOff(button);
   const name = DASHBOARD_WORDS.tiles[tile.key];
   if (wait.kind !== "drawn") {
     return (
@@ -229,7 +229,7 @@ function Tile({ tile, wait }: { tile: TileView; wait: CountWait }): ReactNode {
         <p className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
           {name}
         </p>
-        <CountWaitLine onRetryLeaves={retryLeaves} wait={wait} />
+        <CountWaitLine lineRef={failedLine} wait={wait} />
       </div>
     );
   }

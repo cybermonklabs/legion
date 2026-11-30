@@ -1,5 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
@@ -20,7 +20,7 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
-import type { DashboardRead, QueryRead } from "./count-waits";
+import { type DashboardRead, type QueryRead, readStanding } from "./count-waits";
 
 /**
  * What waits on the reader (dispatch://INFRA-5702/spec#b-r-waiting): R4's items over R8's reads,
@@ -302,7 +302,7 @@ const dashboardRepliesQuery = (key: string) =>
 export { dashboardRepliesQuery, decisionChangesQuery, isDaemon };
 
 /** The reads Waiting on you is made from. */
-export type WaitingRead = Exclude<DashboardRead, "results">;
+type WaitingRead = Exclude<DashboardRead, "results">;
 
 /** The six reads Waiting on you waits for on every issue. */
 const EVERY_ISSUE_READS: readonly WaitingRead[] = [
@@ -323,8 +323,7 @@ export interface WaitingView {
   readonly items: readonly WaitingItem[];
   /** Each read the items come from as its query answers it - the reader's login, the issue, its
    *  open asks, its decisions, its coverage, the reader's unread threads and the decisions
-   *  document's comments - which Dashboard reads how each stands from (`readStanding`). A caller
-   *  that reads only `items` reads none of their states, and renders no more often for them. */
+   *  document's comments - which Dashboard reads how each stands from (`readStanding`). */
   readonly reads: Readonly<Record<WaitingRead, QueryRead>>;
   /** The reads the count of what waits waits for, in the order its line names them: the six,
    *  then the decisions document's comments where the issue has a decisions document, the one
@@ -332,6 +331,15 @@ export interface WaitingView {
   readonly waitsFor: readonly WaitingRead[];
   /** The issue's decisions document, as the decisions read names it. */
   readonly decisionsDocument: string | undefined;
+}
+
+/** The count of what waits as it was last drawn: on which issue, over which reads, and the items
+ *  and the decisions document it drew them with. */
+interface DrawnCount {
+  readonly decisionsDocument: string | undefined;
+  readonly issueKey: string;
+  readonly items: readonly WaitingItem[];
+  readonly reads: readonly WaitingRead[];
 }
 
 /**
@@ -371,12 +379,39 @@ export function useWaitingItems(issueKey: string): WaitingView {
       }),
     [asks.data, changes.data, coverage.data, decisions.data, issue.data, replies.data, viewer]
   );
-  return {
-    decisionsDocument,
-    items,
-    reads: { asks, changes, coverage, decisions, issue, replies, viewer: whoAmI },
-    waitsFor,
-  };
+  const reads = { asks, changes, coverage, decisions, issue, replies, viewer: whoAmI };
+  const standing = (read: WaitingRead) => readStanding(reads[read]).state;
+  const answered = waitsFor.every((read) => standing(read) === "answered");
+  const [drawn, setDrawn] = useState<DrawnCount | undefined>(undefined);
+  if (
+    answered &&
+    (drawn?.issueKey !== issueKey ||
+      drawn.items !== items ||
+      drawn.reads !== waitsFor ||
+      drawn.decisionsDocument !== decisionsDocument)
+  ) {
+    setDrawn({ decisionsDocument, issueKey, items, reads: waitsFor });
+  }
+  // A read that joins the count once it is drawn - the decisions document's comments, where a
+  // decisions document appears while Dashboard is drawn or a later read first names it - takes
+  // nothing drawn away while it is out: the count keeps the reads, the items and the document it
+  // was drawn with until that read answers, and then changes once. A joined read that fails
+  // draws its failed line, as every read does.
+  const kept =
+    drawn !== undefined &&
+    drawn.issueKey === issueKey &&
+    !answered &&
+    waitsFor.every((read) =>
+      drawn.reads.includes(read) ? standing(read) === "answered" : standing(read) === "out"
+    );
+  return kept
+    ? {
+        decisionsDocument: drawn.decisionsDocument,
+        items: drawn.items,
+        reads,
+        waitsFor: drawn.reads,
+      }
+    : { decisionsDocument, items, reads, waitsFor };
 }
 
 /** An approval request that waits on the reader, as `waitingItems` answers it. */

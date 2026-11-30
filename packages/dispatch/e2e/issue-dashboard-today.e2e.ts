@@ -852,7 +852,7 @@ test("the decision card on Dashboard draws the author from the read it makes", a
 
 // The focus stays in what waits after an answer, and each count says what it waits for and draws
 // no number until its reads answer. The new page holds the same two rows
-// (`e2e/issue-page-dashboard.e2e.ts`); their bodies are `dashboard-support.ts`'s.
+// (`e2e/issue-page-dashboard.e2e.ts`).
 
 test("an answer by keyboard puts the focus on the next item of what waits @dashboard-waits @phone", async ({
   page,

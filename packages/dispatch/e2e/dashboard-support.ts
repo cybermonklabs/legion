@@ -13,7 +13,7 @@ import {
   type WaitingItem,
 } from "./dashboard-seed";
 import { expect, type Locator, type Page, test } from "./test";
-import type { ApiRequest, ApiRequests } from "./traffic";
+import { type ApiRequest, type ApiRequests, watchApiRequests } from "./traffic";
 
 /** The eight steps of the track, in order (R3). */
 export const STEPS = [
@@ -121,15 +121,29 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
 }
 
+/** Whether `request` writes issue `key`'s priority, as the header's digits do
+ *  (`PATCH /api/v1/issues/{key}`), or its pin, as Shift+P does
+ *  (`PUT /api/v1/me/issues/{key}/state`). */
+function writesPriorityOrPin(request: ApiRequest, key: string): boolean {
+  const issue = `/api/v1/issues/${encodeURIComponent(key)}`;
+  const state = `/api/v1/me/issues/${encodeURIComponent(key)}/state`;
+  const path = request.path.split("?")[0];
+  return (
+    (request.method === "PATCH" && path === issue) || (request.method === "PUT" && path === state)
+  );
+}
+
 /** The row of an answer by keyboard on either page, once the page has drawn `waiting`, its list
  *  of what waits, over `seed`: the newest question answered by keyboard, its words typed in its
  *  answer box and then Ctrl+Enter, leaves the list, and the focus is on the other question's
- *  item itself. */
+ *  item itself. That item holds an ask to answer, so the page's keys that write the issue are
+ *  the ask's there: `2` writes no priority and Shift+P pins nothing. */
 export async function expectAnswerHandsFocusOn(
   page: Page,
   waiting: Locator,
   seed: TwoQuestionsSeed
 ): Promise<void> {
+  const traffic = watchApiRequests(page);
   const newer: WaitingItem = { id: seed.newer, kind: "question" };
   const older: WaitingItem = { id: seed.older, kind: "question" };
   await expect
@@ -144,6 +158,20 @@ export async function expectAnswerHandsFocusOn(
       message: "the focus is not on the other question's item",
     })
     .toBe(testIdOf(older));
+  await page.keyboard.press("2");
+  await page.keyboard.press("Shift+P");
+  // A write the keys sent is in flight until it answers, so the page goes quiet only after it.
+  await expect
+    .poll(() => traffic.quietFor(500), {
+      intervals: [100],
+      message: "the page never went quiet after the keys",
+      timeout: 30_000,
+    })
+    .toBe(true);
+  expect(
+    traffic.requests.filter((request) => writesPriorityOrPin(request, seed.key)),
+    "a key wrote the issue's priority or its pin"
+  ).toEqual([]);
 }
 
 /** The tiles that wait on the asks, coverage and results reads, each with the line it says while

@@ -16,10 +16,13 @@ import { WAITING_ITEM } from "../issue-page/waiting";
  * (`invalidateOwnerReads`), and its item is no longer drawn. The focus goes to the item that now
  * stands at its place, the item itself and no control inside it: a question's first control is its
  * Hand to select, which a letter or an arrow key on it, closed, changes, and so hands the question
- * on. Where no item stands there, the focus goes to the item before it, and to the list's heading,
- * which takes the focus and is no Tab stop, where the list draws no item. The item past the fifth
- * that the list then draws in the fifth's place is the item at the place, so it takes the focus,
- * and an item that arrives above in the same read moves the place with it.
+ * on. The place is read from the items that stood beside the one that left and are drawn still:
+ * it is after the last of them that stood before it, else at the first of them that stood after
+ * it, and at the first item where none of them is drawn still, so an item that arrives above in
+ * the same read takes no place of it. Where no item stands at the place, the focus goes to the
+ * item before it, and to the list's heading, which takes the focus and is no Tab stop, where the
+ * list draws no item. The item past the fifth that the list then draws in the fifth's place is
+ * the item at the place, so it takes the focus.
  *
  * Each item is no Tab stop and takes the focus (`tabIndex={-1}`), so a form that leaves the item
  * with the focus in it, the ask body's as its answer lands (`useAnswerFormFocus`'s
@@ -48,27 +51,38 @@ function itemsOf(list: HTMLElement): HTMLElement[] {
   return [...list.querySelectorAll<HTMLElement>(WAITING_ITEM)];
 }
 
-/** Whether `element` is disabled now, by its own `disabled` or a fieldset's around it: Chromium
- *  takes the focus off a control that turns disabled, to the body, and gives it no focus back. */
-function disabledNow(element: Element): boolean {
-  return element.matches(":disabled") || element.closest("fieldset[disabled]") !== null;
+/**
+ * Whether a focus that left `element` for nothing is the reader's move, which forgets the item it
+ * held, and not one the page or the browser made, which keeps it: `element` left the page in a
+ * commit, as an item does that its write took out, which is read once that commit is done; it
+ * turned disabled, as the Decline dialog's Decline to answer does while its decline is out, which
+ * Chromium answers by putting the focus on the body; or the window lost the focus, to another
+ * window or tab (`document.hasFocus()`), and `element` still holds the page's focus for when the
+ * reader comes back.
+ */
+function movedOffByReader(element: Element): boolean {
+  return element.isConnected && !element.matches(":disabled") && document.hasFocus();
 }
 
 /** Hands the focus `held` noted on, and answers the element it focused: the item after the last
- *  item that stood before the one that left and is drawn still, or the first item where none such
- *  stands, else the item before that place, else `heading`; an item drawn since, above or below,
- *  takes no place of the one that left. */
+ *  item that stood before the one that left and is drawn still, else the first item that stood
+ *  after it and is drawn still, else the first item; else the item before that place, else
+ *  `heading`. An item drawn since, above or below, takes no place of the one that left. */
 function handOn(held: Held, heading: HTMLElement | null): HTMLElement | null {
   const items = itemsOf(held.list);
   const at = new Map(items.map((item, index) => [item.dataset.testid, index]));
-  let place = 0;
-  for (let before = held.order.indexOf(held.item) - 1; before >= 0; before -= 1) {
-    const index = at.get(held.order[before]);
-    if (index !== undefined) {
-      place = index + 1;
-      break;
-    }
-  }
+  const left = held.order.indexOf(held.item);
+  const before = held.order
+    .slice(0, left)
+    .reverse()
+    .find((id) => at.has(id));
+  const after = held.order.slice(left + 1).find((id) => at.has(id));
+  const place =
+    before !== undefined
+      ? (at.get(before) ?? 0) + 1
+      : after !== undefined
+        ? (at.get(after) ?? 0)
+        : 0;
   const target = items[place] ?? items[place - 1] ?? heading;
   target?.focus();
   return target;
@@ -99,15 +113,10 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
             order: itemsOf(list).map((one) => one.dataset.testid ?? ""),
           };
   }, []);
-  // A focus that leaves the list, for a control outside it or for nothing while the element that
-  // held it stays in the page, is the reader moving it off, so what it held is forgotten: an item
-  // that leaves after that moves no focus, wherever the focus goes next. A move inside the list
-  // is noted by `onFocus`. A focus that goes to nothing as the page or the browser takes it is no
-  // move of the reader's, and what it held is kept: the element that held it left the page in a
-  // commit, which is read once that commit is done; it turned disabled, as a dialog's Decline to
-  // answer does while its decline is out, which Chromium answers by putting the focus on the body;
-  // or the window lost the focus, to another window or tab (`document.hasFocus()`), and the
-  // element still holds the page's focus for when the reader comes back.
+  // A focus that leaves the list for a control outside it is the reader moving it off, so what
+  // it held is forgotten: an item that leaves after that moves no focus, wherever the focus goes
+  // next. A move inside the list is noted by `onFocus`. A focus that leaves for nothing is read
+  // once the commit it may come from is done (`movedOffByReader`).
   const onBlur = useCallback((event: FocusEvent<HTMLElement>) => {
     const to = event.relatedTarget;
     if (to !== null) {
@@ -116,14 +125,7 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
     }
     const lost = event.target;
     queueMicrotask(() => {
-      if (
-        held.current?.element === lost &&
-        lost.isConnected &&
-        !disabledNow(lost) &&
-        document.hasFocus()
-      ) {
-        held.current = undefined;
-      }
+      if (held.current?.element === lost && movedOffByReader(lost)) held.current = undefined;
     });
   }, []);
   // Every commit of the list: the commit that takes an item out, the reads that make it, and the
@@ -147,10 +149,9 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
           element: active,
           order: items.map((drawn) => drawn.dataset.testid ?? ""),
         };
-      } else if (!lost || (now.element.isConnected && !disabledNow(now.element))) {
-        // The reader moved the focus out of the item. A focus that went to nothing as the
-        // element holding it left the page, or turned disabled, is kept, so the item's going
-        // still hands it on.
+      } else if (!lost || movedOffByReader(now.element)) {
+        // The reader moved the focus out of the item (`movedOffByReader`); a focus the page or
+        // the browser took is kept, so the item's going still hands it on.
         held.current = undefined;
       }
       return;

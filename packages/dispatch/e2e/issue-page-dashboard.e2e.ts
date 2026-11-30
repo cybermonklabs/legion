@@ -1177,7 +1177,7 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
 
 // The focus stays in what waits after an answer, and each count says what it waits for and draws
 // no number until its reads answer, on the new page. Today's page holds the same two rows
-// (`e2e/issue-dashboard-today.e2e.ts`); their bodies are `dashboard-support.ts`'s.
+// (`e2e/issue-dashboard-today.e2e.ts`).
 
 /** The width a row reads in the project it runs in: the phone's in `iphone`, else the desktop's. */
 function rowWidth(): number {

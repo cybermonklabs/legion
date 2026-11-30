@@ -1,12 +1,15 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
+import { issueQuery } from "../../api/queries";
 import type {
   Ask,
   IssueAskRow,
@@ -17,11 +20,16 @@ import type {
   LegionIssueResponse,
 } from "../../api/types";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS, ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
+import { DocumentRuntime } from "../doc/runtime";
+import { IssuePage } from "../issue/IssuePage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
+import { HeaderSlot } from "../issue-page/slots/header";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { parseIssuePath } from "../refs/routes";
+import { useKeymapScope } from "../shell/keymap";
 import DashboardTab from "./DashboardTab";
 import asksOpenBody from "./fixtures/asks-open.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -197,6 +205,78 @@ function draw(store: Store, page: DashboardPage) {
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>{shell}</AppProviders>
+    </MemoryRouter>
+  );
+  return { client, user: userEvent.setup(), view };
+}
+
+/** Dashboard's address, where both pages open it. */
+const DASHBOARD_PATH = `/issues/${KEY}/dashboard`;
+
+/** Pushes the `issue` scope, which the new page's view row pushes (`useIssueKeymap.ts`): the
+ *  header's keys register into it, and fire only while it is on. */
+function IssueScope(): null {
+  useKeymapScope("issue");
+  return null;
+}
+
+/** The new page's header slot, which registers the page's header keys (`useHeaderKeys`), over
+ *  the issue's read once it has answered, as the page's root mounts it. */
+function NewPageHeader(): ReactNode {
+  const issue = useQuery(issueQuery(KEY)).data;
+  const route = parseIssuePath(DASHBOARD_PATH, "");
+  return issue === undefined || route === undefined ? null : (
+    <HeaderSlot issue={issue} route={route} />
+  );
+}
+
+/** The reads the page around Dashboard makes beside Dashboard's own: the reader's state of the
+ *  issue, the projects, the project's architecture sources and the issue's subscribers, each
+ *  answered empty. */
+function servePage(): void {
+  spies.push(
+    spyOn(api, "getMyState").mockImplementation(async () => ({
+      [KEY]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    })),
+    spyOn(api, "listProjects").mockImplementation(async () => []),
+    spyOn(api, "listProjectArchitectureSources").mockImplementation(async () => []),
+    spyOn(api, "getIssueSubscribers").mockImplementation(async () => [])
+  );
+}
+
+/** Dashboard on `page` over `store` under the page's own header keys, inside the shell's main
+ *  region: today's page whole at Dashboard's address, whose header keys `IssuePage.tsx`
+ *  registers, and the new page's header slot beside Dashboard under the page's `issue` scope. */
+function drawUnderPageKeys(store: Store, page: DashboardPage) {
+  serve(store);
+  servePage();
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: 30_000 } },
+  });
+  client.setQueryData(legionIssueQuery(KEY).queryKey, legionBody as LegionIssueResponse);
+  const shell: ReactNode =
+    page === "today" ? (
+      <DocumentRuntime.Provider value={fakeDocumentRuntime().runtime}>
+        <Routes>
+          <Route element={<IssuePage />} path="/issues/:key/*" />
+        </Routes>
+      </DocumentRuntime.Provider>
+    ) : (
+      <>
+        <IssueScope />
+        <NewPageHeader />
+        <FocusedNodeProvider>
+          <DashboardTab issueKey={KEY} page="new" />
+        </FocusedNodeProvider>
+      </>
+    );
+  const view = render(
+    <MemoryRouter initialEntries={[DASHBOARD_PATH]}>
+      <AppProviders client={client}>
+        <main id="main-content" tabIndex={-1}>
+          {shell}
+        </main>
+      </AppProviders>
     </MemoryRouter>
   );
   return { client, user: userEvent.setup(), view };
@@ -643,6 +723,26 @@ for (const [page, where] of PAGES) {
     }
   });
 
+  test(`an Answer by keyboard on the first item, while a new item arrives above it, puts the focus on the item that stood after it, ${where}`, async () => {
+    const store = questions(3);
+    serveWrites(store);
+    const { client, user, view } = draw(store, page);
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      // Another party asks a newer question meanwhile, which the read the Answer sends brings.
+      const base = store.asks[0] as IssueAskRow;
+      store.asks = [...store.asks, { ...base, created_at: "2026-11-25T11:00:00Z", id: "q-new" }];
+      await answerByKeyboard(user, item("q-2"));
+      await expectDrawn(["q-new", "q-1", "q-0"]);
+      expect(document.activeElement, "the focus is not on the item that stood after it").toBe(
+        item("q-1")
+      );
+      await settled(client);
+    } finally {
+      view.unmount();
+    }
+  });
+
   test(`a letter key and an arrow key, pressed after a keyboard answer has handed the focus on, hand no question on and send no write, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
@@ -652,6 +752,7 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       await answerByKeyboard(user, item("q-1"));
       await expectGone("q-1");
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
       // Every read is in, the people a Hand to select reads once it takes the focus among them,
       // so a key that reached a select would have someone to hand its question to.
       await settled(client);
@@ -668,6 +769,52 @@ for (const [page, where] of PAGES) {
       ).toBe(READER);
     } finally {
       stopSelectKeys();
+      view.unmount();
+    }
+  });
+
+  test(`2 and Shift+P, pressed after a keyboard answer has handed the focus on, write no priority and no pin under the page's header keys, and 2 on main-content still writes the priority, ${where}`, async () => {
+    const store = questions(3);
+    serveWrites(store);
+    const priority = answerIssuePatches().mockImplementation(
+      async (_key, input) => ({ ...store.issue, ...input }) as never
+    );
+    const pin = spyOn(api, "putIssueState").mockImplementation(async () => ({
+      dismissed: [],
+      last_read_seq: 0,
+      pinned: true,
+      seq: 1,
+    }));
+    spies.push(pin);
+    const { client, user, view } = drawUnderPageKeys(store, page);
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      // The header draws the priority the digits write, so the keys are offered.
+      await screen.findByRole("combobox", { name: new RegExp(`^Priority of ${KEY}`) });
+      await answerByKeyboard(user, item("q-1"));
+      await expectGone("q-1");
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
+      await user.keyboard("2");
+      await user.keyboard("{Shift>}P{/Shift}");
+      await settled(client);
+      expect(
+        { pin: pin.mock.calls.length, priority: priority.mock.calls.length },
+        "a key wrote the issue's priority or its pin"
+      ).toEqual({ pin: 0, priority: 0 });
+      // The page's main region holds the asks and is no item, so a digit there is the page's.
+      const main = document.getElementById("main-content");
+      act(() => main?.focus());
+      expect(document.activeElement, "the main region did not take the focus").toBe(main);
+      await user.keyboard("2");
+      await waitFor(() =>
+        expect(priority, "2 on the main region wrote no priority").toHaveBeenCalledWith(
+          KEY,
+          expect.objectContaining({ priority: 2 }),
+          expect.anything()
+        )
+      );
+      await settled(client);
+    } finally {
       view.unmount();
     }
   });

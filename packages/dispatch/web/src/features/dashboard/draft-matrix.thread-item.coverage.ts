@@ -110,15 +110,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("WaitingList | ItemBody | conditional | drawn by shown.map(…)", allPages, allReturns),
   ...answers("WaitingList | ItemBody | conditional | !(items.length === 0) ? …", allReturns),
   ...answers(
-    "WaitingList | ItemBody | conditional | !(items === undefined || issue === undefined) ? …",
+    "WaitingList | ItemBody | conditional | !(!counted || issue === undefined) ? …",
     allReturns
   ),
   ...answers("WaitingList | ItemBody | address prop | issue={issue}", issueAddress),
   ...answers("WaitingList | ItemBody | address prop | item={item}", allReturns),
   ...answers("DashboardTab | WaitingList | address prop | drawn={drawn}", allPages),
   ...answers("DashboardTab | WaitingList | address prop | issue={issue.data}", issueAddress),
-  ...answers(
-    "DashboardTab | WaitingList | address prop | items={loaded ? items : undefined}",
-    allReturns
-  ),
+  ...answers("DashboardTab | WaitingList | address prop | items={items}", allReturns),
+  ...answers("DashboardTab | WaitingList | address prop | wait={wait}", allReturns),
 ];

@@ -29,11 +29,16 @@ const FAILED_LINES: Readonly<Record<DashboardRead, string>> = {
  * answered: to `target`, the count's own control, once it is drawn, as the new page's failed line
  * hands its focus on (`FailedLineLeaves`, `issue-page/slots/failed-read-line.tsx`). Once the line
  * is off the page the browser has put the focus on the body, where nothing says where it was, so
- * the line says it while it still holds it (`onRetryLeaves`), and the count's next commit that
- * draws `target` focuses it, unless the reader has put the focus elsewhere by then. Returns what
- * the count hands its line as `onRetryLeaves`, one function for every render.
+ * the line notes it while it still holds it, and the count's next commit that draws `target`
+ * focuses it, unless the reader has put the focus elsewhere by then: a tile draws its button only
+ * once its count is drawn, which can be commits after its failed line left. Returns the ref the
+ * count puts on each failed line (`CountWaitLine`'s `lineRef`), one function for every render,
+ * so React runs its cleanup only when the line leaves the page, and runs it before it takes the
+ * line off, while the focus is still in it.
  */
-export function useRetryHandOff(target: RefObject<HTMLElement | null>): () => void {
+export function useFailedLineHandOff(
+  target: RefObject<HTMLElement | null>
+): (line: HTMLElement | null) => (() => void) | undefined {
   const owed = useRef(false);
   useLayoutEffect(() => {
     const control = target.current;
@@ -41,9 +46,15 @@ export function useRetryHandOff(target: RefObject<HTMLElement | null>): () => vo
     owed.current = false;
     if (focusLost()) control.focus();
   });
-  return useCallback(() => {
-    owed.current = true;
-  }, []);
+  return useCallback(
+    (line: HTMLElement | null) =>
+      line === null
+        ? undefined
+        : () => {
+            if (line.contains(document.activeElement)) owed.current = true;
+          },
+    []
+  );
 }
 
 /**
@@ -57,28 +68,19 @@ export function useRetryHandOff(target: RefObject<HTMLElement | null>): () => vo
  * (`issue-page/view-loading-line.tsx`) and `FailedReadLine` (`issue-page/slots/failed-read-line.tsx`),
  * without importing either: today's page loads Dashboard as a chunk of its own, which gains no
  * module of the new page beyond its word list. The loading line's words are the word list's one
- * sentence (`loadingSentence`). Retry is never disabled, as on that line: while the read runs
- * again it reads busy, and a press then asks nothing again. A failed line that leaves the page
- * with the focus on its Retry says so (`onRetryLeaves`, from `useRetryHandOff`).
+ * sentence (`loadingSentence`). Retry is never disabled, as on that line. While its read runs
+ * again the failed line stays, its Retry reads busy (`aria-busy`) and a press asks nothing again;
+ * a read that fails again keeps the line, and its alert says the failure again; the line leaves
+ * once the read answers (`readStanding`). Each failed line takes `lineRef`
+ * (`useFailedLineHandOff`), which hands the focus on when the line leaves with it.
  */
 export function CountWaitLine({
-  onRetryLeaves,
+  lineRef,
   wait,
 }: {
-  onRetryLeaves: () => void;
+  lineRef: (line: HTMLElement | null) => (() => void) | undefined;
   wait: CountWait;
 }): ReactNode {
-  // One function for every render, so React runs its cleanup only when the line leaves the page,
-  // and runs it before it takes the line off, while the focus is still in it.
-  const line = useCallback(
-    (element: HTMLDivElement | null) =>
-      element === null
-        ? undefined
-        : () => {
-            if (element.contains(document.activeElement)) onRetryLeaves();
-          },
-    [onRetryLeaves]
-  );
   switch (wait.kind) {
     case "drawn":
       return null;
@@ -99,7 +101,7 @@ export function CountWaitLine({
           className="flex flex-wrap items-center gap-3 text-sm"
           data-failed-read=""
           key={read}
-          ref={line}
+          ref={lineRef}
         >
           <p className={pageFailedText} key={standing.failure} role="alert">
             {FAILED_LINES[read]}

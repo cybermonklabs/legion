@@ -17,6 +17,7 @@ import {
 } from "../decision-card/DecisionCard";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { WAITING_ITEM_ATTRIBUTE } from "../inbox/ask-card";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
@@ -30,7 +31,7 @@ import {
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
-import { CountWaitLine, useRetryHandOff } from "./CountWaitLine";
+import { CountWaitLine, useFailedLineHandOff } from "./CountWaitLine";
 import type { CountWait } from "./count-waits";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
@@ -237,7 +238,9 @@ function ItemBody({
  *
  * Each item takes the focus and is no Tab stop, and so does the heading. An item that leaves the
  * list with the focus in it hands the focus to the item now at its place, else to the one before
- * it, else to the heading (`useWaitingFocus`).
+ * it, else to the heading (`useWaitingFocus`). Each item carries the mark that tells the page's
+ * keys that a focused item which holds an ask body to answer is inside that ask
+ * (`inbox/ask-card.ts`), so its digits and Shift+P write nothing there.
  */
 export function WaitingList({
   decisionsDocument,
@@ -256,7 +259,7 @@ export function WaitingList({
   drawn: number;
   /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
-  /** R4's items, newest first, over the reads that have answered: drawn, with their count, once
+  /** The items, newest first, over the reads that have answered: drawn, with their count, once
    *  every read they come from has answered (`wait`). */
   items: readonly WaitingItem[];
   names: DashboardNames;
@@ -272,7 +275,7 @@ export function WaitingList({
   const left = counted ? items.length - shown.length : 0;
   const heading = useRef<HTMLHeadingElement>(null);
   const focus = useWaitingFocus(heading);
-  const retryLeaves = useRetryHandOff(heading);
+  const failedLine = useFailedLineHandOff(heading);
   return (
     <section
       aria-label={DASHBOARD_WORDS.parts.waiting}
@@ -299,7 +302,7 @@ export function WaitingList({
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
-      <CountWaitLine onRetryLeaves={retryLeaves} wait={wait} />
+      <CountWaitLine lineRef={failedLine} wait={wait} />
       {!counted || issue === undefined ? null : items.length === 0 ? (
         <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.dashboard}
@@ -312,6 +315,7 @@ export function WaitingList({
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
               tabIndex={-1}
+              {...{ [WAITING_ITEM_ATTRIBUTE]: "" }}
             >
               <ItemBody
                 decisionsDocument={decisionsDocument}
