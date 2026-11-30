@@ -58,7 +58,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # prepush: out-of-scope: reads pull requests from GitHub
+      # prepush: out-of-scope: transport
       - name: Label the pull request large-pr when it is large, and take the label off when it is not
         env:
           GH_TOKEN: ${{ github.token }}

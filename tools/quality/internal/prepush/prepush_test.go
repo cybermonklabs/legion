@@ -91,3 +91,26 @@ func TestCallerHeadMovementCannotPass(t *testing.T) {
 		t.Fatalf("verdict %s, reasons %v; want incomplete because the caller's head moved", res.Verdict, res.Reasons)
 	}
 }
+
+// A check that reads GitHub state that exists only after the push is named CI-only in the result
+// and the summary, never passed, and its verdict is CI's.
+func TestGitHubStateChecksAreNamedCIOnly(t *testing.T) {
+	lint := "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n" +
+		"  priority:\n    runs-on: x\n    steps:\n      # prepush: out-of-scope: reads GitHub state that exists only after the push\n      - name: Check against the queued pull requests\n        run: exit 1\n"
+	co := runCheckout(t, lint)
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := result(t, res, "Check against the queued pull requests")
+	if r.Status != run.StepCIOnly {
+		t.Fatalf("the GitHub-state check is %+v, want CI-only", r)
+	}
+	if !strings.Contains(stdout.String(), "CI-only") || !strings.Contains(stdout.String(), "Check against the queued pull requests") {
+		t.Fatalf("the summary names no CI-only check:\n%s", stdout.String())
+	}
+	if res.Verdict != run.StepPassed {
+		t.Fatalf("verdict %s: %v; a CI-only check decides nothing here", res.Verdict, res.Reasons)
+	}
+}

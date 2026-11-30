@@ -211,6 +211,9 @@ const (
 	StepFailed        = "failed"
 	StepNotApplicable = "not applicable"
 	StepIncomplete    = "incomplete"
+	// StepCIOnly is a check that reads GitHub state that exists only after the push: CI alone
+	// judges it, so the run names it and passes nothing for it.
+	StepCIOnly = "CI-only"
 )
 
 // StepResult is one step's result: what it is, where CI defines it, the command it ran and how

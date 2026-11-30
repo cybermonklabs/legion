@@ -229,6 +229,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	res.Notes, res.Logs, res.HostTools = notes, inv, hostVersion
+	res.Steps = append(res.Steps, ciOnly(plan)...)
 	if len(unknown) > 0 {
 		res.Verdict = run.StepIncomplete
 		res.Reasons = append(res.Reasons, unknown...)
@@ -335,7 +336,7 @@ func summary(w io.Writer, res run.CIResult) {
 	counts := map[string]int{}
 	var lines []string
 	for _, r := range res.Steps {
-		if r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion) {
+		if r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion) && r.Status != run.StepCIOnly {
 			continue
 		}
 		counts[r.Status]++
@@ -360,7 +361,7 @@ func summary(w io.Writer, res run.CIResult) {
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
-	fmt.Fprintf(w, "prepush: %d passed, %d failed, %d incomplete, %d not applicable\n", counts[run.StepPassed], counts[run.StepFailed], counts[run.StepIncomplete], counts[run.StepNotApplicable])
+	fmt.Fprintf(w, "prepush: %d passed, %d failed, %d incomplete, %d CI-only, %d not applicable\n", counts[run.StepPassed], counts[run.StepFailed], counts[run.StepIncomplete], counts[run.StepCIOnly], counts[run.StepNotApplicable])
 	for _, n := range res.Notes {
 		fmt.Fprintln(w, "note:", n)
 	}
@@ -378,6 +379,30 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
+}
+
+// CIOnlyReason is the out-of-scope reason of a check that reads GitHub state that exists only
+// after the push (the pull request's title, the queue's approved pull requests).
+const CIOnlyReason = "reads GitHub state that exists only after the push"
+
+// ciOnly is a CI-only result for each such check of plan: named, never passed, CI's to judge.
+func ciOnly(plan run.CIPlan) []run.StepResult {
+	var out []run.StepResult
+	for _, s := range plan.Steps {
+		if s.Marker.Class != run.ClassOutOfScope || s.Marker.Reason != CIOnlyReason {
+			continue
+		}
+		index := s.Index
+		if s.Job == "" {
+			index = -1
+		}
+		out = append(out, run.StepResult{
+			Identity: s.Identity, Index: index, File: s.File, Line: s.Line, Job: s.Job, Name: s.Display(),
+			Class: string(run.ClassOutOfScope), Status: run.StepCIOnly,
+			Reason: "it " + CIOnlyReason + ", so CI alone judges it",
+		})
+	}
+	return out
 }
 
 // runnerTools installs the runner-image programs the worker image pins (Node, yq, gh) and

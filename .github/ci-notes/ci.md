@@ -171,9 +171,10 @@ that starts the step:
 * `# prepush: completion`: a step that joins work earlier steps started in the background and
   reads its verdict, as `harness-pool.sh wait` does.
 * `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`
-  (checkouts, caches, uploads for people, the ci-ok report), `behavior` (a product test or build,
-  and the tests of CI's own machinery), `reporting`, `merge queue`, `reads pull requests from
-  GitHub` and `reads a product build`.
+  (checkouts, caches, uploads and labels for people, the ci-ok report), `behavior` (a product
+  test or build, and the tests of CI's own machinery), `reporting`, `merge queue`, `reads a
+  product build`, and `reads GitHub state that exists only after the push` (the priority-conflict
+  check, the pull request's title check), which the result names CI-only, never passed.
 
 `TestInventoryClassifiesEveryWorkflowAndCompositeStep` in `tools/quality/internal/prepush` reads
 every workflow a pull request or a merge group starts, the reusable workflows they call and the
