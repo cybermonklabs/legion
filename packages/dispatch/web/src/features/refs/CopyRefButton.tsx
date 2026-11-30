@@ -12,15 +12,18 @@ const MODIFIER =
 /** The one copy control for a node's `dispatch://` reference, shown wherever the node is. A click
  *  copies the reference. When the surface has a shorter identifier worth keeping one click away
  *  — the issue header's key — `primary` names it: a click copies `primary.value` and a
- *  Ctrl/Cmd-click copies the reference, and the button's name says so. `failureIn` is where the
- *  host draws a failed copy's words (`CopyButton`'s own). */
+ *  Ctrl/Cmd-click copies the reference, and the button's name says so. `copiedMark` and
+ *  `failureIn` are `CopyButton`'s own: a copy confirmed in the button's box, and where the host
+ *  draws a failed copy's words. */
 export function CopyRefButton({
   className,
+  copiedMark,
   failureIn,
   primary,
   route,
 }: {
   className?: string;
+  copiedMark?: boolean;
   failureIn?: Element | null;
   primary?: { label: string; value: string };
   route: DispatchReferenceRoute;
@@ -28,22 +31,22 @@ export function CopyRefButton({
   const reference = buildDispatchReference(route);
   return (
     <span className="contents" data-copy-ref="">
-      {primary === undefined ? (
-        <CopyButton
-          className={className}
-          failureIn={failureIn}
-          value={reference}
-          what="reference"
-        />
-      ) : (
-        <CopyButton
-          className={className}
-          failureIn={failureIn}
-          label={`Copy ${primary.label} · ${MODIFIER}-click copies the reference`}
-          value={(event) => (event.metaKey || event.ctrlKey ? reference : primary.value)}
-          what="reference"
-        />
-      )}
+      <CopyButton
+        className={className}
+        copiedMark={copiedMark}
+        failureIn={failureIn}
+        label={
+          primary === undefined
+            ? undefined
+            : `Copy ${primary.label} · ${MODIFIER}-click copies the reference`
+        }
+        value={
+          primary === undefined
+            ? reference
+            : (event) => (event.metaKey || event.ctrlKey ? reference : primary.value)
+        }
+        what="reference"
+      />
     </span>
   );
 }

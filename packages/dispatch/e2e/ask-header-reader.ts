@@ -155,17 +155,23 @@ function readHeader(
       : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
   // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
-  // its border box, or null where it has none. The header's clips are written as `inset()` in
-  // px (`CLIPPED_START` in `AskHeader.tsx`); any other clip is refused, so a clip the reader
-  // cannot read fails the row rather than passing for no clip.
-  const insetOf = (clip: string): readonly [number, number, number, number] | null => {
+  // its border box (`box`), or null where it has none. The header's clips are written as
+  // `inset()` in px (`CLIPPED_START` in `AskHeader.tsx`) or in percent of the box (the
+  // `sr-only` of a status only a screen reader reads, `inset(50%)`, which draws nothing); any
+  // other clip is refused, so a clip the reader cannot read fails the row rather than passing
+  // for no clip.
+  const insetOf = (clip: string, box: Box): readonly [number, number, number, number] | null => {
     if (clip === "none") return null;
     const lengths = /^inset\(([^)]*)\)(?: border-box)?$/.exec(clip)?.[1]?.trim().split(/\s+/);
-    if (lengths === undefined || !lengths.every((length) => /^-?[\d.]+(px)?$/.test(length))) {
-      throw new Error(`the reader reads a clip-path of inset() in px alone, not ${clip}`);
+    if (lengths === undefined || !lengths.every((length) => /^-?[\d.]+(px|%)?$/.test(length))) {
+      throw new Error(`the reader reads a clip-path of inset() in px or % alone, not ${clip}`);
     }
-    const [top = 0, right = top, bottom = top, left = right] = lengths.map(Number.parseFloat);
-    return [top, right, bottom, left];
+    const along = (length: string, size: number) =>
+      length.endsWith("%") ? (Number.parseFloat(length) / 100) * size : Number.parseFloat(length);
+    const [top = "0", right = top, bottom = top, left = right] = lengths;
+    const height = box.bottom - box.top;
+    const width = box.right - box.left;
+    return [along(top, height), along(right, width), along(bottom, height), along(left, width)];
   };
   // What of `rect` is drawn: every box between it and the header that clips its overflow cuts
   // it to its own edges, as `truncate` does a name, and every box that clips what it draws to
@@ -183,7 +189,7 @@ function readHeader(
         kept.top = Math.max(kept.top, box.top);
         kept.bottom = Math.min(kept.bottom, box.bottom);
       }
-      const inset = insetOf(style.clipPath);
+      const inset = insetOf(style.clipPath, box);
       if (inset !== null) {
         kept.top = Math.max(kept.top, box.top + inset[0]);
         kept.right = Math.min(kept.right, box.right - inset[1]);

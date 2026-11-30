@@ -343,7 +343,12 @@ function askHeaderFacts(
     attributes,
     copy: (className, failureIn) =>
       copied === undefined ? null : (
-        <CopyRefButton className={className} failureIn={failureIn} route={copied} />
+        <CopyRefButton
+          className={className}
+          copiedMark={true}
+          failureIn={failureIn}
+          route={copied}
+        />
       ),
     notch,
     provenance,
@@ -460,9 +465,13 @@ const FAILURE_LINE = "text-xs whitespace-normal [overflow-wrap:anywhere] empty:h
  * the label and the copy control: drawn there they stood over the header's own parts and past
  * its edge, where `main`'s card, whose copy control stood on a row of its own under the body,
  * wrapped them on their own line (the architect's choice A,
- * dispatch://INFRA-6239/comment/8bfd6e24-d393-4c34-9ba0-27f61c7004d7). The control's "Copied"
- * stays beside it. The line is empty, and takes no room, until a copy fails; the reference in
- * it stays selectable text (`CopyButton`'s `select-all`).
+ * dispatch://INFRA-6239/comment/8bfd6e24-d393-4c34-9ba0-27f61c7004d7). The line is empty, and
+ * takes no room, until a copy fails; the reference in it stays selectable text (`CopyButton`'s
+ * `select-all`). A copy that succeeds is confirmed in the control's own box (`copiedMark`: a
+ * check mark, with "Copied" as its status for a screen reader), so a press changes no line of
+ * the header and moves none of its parts: a word beside the control took width from who asked
+ * and when, and the header reflowed for the 1.5 s it showed
+ * (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd).
  */
 function useCopyControl(
   facts: AskHeaderFacts,
@@ -602,7 +611,10 @@ function CardAskHeader({
   // under the kind, it wraps onto a second line before it is cut (`line-clamp-2`), so a name two
   // lines hold stays whole. Inside `NoTooltips`, where no tooltip gives back what an ellipsis
   // cut, it is a value that breaks anywhere instead. Either way its lines are the text's own
-  // height and the first of them is centred on the copy control's (`WRAPPING_WORDS`).
+  // height and the first of them is centred on the copy control's (`WRAPPING_WORDS`). Each of
+  // its lines starts at the start of the line (`text-start`), as every other text of the header
+  // does: the host's control is a button, which centres its words, and a name wrapped inside it
+  // stood centred under its first line.
   // The asker's part takes no more of a narrow line than its least, and grows to what it holds
   // (`basis-[min-content]`, `max-w-max`), so the time moves under it only where even that least
   // and the time do not fit.
@@ -614,14 +626,16 @@ function CardAskHeader({
       // asks the line for the whole name. The clamp draws the same ellipsis as the flex item of
       // the control it stands in.
       <span
-        className={`min-w-4 line-clamp-1 whitespace-normal [overflow-wrap:anywhere] ${WRAPPING_WORDS} ${narrow("name")} ${part}`}
+        className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS} ${narrow("name")} ${part}`}
         data-ask-asker-name=""
         title={asker?.title ?? ASK_LINE_WORDS.asked}
       >
         {name}
       </span>
     ) : (
-      <span className={`min-w-0 [overflow-wrap:anywhere] ${WRAPPING_WORDS}`}>{name}</span>
+      <span className={`min-w-0 text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS}`}>
+        {name}
+      </span>
     );
   // Who asked: a session's name as the host's control where the host hands one (the card's
   // toggle of its copy handles), else the agent alone. The asker's control keeps its name and
@@ -726,12 +740,10 @@ function CardAskHeader({
         >
           {leads && labelled ? (
             // The room the label and the copy control take at the right of the first line under
-            // 32rem: the same dot, the label's words in the label's own type and padding, a box
-            // of the copy control's width, and while the control says "Copied" (its
-            // `data-copy-status`) that word in the status's own type and margin, as wide as what
-            // is drawn over it: so the word takes width from who asked and when, as a part of
-            // the line would, rather than being drawn over them. Its words are CSS's, so it holds
-            // no text of its own to read or to find.
+            // 32rem: the same dot, the label's words in the label's own type and padding, and a
+            // box of the copy control's width, as wide as what is drawn over it. The control
+            // confirms a copy in its own box (`copiedMark`), so a press changes none of it. Its
+            // words are CSS's, so it holds no text of its own to read or to find.
             <span
               aria-hidden="true"
               className={`invisible float-right ml-1 hidden h-(--copy-box) items-center gap-x-1 ${NARROW.room}`}
@@ -745,12 +757,7 @@ function CardAskHeader({
                   />
                 </>
               )}
-              {copy === null ? null : (
-                <>
-                  <span className="w-(--copy-box)" />
-                  <span className="ml-1 hidden font-medium before:content-['Copied'] [[data-ask-card-end]:has([data-copy-status=copied])_&]:inline" />
-                </>
-              )}
+              {copy === null ? null : <span className="w-(--copy-box)" />}
             </span>
           ) : null}
           {leads ? (

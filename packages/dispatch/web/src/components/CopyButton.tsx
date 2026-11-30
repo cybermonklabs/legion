@@ -31,10 +31,16 @@ import { useTooltips } from "./tooltips";
  *  element of the host's own, on a line of its own, where its line beside the button has no
  *  room for them (an ask header, `features/ask-body/AskHeader.tsx`). They are drawn there
  *  through a portal, so they stay this button's own status, read by the same live region.
- *  Without it, or before the host's element is on the page, they stand beside the button. */
+ *  Without it, or before the host's element is on the page, they stand beside the button.
+ *
+ *  `copiedMark` has the button confirm a copy in its own box, for a host whose line has no room
+ *  for the word beside it (an ask header): for the 1.5 s its icon is a check mark, and "Copied"
+ *  is the live region's words for a screen reader alone, so the press moves nothing beside the
+ *  button. Without it the word stands beside the button. */
 export function CopyButton({
   children,
   className,
+  copiedMark = false,
   failureIn,
   label,
   value,
@@ -42,6 +48,7 @@ export function CopyButton({
 }: {
   children?: ReactNode;
   className?: string;
+  copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
@@ -84,24 +91,28 @@ export function CopyButton({
     children === undefined
       ? copyIconBoxClassName
       : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
-  // `data-copy-status` names the state for a host that keeps room for it, as an ask header does
-  // where its copy control is drawn over a room of its own size (`features/ask-body/AskHeader.tsx`).
+  // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
-  // margin from the button.
+  // margin from the button. A copy confirmed in the button's own box (`copiedMark`) keeps its word
+  // for a screen reader alone (`sr-only`), and the check mark the box draws in place of its icon
+  // says it on the screen.
   const failureHost = typeof status === "object" && failureIn ? failureIn : null;
+  const marked = copiedMark && status === "copied";
+  const tone =
+    status === "copied"
+      ? tooltips
+        ? successText
+        : pageStatusDoneText
+      : tooltips
+        ? dangerText
+        : pageFailedText;
   const statusNote =
     status === "idle" ? null : (
       <span
         aria-live="polite"
-        className={`${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${
-          status === "copied"
-            ? tooltips
-              ? successText
-              : pageStatusDoneText
-            : tooltips
-              ? dangerText
-              : pageFailedText
-        }`}
+        className={
+          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+        }
         data-copy-status={status === "copied" ? "copied" : "failed"}
       >
         {status === "copied" ? (
@@ -150,16 +161,37 @@ export function CopyButton({
         )}
         <svg
           aria-hidden="true"
-          className={children === undefined ? "size-4 shrink-0" : "size-3 shrink-0"}
+          className={`${children === undefined ? "size-4" : "size-3"} shrink-0${marked ? ` ${tone}` : ""}`}
+          data-copy-mark={marked ? "" : undefined}
           fill="none"
           viewBox="0 0 20 20"
         >
-          <rect height="10" rx="1" stroke="currentColor" strokeWidth="1.5" width="8" x="7" y="7" />
-          <path
-            d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
+          {marked ? (
+            <path
+              d="M4 10.5l4 4 8-9"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.75"
+            />
+          ) : (
+            <>
+              <rect
+                height="10"
+                rx="1"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                width="8"
+                x="7"
+                y="7"
+              />
+              <path
+                d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+            </>
+          )}
         </svg>
       </button>
       {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}

@@ -2,7 +2,14 @@
  *  the agent's turn the reader's reply hands back, the decision blocks' asks indexed out of the
  *  spec, and the ask a closed issue's close resolves - and the margin card's and the decision
  *  block's headers are drawn inside the live document, whose Yjs socket no recording replays. */
-import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  type Browser,
+  type BrowserContextOptions,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 
 import {
   DEFAULT_MARGIN_WIDTH,
@@ -216,10 +223,32 @@ async function seedAsks() {
   return { answered, declined, issue, resolved, retracted, theirs, yours };
 }
 
+/** Every place a header draws a copy control, seeded for the rows that press it: `seedAsks`'
+ *  issue, whose asks the Inbox, the margin and the Conversation draw, and two issues of decision
+ *  blocks - an open one, whose `yours` block hosts a card, and a closed one, whose answered block
+ *  draws its own header. */
+async function seedCopyPlaces() {
+  const asks = await seedAsks();
+  const open = await createIssue({ project: "CORE", spec: BLOCKS, title: "Open blocks" }, asker);
+  await indexedBlockAsk(open.key, "yours");
+  const closed = await createIssue(
+    { project: "CORE", spec: BLOCKS, title: "Closed blocks" },
+    asker
+  );
+  const closedAnswered = await indexedBlockAsk(closed.key, "answered");
+  await answerAsk(closedAnswered.id, {
+    expected_edited_at: null,
+    selected: ["Ship"],
+    text: "Ship it.",
+  });
+  await patchIssue(closed.key, { status: "done" });
+  return { ...asks, closed, open };
+}
+
 /** Opens a page as alice with its clock held 59 minutes after the seed, so every time a header
  *  draws reads "59 minutes ago", the widest time it draws in its first day. */
-async function alicePage(browser: Browser) {
-  const alice = await asUser(browser, "alice");
+async function alicePage(browser: Browser, options: BrowserContextOptions = {}) {
+  const alice = await asUser(browser, "alice", options);
   const page = await alice.newPage();
   await page.clock.setFixedTime(Date.now() + 59 * 60_000);
   return { alice, page };
@@ -481,6 +510,29 @@ const WIDENED_MARGIN = 616;
  *  over (`CardAskHeader`). */
 const LABEL_GAP = 4;
 
+/** The margin columns at which the narrowed margin's row reads the agent's long name wrapped
+ *  inside its role control: where who asked takes its own line under the kind, as the tester
+ *  measured at d2cc8c76. */
+const WRAPPED_NAME_COLUMNS: readonly number[] = [360, 280];
+
+/** Where each line of `header`'s asker name starts, from the left, in px: the text's own boxes,
+ *  one start for each line they stand on. */
+async function nameLineStarts(header: Locator): Promise<number[]> {
+  return header.locator("[data-ask-asker-name]").evaluate((name) => {
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    const starts = new Map<number, number>();
+    for (const rect of range.getClientRects()) {
+      if (rect.width === 0 || rect.height === 0) continue;
+      const line = Math.round(rect.top + rect.height / 2);
+      const at =
+        [...starts.keys()].find((middle) => Math.abs(middle - line) < rect.height / 2) ?? line;
+      starts.set(at, Math.min(starts.get(at) ?? rect.left, rect.left));
+    }
+    return [...starts.values()];
+  });
+}
+
 /**
  * The margin card's header as the reader sets the margin column's width with its own "Resize
  * margin" handle - ArrowRight narrows it a step (`MARGIN_WIDTH_STEP`, 24 px) down to
@@ -623,6 +675,22 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
         const what = `the margin card asked by ${who}, at a ${column} px column, ${body} px of body`;
         expect.soft(reading.failures, what).toEqual([]);
         if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
+        // At these columns the agent's long name wraps inside its role control, and each of its
+        // lines starts where its first does, as every other text of the header starts at the
+        // start of its line (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd,
+        // point 3).
+        if (who === "an agent" && WRAPPED_NAME_COLUMNS.includes(column)) {
+          const starts = await nameLineStarts(header);
+          expect
+            .soft(starts.length, `${what}: the lines the asker's name takes`)
+            .toBeGreaterThan(1);
+          expect
+            .soft(
+              Math.max(...starts) - Math.min(...starts),
+              `${what}: each line of the asker's name starts where its first does`
+            )
+            .toBeLessThanOrEqual(1);
+        }
         // The line's own width: the body's, less the bullet's column beside it.
         const room = reading.row.right - reading.row.left;
         // Within a pixel of the whole line's width either count is the layout's to take.
@@ -732,6 +800,8 @@ test("the margin card's header while its copy control says Copied keeps its line
     ] as const;
 
     for (const column of [DEFAULT_MARGIN_WIDTH, MIN_MARGIN_WIDTH]) {
+      // A key press is a discrete event, which React commits before the event returns, so the
+      // value read after each press is the one it set.
       while (Number(await handle.getAttribute("aria-valuenow")) > column) {
         await handle.press("ArrowRight");
       }
@@ -958,20 +1028,7 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
-  const { answered, issue, resolved, yours } = await seedAsks();
-  const open = await createIssue({ project: "CORE", spec: BLOCKS, title: "Open blocks" }, asker);
-  await indexedBlockAsk(open.key, "yours");
-  const closed = await createIssue(
-    { project: "CORE", spec: BLOCKS, title: "Closed blocks" },
-    asker
-  );
-  const closedAnswered = await indexedBlockAsk(closed.key, "answered");
-  await answerAsk(closedAnswered.id, {
-    expected_edited_at: null,
-    selected: ["Ship"],
-    text: "Ship it.",
-  });
-  await patchIssue(closed.key, { status: "done" });
+  const { answered, closed, issue, open, resolved, yours } = await seedCopyPlaces();
   const { alice, page } = await alicePage(browser);
   try {
     await failCopies(page);
@@ -1016,6 +1073,213 @@ test("a failed copy's words stand on a line of their own under the header's firs
         recordHeader({ anchored: true, notched }),
         `the ${state} record`
       );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+/** A card's header asked by a person, whose name is no session's and draws no live link. */
+const PERSON_CARD: Drawn = {
+  ...CARD_HEADER,
+  fields: Object.fromEntries(
+    Object.entries(CARD_HEADER.fields).filter(([name]) => name !== "live link")
+  ),
+};
+
+/** Presses `header`'s copy control on a page whose copies land, and holds the header to what it
+ *  drew before the press while "Copied" shows (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd,
+ *  point 1): at the width its host draws it and at the narrowest and the widest width a sweep
+ *  reads, the same lines and the same box, each field where it stood, and the reader's checks
+ *  green, the copy control on the kind's line among them; the confirmation is the check mark in
+ *  the control's own box, and "Copied" its status. The readings are taken in the 1.5 s the
+ *  status shows, and the row says so if it had gone. */
+async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise<void> {
+  const widths = [NARROWEST, WIDEST] as const;
+  const read = async (when: string) => {
+    const host = await readAtHostWidth(header, drawn);
+    expect.soft(host.failures, `${what}, ${when}, at its host's width`).toEqual([]);
+    return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
+  };
+  const before = await read("before its copy");
+  await header.locator("[data-copy-ref] button").first().click();
+  const status = header.locator('[data-copy-status="copied"]');
+  await expect(status).toHaveText("Copied");
+  // Read at once, not waited for: the readings below are taken in the 1.5 s the status shows,
+  // whether or not the control draws its mark.
+  const marked = await header.locator("[data-copy-ref] button [data-copy-mark]").isVisible();
+  const after = await read("while it says Copied");
+  await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
+  expect
+    .soft(marked, `${what}: the copy control draws its check mark while it says Copied`)
+    .toBe(true);
+  for (const [index, was] of before.entries()) {
+    const is = after[index];
+    const at = index === 0 ? "its host's width" : `${widths[index - 1]} px`;
+    if (is === undefined) continue;
+    expect
+      .soft(is.lines, `${what} at ${at}: the lines it draws while it says Copied`)
+      .toBe(was.lines);
+    expect
+      .soft(
+        Math.abs(is.head.bottom - is.head.top - (was.head.bottom - was.head.top)),
+        `${what} at ${at}: the header's height while it says Copied`
+      )
+      .toBeLessThanOrEqual(1);
+    for (const [name, field] of Object.entries(was.fields)) {
+      const from = field.span;
+      const to = is.fields[name]?.span;
+      expect
+        .soft(
+          from == null || to == null
+            ? Number.POSITIVE_INFINITY
+            : Math.max(
+                Math.abs(to.left - is.head.left - (from.left - was.head.left)),
+                Math.abs(to.top - is.head.top - (from.top - was.head.top)),
+                Math.abs(to.right - to.left - (from.right - from.left))
+              ),
+          `${what} at ${at}: the ${name} stands where it stood before the copy`
+        )
+        .toBeLessThanOrEqual(1);
+    }
+  }
+}
+
+// SLOW(>=2s): six asks, a person's ask and two issues of decision blocks seeded, the Inbox,
+// three issue pages and the Conversation each loaded once, and eight headers read at three
+// widths before and while a copy confirms.
+test("a press of the copy control changes no line of the header and moves no part of it, and confirms in the control's own box, in the Inbox card, the margin card, a decision block and the records, for a person and an agent asker @phone", async ({
+  browser,
+}, testInfo) => {
+  const { answered, closed, issue, open, resolved, yours } = await seedCopyPlaces();
+  const person = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "the release" },
+      question: "Who keeps the release notes?",
+    },
+    { login: "bob" }
+  );
+  // Chromium writes the clipboard only once it is granted; WebKit and Firefox take no such grant,
+  // and write it on the press's own gesture.
+  const { alice, page } = await alicePage(
+    browser,
+    browser.browserType().name() === "chromium"
+      ? { permissions: ["clipboard-read", "clipboard-write"] }
+      : {}
+  );
+  try {
+    await page.goto("/");
+    for (const [who, ask, drawn] of [
+      ["an agent", yours, CARD_HEADER],
+      ["a person", person, PERSON_CARD],
+    ] as const) {
+      const card = await askCard(page, ask.id);
+      await holdsCopied(
+        card.locator("[data-ask-header]").first(),
+        drawn,
+        `the Inbox card asked by ${who}`
+      );
+    }
+
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await setSheet(page, testInfo.project.name, true);
+    for (const [who, ask, drawn] of [
+      ["an agent", yours, CARD_HEADER],
+      ["a person", person, PERSON_CARD],
+    ] as const) {
+      await holdsCopied(
+        marginCard(page, ask.id).locator("[data-ask-header]").first(),
+        drawn,
+        `the margin card asked by ${who}`
+      );
+    }
+
+    await page.goto(`/issues/${open.key}`);
+    const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
+    await expectHosted(block);
+    await holdsCopied(
+      block.locator("article [data-ask-header]").first(),
+      BLOCK_CARD,
+      "a decision block's card"
+    );
+
+    await page.goto(`/issues/${closed.key}`);
+    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
+    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    await holdsCopied(
+      answeredBlock.locator("header[data-ask-header]"),
+      ANSWERED_BLOCK,
+      "a closed issue's answered block"
+    );
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    for (const [state, ask, notched] of [
+      ["answered", answered, true],
+      ["resolved", resolved, false],
+    ] as const) {
+      await holdsCopied(
+        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
+        recordHeader({ anchored: true, notched }),
+        `the ${state} record`
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one ask seeded and backdated, the issue page loaded once at 1280 px in German, and
+// its header read at each of six widths of the margin column.
+test("in German the margin card's header, as the reader narrows its column to 280 px, holds the sweep's rules in two lines at most, the label and the copy control on the first, for an agent asker", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nThe mirror replays the ledger on a cold start.\n",
+    title: "German margin",
+  });
+  const agent = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
+    asker
+  );
+  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  // The time follows the reader's locale, as `main`'s `Timestamp` does, and German's short form
+  // ("vor 23 Std.") is wider than English's: where it does not fit beside the name it moves under
+  // it, as with "Answered", and the label and the copy control stay on the kind's line
+  // (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd, point 2).
+  const alice = await asUser(browser, "alice", { locale: "de-DE" });
+  try {
+    const page = await alice.newPage();
+    await page.clock.setFixedTime(Date.now());
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await expectRootFont(page, DEFAULT_FONT);
+    const handle = marginResizeHandle(page);
+    await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
+    const header = marginCard(page, agent.id).locator("[data-ask-header]").first();
+    await expect(header.locator("[data-ask-card-asked] time")).toContainText("vor 23 Std.");
+    for (let column = DEFAULT_MARGIN_WIDTH; ; ) {
+      const reading = await readAtHostWidth(header, CARD_HEADER);
+      const what = `the margin card in German, at a ${column} px column`;
+      expect.soft(reading.failures, what).toEqual([]);
+      expect.soft(reading.lines, `${what}: the lines it draws`).toBeLessThanOrEqual(2);
+      const label = drawnField(reading, "label");
+      const copy = drawnField(reading, "copy");
+      expect
+        .soft(
+          label.lines.includes(0) && copy.lines.includes(0),
+          `${what}: the label and the copy control are on the first line`
+        )
+        .toBe(true);
+      if (column === MIN_MARGIN_WIDTH) break;
+      column = Math.max(column - MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH);
+      await handle.press("ArrowRight");
+      await expect(handle).toHaveAttribute("aria-valuenow", String(column));
     }
   } finally {
     await alice.close();
