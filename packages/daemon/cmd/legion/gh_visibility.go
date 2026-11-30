@@ -161,13 +161,14 @@ func ghGuardRead(env map[string]string) func(slug string, environ []string) (lea
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		read.Env = append(read.Env, "GH_DEBUG="+ghDebugValue)
+		env, debugFilter := ghDebugged(read.Env)
+		read.Env = env
 		read.Output = func(stderr io.Writer) (io.Writer, func(status int)) {
 			record := newGhCallRecord(readEnv)
 			record.guardReads(repo, read.Env)
-			filter := &ghDebugFilter{ghPasser: ghPasser{out: stderr}, state: ghRequestState{record: record}}
+			filter := debugFilter(ghPasser{out: stderr}, record)
 			record.startReporting()
-			return ghDebugWriter{filter}, func(status int) {
+			return filter, func(status int) {
 				filter.finish()
 				record.end(status)
 			}
@@ -192,15 +193,6 @@ func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	owner := strings.ToLower(repo.Owner())
 	c.repository = owner + "/" + repo.Name()
 	c.owner = ghCallOwner(c.env, envValue(childEnv, "GH_CONFIG_DIR"), owner)
-}
-
-// ghDebugWriter is the writer gh writes through to ghGuardRead's filter: each write is fed to it
-// whole, and taken whole.
-type ghDebugWriter struct{ filter *ghDebugFilter }
-
-func (w ghDebugWriter) Write(p []byte) (int, error) {
-	w.filter.feed(p)
-	return len(p), nil
 }
 
 // answerVisibilityRead answers the shared public leak check's own visibility read of repo

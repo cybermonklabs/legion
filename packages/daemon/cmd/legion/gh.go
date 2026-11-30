@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -499,87 +498,6 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 		return ghReadCall
 	}
 	return ghGuardedCall
-}
-
-const ghCallLogBytes = 1 << 20
-
-func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
-	state := env["XDG_STATE_HOME"]
-	if state == "" {
-		return
-	}
-	dir := filepath.Join(state, "legion-gh")
-	if !ghStateDir(dir, os.Getuid()) {
-		return
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, "calls.log.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return
-	}
-	defer lock.Close()
-	if err := lock.Chmod(0o600); err != nil {
-		return
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
-
-	path := filepath.Join(dir, "calls.log")
-	log, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	if err := log.Chmod(0o600); err == nil {
-		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s visibility=%s status=%d\n",
-			time.Now().UTC().Format(time.RFC3339Nano),
-			ghCallLogValue(env["LEGION_ROLE"]),
-			ghCallLogValue(env["LEGION_ISSUE"]),
-			ghCallLogValue(repo),
-			ghCallLogValue(commandPath),
-			ghCallLogValue(visibility),
-			status,
-		)
-	}
-	_ = log.Close()
-	trimGhCallLog(path)
-}
-
-func ghCallLogValue(value string) string {
-	return strconv.Quote(ghCallLogCut(value))
-}
-
-// ghCallLogCut is value cut to the first 256 bytes, which a field of the call log, and of a call's
-// line on the container's log, holds at most.
-func ghCallLogCut(value string) string {
-	const max = 256
-	if len(value) > max {
-		value = value[:max]
-	}
-	return value
-}
-
-func trimGhCallLog(path string) {
-	log, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer log.Close()
-	info, err := log.Stat()
-	if err != nil || info.Size() <= ghCallLogBytes {
-		return
-	}
-	if _, err := log.Seek(info.Size()-ghCallLogBytes, io.SeekStart); err != nil {
-		return
-	}
-	kept, err := io.ReadAll(io.LimitReader(log, ghCallLogBytes))
-	if err != nil {
-		return
-	}
-	if cut := bytes.IndexByte(kept, '\n'); cut >= 0 {
-		kept = kept[cut+1:]
-	}
-	ghReplaceFile(path, ".calls-", kept)
 }
 
 // ghVisibilityRead is the repository argv reads, and whether argv is one of the guard's own two

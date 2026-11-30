@@ -40,6 +40,11 @@ import (
 // (its unexported tlsHandshakeTimeoutError), which no other error of the standard library says.
 const timeoutWords = "net/http: TLS handshake timeout"
 
+// canceledWords is net/http's own text for a request it canceled, and the start of its text for
+// one canceled while it waited for a connection: its errRequestCanceled and
+// errRequestCanceledConn, which it exports no value for.
+const canceledWords = "net/http: request canceled"
+
 // IsTimeout reports whether err is a TLS handshake timeout: err, or an error it wraps (through
 // Unwrap() error and Unwrap() []error), whose whole text is net/http's own words, or an err whose
 // text ends with `: ` and those words, as an error made from another program's line does. nil, an
@@ -193,13 +198,12 @@ const cancelGrace = 50 * time.Millisecond
 // marked. Over base itself the client sets the deadline alone, and the call fails with `context
 // deadline exceeded (Client.Timeout exceeded while awaiting headers)`, the one text of a client's
 // Timeout that redact's contextEnd takes as a context's end. So where err is base's `net/http:
-// request canceled` (net/http's errRequestCanceled and errRequestCanceledConn, which it exports no
-// value for) or a context.DeadlineExceeded, request's Cancel is not nil and its context's deadline
-// has passed, clientTimeout waits up to cancelGrace for Cancel to close, and once it is closed
-// hands back a request canceled as context.DeadlineExceeded. Any other err, and an err whose
-// Cancel is still open after cancelGrace, is err.
+// request canceled` (canceledWords) or a context.DeadlineExceeded, request's Cancel is not nil and
+// its context's deadline has passed, clientTimeout waits up to cancelGrace for Cancel to close, and
+// once it is closed hands back a request canceled as context.DeadlineExceeded. Any other err, and
+// an err whose Cancel is still open after cancelGrace, is err.
 func clientTimeout(request *http.Request, err error) error {
-	canceled := err != nil && strings.HasPrefix(err.Error(), "net/http: request canceled")
+	canceled := err != nil && strings.HasPrefix(err.Error(), canceledWords)
 	if (!canceled && !errors.Is(err, context.DeadlineExceeded)) || request.Cancel == nil {
 		return err
 	}

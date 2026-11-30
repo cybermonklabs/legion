@@ -160,7 +160,9 @@ func quickRecorder(t *testing.T, stderr io.Writer) *Recorder {
 // (TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes). A real handshake timeout is recorded and
 // returned as the base returned it; the base's success, its failure that is no handshake timeout,
 // an answer that is both and `net/http: request canceled` on a request whose Cancel is open are
-// returned untouched, with no record; a nil base is http.DefaultTransport; and
+// returned untouched, with no record; that request canceled on a request whose deadline has
+// passed and whose Cancel is closed, as a client's own Timeout leaves one, is handed back as
+// context.DeadlineExceeded, with no record; a nil base is http.DefaultTransport; and
 // CloseIdleConnections reaches the base.
 func TestTransportReturnsTheBasesOwnAnswerUnchanged(t *testing.T) {
 	t.Parallel()
@@ -191,18 +193,23 @@ func TestTransportReturnsTheBasesOwnAnswerUnchanged(t *testing.T) {
 			t.Errorf("the timeout wrote %d record lines, want 1:\n%s", lines, stderr.String())
 		}
 	})
+	closed := make(chan struct{})
+	close(closed)
 	for _, tc := range []struct {
 		name     string
 		response *http.Response
 		err      error
 		records  bool
 		cancel   chan struct{}
+		// handed is the error Transport hands back where it is not the base's own err.
+		handed error
 	}{
 		{name: "a handshake timeout of the base's own", err: netHTTPsWords{}, records: true},
 		{name: "a success", response: &http.Response{StatusCode: http.StatusOK}},
 		{name: "a failure that is no handshake timeout", err: errors.New("connection reset by peer")},
 		{name: "a response and a handshake timeout at once", response: &http.Response{StatusCode: http.StatusBadGateway}, err: netHTTPsWords{}, records: true},
 		{name: "a request canceled whose Cancel is open", err: errors.New("net/http: request canceled"), cancel: make(chan struct{})},
+		{name: "a request canceled whose Cancel is closed", err: errors.New("net/http: request canceled"), cancel: closed, handed: context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -217,8 +224,12 @@ func TestTransportReturnsTheBasesOwnAnswerUnchanged(t *testing.T) {
 				req.Cancel = tc.cancel
 			}
 			response, err := Transport(base, quickRecorder(t, &stderr)).RoundTrip(req)
-			if response != tc.response || err != tc.err {
-				t.Errorf("Transport answered %v, %v; want the base's own %v, %v", response, err, tc.response, tc.err)
+			want := tc.err
+			if tc.handed != nil {
+				want = tc.handed
+			}
+			if response != tc.response || err != want {
+				t.Errorf("Transport answered %v, %v for the base's own %v, %v; want %v, %v", response, err, tc.response, tc.err, tc.response, want)
 			}
 			if recorded := strings.Contains(stderr.String(), "tls handshake timeout recorded"); recorded != tc.records {
 				t.Errorf("Transport recorded %v, want %v:\n%s", recorded, tc.records, stderr.String())
@@ -254,11 +265,19 @@ func TestTransportReturnsTheBasesOwnAnswerUnchanged(t *testing.T) {
 }
 
 // Check c-tls-timeout-recorded, point 5: a client whose own Timeout ends its call fails over
-// Transport with the error it fails with over the bare base: the same text, its URL among it, the
-// same Timeout() and the same context.DeadlineExceeded. The peer completes TLS and never answers.
-// Over Transport net/http's client ends the call on two signals at the same deadline, its
-// request's context and its request's Cancel, and which the base meets first, and whether the
-// client has marked its Timeout by then, varies from call to call, so each client calls 20 times.
+// Transport as it fails over the bare base: never with net/http's `request canceled`, which
+// redact's contextEnd does not take as a context's end; with the same Timeout() and the same
+// context.DeadlineExceeded; and with the same text, its URL among it, but in one case. The peer
+// completes TLS and never answers. Over Transport net/http's client ends the call on two signals
+// at the same deadline, its request's context and its request's Cancel, and which the base meets
+// first, and whether the client has marked its Timeout by then, varies from call to call, so each
+// client calls 20 times. The one case is the late timer: where the client's own timer goroutine
+// runs more than cancelGrace after the deadline, as on a starved CPU or under -race, Transport
+// hands back the base's context.DeadlineExceeded as it is, the client then stops its timer and
+// may read the call as unmarked, and the text lacks the client's mark (clientMark); contextEnd
+// still takes that error as a context's end, by the context.DeadlineExceeded down its chain. The
+// test logs how many calls read the bare base's very text, so a run shows how often the grace
+// reached the client's mark.
 func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 	t.Parallel()
 	ended := make(chan struct{})
@@ -283,19 +302,31 @@ func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {
 		var timeoutErr interface{ Timeout() bool }
 		return errors.As(err, &timeoutErr) && timeoutErr.Timeout()
 	}
-	for i := range 20 {
+	// clientMark is what the client adds to the text of a call it marked timed out.
+	const clientMark = " (Client.Timeout exceeded while awaiting headers)"
+	const calls = 20
+	same := 0
+	for i := range calls {
 		bareErr := call(bare)
 		if !timedOut(bareErr) {
 			t.Fatalf("over the bare base the call failed with %v, not at the client's Timeout", bareErr)
 		}
 		wrappedErr := call(wrapped)
-		if wrappedErr.Error() != bareErr.Error() || timedOut(wrappedErr) != timedOut(bareErr) ||
-			errors.Is(wrappedErr, context.DeadlineExceeded) != errors.Is(bareErr, context.DeadlineExceeded) {
+		switch wrappedText, bareText := wrappedErr.Error(), bareErr.Error(); {
+		case strings.Contains(wrappedText, "request canceled"):
+			t.Errorf("call %d over Transport failed with %q, a request canceled; over the bare base with %q", i, wrappedText, bareText)
+		case wrappedText == bareText:
+			same++
+		case wrappedText != strings.TrimSuffix(bareText, clientMark):
+			t.Errorf("call %d over Transport failed with %q; over the bare base with %q, which it must read, or read less %q (the late timer)", i, wrappedText, bareText, clientMark)
+		}
+		if timedOut(wrappedErr) != timedOut(bareErr) || errors.Is(wrappedErr, context.DeadlineExceeded) != errors.Is(bareErr, context.DeadlineExceeded) {
 			t.Errorf("call %d over Transport failed with %q (Timeout() %v, context.DeadlineExceeded %v); over the bare base with %q (Timeout() %v, context.DeadlineExceeded %v)",
 				i, wrappedErr, timedOut(wrappedErr), errors.Is(wrappedErr, context.DeadlineExceeded),
 				bareErr, timedOut(bareErr), errors.Is(bareErr, context.DeadlineExceeded))
 		}
 	}
+	t.Logf("%d of %d calls over Transport failed with the bare base's very text, which the client marked in time; any other that passed met its timer late", same, calls)
 }
 
 // Check c-tls-timeout-recorded, point 4: a call that ends any other way than in a handshake

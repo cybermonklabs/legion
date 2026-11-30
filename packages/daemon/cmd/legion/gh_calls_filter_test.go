@@ -77,7 +77,7 @@ func ghFilteredChunks(chunks ...string) (string, ghRequests) {
 	record := &ghCallRecord{}
 	filter := &ghDebugFilter{ghPasser: ghPasser{out: &out}, state: ghRequestState{record: record}}
 	for _, chunk := range chunks {
-		filter.feed([]byte(chunk))
+		_, _ = filter.Write([]byte(chunk))
 	}
 	filter.finish()
 	return out.String(), record.gh
@@ -287,7 +287,7 @@ func TestGhRequestCounterPassesAVerboseCallsOutputWholeAndCountsItsRequests(t *t
 		record := &ghCallRecord{}
 		counter := &ghRequestCounter{ghPasser: ghPasser{out: &out}, state: ghRequestState{record: record}}
 		for chunk := range slices.Chunk([]byte(ghVerboseStream), size) {
-			counter.feed(chunk)
+			_, _ = counter.Write(chunk)
 		}
 		counter.finish()
 		if out.String() != ghVerboseStream {

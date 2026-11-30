@@ -46,9 +46,11 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // useGoogleAPIsStandIn makes answer the reply to every request this process sends to
-// www.googleapis.com for the rest of t, through http.DefaultTransport, which the userinfo call's
-// client reaches (oauth2.NewClient over http.DefaultClient); every other request goes on as it
-// would. It answers how many requests it took.
+// www.googleapis.com for the rest of t, through http.DefaultTransport, which the userinfo call
+// reaches: it sends over oauth2.Transport whose Base is cipherclient's transport, and that is
+// http.DefaultTransport where nothing set one, as in these in-process runs (run never calls
+// cipherclient.SetTransport); every other request goes on as it would. It answers how many
+// requests it took.
 func useGoogleAPIsStandIn(t *testing.T, answer func(*http.Request) (*http.Response, error)) *atomic.Int32 {
 	t.Helper()
 	base := http.DefaultTransport
