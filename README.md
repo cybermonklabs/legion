@@ -144,7 +144,7 @@ names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installe
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
 `packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
 (`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
-selects, as Dispatch's server build (`GOWORK=off`) does, and the daemon's requirements never
+selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
 raise them. `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
 publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.

@@ -6,7 +6,7 @@ import "time"
 // reads from it (maxMessageBytes), the bytes and the frames ygo queues for it before it closes it
 // (peerWriteQueueBytes, peerWriteQueueFrames) and the deadline on one write to it
 // (peerWriteTimeout). Every ygo name below is the pinned fork's, github.com/cybermonklabs/ygo,
-// package provider/websocket.
+// package provider/websocket unless it names another.
 
 // maxMessageBytes is the most one websocket message a browser sends may carry
 // (Server.MaxMessageBytes). gorilla/websocket closes a socket whose message passes it, with 1009,
@@ -38,11 +38,12 @@ const maxMessageBytes = 64 << 20
 //
 // ygo logs the close at Warn, "peer queued bytes over budget; closing peer", with the room, the
 // path that offered the frame, the socket's queued bytes, this budget, the refused frame and the
-// frame count (closeOverBudgetLocked), through Server.Logger, which New sets to Deps.Logger.
+// queue's capacity in frames (closeOverBudgetLocked), through Server.Logger, which New sets to
+// Deps.Logger.
 const peerWriteQueueBytes = 70 << 20
 
 // syncFrameTargetBytes is the size the pinned fork cuts its answer to a SyncStep1 to: Update
-// frames of up to 64 KiB each, then a SyncStep2 (stateFrameBytes, peer.go;
+// frames of about 64 KiB each, then a SyncStep2 (stateFrameBytes, peer.go;
 // EncodeSyncStep2Split, sync/sync.go). A single struct longer than it goes whole, and so can the
 // last frame where the room holds parked structs, so it is a target rather than a cap; it is what
 // the frames of an ordinary answer come out at, and so what sets how many a queue must hold.
@@ -50,13 +51,19 @@ const syncFrameTargetBytes = 64 << 10
 
 // peerWriteQueueFrames is the frames ygo may queue for one socket whatever their size
 // (Server.PeerWriteQueueSize): what peerWriteQueueBytes allows at syncFrameTargetBytes each, and
-// one more, 1,121, so a socket sent sync answers reaches the byte budget before the count. ygo's
-// default, 512 (defaultPeerWriteQueueSize, server.go), tops such a queue out at about 33.5 MB,
-// under the budget, so the count and never the budget would close it; and since ygo closes a
-// socket whose answer does not fit the queue (Server.PeerWriteQueueSize, writeSeries), it could
-// not answer a room of more than about 32 MiB of state at all. The count costs no memory the
-// budget does not bound: a queue of this many frames passes the budget only where its frames are
-// larger than the target, and the budget closes that socket first.
+// one more, 1,121. The count, not the budget, closes a socket whose answer to a SyncStep1 does
+// not fit in it: ygo checks the budget once for the whole answer, then queues the answer's frames
+// one at a time and closes the socket when the queue is full ("peer write queue full during
+// direct send; closing peer", writeSeries, write_budget.go). So a socket that asks for a room's
+// whole state is closed without its answer where the room holds more than about 70 MiB of it,
+// 1,121 frames of the target, and where it holds less if the answer arrives while the queue holds
+// other frames. ygo's default, 512 (defaultPeerWriteQueueSize, server.go), puts that limit at
+// about 32 MiB of state. No bound in Dispatch holds a room's state under the limit, so a larger
+// room still cannot be answered. What the count costs is the answer it lets through: a socket
+// under the budget takes a whole answer of up to 1,121 frames, about 70 MiB at the target, even
+// where the answer carries it past the budget. Frames offered one at a time reach the budget
+// before they fill the count only where they average about the target or more, and the budget
+// then closes the socket at the next one.
 //
 // No frame count bounds bytes, and no byte budget bounds a queue's length: frames far under the
 // target, such as keystrokes relayed into a busy room, fill the count while the budget holds
@@ -88,7 +95,9 @@ const slowestReaderBytesASecond = syncFrameTargetBytes * 4
 // It buys a silent socket no memory: what one socket can make the server hold is
 // peerWriteQueueBytes' bound whatever the deadline, and the deadline is only how long a socket
 // that has stopped taking bytes is held before ygo gives up on it, where its room has not first
-// offered it the budget's worth of frames, which closes it. ygo also reads and drops what a closed
-// socket's browser still sends for up to this long before it closes the socket (lingerClose,
-// peer.go), holding only the socket meanwhile.
+// offered it the budget's worth of frames, which closes it. ygo's lingerClose (peer.go) reads and
+// drops for up to this long what a browser that left the closing handshake unanswered still
+// sends, but only on a connection that has CloseWrite, and closes any other at once. The
+// connection Dispatch hands ygo is an awarenessLimitConn (awareness_limit.go), which embeds
+// net.Conn and has no CloseWrite, so such a socket is closed at once.
 const peerWriteTimeout = peerWriteQueueBytes / slowestReaderBytesASecond * time.Second

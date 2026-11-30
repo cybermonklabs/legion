@@ -1158,14 +1158,8 @@ func New(deps Deps) *Service {
 	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
-	// The most one message a browser sends may carry, ygo's own 64 MiB, which the socket bounds
-	// below are reckoned from (maxMessageBytes, write_queue.go).
 	srv.MaxMessageBytes = maxMessageBytes
-	// The frames ygo queues for a socket, raised from its 512 so that the byte budget, not the
-	// count, closes a socket sent sync answers (peerWriteQueueFrames).
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
-	// The bytes ygo queues for a socket beyond its handshake before it closes it
-	// (peerWriteQueueBytes).
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
 	// The deadline on each write to a socket: what the slowest reader the budget admits needs to
 	// drain it (peerWriteTimeout), unless a test hands an end of its own (Deps.PeerWriteDeadline).

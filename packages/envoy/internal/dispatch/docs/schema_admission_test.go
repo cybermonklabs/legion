@@ -616,7 +616,7 @@ func (s *pageSocket) Write(payload []byte) (int, error) {
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
 // the connection between two of ygo's messages: it waits up to a second for a message already
 // going out and never cuts into one. Here the document is far past 64 KB, which the room sends a
-// page as sync Update messages of at most 64 KiB each and a SyncStep2 last (the pinned fork,
+// page as sync Update messages of about 64 KiB each and a SyncStep2 last (the pinned fork,
 // cybermonklabs/ygo, stateFrameBytes), and the page reads nothing until the re-check has revoked
 // its socket, so the document is part way out when the revoke arrives. The page then reads every
 // message whole and the close with the admission-revoked code after them - never a protocol error
@@ -737,7 +737,7 @@ const postRevokeMarker = "afterrevoke"
 // server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
 // document is seeded at the size that grant holds whole (slowPageMessageSize): past 64 KB, and
 // hundreds of times what the slow page's 4096-byte receive buffer takes. The room sends it as
-// sync Update messages of at most 64 KiB each and a SyncStep2 last (the pinned fork,
+// sync Update messages of about 64 KiB each and a SyncStep2 last (the pinned fork,
 // cybermonklabs/ygo, stateFrameBytes). That page connects and never reads a byte, so when the
 // re-check revokes its socket the whole document is queued on the wire to a page that has taken
 // none of it, and the server's writes of it have returned, so every byte of it is in the record
@@ -951,7 +951,7 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 
 // waitForTheMessageInFlight waits, until rowDeadline, for the server to have begun writing past
 // 64 KB to socket: the writes begun so far ask to send more than that, so the document, which the
-// room sends a page as sync Update messages of at most 64 KiB each and a SyncStep2 last, is on its
+// room sends a page as sync Update messages of about 64 KiB each and a SyncStep2 last, is on its
 // way to a page that reads nothing.
 func waitForTheMessageInFlight(t *testing.T, socket *serverSocket) {
 	t.Helper()
@@ -1581,7 +1581,7 @@ const (
 
 // serverStream is what the bytes a server wrote to one socket amount to: how they end, how many
 // bytes of document the room sent in them - the sync Update messages and the SyncStep2 that ends
-// its answer, which the room sends in messages of at most 64 KiB each (the pinned fork,
+// its answer, which the room sends in messages of about 64 KiB each (the pinned fork,
 // cybermonklabs/ygo, stateFrameBytes) - counting what each declares, whole or part way out,
 // whether that SyncStep2 went out whole, and how many whole frames follow it. A page owed a
 // document reads it in those messages, and the frames after the SyncStep2 say the server has moved

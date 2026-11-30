@@ -3435,17 +3435,22 @@ wait.
 
 ## The envoy module's own workspace
 
-packages/envoy has a go.work of its own (`use .`), so every go command run there, each of
-ci-job-envoy-go.yaml's legs and the issue pods' checks among them, selects the versions
-packages/envoy/go.mod alone selects. Those are the versions the Envoy binaries ship with: the
-server build sets GOWORK=off (.github/scripts/build-envoy-command.sh) and
-packages/envoy/docker/Dockerfile copies no go.work. In the root go.work the daemon's requirements
-raised 14 of the 78 modules ./cmd/dispatch links (k8s.io/client-go lifted
-github.com/gorilla/websocket past the version the pinned ygo fork's closing handshake works with,
-and with it golang.org/x/net, x/sys, grpc and others), so envoy's tests ran a build production
-does not run. packages/daemon still builds in the root go.work, which binds packages/envoy for
-it. An envoy test that fails at envoy's own versions is fixed by raising that module in
-packages/envoy/go.mod, never by a return to the root workspace.
+packages/envoy has a go.work of its own (`use .`), so every go command run there selects the
+versions packages/envoy/go.mod alone selects. Those commands include each of
+ci-job-envoy-go.yaml's legs, the issue pods' checks, the release builds of envoy-listener and
+agent-secrets (.github/workflows/release-envoy-listener.yaml) and the worker image's
+agent-secrets build (packages/daemon/docker/worker.Dockerfile, `go -C /src/packages/envoy`). The
+server image builds at those versions too: packages/envoy/docker/Dockerfile copies
+packages/envoy, its go.work with it, and no root go.work. In the root go.work the daemon's
+requirements (k8s.io/client-go) raise github.com/gorilla/websocket past the version the pinned
+ygo fork's closing handshake works with. packages/envoy/go.mod keeps that module at the version
+the fork requires, and requires every other module at least at the version the root go.work
+selects, so no binary built in packages/envoy links a lower version of one of them than the
+root workspace would. packages/envoy/go.work.sum holds every checksum a download in this
+workspace needs, and .github/scripts/check-go-work-sum.sh checks it as it checks the root's.
+packages/daemon builds in the root go.work, which binds packages/envoy for it. An envoy test
+that fails at envoy's own versions is fixed by raising that module in packages/envoy/go.mod,
+never by a return to the root workspace.
 
 ## The envoy-infra module, its own workspace and its live tests
 

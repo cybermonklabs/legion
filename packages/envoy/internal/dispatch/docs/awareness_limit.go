@@ -108,11 +108,13 @@ const (
 // awarenessLimitWriter is a document socket's response writer: the connection ygo's websocket
 // upgrade hijacks through it is an awarenessLimitConn, which holds the socket to
 // maxAwarenessClientsPerSocket awareness clients. The upgrade reads the socket either through
-// that connection or through the hijacked buffered reader, whichever gorilla this build
-// resolves: v1.5.3 resets that reader onto the connection the hijack returned
-// (server.go:330-341, bufioReaderSize), while the v1.5.4 pre-release the workspace builds keeps
-// it on the connection underneath (server.go:192-195), where the filter would never see a frame.
-// So Hijack resets the reader onto the filter itself, which holds whichever of the two reads it.
+// that connection or through the hijacked buffered reader, as gorilla's version decides.
+// v1.5.4-0.20240701034025-d67f41855da4, the version this module's go.mod requires, resets that
+// reader onto the connection the hijack returned, as v1.5.3 does (bufioReaderSize, its
+// server.go:187-191, 327-337). gorilla from commit 8915bad (v1.5.4-0.20240701034119-8915bad18b75)
+// on keeps it on the connection underneath (its server.go:181-191), where the filter would never
+// see a frame. So Hijack resets the reader onto the filter itself, which holds whichever of the
+// two reads it.
 // logger is the service's (Service.logger), which the filter's lines go to (logTo).
 type awarenessLimitWriter struct {
 	http.ResponseWriter

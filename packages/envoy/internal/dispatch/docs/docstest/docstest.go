@@ -648,7 +648,7 @@ func (p *Peer) read(answers chan<- []byte, awareness chan<- []AwarenessEntry) {
 // the whole of each answer to a sync step 1 once Doc holds it.
 //
 // The room's answer is a series (cybermonklabs/ygo: stateFrameBytes, provider/websocket/peer.go;
-// EncodeSyncStep2Split, sync/sync.go): Update frames of up to 64 KiB each and then one sync step 2
+// EncodeSyncStep2Split, sync/sync.go): Update frames of about 64 KiB each and then one sync step 2
 // carrying only what no Update could. While a sync step 1 the peer sent is outstanding (asked),
 // each Update is kept in answering and merged into the sync step 2 that ends the answer, so what
 // reaches answers is byte for byte one update holding the room's whole answer; a reader that took
