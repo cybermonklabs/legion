@@ -469,7 +469,7 @@ func (r *outbox) parentRuleRefused(ctx context.Context, row record.OutboxRow, pa
 		return fmt.Errorf("apply Dispatch's refusal of the write of %s on %s: %w", payload.Status, row.Issue, err)
 	}
 	r.log.Warn("outbox status write refused by Dispatch's parent status rule; the row ends and its caller is told",
-		"row", row.ID, "issue", row.Issue, "status", payload.Status, "kind", payload.Kind, "code", refusal.Code, "issues", named, "undone", undo)
+		"row", row.ID, "issue", row.Issue, "status", payload.Status, "kind", payload.Kind, "code", refusal.Code, "issues", named, "unmoved", undo)
 	return nil
 }
 
@@ -478,6 +478,12 @@ func (r *outbox) parentRuleRefused(ctx context.Context, row record.OutboxRow, pa
 // moved issues.
 func parentRuleFactID(row record.OutboxRow) string {
 	return fmt.Sprintf("status-refused:%s:%d", row.Issue, row.ID)
+}
+
+// movedSettledFactID is the id the settle of the issues row's write's option moves is applied
+// under (settleMoved), so a run that settles again after a lost finish changes nothing more.
+func movedSettledFactID(row record.OutboxRow) string {
+	return fmt.Sprintf("status-moved:%s:%d", row.Issue, row.ID)
 }
 
 // statusScopeRemedy is the end of the controller's status-scope notice for a refused write on

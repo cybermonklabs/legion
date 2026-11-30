@@ -205,9 +205,16 @@ func newOptionRow(t *testing.T, issue string, script ...keyAnswer) *optionRow {
 // handlers applying the facts the row makes.
 func queueOptionRow(t *testing.T, pool *store.Pool, issue string, handlers []intake.Handler, controller bool, script ...keyAnswer) *optionRow {
 	t.Helper()
-	records := record.NewStore()
 	write := record.OrdinaryStatusWrite("backlog", "in_progress", "")
 	write.IncludeChildren, write.Controller = true, controller
+	return queueStatusRow(t, pool, issue, write, handlers, script...)
+}
+
+// queueStatusRow queues write as issue's status row on pool, over a key-rule Dispatch giving
+// script, with handlers applying the facts the row makes.
+func queueStatusRow(t *testing.T, pool *store.Pool, issue string, write record.StatusWrite, handlers []intake.Handler, script ...keyAnswer) *optionRow {
+	t.Helper()
+	records := record.NewStore()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, write, time.Now()))
 	var id int64
 	if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1 and kind = 'dispatch_status'", issue).Scan(&id); err != nil {

@@ -620,10 +620,8 @@ func (e *Engine) applyStatus(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if record.OutOfWorkflow(fact.Status) {
 		// The move is the issue's status now, so no status write the daemon queued before it lands
 		// over it: a set-back queued over an outside backlog would otherwise find a person's later
-		// backlog on Dispatch and write over that. The drop keeps a write that names issues its
-		// option moves (record.StatusWrite.Moved), whose end in the outbox settles their counts
-		// (record.Store.DropStatusWrites); it lands over no move either, since the outbox refuses
-		// it at an earlier run or phase entry and a status it does not take supersedes it.
+		// backlog on Dispatch and write over that. The drop keeps a write whose option moved other
+		// issues (record.Store.DropStatusWrites).
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return err
 		}

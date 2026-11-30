@@ -636,7 +636,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // never compares it with the newest, so each upgrade applies the versions that database lacks,
 // below its newest and above it alike, and leaves every embedded version recorded once.
 //
-// Main's database holds an outbox row of each kind its own kind check admits (queueMainsKinds):
+// Main's database holds an outbox row of each kind its own kind check admits (queueKinds):
 // the basis seeds' list rewrites the check, which validates every row the table holds, so a kind
 // main's daemon can queue that the list leaves out fails the upgrade. After it the outbox takes the
 // two basis seeds as well. Main's database at e0d5db543e06 holds a row of each kind its check
@@ -694,7 +694,9 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	t.Parallel()
 	ctx := context.Background()
 	// queueKinds writes a row of each kind the kind check the database stands on admits: the rows
-	// the daemon that migrated it could leave.
+	// the daemon that migrated it could leave. Every embedded kind list a database main migrated
+	// stands on is main's own text, since this branch leaves each of main's migrations as main
+	// wrote it.
 	queueKinds := func(t *testing.T, store *Store) {
 		kinds := admittedOutboxKinds(t, store)
 		for _, kind := range kinds {
@@ -704,12 +706,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		}
 		t.Logf("the database holds a row of each of the %d kinds its kind check admits", len(kinds))
 	}
-	// queueMainsKinds is queueKinds for a database main migrated. Every embedded kind list such a
-	// database stands on is main's own text, since this branch leaves each of main's migrations as
-	// main wrote it, so it writes a row of each kind main's kind check at that commit admits, and
-	// none of retention_end. queueBasisSeeds writes a row of each basis seed after the upgrade: the
-	// seed and the check of a database main migrated.
-	queueMainsKinds := queueKinds
+	// queueBasisSeeds writes a row of each basis seed after the upgrade: the check of a database
+	// main migrated, whose seed is queueKinds.
 	queueBasisSeeds := func(t *testing.T, store *Store) {
 		for _, kind := range []string{"pending_basis_seed", "reparent_seed"} {
 			if err := queueRowOfKind(store, kind); err != nil {
@@ -718,7 +716,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		}
 	}
 	// keepsMainsStateRows is the check of a database main migrated once it wrote the state events:
-	// the row of each state kind queueMainsKinds left is kept with its sequence, and the outbox
+	// the row of each state kind queueKinds left is kept with its sequence, and the outbox
 	// takes a row of each state kind, of retention_end and of retro_bound, and refuses
 	// merge_holds_changed, after the upgrade.
 	keepsMainsStateRows := func(t *testing.T, store *Store) {
@@ -743,7 +741,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion, awaitingChildrenVersion,
 				suspendedByControllerVersion, dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				intakeFailuresVersion, issueReleaseCommittedVersion},
-			seed:  queueMainsKinds,
+			seed:  queueKinds,
 			check: queueBasisSeeds,
 		},
 		{
@@ -753,7 +751,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				suspendedByControllerVersion, dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				intakeFailuresVersion, issueReleaseCommittedVersion, basisSeedsVersion, holdsGateVersion, issueFactsVersion,
 				readmittedApprovalArtifactVersion, keepsNoWorkspaceVersion},
-			seed:  queueMainsKinds,
+			seed:  queueKinds,
 			check: queueBasisSeeds,
 		},
 		{
@@ -763,7 +761,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				suspendedByControllerVersion, dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				intakeFailuresVersion, issueReleaseCommittedVersion, basisSeedsVersion, holdsGateVersion, issueFactsVersion,
 				readmittedApprovalArtifactVersion, keepsNoWorkspaceVersion},
-			seed:  queueMainsKinds,
+			seed:  queueKinds,
 			check: queueBasisSeeds,
 		},
 		{
@@ -773,7 +771,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			// branch adds its three below it.
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, lookIDVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				for _, kind := range []string{"merge-holds-changed", "child-closed"} {
 					if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 						values ('notice', 'LEGION-208', jsonb_build_object('kind', $1::text, 'role', 'architect'), 0, now(), '')`, kind); err != nil {
@@ -925,7 +923,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				suspendedByControllerVersion, dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				issueReleaseCommittedVersion, basisSeedsVersion, holdsGateVersion, issueFactsVersion,
 				readmittedApprovalArtifactVersion, keepsNoWorkspaceVersion},
-			seed:  queueMainsKinds,
+			seed:  queueKinds,
 			check: queueBasisSeeds,
 		},
 		{
@@ -936,7 +934,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				issueReleaseCommittedVersion, basisSeedsVersion, holdsGateVersion, issueFactsVersion,
 				readmittedApprovalArtifactVersion, planTasksParentRefVersion, planEarlierGiversVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				if _, err := store.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, priority)
 					values ('LEGION-702', 'LEGION-702', 'LEGION', 'urgent root', 'admitted', 1, 'todo', 'A', 7, 0)`); err != nil {
 					t.Fatalf("write an issue at P0 before the chain upgrade: %v", err)
@@ -979,7 +977,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				issueReleaseCommittedVersion, holdsGateVersion, issueFactsVersion, readmittedApprovalArtifactVersion,
 				planTasksParentRefVersion, sessionRunVersion, launchTotalsVersion, p0StartVersion, podReleaseGiveUpsVersion,
 				claimsIssueVersion},
-			seed: queueMainsKinds,
+			seed: queueKinds,
 			check: func(t *testing.T, store *Store) {
 				if err := queueRowOfKind(store, "retention_end"); err != nil {
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
@@ -996,7 +994,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				issueReleaseCommittedVersion, holdsGateVersion, issueFactsVersion, readmittedApprovalArtifactVersion,
 				planTasksParentRefVersion, launchTotalsVersion, podReleaseGiveUpsVersion, claimsIssueVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				if _, err := store.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 					resolved_known, resolved_priority, priority_from)
 					values ('LEGION-703', 'LEGION-703', 'LEGION', 'inherited P0', 'admitted', 1, 'todo', 'A', 7, true, 0, 'OTHER-7')`); err != nil {
@@ -1022,7 +1020,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{repositoryCorrectionVersion, deliveryResumeVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				holdsGateVersion, issueFactsVersion, readmittedApprovalArtifactVersion, planTasksParentRefVersion,
 				launchTotalsVersion, claimsIssueVersion},
-			seed:  queueMainsKinds,
+			seed:  queueKinds,
 			check: keepsMainsStateRows,
 		},
 		{
@@ -1051,7 +1049,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{backstopArmedAtVersion, holdsGateVersion, issueFactsVersion, planTasksParentRefVersion,
 				launchTotalsVersion, claimsIssueVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #3712's daemon writes a correction with the repository the issue left and its
 				// moment (record's CorrectIssueRepository), and keeps a re-admission's approval with
 				// the document approved (record's KeepReadmittedApproval).
@@ -1117,7 +1115,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: stateEventsVersion,
 			lacks:  []int{backstopArmedAtVersion, holdsGateVersion, issueFactsVersion, launchTotalsVersion, claimsIssueVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #5204's daemon writes the parent a task's block names on the task's row (record's
 				// PutPlan, plan_tasks.parent_ref).
 				for _, seed := range []string{
@@ -1145,7 +1143,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{backstopArmedAtVersion, holdsGateVersion, issueFactsVersion, launchTotalsVersion, claimsIssueVersion,
 				runRetrosVersion, lookIDVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #5908's daemon writes why a release left an issue's claim on its record (record's
 				// RecordClaimLeft, issues.claim_left), and queues, beside a move's claim release,
 				// which names no session, one that names the session a claim write left behind
@@ -1179,7 +1177,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: claimLeftVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, runRetrosVersion, lookIDVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #4539's daemon writes the moment a release armed a pod's backstop
 				// (pod_wake_backstops.armed_at, store's ArmPodBackstop), and #6006's claim write adds
 				// the launch row of a claim's process (claim_launches, store's upsertClaim).
@@ -1210,7 +1208,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: claimLeftVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, lookIDVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #5630's daemon opens the retro after a close on the run's row, with the tree it
 				// reads off the issue's record (record's OpenRetroAfterClose).
 				if _, err := store.pool.Exec(ctx, `insert into run_retros
@@ -1238,7 +1236,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: claimLeftVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #5894's daemon writes the look id and the generation a production check opened
 				// in on production_checks (record's PutProductionCheck).
 				for _, seed := range []string{
@@ -1268,7 +1266,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			newest: hashGateVersion,
 			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #5919's daemon writes Dispatch's verdict on a gated document, the standing it last
 				// told and a carried copy's mark on the step's row (record's PutGate), and each of
 				// its boots with the workflow records its marker beside its daemon_boot row (store's
@@ -1308,7 +1306,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
 				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #6233's daemon records a pull request's conflict notice state on pull_requests
 				// (pull_requests.conflict_notice) and queues role_message rows carrying conflict.
 				for _, seed := range []string{
@@ -1348,7 +1346,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
 				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
 			seed: func(t *testing.T, store *Store) {
-				queueMainsKinds(t, store)
+				queueKinds(t, store)
 				// #6133's daemon records on the run's step_starts row whom the owner-step of an
 				// acceptance reached and when the run's last one ended (record's MarkOwnerStepTold,
 				// MarkOwnerStepEnded), and queues owner-step notices that name the run they tell.

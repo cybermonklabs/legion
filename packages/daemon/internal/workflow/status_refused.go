@@ -32,12 +32,12 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 		return intake.Result{}, err
 	}
 	if fence.Outlives(record.Fence{Generation: fact.Generation, Entry: fact.Entry}) {
-		moved, err := e.undoMoved(ctx, tx, fact.Undo)
+		undone, err := e.undoMoved(ctx, tx, fact.Undo)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		e.logOnCommit(ctx, "workflow: a refused status write of an earlier run or phase entry changes nothing", "issue", fact.Issue,
-			"status", fact.Status, "generation", fact.Generation, "entry", fact.Entry, "moved", moved)
+		e.logOnCommit(ctx, "workflow: a refused status write of an earlier run or phase entry changes nothing of its issue", "issue", fact.Issue,
+			"status", fact.Status, "generation", fact.Generation, "entry", fact.Entry, "undone", undone)
 		return intake.Result{}, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
@@ -47,15 +47,15 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	holds := "the daemon records nothing of it"
 	if issue != nil {
 		holds = fmt.Sprintf("the daemon's record of it reads %s", issue.Status)
-		undone, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status)
+		back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if undone {
+		if back {
 			holds = fmt.Sprintf("the daemon takes %s again, the status Dispatch shows of it", issue.DispatchStatus)
 		}
 	}
-	moved, err := e.undoMoved(ctx, tx, fact.Undo)
+	undone, err := e.undoMoved(ctx, tx, fact.Undo)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -66,7 +66,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	reason := fmt.Sprintf("Dispatch refused the daemon's write of %s on %s with PARENT_STATUS_CONFLICT, since it would leave a parent's status out of line with its children's: %s. The write is not made again, and %s. Move those issues, or ask for the write again with the option that moves or unlinks them.",
 		fact.Status, fact.Issue, named, holds)
 	e.logOnCommit(ctx, "workflow: a refused status write is undone and its caller told", "issue", fact.Issue, "status", fact.Status,
-		"issues", fact.Issues, "controller", fact.Controller, "moved", moved)
+		"issues", fact.Issues, "controller", fact.Controller, "undone", undone)
 	if fact.Controller {
 		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.ControllerNotice{Kind: "message-refused", Reason: reason})
 	}

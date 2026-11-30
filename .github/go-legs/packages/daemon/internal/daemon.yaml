@@ -154,6 +154,7 @@
   - TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule  # 0.2 s
   - TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy  # 0.6 s
   - TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive  # 4.5 s
+  - TestAParentRuleRefusalWhoseMovedReadFailsAppliesNothingUntilTheReadAnswers  # 1.6 s
   - TestAPauseStopTheResumeOvertakesStopsNothing  # 0.3 s
   - TestAPermanentBrokerRefusalRefusesTheBoot  # 0.1 s
   - TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite  # 0.4 s
@@ -744,6 +745,7 @@
   - TestALaneRunsOnWhileTheClaimsWakeWaits  # 0.1 s
   - TestALateCancelHookLeavesANewerHoldStreak  # 1.5 s
   - TestALateEventPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed  # 0.9 s
+  - TestALateOptionWriteTakesBackEachIssueItsOptionMovedThatDispatchDidNotMove  # 1.7 s
   - TestALateReportOfASpentCatchUpNamesWhatItsRowReleased  # 0.3 s
   - TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet  # 0.1 s
   - TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt  # 0.2 s
@@ -1500,6 +1502,7 @@
   - TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome  # 0.3 s
   - TestALandedHandOverCarriesItsPlanIntoItsNewRun
   - TestALandedHandOverCarriesTheGateVerdictAsACopy
+  - TestALandedOptionWriteKeepsTheCountOfEachIssueItsOptionMoved  # 1.5 s
   - TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction  # 0.2 s
   - TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain  # 0.2 s
   - TestALateEffectOfAnEarlierRunOrPhaseEntryDoesNothing
@@ -1580,6 +1583,7 @@
   - TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses  # 0.2 s
   - TestARefusedClaimWriteIsToldOnce
   - TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue  # 0.1 s
+  - TestARefusedOptionWriteUndoesEachIssueItsOptionMoved  # 0.2 s
   - TestAReheldCatchUpNeverFollowsANewerOne  # 0.5 s
   - TestARelaunchParkedOverALiveProcessHoldsNoRow  # 0.3 s
   - TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask  # 0.2 s

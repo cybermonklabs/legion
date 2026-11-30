@@ -283,10 +283,8 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 // for it, its claims stop as a stop at the status the root stands at stops them (leave), and a
 // person's todo on it opens a new run (NewRun), as for any issue at phase done. That status is the
 // move, so no status write the daemon queued before it lands over it, as for any move out of
-// Legion's work (dispatchIssue). The drop keeps a write that names issues its option moves
-// (record.StatusWrite.Moved), whose end in the outbox settles their counts
-// (record.Store.DropStatusWrites); the outbox refuses it at an earlier run or phase entry, and a
-// status it does not take supersedes it.
+// Legion's work (dispatchIssue). The drop keeps a write whose option moved other issues
+// (record.Store.DropStatusWrites).
 func (e *Engine) LeaveUnresumable(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err

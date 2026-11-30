@@ -1259,20 +1259,20 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // replaceSupersededSandbox, delete it), whatever claims are known: a launch passes its claim's
 // lifecycle check before it creates a Sandbox, so what this runtime launches is never swept. Its
 // tree label decides nothing: it is the gate root at the pod's creation, and a change of parent
-// leaves it as it was (decision 14 of dispatch://INFRA-4730). The project controller's Sandbox is owned by the controller's
-// claim: it is an orphan once that claim is retired or gone. known is every claim the daemon has
-// not retired, a suspended one included (knownClaims), so a retired controller's Sandbox goes and
-// a suspended one's, which owns the volume its working root is on, stays; known was read before
-// this listing, so a controller launched in between is missing from it, and a Sandbox known does
-// not name is kept while the store holds its claim unretired, read again under the pod's launch
-// turn (controllerOwned). Every delete runs under the pod's launch turn, so a launch that begins
-// meanwhile waits for the delete and then creates the Sandbox afresh, and is fenced to the Sandbox
-// as the decision read it, its uid and resourceVersion (deleteFenced): an issue's lifecycle is
-// read again under the turn, and a Sandbox written since the informer's snapshot — set Running by
-// a launch of its issue — is kept as a conflict for the next sweep to judge on what it holds then.
-// Every start writes the Sandbox its generation's address record (recordAddresses), so a
-// controller relaunched into it since makes the delete a conflict, and the next sweep judges it
-// again. The image probe's Sandbox (labelled legion.dev/probe) is no claim's
+// leaves it as it was (decision 14 of dispatch://INFRA-4730). The project controller's Sandbox is
+// owned by the controller's claim: it is an orphan once that claim is retired or gone. known is
+// every claim the daemon has not retired, a suspended one included (knownClaims), so a retired
+// controller's Sandbox goes and a suspended one's, which owns the volume its working root is on,
+// stays; known was read before this listing, so a controller launched in between is missing from
+// it, and a Sandbox known does not name is kept while the store holds its claim unretired, read
+// again under the pod's launch turn (controllerOwned). Every delete runs under the pod's launch
+// turn, so a launch that begins meanwhile waits for the delete and then creates the Sandbox afresh,
+// and is fenced to the Sandbox as the decision read it, its uid and resourceVersion (deleteFenced):
+// an issue's lifecycle is read again under the turn, and a Sandbox written since the informer's
+// snapshot — set Running by a launch of its issue — is kept as a conflict for the next sweep to
+// judge on what it holds then. Every start writes the Sandbox its generation's address record
+// (recordAddresses), so a controller relaunched into it since makes the delete a conflict, and the
+// next sweep judges it again. The image probe's Sandbox (labelled legion.dev/probe) is no claim's
 // and never an orphan: the probe deletes it, and its shutdown time has the controller delete it
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
 // either: the claim path passes over it, and sweepCaches keeps, repairs or retires it after the

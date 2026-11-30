@@ -17,11 +17,11 @@
 -- earlier upgrades pass) and then this migration last, so that database ends with this
 -- thirty-seven-kind list as well: retention_end admitted and merge_holds_changed refused. A
 -- database main migrated at an earlier release, which has not recorded 20261129041016, applies
--- 20261122154645, then 20261129041016, then this migration in one boot, before any retention_end
--- row exists (the release before queues none, and this release's daemon queues one only once
--- Migrate has run), so 20261129041016's list refuses no row there and this list is the last word.
--- No deployment runs a build of this branch, so a database such a build migrated is a scratch
--- database, and this file owes it nothing.
+-- 20261122154645, 20261128030241 and 20261129041016, then this migration, in one boot, before any
+-- retention_end row exists (the release before queues none, and this release's daemon queues one
+-- only once Migrate has run), so 20261129041016's list refuses no row there and this list is the
+-- last word. No deployment runs a build of this branch, so a database such a build migrated is a
+-- scratch database, and this file owes it nothing.
 --
 -- Its version is what the merge needs beside the list. The store reports its schema version as the
 -- newest migration it recorded (store.SchemaVersion), which each boot's state event carries

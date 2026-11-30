@@ -1192,12 +1192,12 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, moved []
 	if r.pool == nil || err != nil && (dispatch.NoRoute(err) || !permanentRefusal(row, err)) {
 		return err
 	}
-	refusal := parentRuleFactID(row)
-	applied, appliedErr := intake.Applied(ctx, r.pool, "outbox", []string{refusal})
+	refusedID := parentRuleFactID(row)
+	applied, appliedErr := intake.Applied(ctx, r.pool, "outbox", []string{refusedID})
 	if appliedErr != nil {
 		return fmt.Errorf("read whether outbox row %d of %s was refused by Dispatch's parent rule: %w", row.ID, row.Issue, appliedErr)
 	}
-	if applied[refusal] {
+	if applied[refusedID] {
 		return err
 	}
 	undo, readErr := r.movedToUndo(ctx, row, moved)
@@ -1206,12 +1206,12 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, moved []
 	}
 	if len(undo) > 0 {
 		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo}
-		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("status-moved:%s:%d", row.Issue, row.ID), fact, r.handlers...); applyErr != nil {
+		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", movedSettledFactID(row), fact, r.handlers...); applyErr != nil {
 			return fmt.Errorf("take back the counts of the issues outbox row %d of %s moved that Dispatch did not move: %w", row.ID, row.Issue, applyErr)
 		}
 	}
 	r.log.Info("outbox status write ended; each issue its option moved that Dispatch shows unmoved takes back the status Dispatch shows",
-		"row", row.ID, "issue", row.Issue, "moved", moved, "undone", undo)
+		"row", row.ID, "issue", row.Issue, "moved", moved, "unmoved", undo)
 	return err
 }
 
