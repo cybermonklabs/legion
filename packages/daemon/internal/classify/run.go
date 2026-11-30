@@ -1,7 +1,6 @@
 package classify
 
 import (
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -202,14 +201,13 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 // generation and snapshot back, as it does with no run open. Dropping it because a copy came
 // before made the settlement that stands depend on whether the push came before its head.
 func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bool {
-	copied := slices.ContainsFunc(pr.Run.Steps, func(held record.RunStep) bool {
-		return held.Settlement != nil && sameSettlement(*held.Settlement, settlement)
-	})
-	if !copied {
-		return false
+	for _, held := range pr.Run.Steps {
+		if held.Settlement != nil && sameSettlement(*held.Settlement, settlement) {
+			_, changes := settle(pr, candidateOf(settlement))
+			return !changes
+		}
 	}
-	_, changes := settle(pr, candidateOf(settlement))
-	return !changes
+	return false
 }
 
 // sameSettlement is whether a and b are the same report of the same settlement: every field of
