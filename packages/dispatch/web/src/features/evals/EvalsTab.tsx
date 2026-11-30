@@ -26,6 +26,7 @@ import { TargetCards } from "./TargetCards";
 import { TimelineSection } from "./TimelineSection";
 import { narrowingQuery, useSettledSearch, useTimelineUrlState } from "./timeline-url";
 import { useUnservedViews } from "./unserved";
+import { useDrawnMark } from "./useDrawnMark";
 import { brushDays, useTabScopes } from "./useEvalsScope";
 import type { EvalsScope, EvalsViewSelect, EvalsViewState } from "./useEvalsViews";
 
@@ -305,7 +306,8 @@ function drawSection(
  * while the tab draws no CI section, it lets go of those too (`releaseJobLists`). Once its first
  * screen is drawn, the shell's later work, which the page held for the tab, may run
  * (`firstScreenDrawn`), and once every section has drawn, the rest of the page's boot work
- * (`bootWorkMayRun`).
+ * (`bootWorkMayRun`). The commit in which it first mounts is marked `dispatch:evals-tab`
+ * (`MountedMark`), which the tab's browser bench reads as when the tab's column mounted.
  */
 export function EvalsTab({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
@@ -344,6 +346,7 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
   const unserved = useUnservedViews(scope, kinds, legion);
   return (
     <SectionColumn className="flex flex-col gap-6">
+      <MountedMark />
       <div className="flex flex-col gap-2">
         <LiveHeader daemon={legion} kinds={kinds} onChange={setState} scope={scope} state={state} />
         {everySourceMissing || settings.data === null ? (
@@ -384,4 +387,15 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
       </EvalPanelHost>
     </SectionColumn>
   );
+}
+
+/**
+ * Marks `dispatch:evals-tab` on the page's performance timeline in the commit in which the tab
+ * first mounts (`useDrawnMark`): the tab's first child, so its layout effect runs before every
+ * section's own in that commit, and the mark is the moment the tab's column entered the document,
+ * ahead of the sections' marks. It renders nothing.
+ */
+function MountedMark(): null {
+  useDrawnMark("dispatch:evals-tab", true);
+  return null;
 }

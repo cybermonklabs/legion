@@ -90,10 +90,13 @@
 //
 // A split run (`--split 1`, run.sh's EVALBENCH_SPLIT=1) explains the numbers a plain run judges,
 // and runs instruments that cost the page and the server time of their own (lib.ts's instrument,
-// the server's debug lines): its numbers compare one part with another, never with a bound. Its
-// boot line adds when the page made its live socket and when the socket opened, when it sent its
-// first subscribe and its first evals view's, and how long the page's long tasks ran before that
-// subscribe. Its `RESULT tab paint split` line (item 1 of the architect's ruling on T33's misses,
+// the server's debug lines): its numbers compare one part with another, never with a bound. Every
+// run's boot line lists each read of the app's API that began before the first subscribe
+// (`api_before_subscribe`) and each that began before the first paint ended (`api_before_paint`),
+// each `<path>@<began>-<ended>` (lib.ts's apiReadsBefore). A split run's boot line adds when the
+// page made its live socket and when the socket opened, when it sent its first subscribe and its
+// first evals view's, and how long the page's long tasks ran before that subscribe. Its `RESULT tab
+// paint split` line (item 1 of the architect's ruling on T33's misses,
 // dispatch://INFRA-2918/comment/0d0aa027-83af-4a1b-9042-69f5d161ec32) gives, for each view of the
 // first payload (`evals.<kind>`, `items.<sort>`, `legion-read`), each time from the navigation,
 // when the page sent its subscribe, when the server's recompute of it began and ended and how long
@@ -105,9 +108,11 @@
 // server's recomputes of its view that began from the navigation to the first paint, how many
 // (`recomputes`), their causes in the order logged (`causes`), the frames they sent and their
 // reads' time, each summed (`sent`, `read_ms_all`; lib.ts's recomputesWithin, recomputedOf), so a
-// view read twice within the paint shows; for each section and CI job list, when its drawing
-// committed and when the browser presented it, and for each section when its box was presented;
-// and every long task of the page from the navigation to the paint, its start and its length. The
+// view read twice within the paint shows; when the tab's column first mounted (`tab_mounted_ms`,
+// the commit EvalsTab.tsx marks, lib.ts's TAB_MOUNTED_MARK), which the first paint's profile also
+// cuts at (`after=tab_mounted`); for each section and CI job list, when its drawing committed and
+// when the browser presented it, and for each section when its box was presented; and every long
+// task of the page from the navigation to the paint, its start and its length. The
 // server's times are its debug lines (lib.ts's LOGGED) in the log --server-log names. Beside it a
 // `RESULT tab paint recomputes` line lists every recompute in that window of a view no frame of
 // the first payload answers, the narrowed view's among them, each
@@ -243,6 +248,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
+  apiReadsBefore,
   type Browser,
   type BrowserContext,
   benchmarkIndex,
@@ -326,6 +332,7 @@ import {
   startProfile,
   stopProfile,
   switchOf,
+  TAB_MOUNTED_MARK,
   type Task,
   type TaskPart,
   TRACE_CATEGORIES,
@@ -1204,10 +1211,8 @@ result(
     `dom_content_loaded_ms=${ms(boot.loaded)} scripts=${boot.scripts.length} ` +
     `scripts_loaded_ms=${ms(boot.scripts.length === 0 ? null : Math.max(...boot.scripts.map((one) => one.end)))} ` +
     `route_chunk=${routeChunk?.name ?? "none"} route_chunk_requested_ms=${ms(routeChunk?.at)} route_chunk_loaded_ms=${ms(routeChunk?.end)} ` +
-    `api_before_subscribe=[${boot.api
-      .filter((one) => record.start + one.at < bootEnd)
-      .map((one) => `${one.name}@${ms(one.at)}-${ms(one.end)}`)
-      .join(" ")}] ` +
+    `api_before_subscribe=${apiReadsBefore(boot.api, bootEnd - record.start)} ` +
+    `api_before_paint=${firstPaint === null ? "none" : apiReadsBefore(boot.api, firstPaint)} ` +
     `subscribe_heard_ms=${ms(since(subscribeHeard))} socket_made_ms=${ms(since(record.opened[0]?.made))} ` +
     `socket_open_ms=${ms(since(record.opened[0]?.open))} first_subscribe_ms=${ms(since(firstSend))} ` +
     `evals_subscribe_ms=${ms(since(evalsSend))} ` +
@@ -1246,6 +1251,9 @@ if (split) {
       `${one.name}.read_ms_all=${ms(recomputed?.readMs)}`
     );
   }
+  // When the tab's column first mounted (the header).
+  const tabMounted = since(firstMark(record, TAB_MOUNTED_MARK));
+  fields.push(`tab_mounted_ms=${ms(tabMounted)}`);
   for (const one of perSection) {
     const committed = since(firstMark(record, `dispatch:evals-section:${one.id}`));
     fields.push(
@@ -1375,7 +1383,11 @@ if (split) {
       cpuProfile,
       main.origin,
       firstPaint,
-      frames.map((one) => ({ view: one.name, at: one.arrived })),
+      // Each frame's arrival, and the tab's mount, which the windows are named after.
+      [
+        ...frames.map((one) => ({ view: one.name, at: one.arrived })),
+        ...(tabMounted === null ? [] : [{ view: "tab_mounted", at: tabMounted }]),
+      ],
       sourceLookup
     );
     for (const line of profileSpanLines(`case=${which} rate=${rate}`, spans)) result(line);

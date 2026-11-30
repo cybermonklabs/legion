@@ -830,8 +830,9 @@ export function boxChange(
  *  after it. A split run's (`split`) records besides: when the page made each live socket and when
  *  it opened (`opened`); when the page sent each subscribe frame, by its sub (`sends`); every
  *  performance mark the app sets that is named `dispatch:…` (`marks`): a snapshot's parse ended
- *  (`dispatch:live-snapshot:<sub>`, api/live-socket.ts), and a section or a CI job list committed
- *  its drawing (`dispatch:evals-section:<id>`, `dispatch:evals-job-list:<id>`, useDrawnMark.ts);
+ *  (`dispatch:live-snapshot:<sub>`, api/live-socket.ts), a section or a CI job list committed
+ *  its drawing (`dispatch:evals-section:<id>`, `dispatch:evals-job-list:<id>`, useDrawnMark.ts),
+ *  and the tab first mounted (`dispatch:evals-tab`, EvalsTab.tsx's MountedMark, TAB_MOUNTED_MARK);
  *  and every long task of the page's main thread, a task of 50 ms or more, with its start and
  *  length (`longTasks`), which says whether the thread was busy between two frames; how long the
  *  page's own handlers of each live frame ran (each frame's `handled`, the app's `message`
@@ -1177,6 +1178,29 @@ export function firstMark(record: Instrumented, name: string): number | undefine
   for (const one of record.marks)
     if (one.name === name && (first === undefined || one.at < first)) first = one.at;
   return first;
+}
+
+/** The mark the Evals tab sets in the commit in which it first mounts, `dispatch:evals-tab`
+ *  (EvalsTab.tsx's MountedMark, through useDrawnMark.ts), which a split run's instrument records
+ *  (`marks`) and paint.ts's split states as `tab_mounted_ms`. */
+export const TAB_MOUNTED_MARK = "dispatch:evals-tab";
+
+/** One read of the app's API a page made, from its resource timings (paint.ts's bootOf): its path,
+ *  and when its request began and its response ended, in milliseconds from the navigation. */
+export interface ApiRead {
+  name: string;
+  at: number;
+  end: number;
+}
+
+/** The reads of `api` whose request began before `until`, in milliseconds from the navigation, as
+ *  the boot line lists them (`api_before_subscribe`, `api_before_paint`):
+ *  `[<path>@<began>-<ended> …]` in the order the page made them. */
+export function apiReadsBefore(api: readonly ApiRead[], until: number): string {
+  return `[${api
+    .filter((one) => one.at < until)
+    .map((one) => `${one.name}@${ms(one.at)}-${ms(one.end)}`)
+    .join(" ")}]`;
 }
 
 /** How long the page's long tasks ran within [from, to), milliseconds since the epoch: the main

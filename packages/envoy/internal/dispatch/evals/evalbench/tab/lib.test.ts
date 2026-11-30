@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import {
   APP_SOURCE,
+  apiReadsBefore,
   appFunctions,
   type BrowserContext,
   boxChange,
@@ -1108,6 +1109,28 @@ describe("the first paint's CPU profile", () => {
     ).toEqual([["boot", 0, 10, 10]]);
   });
 
+  test("the tab's mount cuts the first paint too, its span named after it", () => {
+    // The tab's column mounted at 5 ms, between the legion-read frame's arrival and the delivery
+    // view's (paint.ts's split).
+    const spans = profileSpans(
+      paint,
+      PAINT_ORIGIN,
+      10,
+      [...arrivals, { view: "tab_mounted", at: 5 }],
+      paintLookup
+    );
+    expect(spans.map((one) => [one.after, one.fromMs, one.toMs])).toEqual([
+      ["boot", 0, 3],
+      ["legion-read", 3, 5],
+      ["tab_mounted", 5, 6],
+      ["evals.delivery", 6, 10],
+    ]);
+    expect(profileSpanLines("case=28d rate=stated", spans)).toContain(
+      "tab paint profile case=28d rate=stated kind=window after=tab_mounted from_ms=5.0 to_ms=6.0 " +
+        "sampled_ms=1.0 idle_ms=0.0 program_ms=0.0 gc_ms=0.0"
+    );
+  });
+
   test("each span's line, its files of most self time and its app functions of most total time", () => {
     const head = "case=84d-compare rate=stated";
     const at = `tab paint profile ${head}`;
@@ -1634,5 +1657,29 @@ describe("the driver's CPU and the kernel's throttling of it", () => {
     expect(
       judgedLoads([{ name: "timed", throttled: cpuThrottled(cpuSpan(before, calm)) }]).judged
     ).toHaveLength(1);
+  });
+});
+
+describe("the boot line", () => {
+  // The page's reads of the API: the user, the projects (which the project page waits for before
+  // it mounts the tab), the daemon's setting and a read after the paint.
+  const api = [
+    { name: "/api/v1/me", at: 20.25, end: 41 },
+    { name: "/api/v1/projects", at: 112.5, end: 260.04 },
+    { name: "/api/v1/projects/INFRA/legion", at: 270, end: 281.5 },
+    { name: "/api/v1/projects/INFRA/evals/pr-ci", at: 420, end: 455 },
+  ];
+
+  test("each read that began before a moment, as the boot line lists it", () => {
+    // Before the first subscribe, at 105 ms: the user alone.
+    expect(apiReadsBefore(api, 105)).toBe("[/api/v1/me@20.3-41.0]");
+    // Before the first paint ended, at 410 ms: every read but the one after it.
+    expect(apiReadsBefore(api, 410)).toBe(
+      "[/api/v1/me@20.3-41.0 /api/v1/projects@112.5-260.0 /api/v1/projects/INFRA/legion@270.0-281.5]"
+    );
+    expect(apiReadsBefore(api, Number.POSITIVE_INFINITY)).toContain(
+      "/api/v1/projects/INFRA/evals/pr-ci@420.0-455.0"
+    );
+    expect(apiReadsBefore(api, 0)).toBe("[]");
   });
 });
