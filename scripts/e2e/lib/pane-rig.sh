@@ -402,13 +402,19 @@ pane_rig_daemon() {
 # pane_rig_open_the_way_down DIR gives every directory from the temporary root down to DIR a mode
 # the pane user can walk through. A run's own directory belongs to the user that made it, and the
 # pane user is another user; this opens no file, only the way down to the files whose own modes
-# the launch wrote.
+# the launch wrote. A directory every user may already walk through, such as a sticky /tmp that
+# root owns, is left as it is: this run's user could not change its mode, and need not.
 pane_rig_open_the_way_down() {
   local at root=${TMPDIR:-/tmp}
-  for at in "$1" "$(dirname "$1")"; do
-    case $at in "$root"/*) chmod a+x "$at" || fail "$at could not be opened for the pane user to walk through" ;; esac
+  for at in "$1" "$(dirname "$1")" "$root"; do
+    case $at in "$root" | "$root"/*) pane_rig_open_for_others "$at" ;; esac
   done
-  chmod a+x "$root" || fail "$root could not be opened for the pane user to walk through"
+}
+
+# pane_rig_open_for_others DIR adds the search bit for every user to DIR, unless DIR has it.
+pane_rig_open_for_others() {
+  [ -n "$(find "$1" -maxdepth 0 -perm -0001)" ] && return 0
+  chmod a+x "$1" || fail "$1 could not be opened for the pane user to walk through"
 }
 
 # pane_rig_home_of USER prints the home directory of the Unix user USER, and fails naming what it
