@@ -1,0 +1,126 @@
+/**
+ * The real Dispatch server supplies the Inbox rows and answers the writes that change them.
+ * The harness holds each write so Chromium can check focus before and after the answer,
+ * without replacing the server's reads or writes with recorded answers.
+ */
+import { setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject, snoozeAsk } from "./api";
+import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
+import { askControls, inboxRow } from "./inbox-pane";
+import { asSession, THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
+import { READING_PANE_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
+import { settledState } from "./settled";
+import { expect, type Locator, test } from "./test";
+
+test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+
+async function seedProject() {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+}
+
+async function seedAsk(title: string, question: string) {
+  const issue = await createIssue({ project: "CORE", title });
+  const ask = await createAsk(issue.key, { question }, asSession());
+  return { ask, issue };
+}
+
+async function pressAndRelease(
+  control: Locator,
+  method: string,
+  path: RegExp,
+  beforeRelease?: () => Promise<unknown>
+) {
+  const page = control.page();
+  const pressed = await captureControl(control, "before the write");
+  const held = await holdRequests(page, method, path);
+  try {
+    await pressed.focus();
+    await expect(control).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(held.count, { message: "Enter sends one write" }).toBe(1);
+    await afterPress(page);
+    await expectRetainedFocus(pressed, "while the write is held");
+    await beforeRelease?.();
+  } finally {
+    await held.release();
+  }
+  return pressed;
+}
+
+async function expectHandoff(target: Locator, name: string) {
+  await expect
+    .poll(
+      () =>
+        target.evaluate((node) => {
+          const active = document.activeElement;
+          return active === node
+            ? "expected control"
+            : (active?.getAttribute("aria-label") ?? active?.tagName);
+        }),
+      { message: `focus goes to ${name}, not BODY`, timeout: 1000 }
+    )
+    .toBe("expected control");
+}
+
+test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
+  await seedProject();
+  const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?");
+  await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3_600_000).toISOString());
+  await page.goto("/");
+  const later = page.getByRole("button", { name: /^Later \(1\)/ });
+  const state = await settledState("Later band", [
+    ["open", later.and(page.locator('[aria-expanded="true"]'))],
+    ["closed", later.and(page.locator('[aria-expanded="false"]'))],
+  ]);
+  if (state === "closed") await later.press("Enter");
+  const head = await askControls(page, ask.id);
+  const unsnooze = head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}:`) });
+  const pressed = await pressAndRelease(
+    unsnooze,
+    "DELETE",
+    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+  );
+
+  await expect(head.getByRole("combobox", { name: /^Snooze / })).toBeVisible();
+  expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
+  const copy = `Copy reference dispatch://${issue.key}/ask/${ask.id}`;
+  await expectHandoff(head.getByRole("button", { exact: true, name: copy }), copy);
+});
+
+test("Assign to me in the Unassigned view hands the focus on once its write lands", async ({
+  page,
+}) => {
+  await seedProject();
+  const { ask, issue } = await seedAsk("Replay budget", "How far back?");
+  const other = await seedAsk("Replay mirror", "Which mirror?");
+  // The API gives each project a default assignee. Seed blank issue assignees so the real
+  // Inbox read shows two unassigned questions. The blank hand-on on the first question keeps
+  // the optimistic assignment from removing its pane before the PATCH reaches the server.
+  await sql(
+    `UPDATE issues SET assignee = '' WHERE key IN (${sqlLiteral(issue.key)}, ${sqlLiteral(other.issue.key)})`,
+    `UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`
+  );
+  await page.goto("/?assignee=unassigned");
+  const otherRow = inboxRow(page, other.ask.id);
+  await expect(otherRow).toBeVisible();
+  const head = await askControls(page, ask.id);
+  const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+  const pressed = await pressAndRelease(
+    assign,
+    "PATCH",
+    new RegExp(`/api/v1/issues/${issue.key}$`),
+    () =>
+      // Remove the fixture's hand-on before the real PATCH. The ask still waits on nobody until
+      // the server sets the issue assignee, so the assignment is what removes it from the view.
+      sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`)
+  );
+
+  await expect(inboxRow(page, ask.id)).toHaveCount(0);
+  expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
+  await expect(otherRow).toBeVisible();
+  const resize = "Resize reading pane";
+  await expectHandoff(page.getByRole("separator", { exact: true, name: resize }), resize);
+});
