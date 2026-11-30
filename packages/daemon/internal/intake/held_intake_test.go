@@ -68,36 +68,57 @@ func heldDaemonGrantCalls(table []natsgrant.DaemonConsumer) map[grantEntry]strin
 	return calls
 }
 
+// requireHeldGrantCalls fails t for each entry of the held grant, and each publish entry of the
+// hub's grant of heldIntakeProject (natsgrant.DaemonOfProject), that no call of
+// heldDaemonGrantCalls needs, and for each such call a grant lacks. The hub's grant publishes what
+// the held grant publishes and subscribes what a seed's connection takes, _INBOX.> and the public
+// role-exception lane, which heldDaemonGrantCalls does not map.
 func requireHeldGrantCalls(t *testing.T, table []natsgrant.DaemonConsumer) {
 	t.Helper()
-	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{heldIntakeProject}, intake.GrantAccount)
+	held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{heldIntakeProject}, intake.GrantAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := natsgrant.DaemonOfProject(heldIntakeProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := heldDaemonGrantCalls(table)
-	for _, direction := range []struct {
-		name     string
-		subjects []string
-	}{{"publish", grant.Publish}, {"subscribe", grant.Subscribe}} {
-		for _, subject := range direction.subjects {
-			entry := grantEntry{direction.name, subject}
+	publishes := maps.Clone(calls)
+	maps.DeleteFunc(publishes, func(entry grantEntry, _ string) bool { return entry.direction != "publish" })
+	requireGrantCalls(t, "the held grant", held, []string{"publish", "subscribe"}, calls)
+	requireGrantCalls(t, "the hub's grant", hub, []string{"publish"}, publishes)
+}
+
+// requireGrantCalls fails t, naming grant by name, for each entry of grant's directions that calls
+// does not map, for each call of calls whose entry grant lacks, and for any deny entry of grant.
+func requireGrantCalls(t *testing.T, name string, grant natsgrant.Permissions, directions []string, calls map[grantEntry]string) {
+	t.Helper()
+	calls = maps.Clone(calls)
+	lists := map[string][]string{"publish": grant.Publish, "subscribe": grant.Subscribe}
+	for _, direction := range directions {
+		for _, subject := range lists[direction] {
+			entry := grantEntry{direction, subject}
 			if calls[entry] == "" {
-				t.Errorf("the held grant allows %s of %s, which heldDaemonGrantCalls does not map", entry.direction, entry.subject)
+				t.Errorf("%s allows %s of %s, which heldDaemonGrantCalls does not map", name, entry.direction, entry.subject)
 			}
 			delete(calls, entry)
 		}
 	}
 	for entry, call := range calls {
-		t.Errorf("the held grant lacks %s of %s for %s", entry.direction, entry.subject, call)
+		t.Errorf("%s lacks %s of %s for %s", name, entry.direction, entry.subject, call)
 	}
 	if denied := slices.Concat(grant.PublishDeny, grant.SubscribeDeny); len(denied) != 0 {
-		t.Errorf("the held grant denies %q, want allow lists alone", denied)
+		t.Errorf("%s denies %q, want allow lists alone", name, denied)
 	}
 }
 
 // TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry exercises the daemon's real NATS calls
-// under the held and unscoped token grants, the earlier token grant, and the static seed grant.
-// Only the held grant allows the startup delete of the project's earlier consumer.
+// under the held token grant, the earlier token grant, the static seed grant of an older hub, and
+// the hub's grant of one project (natsgrant.DaemonOfProject), each on a hub that lists the daemon's
+// account under a daemon/-/- entry with its exchange entry (testnatscallout.HeldDaemon). Only the
+// held grant and the hub's grant allow the startup delete of the project's earlier consumer:
+// natsgrant.Daemon(), which the earlier token grant and the seed grant hold, holds no delete.
 // Only the earlier token grant also refuses the subscription to the private exception lane.
 // Each run also holds an admission hold over a private Dispatch filter the daemon cannot read
 // (requireAHoldWaitsOnAnUnreadPrivateFilter), whose probe's unconfirmed readings are the only ones
@@ -109,29 +130,34 @@ func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireHeldGrantCalls(t, table)
+	daemonGrant := natsgrant.Daemon()
+	hubGrant, err := natsgrant.DaemonOfProject(heldIntakeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
-		name, service                                         string
-		static, tokenInbox, privateExceptions, refusedPrivate bool
-		refusedDelete                                         bool
+		name string
+		// static is the grant of the hub's static user the daemon connects as by its seed, or nil
+		// for the daemon's token connection, which the auth service answers under the daemon/-/-
+		// entry.
+		static                                        *natsgrant.Permissions
+		tokenInbox, privateExceptions, refusedPrivate bool
+		refusedDelete                                 bool
 	}{
-		{name: "held daemon", service: "daemon/-/-", tokenInbox: true, privateExceptions: true},
-		{name: "unscoped daemon", service: "daemon/-/*", tokenInbox: true, privateExceptions: true, refusedDelete: true},
-		{name: "earlier token grant", service: "daemon/-/*", static: true, tokenInbox: true, refusedPrivate: true, refusedDelete: true},
-		{name: "seed grant", service: "daemon/-/*", static: true, refusedDelete: true},
+		{name: "held daemon", tokenInbox: true, privateExceptions: true},
+		{name: "earlier token grant", static: &daemonGrant, tokenInbox: true, refusedPrivate: true, refusedDelete: true},
+		{name: "seed grant", static: &daemonGrant, refusedDelete: true},
+		{name: "hub daemon", static: &hubGrant},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			const person = "held-intake-person"
-			options := []testnatscallout.Option{
-				testnatscallout.WithExchange(map[string]testnatscallout.ExchangeEntry{intake.GrantAccount: {Person: person, Projects: []string{heldIntakeProject}}}),
-				testnatscallout.WithDispatch(testnatscallout.Dispatch{Seen: map[string][]string{heldIntakeProject: {person}}, MemberKinds: map[string]string{person: "full"}}),
-			}
+			options := testnatscallout.HeldDaemon(intake.GrantAccount, heldIntakeProject)
 			var seed string
-			if row.static {
+			if row.static != nil {
 				var key string
 				seed, key = testnkeys.User(t)
-				options = append(options, testnatscallout.WithStaticUser(key, natsgrant.Daemon()))
+				options = append(options, testnatscallout.WithStaticUser(key, *row.static))
 			}
-			hub := testnatscallout.Start(t, row.service+"="+intake.GrantAccount, intake.GrantToken, options...)
+			hub := testnatscallout.Start(t, "daemon/-/-="+intake.GrantAccount, intake.GrantToken, options...)
 			logs := &testlog.Buffer{}
 			spec := intake.GrantConsumerSpec(logs)
 			// A normal NAK fits inside the first hour. The two-hour retry below falls past
@@ -141,7 +167,7 @@ func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 			dial := []nats.Option{nats.Timeout(10 * time.Second), natsauth.LogEvents(spec.Logger)}
 			var conn *nats.Conn
 			var err error
-			if row.static {
+			if row.static != nil {
 				if row.tokenInbox {
 					dial = append(dial, nats.CustomInboxPrefix(natsgrant.InboxPrefix(intake.GrantAccount)))
 				}
@@ -292,7 +318,7 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	open()
 	for _, name := range earlier {
 		if _, err := stream.Consumer(ctx, name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-			t.Errorf("the held daemon did not delete %s: admin's consumer info returned %v", name, err)
+			t.Errorf("the daemon, whose grant allows the delete, did not delete %s: admin's consumer info returned %v", name, err)
 		}
 	}
 	requireHeldConsumerTable(t, stream, table)

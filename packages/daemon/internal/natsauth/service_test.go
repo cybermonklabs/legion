@@ -35,13 +35,15 @@ import (
 )
 
 // daemonAccount is the ServiceAccount whose projected token the daemon presents in these tests, and
-// daemonServices the hub's BROKER_NATS_SERVICES: that account under a daemon/-/* entry, which the
-// auth service answers with natsgrant.DaemonAnswer(daemonAccount). daemonUser is the user it admits
-// the daemon's connection as (its decision's name), which /connz?auth=true reports as that
-// connection's authorized user.
+// daemonServices the hub's BROKER_NATS_SERVICES: that account under a daemon/-/- entry, which the
+// auth service answers with natsgrant.WithinProjects of the daemon's grant for daemonProject, the
+// one project of the account's exchange entry, in each test that gives the hub that entry
+// (testnatscallout.HeldDaemon). daemonUser is the user it admits the daemon's connection as (its
+// decision's name), which /connz?auth=true reports as that connection's authorized user.
 const (
 	daemonAccount  = "system:serviceaccount:legion-example:legion-daemon"
-	daemonServices = "daemon/-/*=" + daemonAccount
+	daemonProject  = "CAPTURE"
+	daemonServices = "daemon/-/-=" + daemonAccount
 	daemonUser     = "daemon/" + daemonAccount
 )
 
@@ -598,15 +600,16 @@ func createNotificationStream(t *testing.T, admin *nats.Conn) {
 }
 
 // The daemon's service-token connection is admitted by the real NATS auth service as the daemon,
-// with the answer of a daemon/-/* entry (natsgrant.DaemonAnswer): ConnectService presents user
-// service and the token its file holds (natscred.Service), the hub sends the CONNECT to the auth
-// service, which is given that token, verifies it with the test's verifier and admits it under the
-// daemon/-/* entry that lists its account. The hub's monitoring endpoint reports the connection
-// authorized as daemon/<account>, as it does every connection it lists but its two static users',
-// and the service has refused nothing as no_credential. Under that answer the connection
-// subscribes the public role-lane exception subject natsauth.SubscribeRoleExceptions takes and
-// receives the admin's publish on it. A refused subscription or publish fails the test naming the
-// subject, from the daemon's log (LogEvents) and the server's. Where its replies come is
+// with the held answer of a daemon/-/- entry whose exchange entry lists daemonProject
+// (testnatscallout.HeldDaemon): ConnectService presents user service and the token its file holds
+// (natscred.Service), the hub sends the CONNECT to the auth service, which is given that token,
+// verifies it with the test's verifier and admits it under the daemon/-/- entry that lists its
+// account. The hub's monitoring endpoint reports the connection authorized as daemon/<account>, as
+// it does every connection it lists but its two static users', and the service has refused nothing
+// as no_credential. Under that answer the connection subscribes the public role-lane exception
+// subject natsauth.SubscribeRoleExceptions takes and receives the admin's publish on it. A refused
+// subscription or publish fails the test naming the subject, from the daemon's log (LogEvents) and
+// the server's. Where its replies come is
 // TestAServiceTokenConnectionTakesItsRepliesUnderItsAccountsPrefix's.
 //
 // The control is a connection with no credential (natsauth.Connect with no seed): the hub sends
@@ -614,7 +617,7 @@ func createNotificationStream(t *testing.T, admin *nats.Conn) {
 // fails with the authorization violation.
 func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing.T) {
 	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
+	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 	admin := hub.Admin(t)
 	token := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
 	logs := &lockedBuffer{}
@@ -692,43 +695,43 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 
 // The daemon's service-token connection takes its replies under the inbox prefix of the account
 // its token names (natsgrant.InboxPrefix), which ConnectService sets: the auth service answers a
-// daemon/-/* entry with natsgrant.DaemonAnswer, which subscribes that prefix and no other reply
-// subject, so it admits a reply there and nowhere else. A JetStream STREAM.INFO request on
-// ENVOY_NOTIFICATIONS, which that answer allows, is answered on a subject under
-// InboxPrefix(daemonAccount)+"." with the stream's info, and neither the daemon's log nor the
-// server's names a refused permission. A connection on nats.go's own _INBOX would have the
+// daemon/-/- entry with natsgrant.WithinProjects of the daemon's grant for the projects of its
+// exchange entry (here daemonProject, testnatscallout.HeldDaemon), which subscribes that prefix and
+// no other reply subject, so it admits a reply there and nowhere else. A JetStream CONSUMER.INFO
+// request for daemonProject's Dispatch consumer, which that answer allows, is answered on a subject
+// under InboxPrefix(daemonAccount)+"." by JetStream, which answers it whether or not the consumer
+// exists (here with consumer not found, since nothing created it), and neither the daemon's log
+// nor the server's names a refused permission. A connection on nats.go's own _INBOX would have the
 // subscribe of its reply inbox refused and its request left unanswered.
 //
 // Negative control, run when this was written: ConnectService without the prefix; the request
 // goes unanswered here, naming the refused subscribe of the _INBOX reply subject.
 func TestAServiceTokenConnectionTakesItsRepliesUnderItsAccountsPrefix(t *testing.T) {
 	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
+	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 	createNotificationStream(t, hub.Admin(t))
 	logs := &lockedBuffer{}
 	conn := connectService(t, hub, tokenFile(t, testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))), logs)
 
-	const streamInfo = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+	const consumerInfo = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-" + daemonProject + "-dispatch"
 	asking, cancel := context.WithTimeout(testwait.Context(t), connectTimeout)
 	defer cancel()
-	reply, err := conn.RequestWithContext(asking, streamInfo, nil)
+	reply, err := conn.RequestWithContext(asking, consumerInfo, nil)
 	if err != nil {
-		t.Fatalf("%s went unanswered on the service-token connection: %v\n%s", streamInfo, err, permissionRefusals(logs, hub))
+		t.Fatalf("%s went unanswered on the service-token connection: %v\n%s", consumerInfo, err, permissionRefusals(logs, hub))
 	}
 	prefix := natsgrant.InboxPrefix(daemonAccount) + "."
 	if !strings.HasPrefix(reply.Subject, prefix) {
-		t.Errorf("%s was answered on %s, want a subject under %s>, the replies natsgrant.DaemonAnswer lets the daemon subscribe", streamInfo, reply.Subject, prefix)
+		t.Errorf("%s was answered on %s, want a subject under %s>, the replies the held answer lets the daemon subscribe", consumerInfo, reply.Subject, prefix)
 	}
-	var info struct {
-		Config struct {
-			Name string `json:"name"`
-		} `json:"config"`
+	var answer struct {
 		Error *struct {
-			Description string `json:"description"`
+			ErrCode int `json:"err_code"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &info); err != nil || info.Error != nil || info.Config.Name != "ENVOY_NOTIFICATIONS" {
-		t.Fatalf("%s answered %s (decode error %v), want ENVOY_NOTIFICATIONS's info", streamInfo, reply.Data, err)
+	const consumerNotFound = 10014
+	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || answer.Error.ErrCode != consumerNotFound {
+		t.Fatalf("%s answered %s (decode error %v), want JetStream's consumer not found (%d)", consumerInfo, reply.Data, err, consumerNotFound)
 	}
 	if refusals := permissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)
@@ -744,7 +747,7 @@ func TestAServiceTokenConnectionTakesItsRepliesUnderItsAccountsPrefix(t *testing
 // daemon; the connection ends connected, as a new client of the hub's.
 func TestAServiceTokenConnectionReadsItsFileAgainAtEachConnectThroughTheAuthService(t *testing.T) {
 	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
+	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
 	later := testnkeys.ServiceToken(daemonAccount, time.Now().Add(50*time.Minute))
 	file := tokenFile(t, first)
@@ -797,7 +800,7 @@ const keeperBound = 30 * time.Second
 // token, and the wait fails at keeperBound naming it.
 func TestAServiceTokenConnectionMovesToALaterTokenBeforeItLapsesThroughTheAuthService(t *testing.T) {
 	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
+	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
 	file := tokenFile(t, first)
 	conn := connectService(t, hub, file, nil)
@@ -833,7 +836,7 @@ func TestAServiceTokenConnectionMovesToALaterTokenBeforeItLapsesThroughTheAuthSe
 // hub's two static users' (the admin and the auth service's own) authorized as daemon/<account>.
 func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthService(t *testing.T) {
 	t.Parallel()
-	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
+	hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
 	file := tokenFile(t, first)
 	conn := connectService(t, hub, file, nil)
@@ -895,7 +898,7 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 func TestAServiceTokenConnectionRetriesARefusedReconnectThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	verifier := &refusingVerifier{}
-	hub := testnatscallout.Start(t, daemonServices, verifier.verify)
+	hub := testnatscallout.Start(t, daemonServices, verifier.verify, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 	token := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
 	logs := &lockedBuffer{}
 	reconnected, closed := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -985,7 +988,7 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 		t.Parallel()
 		verifier := &refusingVerifier{}
 		verifier.refuseNext(3)
-		hub := testnatscallout.Start(t, daemonServices, verifier.verify)
+		hub := testnatscallout.Start(t, daemonServices, verifier.verify, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 		urls := []string{hub.URL()}
 		token := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
 		credential, err := natsauth.DaemonCredential("", tokenFile(t, token), urls, "", env(nil))
@@ -1035,7 +1038,7 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			hub := testnatscallout.Start(t, daemonServices, readServiceToken)
+			hub := testnatscallout.Start(t, daemonServices, readServiceToken, testnatscallout.HeldDaemon(daemonAccount, daemonProject)...)
 			urls := []string{hub.URL()}
 			seedFile := ""
 			if tc.seed != "" {

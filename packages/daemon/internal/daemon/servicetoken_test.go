@@ -29,14 +29,15 @@ import (
 )
 
 // tokenAccount is the ServiceAccount whose projected token the daemon presents in these tests;
-// tokenServices is the hub's BROKER_NATS_SERVICES, that account under a daemon/-/* entry, which the
-// auth service answers with natsgrant.DaemonAnswer; and tokenUser is the user the service admits
-// the daemon's connection as (its decision's name), which /connz?auth=true reports as that
-// connection's authorized user. internal/natsauth's tests of the connection itself
-// (service_test.go) name the same three.
+// tokenServices is the hub's BROKER_NATS_SERVICES, that account under a daemon/-/- entry, which the
+// auth service answers with natsgrant.WithinProjects of the daemon's grant for the projects of the
+// account's exchange entry (tokenHub gives it one, testnatscallout.HeldDaemon); and tokenUser is
+// the user the service admits the daemon's connection as (its decision's name), which
+// /connz?auth=true reports as that connection's authorized user. internal/natsauth's tests of the
+// connection itself (service_test.go) name the same three.
 const (
 	tokenAccount  = "system:serviceaccount:legion-example:legion-daemon"
-	tokenServices = "daemon/-/*=" + tokenAccount
+	tokenServices = "daemon/-/-=" + tokenAccount
 	tokenUser     = "daemon/" + tokenAccount
 )
 
@@ -116,13 +117,13 @@ func tokenFile(t *testing.T, token string) string {
 }
 
 // tokenHub is a hub whose clients the real NATS auth service admits (testnatscallout.Start),
-// listing the daemon's account (tokenServices) and verifying each token with verify, with
-// ENVOY_NOTIFICATIONS created by its admin as the daemon's grant tests create it
-// (createDaemonNotificationStream), and the admin's connection, which the hub admits by its own
-// configuration.
-func tokenHub(t *testing.T, verify testnatscallout.Verifier) (*testnatscallout.Hub, *nats.Conn, jetstream.Stream) {
+// listing the daemon's account (tokenServices) with an exchange entry that holds it to project
+// (testnatscallout.HeldDaemon) and verifying each token with verify, with ENVOY_NOTIFICATIONS
+// created by its admin as the daemon's grant tests create it (createDaemonNotificationStream), and
+// the admin's connection, which the hub admits by its own configuration.
+func tokenHub(t *testing.T, verify testnatscallout.Verifier, project string) (*testnatscallout.Hub, *nats.Conn, jetstream.Stream) {
 	t.Helper()
-	hub := testnatscallout.Start(t, tokenServices, verify)
+	hub := testnatscallout.Start(t, tokenServices, verify, testnatscallout.HeldDaemon(tokenAccount, project)...)
 	admin := hub.Admin(t)
 	js, err := jetstream.New(admin)
 	if err != nil {
@@ -193,12 +194,11 @@ func linesNaming(text string, words ...string) []string {
 }
 
 // tokenPermissionRefusals joins the permission refusals in the daemon and server logs.
-// It excludes the obsolete consumers' deletes, which the unscoped token grant refuses.
-func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub, earlierDeletes []string) string {
+func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
 	lines = append(lines, linesNaming(hub.ServerLog(), "Subscription Violation")...)
-	return strings.Join(withoutEarlierDeletes(lines, earlierDeletes), "\n")
+	return strings.Join(lines, "\n")
 }
 
 // requireLogsNoToken fails t when the daemon's log holds token or its claims, the part between its
@@ -234,7 +234,8 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 
 // The workflow's own NATS connection presents the daemon's service token through the real NATS
 // auth service and does every NATS call the workflow's connect makes under the grant the service
-// answers, natsgrant.DaemonAnswer under a daemon/-/* entry (the shape of
+// answers, natsgrant.WithinProjects of the daemon's grant for CAPTURE under a daemon/-/- entry
+// whose exchange entry lists CAPTURE (testnatscallout.HeldDaemon; the shape of
 // TestDaemonPermissionsOnRealServers' connectDaemonGrant, on testnatscallout's hub rather than a
 // server whose static user holds the grant). The credential nats_daemon_service_token_file names
 // (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
@@ -243,18 +244,17 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // (natsauth.ConnectionName). The workflow uses that connection to open the project's five
 // durables. natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
 // presents the service token, receives the admin's role-lane exception in the public form and in
-// the project's private form. The daemon and server logs name no refused permission but the
-// earlier consumer's delete, which the unscoped answer does not grant.
+// the project's private form. The daemon and server logs name no refused permission, the earlier
+// consumer's delete among them, which the held answer grants.
 //
 // The control is a connection with no credential (natsConnection{}): the hub sends it to the auth
 // service too, which refuses it as no_credential, and workflow.connect fails with the
 // authorization violation, as it does today.
 func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T) {
 	t.Parallel()
-	hub, admin, stream := tokenHub(t, readServiceToken)
+	hub, admin, stream := tokenHub(t, readServiceToken, daemonGrantConfig("").Project)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := daemonGrantConfig(hub.URL())
-	earlierDeletes := earlierDeleteSubjects(cfg.Project)
 	credential, err := natsauth.DaemonCredential("", tokenFile(t, token), cfg.NatsURLs, "", lookup(nil))
 	if err != nil {
 		t.Fatalf("DaemonCredential of nats_daemon_service_token_file: %v", err)
@@ -283,7 +283,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 
 	for _, row := range daemonGrantConsumers(t, cfg.Project) {
 		if _, err := stream.Consumer(t.Context(), row.Name); err != nil {
-			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", row.Name, err, tokenPermissionRefusals(logs, hub, earlierDeletes))
+			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", row.Name, err, tokenPermissionRefusals(logs, hub))
 		}
 	}
 
@@ -320,16 +320,16 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 			got = append(got, string(data))
 			return len(got) == len(sent)
 		default:
-			return tokenPermissionRefusals(logs, hub, earlierDeletes) != ""
+			return tokenPermissionRefusals(logs, hub) != ""
 		}
 	})
 	if len(got) != len(sent) {
-		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions after it received %q:\n%s", got, tokenPermissionRefusals(logs, hub, earlierDeletes))
+		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions after it received %q:\n%s", got, tokenPermissionRefusals(logs, hub))
 	}
 	if want := slices.Sorted(maps.Values(sent)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the role-lane exceptions = %q, want %q", got, want)
 	}
-	if refusals := tokenPermissionRefusals(logs, hub, earlierDeletes); refusals != "" {
+	if refusals := tokenPermissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)
 	}
 	requireLogsNoToken(t, logs.String(), token)
@@ -367,9 +367,10 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
-	hub, _, _ := tokenHub(t, readServiceToken)
+	cfg := workflowConfig(t, "")
+	hub, _, _ := tokenHub(t, readServiceToken, cfg.Project)
+	cfg.NatsURLs = []string{hub.URL()}
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
-	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
 	var out syncBuffer
 	tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
@@ -423,9 +424,10 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	calls := quickAppMints()
 	verifier := &refusingVerifier{}
 	verifier.refuseNext(3)
-	hub, _, _ := tokenHub(t, verifier.verify)
+	cfg := workflowConfig(t, "")
+	hub, _, _ := tokenHub(t, verifier.verify, cfg.Project)
+	cfg.NatsURLs = []string{hub.URL()}
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
-	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
 	var out syncBuffer
 	tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })

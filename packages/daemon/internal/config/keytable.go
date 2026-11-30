@@ -258,7 +258,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "nats_daemon_service_token_file", Default: "the daemon's own connection presents an nkey seed, or no credential", RequiredBy: "no",
-			Description: "File containing a projected Kubernetes ServiceAccount token for the broker's `BROKER_NATS_K8S_AUDIENCE`. The daemon rereads it at each connect and presents it as NATS user `service`. List the account in `BROKER_NATS_SERVICES` as `daemon/-/*` for an unscoped grant or `daemon/-/-` for the projects in its exchange entry. Both grants restrict replies to the account's inbox prefix. This key takes precedence over `NATS_DAEMON_SERVICE_TOKEN_FILE`. No agent receives the token. The daemon refuses this setting beside a daemon seed and retries a refused token connection.",
+			Description: "File containing a projected Kubernetes ServiceAccount token for the broker's `BROKER_NATS_K8S_AUDIENCE`. The daemon rereads it at each connect and presents it as NATS user `service`. List the account in `BROKER_NATS_SERVICES` as `daemon/-/-`, with an entry of `BROKER_EXCHANGE_ACCOUNTS` that lists the daemon's projects: the grant reaches those projects alone and restricts replies to the account's inbox prefix. This key takes precedence over `NATS_DAEMON_SERVICE_TOKEN_FILE`. No agent receives the token. The daemon refuses this setting beside a daemon seed and retries a refused token connection.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsDaemonServiceTokenFile = v }),
 		},
 		{

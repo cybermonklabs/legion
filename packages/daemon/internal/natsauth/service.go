@@ -17,11 +17,11 @@ import (
 
 // ServiceTokenFileKey names the projected ServiceAccount token file in legion.yaml.
 // The daemon presents the token as natscred.ServiceUser. The auth service grants NATS access under
-// a daemon/-/* or daemon/-/- entry in BROKER_NATS_SERVICES. The latter uses the account's exchange
-// projects. Both use the account's own reply prefix. ServiceTokenFileVariable names the file if
-// the key is absent. This is distinct from the Envoy bus client's NATS_SERVICE_TOKEN_FILE.
-// The daemon reads the file again at connect, so it uses a rotated token. It sends neither the
-// token nor the file setting to a pane.
+// a daemon/-/- entry in BROKER_NATS_SERVICES, held to the projects of the account's exchange entry
+// (BROKER_EXCHANGE_ACCOUNTS), with the account's own reply prefix. ServiceTokenFileVariable names
+// the file if the key is absent. This is distinct from the Envoy bus client's
+// NATS_SERVICE_TOKEN_FILE. The daemon reads the file again at connect, so it uses a rotated token.
+// It sends neither the token nor the file setting to a pane.
 const (
 	ServiceTokenFileKey      = "nats_daemon_service_token_file"
 	ServiceTokenFileVariable = "NATS_DAEMON_SERVICE_TOKEN_FILE"
@@ -209,13 +209,13 @@ func userinfoURL(urls []string, setting string) error {
 // password, the token in the file at tokenFile, which setting named, read afresh at each CONNECT
 // (natscred.Service), so a reconnect presents the token the kubelet wrote last. The hub sends the
 // CONNECT to the NATS auth service, which verifies the token and answers its account with the
-// grant the broker's BROKER_NATS_SERVICES lists it for: natsgrant.DaemonAnswer under a daemon/-/*
-// entry, natsgrant.WithinProjects of its exchange projects under a daemon/-/- one. A server URL
-// that cannot be read as written (unreadableURL), or that carries userinfo (userinfoURL), is
-// refused by its position in urls before any dial, and a file that names no account is refused as
-// ServiceIdentity refuses it. It pings and names itself as Connect does, and a connect that fails
-// prints as Connect's does, as its class alone (natsconn.ConnectionError), errors.Is and errors.As
-// still reading the error beneath it.
+// grant the broker's BROKER_NATS_SERVICES lists it for: natsgrant.WithinProjects of the projects of
+// the account's exchange entry under a daemon/-/- entry. A server URL that cannot be read as
+// written (unreadableURL), or that carries userinfo (userinfoURL), is refused by its position in
+// urls before any dial, and a file that names no account is refused as ServiceIdentity refuses it.
+// It pings and names itself as Connect does, and a connect that fails prints as Connect's does, as
+// its class alone (natsconn.ConnectionError), errors.Is and errors.As still reading the error
+// beneath it.
 //
 // Its replies come under the inbox prefix of the account its token names
 // (natsgrant.InboxPrefix), set with nats.CustomInboxPrefix: each answer of the auth service to a

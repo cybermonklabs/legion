@@ -373,15 +373,16 @@ const (
 // report's data: the public lane (noticeExceptionSubjects) always, and, when serviceToken says
 // conn presents the daemon's service token (ConnectService), also its private form for project,
 // subjectforms.PrivateSubject(project, noticeExceptionSubjects), where the listener of a private
-// project reports. The auth service's answers to that token carry the private lane: the held grant
-// for each project of its exchange entry (natsgrant.WithinProjects) and a daemon/-/* entry's for
-// every project (natsgrant.DaemonAnswer). A seed's connection (Connect) subscribes the public lane
-// alone: a hub's static users carry no private project, and their grant (natsgrant.Daemon) holds no
-// private lane. Under the answer of an auth service earlier than the private subjects,
-// natsgrant.Daemon whole, the server refuses the private subscribe after it is made, and LogEvents
-// logs that refusal at warn once for each connect, while the public lane is heard all the same.
-// The subscriptions come back public first. A subscribe that fails here, on a connection that is
-// closed or draining, ends the ones made before it and fails naming its lane.
+// project reports. The auth service's answer to that token carries the private lane: the held
+// grant of a daemon/-/- entry, for each project of the account's exchange entry
+// (natsgrant.WithinProjects). A seed's connection (Connect) subscribes the public lane alone: a
+// hub's static users carry no private project, and their grant (natsgrant.DaemonOfProject, or
+// natsgrant.Daemon an older hub renders) holds no private lane. Under the answer of an auth service
+// earlier than the private subjects, natsgrant.Daemon whole, the server refuses the private
+// subscribe after it is made, and LogEvents logs that refusal at warn once for each connect, while
+// the public lane is heard all the same. The subscriptions come back public first. A subscribe that
+// fails here, on a connection that is closed or draining, ends the ones made before it and fails
+// naming its lane.
 func SubscribeRoleExceptions(conn *nats.Conn, project string, serviceToken bool, handle func(data []byte)) ([]*nats.Subscription, error) {
 	lanes := []string{noticeExceptionSubjects}
 	if serviceToken {

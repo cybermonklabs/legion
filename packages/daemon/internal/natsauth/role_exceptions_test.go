@@ -140,11 +140,13 @@ func TestATokenConnectionHearsTheRoleExceptionsInBothForms(t *testing.T) {
 }
 
 // A seed's connection subscribes no private role-exception lane, since a hub's static users carry
-// no private project. As a static user holding natsgrant.Daemon(), the seed's grant, the
-// connection natsauth.SubscribeRoleExceptions subscribes with serviceToken false holds the public
-// lane alone: the server's subscription list for it (/connz?subs=1) is that lane, with no private.
-// entry, and the server refused nothing: once a flush has passed the subscribe, the connection has
-// no last error, and neither the daemon's log nor the server's names a refusal.
+// no private project. As a static user holding natsgrant.Daemon(), the seed's grant an older hub
+// renders, whose subscriptions the hub's grant of one project (natsgrant.DaemonOfProject) keeps,
+// the connection natsauth.SubscribeRoleExceptions subscribes with serviceToken false holds the
+// public lane alone: the server's subscription list for it (/connz?subs=1) is that lane, with no
+// private. entry, and the server refused nothing: once a flush has passed the subscribe, the
+// connection has no last error, and neither the daemon's log nor the server's names a refusal. The
+// hub's daemon/-/- entry (daemonServices) decides no client here.
 //
 // Negative control, run when this was written: SubscribeRoleExceptions subscribing the private lane
 // on a seed's connection too; the server refuses that subscribe, and the test fails at the refusal.
@@ -185,13 +187,14 @@ func TestASeedConnectionSubscribesNoPrivateExceptionLane(t *testing.T) {
 // Under the answer of an auth service earlier than the private subjects, natsgrant.Daemon() whole,
 // the server refuses the private role-exception lane a token connection subscribes, and
 // natsauth.LogEvents logs that refusal at warn, in words of its own, once for each connect, where
-// it logs every other refusal at error. The connection is the `*` answer of `main` as the held
-// intake's test connects it: a static user holding natsgrant.Daemon(), with the token path's inbox
-// prefix (natsgrant.InboxPrefix), subscribing the role exceptions as a token connection does. At
-// the connect one warn line names the lane, the server's log names its refusal once, and no line
-// of the daemon's log is an error. After the server stops and starts again the connection
-// reconnects and sends the subscribe again, which the server refuses again, and one more warn line
-// names the lane, still with no error.
+// it logs every other refusal at error. The connection is that earlier answer as the held intake's
+// test connects it in its "earlier token grant" row: a static user holding natsgrant.Daemon(), with
+// the token path's inbox prefix (natsgrant.InboxPrefix), subscribing the role exceptions as a token
+// connection does; the hub's daemon/-/- entry (daemonServices) decides no client here. At the
+// connect one warn line names the lane, the server's log names its refusal once, and no line of the
+// daemon's log is an error. After the server stops and starts again the connection reconnects and
+// sends the subscribe again, which the server refuses again, and one more warn line names the lane,
+// still with no error.
 //
 // Negative control, run when this was written: LogEvents logging that refusal at error, as it logs
 // every other; the test fails at the first connect, naming the error line.

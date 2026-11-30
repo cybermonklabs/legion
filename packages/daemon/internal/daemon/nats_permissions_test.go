@@ -44,23 +44,6 @@ func unsubscribeAll(subscriptions []*nats.Subscription) {
 
 const earlierDeleteSubjectPrefix = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
 
-func earlierDeleteSubjects(project string) []string {
-	names := natsgrant.DaemonEarlierConsumers(project)
-	for i, name := range names {
-		names[i] = earlierDeleteSubjectPrefix + name
-	}
-	return names
-}
-
-func withoutEarlierDeletes(lines, subjects []string) []string {
-	return slices.DeleteFunc(lines, func(line string) bool {
-		return slices.ContainsFunc(subjects, func(subject string) bool {
-			return strings.Contains(line, "operation=publish subject="+subject+" ") ||
-				strings.Contains(line, `Publish Violation - Subject "`+subject+`"`)
-		})
-	})
-}
-
 // TestDaemonPermissionsOnRealServers runs the daemon against a real NATS server as the static user
 // a hub renders for one project's daemon, holding the hub's grant of that project
 // (natsgrant.DaemonOfProject of CAPTURE, the project daemonGrantConfig names), and proves R3 of
