@@ -835,6 +835,67 @@ func TestAProductionRuleChangeSendsOnlyTheMembersItMoves(t *testing.T) {
 		len(moved), len(gone), standing, len(before))
 }
 
+// TestTheMembersDiffIsTheSameOnAnyNumberOfShards: movedMembersOn answers, on one shard and on each
+// count up to nine, exactly the members built moves (to another day, repository or shipping run,
+// or new) and exactly those stored on a day written that built does not hold, each in the byte
+// order of their keys: none that stands, and none stored on a day not written. The members stand
+// on 7,000 days in a row from 1969-12-20, so every shard holds some, and the first twelve, one of
+// each kind or more, stand before the Unix epoch. It is red where the shards lose a member,
+// answer one twice or answer it out of order.
+func TestTheMembersDiffIsTheSameOnAnyNumberOfShards(t *testing.T) {
+	t.Parallel()
+	stored, built, written := map[memberKey]memberAt{}, map[memberKey]memberAt{}, map[projectDay]bool{}
+	var wantMoved, wantGone []memberKey
+	first := time.Date(1969, 12, 20, 0, 0, 0, 0, time.UTC)
+	for i := range 7_000 {
+		day := first.AddDate(0, 0, i)
+		key := memberKey{project: []string{"ACME", "MIXED"}[i%2], family: []string{KindDelivery, KindCI}[i/2%2],
+			deployRepo: "acme/deliv-api", rowKey: PullRequestMember("acme/deliv-api", i)}
+		at := memberAt{day: day, repo: "acme/deliv-api", shippedBy: RunMember("acme/deliv-api", int64(i/5))}
+		moved := at
+		switch i % 7 {
+		case 0:
+			stored[key], built[key] = at, at
+		case 1:
+			moved.day = day.AddDate(0, 0, 2)
+		case 2:
+			moved.repo = "acme/deliv-web"
+		case 3:
+			moved.shippedBy = RunMember("acme/deliv-api", int64(i))
+		case 4:
+			built[key] = at
+			wantMoved = append(wantMoved, key)
+		case 5:
+			stored[key] = at
+			wantGone = append(wantGone, key)
+		case 6:
+			// A project no day written holds.
+			key.project = "OTHER"
+			stored[key] = at
+		}
+		if i%7 >= 1 && i%7 <= 3 {
+			stored[key], built[key] = at, moved
+			wantMoved = append(wantMoved, key)
+		}
+		if i%7 != 6 {
+			written[projectDay{project: key.project, day: day}] = true
+			written[projectDay{project: key.project, day: moved.day}] = true
+		}
+	}
+	slices.SortFunc(wantMoved, compareMemberKeys)
+	slices.SortFunc(wantGone, compareMemberKeys)
+	for shards := 1; shards <= 9; shards++ {
+		moved, gone := movedMembersOn(stored, built, written, shards)
+		if !slices.Equal(moved, wantMoved) {
+			t.Errorf("on %d shards %d members moved, want the %d built moves in key order", shards, len(moved), len(wantMoved))
+		}
+		if !slices.Equal(gone, wantGone) {
+			t.Errorf("on %d shards %d members go, want the %d stored on a day written that built does not hold, in key order", shards, len(gone), len(wantGone))
+		}
+	}
+	t.Logf("%d stored and %d built members: %d moved and %d gone on each count of shards", len(stored), len(built), len(wantMoved), len(wantGone))
+}
+
 // TestAProductionRuleChangeSendsOnlyTheDayRowsItMoves: over a settled history, the apply step
 // named moves the deploys whose step was skipped out of production; the rewrite sends eval_days
 // (as a trigger of the test's own database records each row an insert, and so an upsert, or a

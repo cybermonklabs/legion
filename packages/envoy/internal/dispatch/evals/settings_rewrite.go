@@ -1316,7 +1316,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			keeping.Wait()
 			began := time.Now()
 			memberErr = staging.stageMovedMembers(ctx, r.store, stored, members, written)
-			times.stagedMembers = time.Since(began)
+			times.stagedMembers, times.membersDiff = time.Since(began), staging.membersDiff
 		})
 	}
 	staged, span, stageErr := waitRows()
@@ -1873,8 +1873,9 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 // (keepPushRuns and keepOtherPullRequests), which overlaps containment, days and build; stagedRows
 // is the wall span of the row stagings (earliest start to latest end), which overlaps build and
 // staging; stagedMembers is the wall time of staging the moved members, which runs beside the last
-// rows' stagings within staging; and publication is how long the publication's transaction was
-// open, from its begin to its commit.
+// rows' stagings within staging, and membersDiff its part finding them in memory
+// (stagedMembersOf); and publication is how long the publication's transaction was open, from its
+// begin to its commit.
 type rewriteTimes struct {
 	stopwatch
 	reads, containment, days, build            time.Duration
@@ -1882,7 +1883,7 @@ type rewriteTimes struct {
 	pullRequestsRead, attributionRead          time.Duration
 	firstDaysRead, rowsRead, lost, pushMembers time.Duration
 	membersRead, buildDays, diff, stagedRows   time.Duration
-	stagedMembers, staging                     time.Duration
+	stagedMembers, membersDiff, staging        time.Duration
 	bookkeeping, published                     time.Duration
 	markCuts                                   time.Duration
 	cutsMarked                                 int
@@ -1894,9 +1895,9 @@ type rewriteTimes struct {
 // log logs the rewrite's parts in the order it ran them, each followed by the reads or overlapping
 // parts that belong to it (push_members_ms overlaps containment, days and build; staged_rows_ms
 // overlaps build and staging; staged_members_ms runs within staging beside the last rows'
-// stagings), then how long its publication was open, what that wrote, how many days it built and
-// how many day rows it built and staged: the line a measurement of a settings write's way to the
-// open pages reads.
+// stagings, and staged_members_diff_ms within it), then how long its publication was open, what
+// that wrote, how many days it built and how many day rows it built and staged: the line a
+// measurement of a settings write's way to the open pages reads.
 func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int) {
 	slog.Info("dispatch: the eval day-row refresher rewrote what a delivery settings change moved",
 		"reads_ms", t.reads.Milliseconds(), "deploys_read_ms", t.deploysRead.Milliseconds(), "deploy_runs_read_ms", t.deployRunsRead.Milliseconds(),
@@ -1907,6 +1908,7 @@ func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int) {
 		"members_read_ms", t.membersRead.Milliseconds(),
 		"build_ms", t.build.Milliseconds(), "build_days_ms", t.buildDays.Milliseconds(), "diff_ms", t.diff.Milliseconds(),
 		"staged_rows_ms", t.stagedRows.Milliseconds(), "staged_members_ms", t.stagedMembers.Milliseconds(),
+		"staged_members_diff_ms", t.membersDiff.Milliseconds(),
 		"staging_ms", t.staging.Milliseconds(),
 		"published_ms", t.published.Milliseconds(),
 		"mark_cuts_ms", t.markCuts.Milliseconds(), "cuts_marked", t.cutsMarked,
@@ -2409,18 +2411,56 @@ func zeroRowsOn(zeros []DayRow, day time.Time) []DayRow {
 // stored holds it (on another day, under another repository or shipping run, or not at all), and
 // each member stored on a day written (by project) that built does not hold. A member whose row
 // stands is in neither: a production rule's change moves the shipping run of some pull requests
-// and the projects of some deploys, and leaves most of a history's members where they are.
+// and the projects of some deploys, and leaves most of a history's members where they are. Its
+// two passes run side by side, each on memberDiffShards goroutines (movedMembersOn).
 func movedMembers(stored, built map[memberKey]memberAt, written map[projectDay]bool) (moved, gone []memberKey) {
-	for key, at := range built {
-		if held, found := stored[key]; !found || !held.day.Equal(at.day) || held.repo != at.repo || held.shippedBy != at.shippedBy {
-			moved = append(moved, key)
-		}
+	return movedMembersOn(stored, built, written, memberDiffShards())
+}
+
+// memberDiffShards is how many goroutines each pass of movedMembers runs on: half of the CPUs the
+// process may use, so that its two passes together use them all, and one where it may use fewer
+// than four. On one goroutine a pass spends almost all its time looking up each key of one map in
+// the other, and a rule change's rewrite spent 118-133 ms of its 141-166 ms of member staging
+// finding the members (stagedMembersOf) after its build, at ten times the stated rate
+// (dispatch://INFRA-978).
+func memberDiffShards() int {
+	return max(1, runtime.GOMAXPROCS(0)/2)
+}
+
+// movedMembersOn is movedMembers with each pass on shards goroutines, which share out the members
+// by the day they stand on (the day built or stored holds): each goroutine ranges the whole map
+// and looks up only the keys of its own days. Each reads stored, built and written alone, which
+// no goroutine writes while they run, so the answer is the same on any number of shards.
+func movedMembersOn(stored, built map[memberKey]memberAt, written map[projectDay]bool, shards int) (moved, gone []memberKey) {
+	shardOf := func(at memberAt) int {
+		return int(uint64(at.day.Unix()/(24*60*60)) % uint64(shards))
 	}
-	for key, at := range stored {
-		if _, kept := built[key]; !kept && written[projectDay{project: key.project, day: at.day}] {
-			gone = append(gone, key)
-		}
+	movedOf, goneOf := make([][]memberKey, shards), make([][]memberKey, shards)
+	var passes sync.WaitGroup
+	for shard := range shards {
+		passes.Go(func() {
+			for key, at := range built {
+				if shardOf(at) != shard {
+					continue
+				}
+				if held, found := stored[key]; !found || !held.day.Equal(at.day) || held.repo != at.repo || held.shippedBy != at.shippedBy {
+					movedOf[shard] = append(movedOf[shard], key)
+				}
+			}
+		})
+		passes.Go(func() {
+			for key, at := range stored {
+				if shardOf(at) != shard {
+					continue
+				}
+				if _, kept := built[key]; !kept && written[projectDay{project: key.project, day: at.day}] {
+					goneOf[shard] = append(goneOf[shard], key)
+				}
+			}
+		})
 	}
+	passes.Wait()
+	moved, gone = slices.Concat(movedOf...), slices.Concat(goneOf...)
 	slices.SortFunc(moved, compareMemberKeys)
 	slices.SortFunc(gone, compareMemberKeys)
 	return moved, gone

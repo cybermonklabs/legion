@@ -986,12 +986,14 @@ const ruleStagers = 4
 // its rows and as many of its members: mu guards rb, and the first staging holds it through the
 // transaction that begins the rebuild, so exactly one transaction begins it and every later
 // staging runs beside the others; flip, writeRows and writeMembers read rb once every staging has
-// ended.
+// ended. membersDiff is how long the last stageMovedMembers took to find the members to stage
+// (stagedMembersOf), before its statements.
 type ruleStaging struct {
-	build   string
-	stagers int
-	mu      sync.Mutex
-	rb      *rebuildState
+	build       string
+	stagers     int
+	mu          sync.Mutex
+	rb          *rebuildState
+	membersDiff time.Duration
 }
 
 // stagerLimit is how many transactions s stages its rows, and its members, in at once: stagers,
@@ -1151,9 +1153,12 @@ func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (
 // rewriteDays days (stageMembers), up to s's stagers (stagerLimit) chunks side by side, each on a
 // hold mark of its own (store.ForConcurrentRead), as stageDayRowsBeside's. stagedMembersOf yields
 // each member key at most once (either moved or gone, never both), and chunksOfDays puts each in
-// one chunk, so no two transactions write one key.
+// one chunk, so no two transactions write one key. It records how long stagedMembersOf took
+// (membersDiff), which its caller reads once it has returned.
 func (s *ruleStaging) stageMovedMembers(ctx context.Context, registry *Store, stored, built map[memberKey]memberAt, written map[projectDay]bool) error {
+	began := time.Now()
 	members := stagedMembersOf(stored, built, written)
+	s.membersDiff = time.Since(began)
 	dayOf := func(one *stagedMember) time.Time {
 		if one.at != nil {
 			return one.at.day
