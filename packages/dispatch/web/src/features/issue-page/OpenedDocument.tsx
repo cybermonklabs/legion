@@ -1,7 +1,7 @@
 import { type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
 
 import type { Artifact } from "../../api/types";
-import { pageHeaderControl } from "../../theme/classes";
+import { pageColumn, pageHeaderControl } from "../../theme/classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -137,7 +137,9 @@ export function OpenedDocument({
 
   return (
     <div className="flex min-w-0 flex-col gap-3 outline-none" ref={box} tabIndex={-1}>
-      <div>
+      {/* Back stands in the document's own column, at the width every view draws its content
+          at, as the document under it is drawn (`ArtifactRoutePanel.tsx`). */}
+      <div className={pageColumn}>
         <button
           className={pageHeaderControl}
           onClick={() => followWayBack(backToDocuments(issueKey, artifactRoute.slug))}

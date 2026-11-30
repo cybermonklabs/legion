@@ -1,7 +1,7 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Artifact, Version } from "../../api/types";
-import { pageFailedText, pageInkText, pageQuietText } from "../../theme/classes";
+import { pageColumn, pageFailedText, pageInkText, pageQuietText } from "../../theme/classes";
 import { ArtifactBlobView, ArtifactHeader, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { DispatchRoute } from "../refs/routes";
 import { contentColumn } from "./content-column";
@@ -107,7 +107,7 @@ export function ArtifactRoutePanel({
     return (
       <section
         aria-label={EMPTY_STATE_LINES.document_missing}
-        className="space-y-3"
+        className={`${pageColumn} space-y-3`}
         data-testid="opened-artifact-missing"
         {...contentColumn("document")}
       >
@@ -129,7 +129,7 @@ export function ArtifactRoutePanel({
   return (
     <section
       aria-label={artifact.name}
-      className={`space-y-4 ${pageInkText}`}
+      className={`${pageColumn} space-y-4 ${pageInkText}`}
       data-testid="opened-artifact"
       ref={region}
       {...contentColumn("document")}

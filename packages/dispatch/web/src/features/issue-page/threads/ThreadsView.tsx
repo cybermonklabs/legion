@@ -6,7 +6,12 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
+import {
+  focusVisibleRing,
+  pageColumn,
+  pageLineBorder,
+  pageMutedText,
+} from "../../../theme/classes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildIssuePath } from "../../refs/routes";
 import { useKeymap } from "../../shell/keymap";
@@ -60,7 +65,7 @@ interface DrawnRecord {
  * where its choice now holds it.
  *
  * It draws no outline, no children's section, none of the issue's three sentences and no version
- * control (R1): only the two columns, in the outline's measure.
+ * control (R1): only the two columns, at the width every view draws its content at (`pageColumn`).
  */
 export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const { hash, search, state } = useLocation();
@@ -205,7 +210,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   return (
     <section
       aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
+      className={`${pageColumn} flex min-w-0 gap-6 pb-6`}
       {...contentColumn("threads")}
     >
       {wide || !open ? (

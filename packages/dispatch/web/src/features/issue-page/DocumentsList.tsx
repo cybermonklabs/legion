@@ -7,6 +7,7 @@ import { inputMethodKey } from "../../lib/input-method-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusVisibleRing,
+  pageColumn,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
@@ -230,7 +231,7 @@ export function DocumentsList({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a passive drop surface - Upload, inside it, is the keyboard's way to add a file.
     <section
-      className={`flex min-w-0 flex-col gap-3 rounded-[10px] outline-none ${upload.dropTarget.isDragging ? `border border-dashed ${pageInkBorder}` : ""}`}
+      className={`${pageColumn} flex min-w-0 flex-col gap-3 rounded-[10px] outline-none ${upload.dropTarget.isDragging ? `border border-dashed ${pageInkBorder}` : ""}`}
       onDragLeave={upload.dropTarget.onDragLeave}
       onDragOver={upload.dropTarget.onDragOver}
       onDrop={upload.dropTarget.onDrop}
