@@ -1,0 +1,204 @@
+package fault_test
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"golang.org/x/sys/unix"
+)
+
+// TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives drives the same
+// parser and directory checks on the pod's captured rows and the R1 controls.
+func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
+	t.Parallel()
+	live, zombie, leader, exiting, reaped := procFixture(t, "live"), procFixture(t, "zombie"), procFixture(t, "leader"), procFixture(t, "exiting"), procFixture(t, "reaped")
+	for _, row := range []struct {
+		f        procCapture
+		name     string
+		state    byte
+		threads  int
+		flags    uint64
+		link, fd string
+	}{
+		{live, "fault-live", 'S', 1, 0, "fault-capture", "0\n1\n2\n3"},
+		{zombie, "fault-zombie", 'Z', 1, 0, "Permission denied", ""},
+		{leader, "fault-leader", 'Z', 2, 0, "Permission denied", "0\n1\n2"},
+		{exiting, "fault-exiting", 'R', 2, 4, "Permission denied", "0\n1\n2"},
+	} {
+		stat, err := fault.ParseProcStat([]byte(row.f.stat))
+		if err != nil || stat.Name != row.name || stat.State != row.state || stat.Threads != row.threads || stat.Flags != row.flags {
+			t.Errorf("parse %s: %+v, %v", row.name, stat, err)
+		}
+		if !strings.HasSuffix(row.f.link, row.link) || row.f.fd != row.fd {
+			t.Errorf("fixture %s: readlink = %q, ls = %q", row.name, row.f.link, row.f.fd)
+		}
+	}
+	if reaped.stat != "" || !strings.HasSuffix(reaped.link, "No such file or directory") || !strings.HasSuffix(reaped.fd, "No such file or directory") {
+		t.Fatalf("reaped capture %+v still has /proc data", reaped)
+	}
+	replaceName := func(name string) string {
+		return strings.Replace(live.stat, "(fault-live)", "("+name+")", 1)
+	}
+	for _, row := range []struct {
+		name, stat, next string
+		missingDir       bool
+		readErr          error
+		class            fault.Class
+		code             string
+		refusal          []string
+		wait             time.Duration
+	}{
+		{name: "live process whose read was refused", stat: live.stat, readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "live process with a missing entry", stat: live.stat, readErr: syscall.ENOENT, class: fault.Permanent, code: "ENOENT", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "single thread zombie", stat: zombie.stat, readErr: zombie.linkError(), class: fault.Gone, code: "exited"},
+		{name: "single thread dead X", stat: strings.Replace(zombie.stat, ") Z ", ") X ", 1), readErr: syscall.ESRCH, class: fault.Gone, code: "exited"},
+		{name: "zombie leader with live sibling", stat: leader.stat, readErr: leader.linkError(), class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-leader"`, "state=Z", "threads=2"}},
+		{name: "reaped process", missingDir: true, readErr: reaped.linkError(), class: fault.Gone, code: "ENOENT"},
+		{name: "missing stat in an existing directory", readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"unknown"`, "state=unknown", "threads=unknown"}},
+		{name: "malformed stat cannot prove death", stat: "5 (short) Z 0 0", readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"short"`, "threads=unknown"}},
+		{name: "exit completes during the wait", stat: exiting.stat, next: zombie.stat, readErr: exiting.linkError(), class: fault.Gone, code: "exited", wait: 5 * time.Millisecond},
+		{name: "still exiting at the deadline", stat: exiting.stat, readErr: exiting.linkError(), class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-exiting"`, "state=R", "threads=2"}, wait: 100 * time.Millisecond},
+		{name: "process name with closing parenthesis", stat: replaceName("n) Z fake"), readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"n) Z fake"`, "state=S", "threads=1"}},
+		{name: "process name forges a status line", stat: replaceName("n\nState:\tZ"), readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"n\nState:\tZ"`, "state=S", "threads=1"}},
+		{name: "fd entry is not a directory", stat: live.stat, readErr: syscall.ENOTDIR, class: fault.Permanent, code: "read_refused", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "9366")
+			if !row.missingDir {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(stat string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.stat != "" {
+				write(row.stat)
+			}
+			start := time.Unix(1, 0)
+			now := start
+			clock := fault.ProcReadClock{
+				Now: func() time.Time { return now },
+				Sleep: func(wait time.Duration) {
+					now = now.Add(wait)
+					if now.Sub(start) > 100*time.Millisecond || wait <= 0 {
+						t.Fatalf("unbounded poll: slept %s, total %s", wait, now.Sub(start))
+					}
+					if row.next != "" {
+						write(row.next)
+					}
+				},
+			}
+			if row.readErr == nil {
+				t.Fatal("the fixture did not give the refused read this case needs")
+			}
+			readErr := &fs.PathError{Op: "readlink", Path: filepath.Join(dir, "exe"), Err: row.readErr}
+			if row.readErr == syscall.ENOTDIR {
+				readErr.Op, readErr.Path = "readdir", filepath.Join(dir, "fd")
+			}
+			got := fault.ProcReadError(dir, readErr, clock)
+			checkFault(t, got, fault.ProcBoundary, fault.ProcRead, row.class, row.code, readErr)
+			if now.Sub(start) != row.wait {
+				t.Errorf("waited %s, want %s", now.Sub(start), row.wait)
+			}
+			for _, fragment := range row.refusal {
+				if !strings.Contains(got.Error(), fragment) {
+					t.Errorf("%v does not contain %q", got, fragment)
+				}
+			}
+		})
+	}
+	t.Run("probes waits and signals", testProcErrnos)
+}
+
+// procCapture keeps a stat row and the two commands' output, separated from
+// comments that describe how the process reached that state.
+type procCapture struct{ stat, link, fd string }
+
+func procFixture(t *testing.T, name string) procCapture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "proc", name+".proc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sections [3][]string
+	var section int
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		switch {
+		case strings.HasPrefix(line, "# exe"):
+			section = 1
+		case strings.HasPrefix(line, "# fd"):
+			section = 2
+		case line != "" && !strings.HasPrefix(line, "#"):
+			sections[section] = append(sections[section], line)
+		}
+	}
+	var stat string
+	if len(sections[0]) == 1 {
+		if pid, _, _ := strings.Cut(sections[0][0], " "); pid != "cat:" {
+			if _, err := strconv.Atoi(pid); err != nil {
+				t.Fatalf("fixture %s does not begin with a stat row: %q", name, sections[0][0])
+			}
+			stat = sections[0][0]
+		}
+	} else {
+		t.Fatalf("fixture %s has %d stat lines, want 1", name, len(sections[0]))
+	}
+	return procCapture{stat, strings.Join(sections[1], "\n"), strings.Join(sections[2], "\n")}
+}
+
+func (f procCapture) linkError() error {
+	switch {
+	case strings.HasSuffix(f.link, "Permission denied"):
+		return unix.EACCES
+	case strings.HasSuffix(f.link, "No such file or directory"):
+		return unix.ENOENT
+	}
+	return nil
+}
+
+// testProcErrnos holds the meanings of an errno for a liveness probe, wait or
+// signal. Permission is not a death verdict, even when the caller skips it.
+func testProcErrnos(t *testing.T) {
+	for _, row := range []struct {
+		op    fault.Op
+		err   error
+		class fault.Class
+		code  string
+	}{
+		{fault.ProcAlive, fs.ErrNotExist, fault.Gone, "ENOENT"},
+		{fault.ProcAlive, unix.ENOENT, fault.Gone, "ENOENT"},
+		{fault.ProcAlive, syscall.ESRCH, fault.Gone, "ESRCH"},
+		{fault.ProcAlive, syscall.ECHILD, fault.Gone, "ECHILD"},
+		{fault.ProcAlive, syscall.EINTR, fault.Transient, "EINTR"},
+		{fault.ProcAlive, syscall.EPERM, fault.Permanent, "EPERM"},
+		{fault.ProcAlive, syscall.EACCES, fault.Permanent, "EACCES"},
+		{fault.ProcSignal, syscall.ESRCH, fault.Gone, "ESRCH"},
+		{fault.ProcSignal, os.ErrProcessDone, fault.Gone, "process_done"},
+		{fault.ProcSignal, syscall.EPERM, fault.Permanent, "EPERM"},
+		{fault.ProcSignal, syscall.EACCES, fault.Permanent, "EACCES"},
+		{fault.ProcSignal, errors.ErrUnsupported, fault.Permanent, "unsupported"},
+		{fault.ProcSignal, syscall.EINVAL, fault.Transient, "unknown"},
+	} {
+		err := fmt.Errorf("process: %w", row.err)
+		checkFault(t, fault.ProcError(row.op, err), fault.ProcBoundary, row.op, row.class, row.code, err)
+	}
+	if fault.ProcProbeExists(syscall.ESRCH) || fault.ProcProbeExists(syscall.EACCES) || !fault.ProcProbeExists(syscall.EPERM) || !fault.ProcProbeExists(nil) {
+		t.Fatal("signal zero must preserve EPERM as proof of existence, but no other error")
+	}
+	if fault.ProcSignalEachError(syscall.EPERM) != nil || fault.ProcSignalEachError(syscall.EACCES) == nil {
+		t.Fatal("broadcast must skip EPERM only")
+	}
+}
