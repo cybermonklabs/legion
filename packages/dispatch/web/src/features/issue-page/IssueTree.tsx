@@ -35,7 +35,7 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
-import { threadMarks } from "./outline-thread-read";
+import { type ThreadMark, threadMarks } from "./outline-thread-read";
 import { conversationItem, useOutlineWriter } from "./outline-writer";
 import { editWords, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, KEY_REPORTS, pageChrome } from "./page-structure";
@@ -462,7 +462,13 @@ export function IssueTree({
   else if (stopDrawn !== undefined) stopPlace.current = stopDrawn;
   const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
-  const threads = useMemo(() => threadMarks(root), [root]);
+  // A mark that stands as it stood is the object its row was handed, so a change of the tree draws
+  // no other row's card again for its thread (`NodeRow.tsx`' `RowCard`).
+  const heldThreads = useRef<ReadonlyMap<string, ThreadMark>>(NO_THREADS);
+  const threads = useMemo(() => {
+    heldThreads.current = keptMarks(heldThreads.current, threadMarks(root));
+    return heldThreads.current;
+  }, [root]);
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
@@ -574,6 +580,12 @@ export function IssueTree({
       }));
     }
   }, []);
+  // The press of every row's fold control (`NodeRow`'s `onToggle`), one function while the tree is
+  // drawn, so no row's card is drawn again for it: an open row folds, and a folded one opens.
+  const toggleRow = useCallback(
+    (row: string, expanded: boolean | undefined) => unfold(row, expanded !== true),
+    [unfold]
+  );
   // What `z` does: every row the reader folded is unfolded (`withEveryFoldUndone`), and the
   // focused row is placed once the tree is drawn again (`unfoldedAll`).
   const unfoldAll = useCallback(() => {
@@ -1522,7 +1534,7 @@ export function IssueTree({
             onFocus={(row, node) => press.focus({ node, row })}
             {...(olderAbove === undefined ? {} : { onOlder: () => readOlder(false) })}
             onPage={(page) => drawPage(page, false)}
-            onToggle={(row, expanded) => unfold(row, expanded !== true)}
+            onToggle={toggleRow}
             points={points}
             {...(report === undefined
               ? {}
@@ -1562,6 +1574,28 @@ export const LANDING_WAIT_MS = 10_000;
 
 /** No place has been let go from the address path's hold (`released`). */
 const NO_FOLDS: ReadonlySet<string> = new Set();
+
+/** No thread is marked: the marks the tree holds before its first drawing (`threads`). */
+const NO_THREADS: ReadonlyMap<string, ThreadMark> = new Map();
+
+/** `marks` (`threadMarks`), each one that `held` holds the same of - the same newest write of the
+ *  same thread, on the same row - as `held` holds it, so its row is handed the mark it had. */
+function keptMarks(
+  held: ReadonlyMap<string, ThreadMark>,
+  marks: ReadonlyMap<string, ThreadMark>
+): ReadonlyMap<string, ThreadMark> {
+  const kept = new Map<string, ThreadMark>();
+  for (const [node, mark] of marks) {
+    const was = held.get(node);
+    const same =
+      was !== undefined &&
+      was.at === mark.at &&
+      was.issueKey === mark.issueKey &&
+      was.threadId === mark.threadId;
+    kept.set(node, same ? was : mark);
+  }
+  return kept;
+}
 
 /**
  * The events of the reader's keys and presses, which the tree counts to tell whether the reader

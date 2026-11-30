@@ -41,6 +41,7 @@ import {
   newRowLine,
   newRowsOf,
   newRowUnplaced,
+  subscribeNewRows,
   subscribeRefusedPlacings,
   typeInNewRowField,
   typeNewRow,
@@ -761,26 +762,38 @@ export function useNewRowEditing({
     [bridge, client, fieldKey, issue]
   );
 
+  // The editor reads the issue's new rows from their store as it is asked (`newRowsOf`), as
+  // `field` does, and holds none of them: it is one object while the outline draws the same issue,
+  // so a pick of a new row hands no row a new `edit` (`row-edits.tsx`' `useRowEdits`), and draws
+  // no row's card again but the new row's and the picked row's (`NodeRow.tsx`' `RowCard`). A new
+  // row's own card is drawn again at each change of it while the read holds no node of it, which
+  // makes its node anew (`new-rows.ts`' `withNewRows`); a row's line and the focused row's menu
+  // read the store again as it changes (`subscribe`).
   return useMemo(() => {
     if (issue === undefined) return undefined;
     // Graph's held read with the new rows, made once for each answer while the rows stand: every
     // row of the outline reads it on each draw (`RowMenu.tsx`' `RowMenuPlace`).
-    const views = new WeakMap<TreeAnswer, TreeAnswer>();
+    const views = new WeakMap<
+      TreeAnswer,
+      { readonly rows: readonly NewRow[]; readonly view: TreeAnswer }
+    >();
     const editor: RowEditor = {
       field,
       held: (answer) => {
-        let view = views.get(answer);
-        if (view === undefined) {
-          view = heldWithNewRows(answer, newRows);
-          views.set(answer, view);
-        }
+        const rows = newRowsOf(client, issue);
+        const drawn = views.get(answer);
+        if (drawn?.rows === rows) return drawn.view;
+        const view = heldWithNewRows(answer, rows);
+        views.set(answer, { rows, view });
         return view;
       },
       kinds: retypeKinds(schema),
       lineOf: (node) =>
-        unopenedNewRowLine(client, issue, node.readId ?? node.id) ?? newRowLine(newRows, node.id),
+        unopenedNewRowLine(client, issue, node.readId ?? node.id) ??
+        newRowLine(newRowsOf(client, issue), node.id),
       newRow,
-      readIdOf: (id) => (newRows.some((row) => row.blockId === id) ? id : undefined),
+      readIdOf: (id) =>
+        newRowsOf(client, issue).some((row) => row.blockId === id) ? id : undefined,
       retype,
       rowAgain: (node) => {
         const from = node.readId ?? node.id;
@@ -795,8 +808,9 @@ export function useNewRowEditing({
           drawNewRow(client, issue, kept.ask);
         };
       },
-      unplaced: (node) => newRowUnplaced(newRows, heldRead(client, issue), node),
+      subscribe: (listener) => subscribeNewRows(client, listener),
+      unplaced: (node) => newRowUnplaced(newRowsOf(client, issue), heldRead(client, issue), node),
     };
     return editor;
-  }, [client, field, issue, newRow, newRows, retype, schema]);
+  }, [client, field, issue, newRow, retype, schema]);
 }

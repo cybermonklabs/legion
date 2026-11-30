@@ -327,6 +327,17 @@ export function newRowsOf(client: QueryClient, issue: string): readonly NewRow[]
   return stateOf(client).issues.get(issue)?.rows ?? NO_ROWS;
 }
 
+/** Tells `listener` at each change of the new rows `client` holds, of any issue, as
+ *  `useNewRows` hears them; answers the call that stops it. What reads the store as it draws, and
+ *  is not drawn again for each change of it, hears them so (`RowEditor.subscribe`). */
+export function subscribeNewRows(client: QueryClient, listener: () => void): () => void {
+  const { listeners } = stateOf(client);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 /** Draws a new row of `issue` (`drawn`): nothing is written for it yet. A row made with a field
  *  (`NewRowAsk.field`) opens it with the words the ask gives it. The row is drawn under the
  *  block id the page chose for it, which is the key of a row the drawing holds at one place
@@ -967,13 +978,8 @@ export function useNewRows(issue: string | undefined): readonly NewRow[] {
   const client = useQueryClient();
   const state = stateOf(client);
   const subscribe = useCallback(
-    (listener: () => void) => {
-      state.listeners.add(listener);
-      return () => {
-        state.listeners.delete(listener);
-      };
-    },
-    [state]
+    (listener: () => void) => subscribeNewRows(client, listener),
+    [client]
   );
   const rows = useSyncExternalStore(subscribe, () =>
     issue === undefined ? NO_ROWS : (state.issues.get(issue)?.rows ?? NO_ROWS)

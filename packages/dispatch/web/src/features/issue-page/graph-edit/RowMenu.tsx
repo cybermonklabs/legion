@@ -9,6 +9,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import {
@@ -61,6 +62,9 @@ import {
   rowsUnit,
   verdictsFor,
 } from "./row-edits";
+
+/** The subscription of an editor that tells of no change (`RowEditor.subscribe`). */
+const NO_CHANGES = (): (() => void) => () => undefined;
 
 /**
  * The node menu of Graph's focused row (this part's R1 to R8): the WAI-ARIA menu button and
@@ -274,7 +278,12 @@ export function RowMenu({
   const failedId = useId();
   const { key } = edit.outline.issue;
   const readId = readIdOf(edit.outline, node);
-  const unplaced = readId !== undefined && editor?.unplaced?.(readId) === true;
+  // Whether the node is a new row whose placing is not taken yet, read again as the new rows
+  // change: the row's card is not drawn again for a change of them (`RowEditor.subscribe`).
+  const unplaced = useSyncExternalStore(
+    editor?.subscribe ?? NO_CHANGES,
+    () => readId !== undefined && editor?.unplaced?.(readId) === true
+  );
   const lens = lensOf(act, node);
 
   /** Each entry's verdict for the node from Graph's held read as it stands now, or undefined
@@ -822,7 +831,9 @@ export function RowEditLine({
   const client = useQueryClient();
   const readId = readIdOf(edit.outline, node);
   const written = useNodeWriteLine(edit.outline.issue.key, readId);
-  const own = editor?.lineOf?.(node);
+  // The editor's own line, read again at each change of what it answers: the row's card is not
+  // drawn again for a change of another row (`RowEditor.subscribe`).
+  const own = useSyncExternalStore(editor?.subscribe ?? NO_CHANGES, () => editor?.lineOf?.(node));
   const line = written ?? (own === undefined ? undefined : { text: own });
   if (line === undefined) return null;
   const { again, container } = line;
@@ -838,7 +849,9 @@ export function RowEditLine({
       void made.then(kept);
     };
   } else if (madeAgain !== undefined) {
-    press = madeAgain;
+    // The row the press makes again is the one kept as it is pressed: a row made from this one
+    // again, whose room did not open either, leaves the line as it was and draws it no more.
+    press = () => editor?.rowAgain?.(node)?.();
   } else if (container !== undefined) {
     press = () => edit.outline.reveal?.toRow(container);
   }

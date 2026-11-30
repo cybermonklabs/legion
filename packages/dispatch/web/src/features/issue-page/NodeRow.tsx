@@ -3,6 +3,7 @@ import {
   memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useId,
   useLayoutEffect,
   useMemo,
@@ -208,7 +209,11 @@ export function NodeRow({
   level: number;
   node: TreeNode;
   onFocus: () => void;
-  onToggle: () => void;
+  /** Folds or unfolds the row, by its key (`rowKey`) and whether it is drawn open (`expanded`),
+   *  which a press on its fold control does. The row hands its card a press of its own that holds
+   *  while the three stand, so a tree that hands every row the same one draws no row's card again
+   *  for another row's change (`RowCard`). */
+  onToggle: (row: string, expanded: boolean | undefined) => void;
   /** Whether the answer this ask carries is the reader's own, which carries the ink rule. */
   ownAnswer: boolean;
   /** Whether the row brings itself on screen while it has the focus (`useRowOnScreen`), which
@@ -240,6 +245,7 @@ export function NodeRow({
   // (`rowNameIds`), and the face, which is drawn from the same string, names them.
   const base = useId();
   const depth = indentOf(level);
+  const toggle = useCallback(() => onToggle(rowKey, expanded), [expanded, onToggle, rowKey]);
   return (
     <div
       // The conversation's current point (R12), named by the screen reader's own words for the
@@ -289,7 +295,7 @@ export function NodeRow({
         foldedMore={foldedMore}
         isClosed={isClosed}
         node={node}
-        onToggle={onToggle}
+        onToggle={toggle}
         ownAnswer={ownAnswer}
         report={report}
         tabStops={tabStops}

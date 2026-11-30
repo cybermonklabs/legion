@@ -65,6 +65,7 @@ import * as nodeRow from "../NodeRow";
 import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineWriterProvider } from "../outline-writer";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS, type Preset } from "../page-words";
+import * as presets from "../presets";
 import { EditorBox } from "../StagedDocument";
 import { ProvidersSlot } from "../slots/providers";
 import { StageSlot } from "../slots/stage";
@@ -4286,6 +4287,59 @@ test("a pick of New row below from the menu with the room held renders the outli
     drawn.mockRestore();
   }
 });
+
+/** `tagFilter` as its module defines it, read before a case's spy stands in for the module's
+ *  export, which `NodeRow.tsx` reads from then on. */
+const tagFilterItself = presets.tagFilter;
+
+/** Counts every row's card the outline draws (`NodeRow.tsx`' `RowCard`), by the id of the row's
+ *  node: a card reads the view its node's kind tag opens (`presets.ts`' `tagFilter`) once at each
+ *  draw, and nothing else on the page reads it. `ids` is emptied by a case to count the cards of
+ *  one act alone. */
+function countCardDraws(): { readonly ids: string[]; readonly mockRestore: () => void } {
+  const ids: string[] = [];
+  const spy = spyOn(presets, "tagFilter").mockImplementation((node) => {
+    ids.push(node.id);
+    return tagFilterItself(node);
+  });
+  return { ids, mockRestore: () => spy.mockRestore() };
+}
+
+// R3 and this issue's R1, on each row's card: a pick of New row below or New row under from the
+// node menu, with the room held, draws the card of the new row and of the row the menu was opened
+// on, which gives up the focus, and no other row's card - every other row is handed what it was
+// handed before the pick. On a preview of a large issue the pick drew every row's card, and
+// everything inside each, about 4,900 components, for those two rows.
+for (const word of [CONTROL_LABELS.edit_new_below, CONTROL_LABELS.edit_new_under]) {
+  test(`a pick of ${word} from the menu with the room held draws no card but the new row's and the picked row's`, async () => {
+    const user = userEvent.setup();
+    answerTreeReads(converted, NEVER);
+    answerNodeRoutes({ deletes: [deleted.dry_run] });
+    // The room of the issue's own fragment, held, as in the case above.
+    stubs.push(
+      spyOn(api, "getArtifact").mockReturnValue(Promise.withResolvers<Artifact>().promise)
+    );
+    const cards = countCardDraws();
+    try {
+      const view = draw();
+      await openMenu(view, user, HEADING);
+      const before = rowIds(view);
+      // From the pick on.
+      cards.ids.length = 0;
+      await user.click(entry(view, word));
+      await waitInAct(50);
+      const made = rowIds(view).filter((id) => !before.includes(id));
+      expect(made.length, "the pick drew no new row").toBe(1);
+      expect(cards.ids, "the pick drew no card of the new row").toContain(made[0]);
+      expect(
+        [...new Set(cards.ids)].filter((id) => id !== rowId(HEADING) && !made.includes(id)),
+        "the pick drew the card of a row it does not change"
+      ).toEqual([]);
+    } finally {
+      cards.mockRestore();
+    }
+  });
+}
 
 // R3: the editor made of the room takes the field's words and the caret's offset in them: its
 // block holds the words, the caret stands where it stood in the field, and the field is gone.

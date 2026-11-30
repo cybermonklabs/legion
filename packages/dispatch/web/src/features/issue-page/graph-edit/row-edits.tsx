@@ -107,6 +107,12 @@ export interface RowEditor {
    *  `node` whose room never opened (R2, R3), which that row's line is a press of; undefined for
    *  every other row. */
   readonly rowAgain?: (node: TreeNode) => (() => void) | undefined;
+  /** Tells `listener` at each change of what `lineOf`, `rowAgain` and `unplaced` answer, and
+   *  answers the call that stops it: the editor is one object while the outline draws the same
+   *  issue, and so is each row's `RowEdit`, so a row whose card is not drawn again draws its line
+   *  and its menu anew as they change (`RowMenu.tsx`' `RowEditLine` and `RowMenu`). Undefined
+   *  where none of them changes. */
+  readonly subscribe?: (listener: () => void) => () => void;
   /** What a new row's field draws and does, where the row of a node draws one (R3,
    *  `NewRowFieldActs`); undefined outside Graph. */
   readonly field?: NewRowFieldActs;
