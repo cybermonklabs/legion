@@ -208,7 +208,7 @@ function scriptClick(target: Locator): Promise<void> {
 }
 
 /**
- * The View trigger of the bar inside `bar`: the bar's own button where the bar draws it in its
+ * The View trigger of the bar on `page`: the bar's own button where the bar draws it in its
  * line, else its item of **More** where the bar holds it there. **More** is opened with a script
  * click, for the reason `switchBothWays` gives, and handed back so it is shut the same way.
  */
@@ -281,7 +281,7 @@ async function switchBothWays(
     await expect(writer.getByRole("menu", { name: "More" })).toHaveCount(0);
   }
 
-  // Once INFRA-6758 supplies a Thread order control in the opened item, test that write too.
+  // Where the opened item draws its own Thread order control, press it too and check the reorder.
   const itemOrder = item?.getByRole("button", { name: /Thread order/ });
   // The open item's replies have rendered; the branch either supplies this control or does not.
   if (itemOrder !== undefined && (await itemOrder.count()) > 0) {
