@@ -138,8 +138,8 @@ export const NOTHING_OPENED: OpenedBranches = { closed: new Set(), pages: new Ma
  * child before it, down the path to it from `root` that `pathTo` finds, past its parent's page
  * where it stands there. `placed` are the rows the page names by their place - the row the tab
  * stop rests on - each drawn so at that place alone.
- * `latePlaces` are Graph writes to draw before the children they follow. An explicit `named`
- * destination still takes precedence, including when it names a descendant of a late row.
+ * `latePlaces` are Graph writes to draw before the children they follow. A named destination at
+ * that exact place counts as placed, but a separately named descendant still draws its path.
  */
 export function treeRows(
   root: TreeNode,
@@ -250,7 +250,7 @@ function reachedChildren(
   };
   // Preorder finds the same first placement of each named id as pathTo.
   const walk = (node: TreeNode, place: string): "named" | "placed" | undefined => {
-    const byId = ids.delete(node.id);
+    const byId = ids.delete(node.id) && late?.has(place) !== true;
     const byPlace = places.delete(place);
     let found: "named" | "placed" | undefined = byId ? "named" : byPlace ? "placed" : undefined;
     for (let at = 0; at < node.children.length && (ids.size > 0 || places.size > 0); at += 1) {

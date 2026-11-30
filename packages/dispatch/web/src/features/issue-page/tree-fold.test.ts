@@ -299,6 +299,11 @@ test("the child the focus names is drawn with every child before it", () => {
   expect(deep).toContain("post-52-58");
   expect(deep).toContain("page:post-52:2");
   expect(deep.at(-1)).toBe("page:post:5");
+  // Naming the descendant still draws its whole path when its ancestor is also named and late.
+  const late = new Set([placeOf(["CORE-1", "post"], "post-52")]);
+  expect(
+    idsOf(treeRows(root, NOTHING_OPENED, [], ["post-52", "post-52-58"], [], false, late))
+  ).toEqual(deep);
   // Named by nothing, it is behind its parent's page again.
   expect(idsOf(treeRows(root))).not.toContain("post-52");
 });

@@ -60,7 +60,7 @@ import { DocumentStage, DocumentStages } from "../document-stage";
 import { FocusedNodeProvider } from "../focused-node";
 import { IssueTree } from "../IssueTree";
 import { CLEARANCE } from "../identity-block";
-import { presetPath } from "../issue-address";
+import { issueAddress, pathToTarget, presetPath } from "../issue-address";
 import * as issueTreeModel from "../issue-tree";
 import { buildIssueTree, type TreeAsk, type TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
@@ -2150,6 +2150,10 @@ function HeldOutline({
     () => buildIssueTree({ ...(asks === undefined ? {} : { asks }), issue: issueDetails(), tree }),
     [asks, tree]
   );
+  const { hash, pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  const reveal = pathToTarget(root, issueAddress(route, search, hash, undefined).target);
   const published = useMemo(
     () => ({ ...NOTHING_PUBLISHED, asked: new Set(treeReferences(root)) }),
     [root]
@@ -2180,7 +2184,7 @@ function HeldOutline({
         published={published}
         readsHeld
         readsSettled
-        reveal={undefined}
+        reveal={reveal}
         root={root}
         rootRow
       />
@@ -2442,6 +2446,48 @@ test("the keys of the moves are taken in Graph alone", async () => {
   }
 });
 
+test("a Tab after a 412 drops the move while Graph still holds the refused placement", async () => {
+  const user = userEvent.setup();
+  const refresh = Promise.withResolvers<TreeAnswer>();
+  const read = spyOn(api, "getIssueTree").mockReturnValue(refresh.promise);
+  const out = Promise.withResolvers<void>();
+  const refusal = fixture.refused.PRECONDITION_FAILED;
+  const sent = answerNodeRoutes({ patches: [{ ...refusal, gate: out.promise }, refusal] });
+  const live = drawLive();
+  const { editable } = await editRow(live, user, STATEMENT_3, SPEC_DOCUMENT.id);
+  await caretAt(textIn(editable, "s3"), 5);
+  const caret = caretPlace();
+  expect(pressIn(editable, "Tab")).toBe(false);
+  expect(rowUnder(live.view, STATEMENT_2, STATEMENT_3)).not.toBeNull();
+
+  out.resolve();
+  const back = await editedUnder(live, CRITERION, STATEMENT_3);
+  expect(back.textContent).toContain(ANSWER_LINES.refused_precondition_failed);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(sent.patches).toHaveLength(1);
+
+  // The refusal has ended the chain, but the read with the new placement has not answered.
+  const active = document.activeElement as HTMLElement;
+  expect(pressIn(active, "Tab")).toBe(false);
+  const dropped = `${ANSWER_LINES.refused_precondition_failed} 1 ${ANSWER_LINES.dropped_move}`;
+  await waitFor(() => {
+    expect(sent.patches.length > 1 || back.textContent?.includes(dropped)).toBe(true);
+  });
+  expect(sent.patches, "the second Tab reused the refused placement").toHaveLength(1);
+  expect(back.textContent).toContain(dropped);
+  expect(rowUnder(live.view, CRITERION, STATEMENT_3)).toBe(back);
+  expect(active).toHaveFocus();
+  expect(caretPlace()).toEqual(caret);
+  expect(read).toHaveBeenCalledTimes(1);
+
+  refresh.resolve(movedRead(converted, STATEMENT_3, moved.indent.body));
+  await editedUnder(live, STATEMENT_2, STATEMENT_3);
+  const fresh = answerNodeRoutes({ patches: [moved.outdent] });
+  expect(pressIn(document.activeElement as HTMLElement, "Tab", { shiftKey: true })).toBe(false);
+  await waitFor(() => expect(fresh.patches).toHaveLength(1));
+  expect(fresh.patches[0]?.ifMatch).toBe(moved.outdent.request.if_match);
+});
+
 // R4: in Graph, with the caret in a list item of a prose block R2 admits, Tab indents the node -
 // one PATCH, under the heading above it - and the list keeps its items as they were, none sunk
 // into the one before it; the editing goes on in the row the move draws the list at, the caret in
@@ -2510,7 +2556,7 @@ function headingWithManyChildren(count: number): {
   };
 }
 
-test("Shift+Tab draws an Outdent past the issue's page before drawing the intervening children", async () => {
+test.each(["unnamed", "named"])("Outdent draws past the page first (%s row)", async (address) => {
   const user = userEvent.setup();
   holdTreeReads();
   const siblings = Array.from({ length: CHILD_PAGE + 5 }, (_, at) => {
@@ -2540,7 +2586,9 @@ test("Shift+Tab draws an Outdent past the issue's page before drawing the interv
     ],
   });
   let onCommit: (() => void) | undefined;
-  const live = drawLive(undefined, undefined, read, () => onCommit?.());
+  const path =
+    address === "named" ? `/issues/${KEY}/graph?node=${encodeURIComponent(HEADING.id)}` : undefined;
+  const live = drawLive(path, undefined, read, () => onCommit?.());
   const { editable } = await editRow(live, user, HEADING, TREE_ID);
   const before = rowIds(live.view);
   const page = live.view.container.querySelector('[data-tree-page][aria-level="1"]');

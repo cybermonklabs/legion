@@ -409,6 +409,12 @@ interface Container {
  *  and placings the server took among them, are `pending-changes.ts`'. */
 interface NodeWriteState {
   readonly chains: Map<string, Chain>;
+  /** The placement sequence rejected by a move's 412, keyed like `chains`. The refusal's
+   *  refresh can still be out after the chain has ended. */
+  readonly refusedMoves: Map<
+    string,
+    { readonly seq: NonNullable<TreeAnswerNode["placement_seq"]>; dropped: number }
+  >;
   readonly lines: Map<string, ReadonlyMap<string, NodeLine>>;
   /** The last delete of each issue the server refused with the count it takes now (`MovedCount`,
    *  `tellCountMoved`), which the confirm opens again with. */
@@ -430,7 +436,13 @@ const GONE: Next = { kind: "drop", reason: undefined };
 function stateOf(client: QueryClient): NodeWriteState {
   let state = states.get(client);
   if (state === undefined) {
-    state = { chains: new Map(), lines: new Map(), listeners: new Set(), moved: new Map() };
+    state = {
+      chains: new Map(),
+      lines: new Map(),
+      listeners: new Set(),
+      moved: new Map(),
+      refusedMoves: new Map(),
+    };
     states.set(client, state);
   }
   return state;
@@ -1210,7 +1222,7 @@ function tellCountMoved(
 /** Writes the row's line: `lead`, then how many moves were dropped, where any were. */
 function writeLine(
   client: QueryClient,
-  chain: Chain,
+  { issue, node }: Pick<Chain, "issue" | "node">,
   lead: string | undefined,
   dropped: number,
   extra: Omit<NodeLine, "text"> = {}
@@ -1220,7 +1232,7 @@ function writeLine(
       ? undefined
       : `${dropped} ${dropped === 1 ? ANSWER_LINES.dropped_move : ANSWER_LINES.dropped_moves}`;
   const text = [lead, count].filter((part) => part !== undefined).join(" ");
-  if (text !== "") setLine(client, chain.issue, chain.node, { ...extra, text });
+  if (text !== "") setLine(client, issue, node, { ...extra, text });
 }
 
 /** Takes every move queued in `chain` out of it; its deletes stay. */
@@ -1248,12 +1260,28 @@ function drawnBy(acts: readonly Act[]): number[] {
  *  the prose read gave it, where the server keeps it, in that same change: under the parent the
  *  prose read names, last in its band - at the end of the issue's own blocks - kept as an answer
  *  with none to give (`takeAnswer`) until a read of the outline that began after it answers. */
-function refuse(client: QueryClient, chain: Chain, error: unknown): void {
+function refuse(
+  client: QueryClient,
+  chain: Chain,
+  error: unknown,
+  sentMoveSeq?: TreeAnswerNode["placement_seq"]
+): void {
   const act = chain.acts.shift();
   if (act === undefined) return;
   const held = heldRead(client, chain.issue);
   const line = refusalLine(error, held === undefined ? undefined : { held, node: chain.node });
   const dropped = takeMoves(chain);
+  if (
+    sentMoveSeq != null &&
+    error instanceof ApiError &&
+    error.status === PRECONDITION_FAILED_STATUS &&
+    error.code === "PRECONDITION_FAILED"
+  ) {
+    stateOf(client).refusedMoves.set(hashKey([chain.issue, chain.node]), {
+      dropped: dropped.length,
+      seq: sentMoveSeq,
+    });
+  }
   act.done({ line, status: "refused" });
   for (const move of dropped) move.done(DROPPED);
   const drawn = drawnBy([act, ...dropped]);
@@ -1566,7 +1594,7 @@ function sendMove(
       }
     },
     (error: unknown) => {
-      refuse(client, chain, error);
+      refuse(client, chain, error, act.kind === "move" ? node.placement_seq : undefined);
       advance(client, chain);
     }
   );
@@ -1650,6 +1678,27 @@ export function pressMove(
   node: string,
   move: MovePress
 ): Promise<MoveOutcome> {
+  // Drop a press that arrives after a 412 ended the chain but before Graph holds a different
+  // placement sequence. Sending it would repeat the stale precondition and cancel the refresh.
+  const { refusedMoves } = stateOf(client);
+  if (refusedMoves.size > 0) {
+    const id = hashKey([issue, node]);
+    const refused = refusedMoves.get(id);
+    if (refused !== undefined) {
+      const seq = heldRead(client, issue)?.nodes?.find((each) => each.id === node)?.placement_seq;
+      if (seq == null || seq === refused.seq) {
+        refused.dropped += 1;
+        writeLine(
+          client,
+          { issue, node },
+          ANSWER_LINES.refused_precondition_failed,
+          refused.dropped
+        );
+        return Promise.resolve(DROPPED);
+      }
+      refusedMoves.delete(id);
+    }
+  }
   const { promise, resolve } = Promise.withResolvers<MoveOutcome>();
   const { closed, entry, row, zoomRoot } = move;
   const pending = drawPress(client, issue, node, move);
