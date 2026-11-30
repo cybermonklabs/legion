@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -223,9 +224,10 @@ Failing example: A read that waits for a lock that nobody holds.
 }
 
 // TestEachAnswerOfTheDispatchCommand runs ci-report over the probe with the stub in each of its
-// modes but store, hang and store-held (record_test.go's rows run the last two): each row holds
-// the lines, the exit status, the summary and every call, so a reporter that calls a check twice,
-// or skips one, fails every row.
+// modes but store, quote-token, hang and store-held (TestAWhyHoldsNoResultsToken runs
+// quote-token, and record_test.go's rows the last two): each row holds the lines, the exit
+// status, the summary and every call, so a reporter that calls a check twice, or skips one, fails
+// every row.
 func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
@@ -337,6 +339,79 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 			t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)
 		}
 	})
+}
+
+// TestAWhyHoldsNoResultsToken runs ci-report over the probe with the stub in mode quote-token,
+// which quotes the value of DISPATCH_RESULTS_TOKEN on standard error: each recorded check's why
+// holds "[redacted]" in its place, and no line holds the value. An empty DISPATCH_RESULTS_TOKEN
+// replaces nothing, and each why is the command's words as it printed them.
+func TestAWhyHoldsNoResultsToken(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	p := newProbe(t)
+	for _, row := range []struct {
+		name, token, quoted string
+	}{
+		{"each copy of the token in a why is [redacted]", "envoy-placeholder-results-why-91c2", redacted},
+		{"an empty token replaces nothing", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+			stub := newStub(t)
+			got := runReporter(t, binary, dir, append(stub.env("quote-token"), envVar(resultsToken, row.token)), p.args(stub.path)...)
+			if got.code != 1 {
+				t.Errorf("exit %d, want 1; stderr:\n%s", got.code, got.stderr)
+			}
+			expectLines(t, got.stdout, p.answered(1, quotedTokenBefore+row.quoted+quotedTokenAfter+"\n"+quotedTokenRefusal))
+			calls := stub.calls(t)
+			if !slices.EqualFunc(calls, p.wantCalls(t, commit), equalCall) {
+				t.Errorf("the stub got %+v\nwant the probe's calls", calls)
+			}
+			for _, c := range calls {
+				if c.token != row.token {
+					t.Errorf("a call held DISPATCH_RESULTS_TOKEN %q, want %q", c.token, row.token)
+				}
+			}
+			if row.token != "" && strings.Contains(got.stdout, row.token) {
+				t.Errorf("a line holds the token %q:\n%s", row.token, got.stdout)
+			}
+		})
+	}
+}
+
+// TestALineItCannotWriteExits1 runs ci-report over the probe with standard output a file open for
+// reading alone, so the write of the first line fails after the first check's call stored its
+// result: the run ends there with exit 1, since exit 2 says that no call was made, no later check
+// gets a call, and the last line on stderr names the check and counts the result written.
+func TestALineItCannotWriteExits1(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	p := newProbe(t)
+	dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+	stub := newStub(t)
+	readOnly, err := os.Open(p.report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	cmd := reporter(binary, dir, stub.env("store"), p.args(stub.path)...)
+	var stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = readOnly, &stderr
+	var exitError *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exitError) {
+		t.Fatal(err)
+	}
+	if code := cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("exit %d, want 1; stderr:\n%s", code, stderr.String())
+	}
+	expectCalls(t, stub, p.wantCalls(t, commit)[:1])
+	said := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+	last := said[len(said)-1]
+	if !strings.HasPrefix(last, prefix+recordedChecks[0]+": the line cannot be written: ") ||
+		!strings.HasSuffix(last, "; no later check gets a call; 1 results written, 0 calls failed") {
+		t.Errorf("the last line on stderr is %q; want it to name %s, the failed write and the 1 result written", last, recordedChecks[0])
+	}
 }
 
 // TestAnInputItCannotReadWritesNoResult holds ci-report to exit 2 with no call, and no line, for
@@ -572,6 +647,11 @@ func TestTheArguments(t *testing.T) {
 		// with … is refused by notes.CheckSet" shows, so exit status 2 names it.
 		if want := "that is over a bound of the spec set"; !strings.Contains(statuses, want) {
 			t.Errorf("exit status 2 does not name a set over a bound (%q):\n%s", want, got.stderr)
+		}
+		// A line that cannot be written exits 1 after a call stored its result, as
+		// TestALineItCannotWriteExits1 shows, so exit status 1 names it.
+		if want := "  1  a call of the dispatch command failed, or a line could not be written on standard\n"; !strings.Contains(statuses, want) {
+			t.Errorf("exit status 1 does not name a line that could not be written (%q):\n%s", want, got.stderr)
 		}
 		// R7: a commit holds one answer, so the help never says that a later result decides it.
 		if want := "At one commit, a pass and a failure of one check make its state unknown,\nand a later pass does not end the report of the failure (R7)."; !strings.Contains(got.stderr, want) || strings.Contains(got.stderr, "newest") {

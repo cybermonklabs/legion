@@ -192,10 +192,13 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		}
 	}
 	build, report := steps[0], steps[1]
+	// The job input is the name of the job's check run, which Dispatch compares with each check's
+	// job, so it has no default: github.job is the job's id, which a job's `name:` replaces in the
+	// name of its check run.
 	for name, want := range map[string]struct {
 		required bool
 		dflt     string
-	}{"report": {required: true}, "project": {required: true}, "job": {dflt: "${{ github.job }}"}} {
+	}{"report": {required: true}, "project": {required: true}, "job": {required: true}} {
 		if got, ok := action.Inputs[name]; !ok || got.Required != want.required || got.Default != want.dflt {
 			t.Errorf("input %s: %+v (held %v), want required %v and default %q", name, got, ok, want.required, want.dflt)
 		}
@@ -240,8 +243,7 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		"PATH=" + fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"CI_REPORT_BINARY=" + binary, "CI_REPORT_AGENT_SECRETS=" + filepath.Join(fakes, "agent-secrets")})
 
-	// runAction runs both steps in a new checkout with the inputs given, github.job being
-	// go-checks, and the stub in mode.
+	// runAction runs both steps in a new checkout with the inputs given, and the stub in mode.
 	runAction := func(t *testing.T, mode string, inputs map[string]string) actionRun {
 		t.Helper()
 		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
@@ -339,7 +341,7 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 
 	t.Run("the step builds both commands, reports the job's checks under the result grant and keeps each line", func(t *testing.T) {
 		t.Parallel()
-		run := runAction(t, "store", map[string]string{"report": p.report, "project": "ACME"})
+		run := runAction(t, "store", map[string]string{"report": p.report, "project": "ACME", "job": job})
 		wantGo := [][]string{
 			{"build", "-o", bin(run, "agent-secrets"), "./packages/envoy/cmd/cipher"},
 			{"build", "-o", bin(run, "ci-report"), "./packages/envoy/cmd/ci-report"},
@@ -362,7 +364,7 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		}
 	})
 
-	t.Run("the job input names the job whose checks the step reports", func(t *testing.T) {
+	t.Run("the job input, the name of the job's check run, names the checks the step reports", func(t *testing.T) {
 		t.Parallel()
 		run := runAction(t, "store", map[string]string{"report": p.report, "project": "ACME", "job": "web-checks"})
 		if want := wantGrant(run, "web-checks"); !slices.Equal(run.grantArgs, want) {
@@ -380,9 +382,25 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		heldThePlaceholder(t, run.calls)
 	})
 
+	// The runner holds no input of a composite action to `required`, so a step that leaves the
+	// job input out runs the reporter with an empty --job, which it refuses before any call.
+	t.Run("a step that leaves the job input out fails before any call", func(t *testing.T) {
+		t.Parallel()
+		run := runAction(t, "store", map[string]string{"report": p.report, "project": "ACME"})
+		if run.reportCode != 2 {
+			t.Errorf("step report exits %d, want 2; stderr:\n%s", run.reportCode, run.stderr)
+		}
+		if want := wantGrant(run, ""); !slices.Equal(run.grantArgs, want) {
+			t.Errorf("agent-secrets got %q, want %q", run.grantArgs, want)
+		}
+		if !strings.Contains(run.stderr, "ci-report: --job is required\n") || run.jsonl != "" || len(run.calls) != 0 {
+			t.Errorf("stderr %q, file %q and %d calls; want --job refused, no line and no call", run.stderr, run.jsonl, len(run.calls))
+		}
+	})
+
 	t.Run("a write the airlock refused fails the step and keeps the lines", func(t *testing.T) {
 		t.Parallel()
-		run := runAction(t, "refuse", map[string]string{"report": p.report, "project": "ACME"})
+		run := runAction(t, "refuse", map[string]string{"report": p.report, "project": "ACME", "job": job})
 		if run.reportCode != 1 {
 			t.Errorf("step report exits %d, want 1", run.reportCode)
 		}
@@ -391,7 +409,7 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 
 	t.Run("a write after the grant's end fails the step, and its line names the end", func(t *testing.T) {
 		t.Parallel()
-		run := runAction(t, "ends-after-first", map[string]string{"report": p.report, "project": "ACME"})
+		run := runAction(t, "ends-after-first", map[string]string{"report": p.report, "project": "ACME", "job": job})
 		if run.reportCode != 1 {
 			t.Errorf("step report exits %d, want 1", run.reportCode)
 		}
@@ -403,17 +421,14 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 var expression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 
 // resolve is value with each expression replaced as the runner replaces it for this test: an
-// input by the value given, or by the input's default, and github.job by go-checks. Any other
-// expression fails the test, since the test would then not know what the step gets.
+// input by the value given, or by the input's default, which is empty when the input declares
+// none. Any other expression fails the test, since the test would then not know what the step
+// gets.
 func resolve(t *testing.T, value string, action compositeAction, inputs map[string]string) string {
 	t.Helper()
 	return expression.ReplaceAllStringFunc(value, func(match string) string {
 		name := expression.FindStringSubmatch(match)[1]
-		switch {
-		case name == "github.job":
-			return job
-		case strings.HasPrefix(name, "inputs."):
-			input := strings.TrimPrefix(name, "inputs.")
+		if input, ok := strings.CutPrefix(name, "inputs."); ok {
 			if given, ok := inputs[input]; ok {
 				return given
 			}

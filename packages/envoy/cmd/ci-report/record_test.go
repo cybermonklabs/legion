@@ -55,7 +55,8 @@ func TestACommandWhoseChildHoldsItsOutputIsReadAfterTheWaitDelay(t *testing.T) {
 
 // The command gets the reporter's environment less GitHub's OIDC token request, and every other
 // variable as it is, the result grant's placeholder among them; the environment it read is as it
-// was, element by element, since callEnv shares its backing array with the caller.
+// was, element by element, since callEnv deletes from a clone of it: slices.DeleteFunc on the
+// caller's own slice would move the kept variables forward and zero the tail of that slice.
 func TestTheCommandGetsNoOIDCRequest(t *testing.T) {
 	t.Parallel()
 	environ := slices.Concat([]string{"PATH=/usr/bin", "DISPATCH_RESULTS_TOKEN=placeholder", "ACTIONS_ID_TOKEN_REQUEST=other"}, oidcEnv)

@@ -48,7 +48,10 @@
 // answer said whether Dispatch stored the result (a 2xx that names no key back among them,
 // whatever it holds), is a failed call whose why names the code, and it is never read as a stored
 // result: it may be stored, and a second run of the step is safe, since Dispatch keeps each
-// result.
+// result. Each why holds "[redacted]", the dispatch command's own mark for a token it took out of a
+// text, in place of each copy of the value of DISPATCH_RESULTS_TOKEN, the result grant's
+// placeholder, that the command printed (withoutToken): the runner masks the placeholder in the
+// log alone, and the action keeps each line in a file too.
 //
 // The action runs it under `agent-secrets result-grant`, which trades the job's own GitHub token
 // for the placeholder of a result grant and gives it to the reporter's environment, and so to
@@ -78,12 +81,13 @@
 // "ci-report: ", ending with "<n> checks of <dir> at <sha> name job <job>; <n> results written,
 // <n> calls failed".
 //
-// It exits as help names: 0 when each call stored its result, 1 when a call failed, and 2, with
-// no call, for arguments it does not take, a commit it cannot read, a spec directory or a report
-// it cannot read, and a tree that Judge refuses or that is over notes.CheckSet's or
-// notes.MaxFileSize's bound, which never reaches Judge. For a refused tree it writes each problem
-// with its file and line, the first one first, as Dispatch names that first one when it refuses a
-// result of the tree.
+// It exits as help names: 0 when each call stored its result, 1 when a call failed or a line could
+// not be written, and 2, with no call, for arguments it does not take, a commit it cannot read, a
+// spec directory or a report it cannot read, and a tree that Judge refuses or that is over
+// notes.CheckSet's or notes.MaxFileSize's bound, which never reaches Judge. A line that cannot be
+// written ends the run: each result stored before it stays stored, and no later check gets a call.
+// For a refused tree it writes each problem with its file and line, the first one first, as
+// Dispatch names that first one when it refuses a result of the tree.
 package main
 
 import (
@@ -125,7 +129,8 @@ and a later pass does not end the report of the failure (R7).
 
 Exit status:
   0  each call stored its result, or no check of the job had a test that ran
-  1  a call of the dispatch command failed
+  1  a call of the dispatch command failed, or a line could not be written on standard
+     output: each result stored before it stays stored, and no later check gets a call
   2  no call was made: an argument it does not take, or a commit, a spec directory, a report
      or a tree of spec files that it cannot read, that is over a bound of the spec set, or
      that the graph logic refuses`
@@ -195,7 +200,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	planned := planReports(tree, *job, ran)
 	calls := caller{cli: cli, project: *project, commit: commit, env: callEnv(os.Environ()), bound: callBound, waitDelay: callWaitDelay}
-	written, failed := 0, 0
+	written, failed, token := 0, 0, os.Getenv(resultsToken)
 	for _, p := range planned {
 		l := checkLine{Check: p.Check, Test: p.Test, Outcome: p.Outcome, Why: p.Why}
 		if recorded(p.Outcome) {
@@ -210,9 +215,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 				failed++
 			}
 		}
+		l.Why = withoutToken(l.Why, token)
 		if err := writeLine(stdout, l); err != nil {
-			say(stderr, "%s: %s", p.Check, err)
-			return 2
+			say(stderr, "%s: the line cannot be written: %s; no later check gets a call; %d results written, %d calls failed", p.Check, err, written, failed)
+			return 1
 		}
 	}
 	say(stderr, "%d checks of %s at %s name job %s; %d results written, %d calls failed", len(planned), dir, commit, *job, written, failed)
@@ -448,6 +454,24 @@ func (c caller) record(p Planned) (code int, id, why string, stored bool) {
 // printed is what the command printed on both streams, its warnings on standard error first.
 func printed(stderr, stdout string) string {
 	return strings.TrimSpace(strings.TrimSpace(stderr) + "\n" + strings.TrimSpace(stdout))
+}
+
+// resultsToken names the variable that holds the result grant's placeholder, which the reporter
+// hands to each dispatch command in its environment, and with which the command writes.
+const resultsToken = "DISPATCH_RESULTS_TOKEN"
+
+// redacted is what a why holds in place of the value of resultsToken: the dispatch command's own
+// mark for a token it took out of a text (REDACTED in packages/envoy-client/src/excerpt.ts).
+const redacted = "[redacted]"
+
+// withoutToken is why with redacted in place of each copy of token, the value of resultsToken.
+// An empty token is why as it is: an empty text is no credential, and strings.ReplaceAll would
+// put redacted between every two characters.
+func withoutToken(why, token string) string {
+	if token == "" {
+		return why
+	}
+	return strings.ReplaceAll(why, token, redacted)
 }
 
 // airlockRefusal is what the reporter reads of the line {"airlock_refused":{"status","code",

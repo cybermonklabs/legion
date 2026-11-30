@@ -53,6 +53,7 @@ answer-lost) echo '{"landed_without_answer":"` + answerLost + `"}'; exit 0 ;;
 no-id) echo '{"landed_without_answer":""}'; exit 0 ;;
 unknown) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 1 ;;
 unknown-exit-0) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 0 ;;
+quote-token) printf '%s%s%s\n' ` + shellWord(quotedTokenBefore) + ` "$DISPATCH_RESULTS_TOKEN" ` + shellWord(quotedTokenAfter) + ` >&2; printf '%s\n' ` + shellWord(quotedTokenRefusal) + `; exit 1 ;;
 hang) sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & exec sleep 3600 ;;
 store-held) sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & ;;
 esac
@@ -99,6 +100,9 @@ EOF
 //   - no-id: {"landed_without_answer":""}; exit 0;
 //   - unknown: {"write_outcome_unknown":"ECONNRESET"}, a write that went out and got no answer;
 //     exit 1; unknown-exit-0 the same line with exit 0;
+//   - quote-token: a line on standard error that quotes the value of DISPATCH_RESULTS_TOKEN
+//     between quotedTokenBefore and quotedTokenAfter, as a command that did not redact it would,
+//     then Dispatch's refusal quotedTokenRefusal on standard output; exit 1;
 //   - hang: a line on standard error before any other work, then the call's files and a child that
 //     holds the output open and does not end, and the stub itself does not end either, as a
 //     command that hangs;
@@ -107,7 +111,7 @@ EOF
 //
 // Each child that holds the output writes its own pid to <n>.held, so a stub ended at any point
 // leaves none that is not named there, and newStub's cleanup kills each one named.
-const stubModes = "store refuse grant-ended ends-after-first grant-refused grant-ended-unknown tunnel-unknown tunnel-503 tunnel-407-other landed answer-lost no-id unknown unknown-exit-0 hang store-held"
+const stubModes = "store refuse grant-ended ends-after-first grant-refused grant-ended-unknown tunnel-unknown tunnel-503 tunnel-407-other landed answer-lost no-id unknown unknown-exit-0 quote-token hang store-held"
 
 // airlockLine is the line the real command prints for a refusal of the airlock proxy before the
 // write left it: {"airlock_refused":{"status","code","said"}}, with the answer's status, the
@@ -155,6 +159,15 @@ const tunnelRefused503Line = "AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused 
 // inside an open tunnel, before the write left it: "<code>: <words>; nothing was stored", with the
 // airlock's words of dispatch-job-result.test.ts.
 const grantRefusedLine = "GRANT_NOT_LIVE: airlock: grant is expired, revoked, or its session ended (answer 7f3a); nothing was stored"
+
+// quotedTokenBefore and quotedTokenAfter are the words around the value of
+// DISPATCH_RESULTS_TOKEN on the line the stub's quote-token mode prints on standard error, and
+// quotedTokenRefusal the refusal it prints on standard output.
+const (
+	quotedTokenBefore  = "warning: the request carried the credential "
+	quotedTokenAfter   = " and Dispatch refused it"
+	quotedTokenRefusal = "UNAUTHORIZED: the results token was refused; nothing was stored"
+)
 
 // answerLost is the code that the dispatch command gives a write whose 2xx it got and whose body
 // it could not read: the client's own code, DISPATCH_ANSWER_LOST in

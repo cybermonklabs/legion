@@ -160,17 +160,23 @@ type result struct {
 	stdout, stderr string
 }
 
-// runReporter runs binary with args in dir, with this process's environment less any
-// AGENT_SECRETS_MACHINE_IDENTITY, which the action sets and the command must not, GITHUB_SHA set
-// to otherSHA, GitHub's OIDC token request (oidcEnv) set, and env added.
-func runReporter(t *testing.T, binary, dir string, env []string, args ...string) result {
-	t.Helper()
+// reporter is the command that runs binary with args in dir, with this process's environment less
+// any AGENT_SECRETS_MACHINE_IDENTITY, which the action sets and the command must not, GITHUB_SHA
+// set to otherSHA, GitHub's OIDC token request (oidcEnv) set, and env added.
+func reporter(binary, dir string, env []string, args ...string) *exec.Cmd {
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		return strings.HasPrefix(variable, "AGENT_SECRETS_MACHINE_IDENTITY=")
 	})
 	cmd.Env = slices.Concat(cmd.Env, []string{"GITHUB_SHA=" + otherSHA}, oidcEnv, env)
+	return cmd
+}
+
+// runReporter runs the reporter command with binary, dir, env and args, and answers what it did.
+func runReporter(t *testing.T, binary, dir string, env []string, args ...string) result {
+	t.Helper()
+	cmd := reporter(binary, dir, env, args...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
