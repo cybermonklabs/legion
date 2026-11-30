@@ -887,6 +887,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository = w.queueMergeState, w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	// A review step's verdict and a check state the engine records ask the writer of
+	// legion-verdict for a write on the head they name, before the same fact's merge-state read
+	// (workflow's askVerdictWrite); a runtime with no writer asks nothing (queueVerdictWrite).
+	engineCfg.WriteVerdict = w.queueVerdictWrite
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch

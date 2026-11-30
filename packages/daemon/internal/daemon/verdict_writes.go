@@ -508,8 +508,9 @@ func rateLimited(err error) bool {
 // the writers' sweep's ask, failure over another writer's run or status there (writeDecided). It
 // writes only on a repository its verdict_repositories names, under the name a record keeps or the
 // one GitHub serves it under now (verdictEntry), and on every legion/<KEY> head there, of whatever
-// project: a Legion head holds no success here until its steps are read, and another project's
-// issue head holds no verdict here at all (decideVerdict). It creates its own check run or turns
+// project: a Legion head of this project's issue holds success only where its checks and its
+// review steps' verdicts pass it there (legionInputs), and another project's issue head holds no
+// verdict here at all (decideVerdict). It creates its own check run or turns
 // each run of the App to the head's conclusion, the runs its record holds among them, and writes
 // its conclusion over each status of the App its record does not hold (spec R19, writeDecided). A
 // run this daemon wrote stands only while the head's verdict does: a write a fact asks for on a head

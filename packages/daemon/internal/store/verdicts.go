@@ -94,9 +94,10 @@ const (
 	VerdictChanges = verdict.ReviewerChanges
 )
 
-// Verdict is one verdict a session gave on a pull request at a head: the side reviewer a controller
-// named on a head no Legion issue owns. The newest verdict on a pull request and head stands
-// (VerdictTx).
+// Verdict is one verdict a session gave on a pull request at a head: the agent of a review step of
+// a Legion issue's task on its issue's head, or the side reviewer a controller named on a head no
+// Legion issue owns. The newest verdict on a pull request and head stands (VerdictTx), and of a
+// Legion issue's step the newest verdict of that step (StepVerdictTx).
 type Verdict struct {
 	// ID is the row's own id, which the store fills.
 	ID         int64
@@ -105,9 +106,16 @@ type Verdict struct {
 	Head       string
 	// Issue is the Legion issue whose head it is, empty for a pull request no Legion issue owns:
 	// the writer reads a side reviewer's verdict only from a row of no issue.
-	Issue   string
+	Issue string
+	// Task and Step are the review step of Issue's task whose agent gave the verdict: the task's id
+	// and the step's place in it, from 1 (workflow's StepID keys a step's record by the same two;
+	// migration 20261130095357_verdict_step). A Legion issue's verdict names both, and a verdict on
+	// a head no Legion issue owns names neither: "" and 0, stored as null.
+	Task    string
+	Step    int
 	Verdict VerdictWord
-	// Session is the side reviewer's session that gave the verdict.
+	// Session is the claim of the step's agent, or the side reviewer's session, that gave the
+	// verdict.
 	Session string
 	// RecordedAt is when the daemon recorded the verdict.
 	RecordedAt time.Time
@@ -297,7 +305,8 @@ func SideReviewerTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository
 }
 
 // RecordVerdictTx records a session's verdict on a pull request at a head and answers the row's
-// id.
+// id. A Legion issue's verdict names the step it is of, and a verdict no Legion issue owns names
+// none, or the write refuses it.
 func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	what := fmt.Sprintf("the verdict on %s#%d at %s", v.Repository, v.Number, v.Head)
 	if err := validPullRequestRow(what, v.Repository, v.Number, v.Head, v.RecordedAt); err != nil {
@@ -309,29 +318,57 @@ func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	if v.Session == "" {
 		return 0, fmt.Errorf("%s needs the session that gave it", what)
 	}
-	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, issue, verdict, session, recorded_at)
-		values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-		v.Repository.String(), v.Number, v.Head, v.Issue, string(v.Verdict), v.Session, v.RecordedAt)
+	if named := v.Task != "" || v.Step != 0; v.Issue != "" && (v.Task == "" || v.Step < 1) || v.Issue == "" && named {
+		return 0, fmt.Errorf("%s names the step %q/%d for the issue %q: a Legion issue's verdict names the task and the step, from 1, of its review step, and a verdict no Legion issue owns names no step",
+			what, v.Task, v.Step, v.Issue)
+	}
+	var task, step any
+	if v.Issue != "" {
+		task, step = v.Task, v.Step
+	}
+	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, issue, task, step, verdict, session, recorded_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+		v.Repository.String(), v.Number, v.Head, v.Issue, task, step, string(v.Verdict), v.Session, v.RecordedAt)
 }
 
-// VerdictTx is the newest verdict on a pull request at a head, and whether any row records one.
-func VerdictTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int, head string) (Verdict, bool, error) {
+// verdictColumns are the columns scanVerdict reads, in its order: a row of no step, the side
+// reviewer's or one the release before this one wrote, reads its task and step as "" and 0.
+const verdictColumns = `id, repository, number, head, issue, coalesce(task, ''), coalesce(step, 0), verdict, session, recorded_at`
+
+// scanVerdict reads the row the query answers (verdictColumns), and whether it answers one; what
+// names the verdict in a failure.
+func scanVerdict(row pgx.Row, what string) (Verdict, bool, error) {
 	var v Verdict
 	var stored, word string
-	err := tx.QueryRow(ctx, `select id, repository, number, head, issue, verdict, session, recorded_at
-		from verdicts where lower(repository) = lower($1) and number = $2 and head = $3 order by id desc limit 1`,
-		repository.String(), number, head).Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Issue, &word, &v.Session, &v.RecordedAt)
+	err := row.Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Issue, &v.Task, &v.Step, &word, &v.Session, &v.RecordedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Verdict{}, false, nil
 	}
 	if err != nil {
-		return Verdict{}, false, fmt.Errorf("read the verdict on %s#%d at %s: %w", repository, number, head, err)
+		return Verdict{}, false, fmt.Errorf("read %s: %w", what, err)
 	}
 	v.Verdict = VerdictWord(word)
 	if v.Repository, err = parseRepository("verdicts", v.ID, stored); err != nil {
 		return Verdict{}, false, err
 	}
 	return v, true, nil
+}
+
+// VerdictTx is the newest verdict on a pull request at a head, of any step or none, and whether
+// any row records one.
+func VerdictTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int, head string) (Verdict, bool, error) {
+	return scanVerdict(tx.QueryRow(ctx, `select `+verdictColumns+`
+		from verdicts where lower(repository) = lower($1) and number = $2 and head = $3 order by id desc limit 1`,
+		repository.String(), number, head), fmt.Sprintf("the verdict on %s#%d at %s", repository, number, head))
+}
+
+// StepVerdictTx is the newest verdict of the review step at place step of task on a pull request
+// at a head, and whether any row records one.
+func StepVerdictTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int, head, task string, step int) (Verdict, bool, error) {
+	return scanVerdict(tx.QueryRow(ctx, `select `+verdictColumns+`
+		from verdicts where lower(repository) = lower($1) and number = $2 and head = $3 and task = $4 and step = $5
+		order by id desc limit 1`, repository.String(), number, head, task, step),
+		fmt.Sprintf("the verdict of step %d of task %s on %s#%d at %s", step, task, repository, number, head))
 }
 
 // RecordVerdictWriteTx records one check run or commit status the daemon wrote and answers the

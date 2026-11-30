@@ -86,8 +86,9 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		State: "changes_requested", RecordedAt: minute(2)}
 	firstNamed := SideReviewer{Repository: widgets, Number: 42, Head: "h2", Session: "ses-first", RecordedAt: minute(6)}
 	namedAgain := SideReviewer{Repository: widgets, Number: 42, Head: "h2", Session: "ses-second", RecordedAt: minute(5)}
-	// LEGION-7's verdict at h5, of a Legion issue's head: the store keeps the issue it names.
-	legionVerdict := Verdict{Repository: widgets, Number: 7, Head: "h5", Issue: "LEGION-7", Verdict: VerdictApprove,
+	// LEGION-7's verdict at h5, of a Legion issue's head: the store keeps the issue it names and the
+	// review step of its task whose agent gave it.
+	legionVerdict := Verdict{Repository: widgets, Number: 7, Head: "h5", Issue: "LEGION-7", Task: "default", Step: 4, Verdict: VerdictApprove,
 		Session: "ses-reviewer", RecordedAt: minute(7)}
 	sideApproval := Verdict{Repository: widgets, Number: 42, Head: "h2", Verdict: VerdictApprove, Session: "ses-second",
 		RecordedAt: minute(9)}
@@ -369,6 +370,21 @@ func TestTheVerdictTableWritesRefuseAnIncompleteRow(t *testing.T) {
 			v.Head = ""
 			return RecordVerdictTx(ctx, tx, v)
 		}, "head"},
+		{"a Legion issue's verdict that names no step", func(tx pgx.Tx) (int64, error) {
+			v := verdict
+			v.Issue, v.Task = "ACME-1", "default"
+			return RecordVerdictTx(ctx, tx, v)
+		}, "step"},
+		{"a Legion issue's verdict that names no task", func(tx pgx.Tx) (int64, error) {
+			v := verdict
+			v.Issue, v.Step = "ACME-1", 4
+			return RecordVerdictTx(ctx, tx, v)
+		}, "step"},
+		{"a verdict of no issue that names a step", func(tx pgx.Tx) (int64, error) {
+			v := verdict
+			v.Task, v.Step = "default", 4
+			return RecordVerdictTx(ctx, tx, v)
+		}, "step"},
 		{"a write of no repository", func(tx pgx.Tx) (int64, error) {
 			w := written
 			w.Repository = ghrepo.Repository{}
@@ -415,5 +431,80 @@ func TestTheVerdictTableWritesRefuseAnIncompleteRow(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write %s: %v", tc.row, err)
 		}
+	}
+}
+
+// Each review step of a Legion issue's task gives its own verdict at a head (spec R5), and the
+// writer reads the newest verdict of each step at the head it decides (StepVerdictTx): the newest
+// row of that step at that head, whatever another step, another head or a verdict of no issue
+// says, and none for a step that gave none there. The read of the newest verdict at a head of any
+// step (VerdictTx) still answers a side reviewer's verdict, of no step, from the row it wrote, and
+// a row written with neither column, as the release before this one writes it, reads as a verdict
+// of no step.
+func TestEachReviewStepsVerdictIsReadByItsStep(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	widgets := ghrepo.MustParse("acme/widgets")
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	given := func(head, task string, step int, word VerdictWord, session string) Verdict {
+		v := Verdict{Repository: widgets, Number: 42, Head: head, Verdict: word, Session: session, RecordedAt: at}
+		if task != "" {
+			v.Issue, v.Task, v.Step = "ACME-1", task, step
+		}
+		return v
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, v := range []Verdict{
+			given("h1", "default", 4, VerdictChanges, "reviewer"),
+			given("h1", "default", 4, VerdictApprove, "reviewer"),
+			given("h1", "default", 5, VerdictChanges, "architect"),
+			given("h2", "default", 5, VerdictApprove, "architect"),
+			given("h1", "", 0, VerdictApprove, "ses-side"),
+		} {
+			if _, err := RecordVerdictTx(ctx, tx, v); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `insert into verdicts (repository, number, head, issue, verdict, session, recorded_at)
+			values ('acme/widgets', 43, 'h1', '', 'approve', 'ses-old', $1)`, at); err != nil {
+			return err
+		}
+		for _, tc := range []struct {
+			head    string
+			step    int
+			want    VerdictWord
+			session string
+		}{
+			{"h1", 4, VerdictApprove, "reviewer"},
+			{"h1", 5, VerdictChanges, "architect"},
+			{"h2", 5, VerdictApprove, "architect"},
+			{"h2", 4, "", ""},
+		} {
+			v, found, err := StepVerdictTx(ctx, tx, ghrepo.MustParse("Acme/Widgets"), 42, tc.head, "default", tc.step)
+			if err != nil {
+				return err
+			}
+			if found != (tc.want != "") || v.Verdict != tc.want || v.Session != tc.session || found && (v.Issue != "ACME-1" || v.Task != "default" || v.Step != tc.step) {
+				t.Errorf("the verdict of step %d at %s = %+v (found %v), want %q by %q", tc.step, tc.head, v, found, tc.want, tc.session)
+			}
+		}
+		side, found, err := VerdictTx(ctx, tx, widgets, 42, "h1")
+		if err != nil {
+			return err
+		}
+		if !found || side.Session != "ses-side" || side.Task != "" || side.Step != 0 {
+			t.Errorf("the newest verdict at h1 = %+v (found %v), want the side reviewer's, of no step", side, found)
+		}
+		old, found, err := VerdictTx(ctx, tx, widgets, 43, "h1")
+		if err != nil {
+			return err
+		}
+		if !found || old.Session != "ses-old" || old.Task != "" || old.Step != 0 {
+			t.Errorf("a row written with no step reads %+v (found %v), want a verdict of no step", old, found)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the store: %v", err)
 	}
 }

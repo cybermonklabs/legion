@@ -131,6 +131,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
 	}},
+	// The step-verdicts entry's row (contract_20261130095336_step-verdicts.go): a reviewer whose
+	// claim is served below it sends the tester's words, which the daemon takes as the reviewer's
+	// two; the Design's table predates the entry.
+	{row: "A stale reviewer's pass and fail", compares: []comparisonSite{
+		comparedIn("internal/api/review_verdict.go", "reviewerVerdictOf", "contract < entryNumber(stepVerdictsContract)"),
+	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.
 	{row: "The roll edge", compares: []comparisonSite{

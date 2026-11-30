@@ -1489,11 +1489,16 @@ type HandoffComplete struct {
 	// at all, so a fact reaching the workflow always names a run.
 	Generation uint64
 	Summary    string
-	Verdict    string
+	// Verdict is the tester's pass or fail, or the verdict of the agent of a review step, approve
+	// or changes, on the head Commit names; empty for every other role's completion. A reviewer on
+	// a daemon contract before the reviewer's verdict sends that contract's pass and fail, which
+	// the route reads as approve and changes (api's reviewerVerdictOf), so the workflow reads a
+	// review step's two words alone.
+	Verdict string
 	// Commit is the commit the completion reports: for the planner, the implementer's implementing
 	// round, the tester and the reviewer the head their handoff record names, empty where a
-	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
-	// stand on.
+	// planner's or a tester's record names none (the route refuses a review step's verdict that
+	// names no commit, VERDICT_COMMIT_REQUIRED); and the commit retro and merging stand on.
 	Commit string
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the route read it back from Dispatch and held it to
@@ -1523,11 +1528,31 @@ type HandoffComplete struct {
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
 
+// ReviewVerdict is the verdict of the agent of a review step of an issue's task on the head its
+// pull request moved to after that step passed (`POST /legion/v1/review-verdict`,
+// api/review_verdict.go): Claim is the caller's claim, which the workflow holds to the agent the
+// step's record names, Commit the head the verdict is on, Verdict approve or changes, and Summary
+// the agent's two sentences. It is no completion and no handoff: the workflow records it as that
+// step's verdict at Commit, and it moves no phase.
+type ReviewVerdict struct {
+	Issue   string
+	Claim   claim.Token
+	Verdict string
+	Commit  string
+	Summary string
+}
+
+func (f ReviewVerdict) namedIssue() (string, bool) { return f.Issue, true }
+
 // BackwardMove asks the workflow to return to an earlier phase. By, Generation and Entry are the
 // architect's request from accepting (Requester claim.RoleArchitect, api's phaseBackward): the
 // claim of the architect, the issue's generation and the run of the step the issue stood in
 // (record.Store.OpenStep) as its route read them, which the workflow judges again under the fact
-// lock (ArchitectRequest, EnteredRequest). A phase worker's move carries none of the three.
+// lock (ArchitectRequest, EnteredRequest). Commit is that request's too: the head the owner sends
+// back, which the workflow takes only where it is the pull request's current head and records as
+// the owner's acceptance's changes there (VERDICT_HEAD_NOT_CURRENT otherwise); "" from an
+// architect's plugin before the step verdicts, which the workflow records at the current head. A
+// phase worker's move carries none of the four.
 type BackwardMove struct {
 	Issue      string
 	Requester  claim.Role
@@ -1536,6 +1561,7 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Commit     string
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
@@ -1587,12 +1613,16 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // SignOff records the architect's post-production-check approval: the claim of the architect, and
 // the issue's generation and the run of the step it stood in (record.Store.OpenStep, the run of
 // accepting) as the route read them (api's signOff), which the workflow judges again under the
-// fact lock (ArchitectRequest, EnteredRequest).
+// fact lock (ArchitectRequest, EnteredRequest). Commit is the head the owner accepts, which the
+// workflow takes only where it is the pull request's current head and records as the owner's
+// acceptance's approve there (VERDICT_HEAD_NOT_CURRENT otherwise); "" from an architect's plugin
+// before the step verdicts, which the workflow records at the current head.
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Commit     string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }

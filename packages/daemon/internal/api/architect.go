@@ -111,12 +111,17 @@ type HeldChild = record.BlockedIssue
 // PhaseBackwardRequest asks a phase worker to return its own issue to an earlier phase, or an
 // architect to return an issue it owns from accepting. An architect may own more issues than its
 // own, so it names the issue; a phase worker's grant names its own, so issue may be left out and,
-// when given, must be the grant's.
+// when given, must be the grant's. Commit is the head the architect sends back from accepting: its
+// acceptance's changes at that head, which the workflow takes only where it is the pull request's
+// current head (VERDICT_HEAD_NOT_CURRENT); an architect's plugin before the step verdicts names
+// none, and its move is recorded at the current head. A phase worker's move names none, and the
+// workflow reads none of it.
 type PhaseBackwardRequest struct {
 	GrantID string      `json:"grantId"`
 	To      phase.Phase `json:"to"`
 	Reason  string      `json:"reason"`
 	Issue   string      `json:"issue,omitempty"`
+	Commit  string      `json:"commit,omitempty"`
 }
 
 // PhaseBackwardResponse confirms the phase-backward fact committed.
@@ -138,10 +143,15 @@ type PhaseRetryRequest struct {
 // PhaseRetryResponse confirms the retry-or-escalate fact committed.
 type PhaseRetryResponse struct{}
 
-// SignOffRequest records the owning architect's acceptance of an issue in accepting.
+// SignOffRequest records the owning architect's acceptance of an issue in accepting at Commit, the
+// head it accepts: the workflow takes it only at the pull request's current head
+// (VERDICT_HEAD_NOT_CURRENT) and records it there as the owner's acceptance's approve. An
+// architect's plugin before the step verdicts names none, and its sign-off is recorded at the
+// current head.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
+	Commit  string `json:"commit,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -1509,7 +1519,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
 			intake.BackwardMove{Issue: req.Issue, Requester: claim.RoleArchitect, To: req.To, Reason: req.Reason,
-				By: architect.Claim, Generation: recorded.Generation, Entry: entry}, PhaseBackwardResponse{})
+				By: architect.Claim, Generation: recorded.Generation, Entry: entry, Commit: req.Commit}, PhaseBackwardResponse{})
 		return
 	}
 	grant, ok = s.phaseWorkerGrant(w, r, req.GrantID)
@@ -1566,7 +1576,8 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.applyFact(w, r, requestFactID("signoff"), intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry}, SignOffResponse{})
+	s.applyFact(w, r, requestFactID("signoff"), intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry,
+		Commit: req.Commit}, SignOffResponse{})
 }
 
 // closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting
