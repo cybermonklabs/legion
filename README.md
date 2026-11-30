@@ -274,3 +274,4 @@ its declared license's standard text from the SPDX License List; one whose terms
 find fails it.
 
 <!-- A scratch line for the quality report's off-switch check; this branch is never merged. -->
+<!-- A second scratch line, pushed once QUALITY_REPORT is deleted. -->
