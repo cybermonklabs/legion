@@ -53,7 +53,7 @@ import {
   parseInboxSearch,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { textSourceOf } from "../refs/text-references";
 import { type KeymapScope, takesTypedText, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -541,13 +541,19 @@ function PhoneThreadText({ thread }: { thread: MyReplyRow }): ReactNode {
   }
   return (
     // The line reaches the page with no tree: the replies read sends none, so the preview parses
-    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`).
+    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`). The reply is a comment, or on an Agent
+    // row a message, and its `kind` says only that it replied or answered, so the record a `#id`
+    // in it is read against is named by the row's kind.
     <MarkdownPreview
       className={tone}
       fullTitle
       lines={2}
       markdown={thread.reply.first_line}
-      source={textSourceOf(textSourceKind(thread.reply.kind), thread.reply.id, thread.issue?.key)}
+      source={textSourceOf(
+        thread.kind === "agent" ? "message" : "comment",
+        thread.reply.id,
+        thread.issue?.key
+      )}
       surface="inbox-phone-reply"
     />
   );
