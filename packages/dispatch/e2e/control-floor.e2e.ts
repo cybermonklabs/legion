@@ -18,7 +18,7 @@
  *
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
- * which also has a touch screen: the last row reads the rule's own condition instead.
+ * which also has a touch screen: the last row reads the floor's media conditions instead.
  */
 
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
@@ -260,36 +260,192 @@ function legacyWidth(condition: string): string {
   return condition.replace(/\(width\s*<=\s*(\d+px)\)/g, "(max-width: $1)");
 }
 
+const COARSE_FLOOR = "(max-width: 1279px) and (any-pointer: coarse)";
+const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
+const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
+
+/** The floor and the rules that adjust it. Each property identifies a rule with that selector. */
+const FLOOR_RULES = [
+  {
+    selector:
+      'button, a:not(.prose a):not(.dispatch-inline-link), input:not([type="checkbox"]):not([type="radio"]), select, textarea',
+    property: "min-height",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector:
+      '[data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *)',
+    property: "min-height",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector:
+      '[data-issue-page] [data-issue-header] :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *)',
+    property: "min-height",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: "button, a:not(.prose a):not(.dispatch-inline-link)",
+    property: "display",
+    condition: COARSE_FLOOR,
+  },
+  { selector: ".prose a", property: "padding-block", condition: COARSE_FLOOR },
+  { selector: ".dispatch-inline-link", property: "padding-block", condition: COARSE_FLOOR },
+  {
+    selector: 'label:has(input[type="checkbox"]), label:has(input[type="radio"])',
+    property: "min-height",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector:
+      "[data-node-row] button:is([data-node-bullet], .dispatch-inline-link), [data-node-words] a[data-row-reference][href]",
+    property: "min-height",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: "[data-node-row] button.dispatch-inline-link:not([data-pick-option])",
+    property: "display",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: "[data-node-row] button[data-pick-option]",
+    property: "display",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: "[data-node-words] a[data-row-reference][href]",
+    property: "display",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: "[data-inbox-row-head] a[data-inbox-owner][href]",
+    property: "min-height",
+    condition: COARSE_PHONE_FLOOR,
+  },
+  {
+    selector:
+      'html:has([data-issue-page]) [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
+    property: "display",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: 'html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *)',
+    property: "min-height",
+    condition: COARSE_FLOOR,
+  },
+] as const;
+
+/** Match minified and re-serialized selectors without losing descendant combinators. */
+function normalizeSelector(selector: string): string {
+  return selector
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\s*,\s*/g, ",")
+    .replace(/\[([\w-]+)=(["'])([\w-]+)\2\]/g, "[$1=$3]");
+}
+
+interface StyleRuleRead {
+  readonly selector: string;
+  readonly media: readonly string[];
+  readonly declarations: Readonly<Record<string, string>>;
+}
+
+function mediaPath(media: readonly string[]): string {
+  return media.join(" > ") || "(no media condition)";
+}
+
+// SLOW(>=2s): seeds an issue and loads its page to read the built stylesheets.
 test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
   const seed = await seedFloor();
   const context = await aliceWith(browser, false);
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seed.key}?issue_page=new`);
-    // Every media rule of the page's stylesheets that holds a rule setting a button's
-    // min-height to 44px: the floor, wherever the build put it.
-    const conditions = await page.evaluate(() => {
-      const found: string[] = [];
-      const visit = (rules: CSSRuleList, condition: string | null) => {
+    const properties = [
+      ...new Set([...FLOOR_RULES.map(({ property }) => property), ...FLOOR_DIMENSIONS]),
+    ];
+    const rawRules = await page.evaluate((properties) => {
+      const found: StyleRuleRead[] = [];
+      const visit = (rules: CSSRuleList, media: readonly string[]) => {
         for (const rule of rules) {
           if (rule instanceof CSSMediaRule) {
-            visit(rule.cssRules, rule.conditionText);
+            visit(rule.cssRules, [...media, rule.conditionText]);
           } else if (rule instanceof CSSStyleRule) {
-            const floor =
-              rule.style.minHeight === "44px" && /(^|,)\s*button\s*(,|$)/.test(rule.selectorText);
-            if (floor) found.push(condition ?? "");
-            if (rule.cssRules.length > 0) visit(rule.cssRules, condition);
+            const declarations: Record<string, string> = {};
+            for (const property of properties) {
+              const value = rule.style.getPropertyValue(property);
+              if (value !== "") declarations[property] = value;
+            }
+            if (Object.keys(declarations).length > 0) {
+              found.push({ selector: rule.selectorText, media, declarations });
+            }
+            if (rule.cssRules.length > 0) visit(rule.cssRules, media);
           } else if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList) {
-            visit(rule.cssRules, condition);
+            visit(rule.cssRules, media);
           }
         }
       };
-      for (const sheet of document.styleSheets) visit(sheet.cssRules, null);
+      for (const sheet of document.styleSheets) visit(sheet.cssRules, []);
       return found;
-    });
-    expect(conditions.map(legacyWidth), "the floor stands under another condition").toEqual([
-      "(max-width: 1279px) and (any-pointer: coarse)",
-    ]);
+    }, properties);
+    const rules = rawRules.map((rule) => ({
+      ...rule,
+      selector: normalizeSelector(rule.selector),
+      media: rule.media.map(legacyWidth),
+    }));
+
+    const buttonFloor = rules
+      .filter(
+        (rule) =>
+          rule.declarations["min-height"] === "44px" && /(^|,)button(,|$)/.test(rule.selector)
+      )
+      .map((rule) => mediaPath(rule.media));
+    expect
+      .soft(
+        buttonFloor,
+        `button (min-height: 44px) found under ${buttonFloor.join(", ") || "(none)"}`
+      )
+      .toEqual([COARSE_FLOOR]);
+
+    const inventory = FLOOR_RULES.map((rule) => ({
+      ...rule,
+      selector: normalizeSelector(rule.selector),
+    }));
+    for (const { selector, property, condition } of inventory) {
+      const conditions = [
+        ...new Set(
+          rules
+            .filter(
+              (rule) => rule.selector === selector && rule.declarations[property] !== undefined
+            )
+            .map((rule) => mediaPath(rule.media))
+        ),
+      ];
+      expect
+        .soft(
+          conditions,
+          `${selector} (${property}) found under ${conditions.join(", ") || "(none)"}`
+        )
+        .toEqual([condition]);
+    }
+
+    const unexpectedFloors: string[] = [];
+    for (const { selector, media, declarations } of rules) {
+      if (!media.includes(COARSE_FLOOR) && !media.includes(COARSE_PHONE_FLOOR)) continue;
+      if (
+        inventory.some(
+          (rule) => rule.selector === selector && declarations[rule.property] !== undefined
+        )
+      ) {
+        continue;
+      }
+      for (const property of FLOOR_DIMENSIONS) {
+        if (declarations[property] === "44px") {
+          unexpectedFloors.push(`${selector} (${property}: 44px) found under ${mediaPath(media)}`);
+        }
+      }
+    }
+    expect(unexpectedFloors, "unlisted 44 px floor rules").toEqual([]);
   } finally {
     await context.close();
   }
