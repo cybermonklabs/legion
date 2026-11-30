@@ -939,7 +939,8 @@ clean_smoke_main() {
 # close_smoke_cleanup is a teardown's part for a run that stopped between clean_smoke_main making
 # its branch and the merge deleting it (a merge GitHub answered with a 504, a wait that timed out, an
 # interrupt): it closes each open pull request whose branch is exactly smoke_cleanup_branch, with a
-# comment naming the run, and deletes the branch. A run that never made the branch makes no gh call
+# comment naming the run, and deletes the branch. A fork's pull request on a branch of that name is
+# not the run's (isCrossRepository), and stays open. A run that never made the branch makes no gh call
 # here, and another run's proof/clean-main-<project> is never touched. It prints one line for each
 # pull request it closed or could not close, by URL, and for the branch, and returns 1 when the pull
 # request may still be open or the branch remains. Each gh call gets 60 s. Only the listing's stdout
@@ -947,8 +948,8 @@ clean_smoke_main() {
 close_smoke_cleanup() {
   local branch=$smoke_cleanup_branch prs number url out state refused=0
   [ -n "$branch" ] || return 0
-  if prs=$(timeout 60 gh -R "$repo" pr list --state open --limit 1000 --json number,url,headRefName \
-    --jq ".[] | select(.headRefName == \"$branch\") | \"\(.number) \(.url)\""); then
+  if prs=$(timeout 60 gh -R "$repo" pr list --state open --limit 1000 --json number,url,headRefName,isCrossRepository \
+    --jq ".[] | select(.isCrossRepository == false and .headRefName == \"$branch\") | \"\(.number) \(.url)\""); then
     while read -r number url; do
       [ -n "$number" ] || continue
       if out=$(timeout 60 gh -R "$repo" pr close "$number" \
@@ -982,12 +983,13 @@ close_smoke_cleanup() {
 
 # run_pull_requests prints the number of every open pull request on the smoke repository whose
 # branch is one of this run's issue branches, the daemon's `legion/<project>-*`, so a lane running
-# beside this one is untouched; clean_smoke_main's own is close_smoke_cleanup's. The limit is far
-# above the repository's open count: gh's default of 30 is a window of the newest, and this run's
-# own can sit outside it.
+# beside this one is untouched; clean_smoke_main's own is close_smoke_cleanup's. A fork's pull
+# request on a branch of such a name is not the run's (isCrossRepository), and is left out. The
+# limit is far above the repository's open count: gh's default of 30 is a window of the newest, and
+# this run's own can sit outside it.
 run_pull_requests() {
-  gh -R "$repo" pr list --state open --limit 1000 --json number,headRefName \
-    --jq "[.[] | select(.headRefName | startswith(\"legion/$project-\")) | .number] | .[]"
+  gh -R "$repo" pr list --state open --limit 1000 --json number,headRefName,isCrossRepository \
+    --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
 }
 # close_run_pull_requests closes each of them with its branch, printing one line per pull request
 # with gh's reason on anything short of a full close, and returns 1 when a pull request stays open
