@@ -1573,12 +1573,21 @@ type plan struct {
 // none, and its addressing names no owner. GitHubDirs itself names nothing until a bundle of
 // those Apps is built, since no pod may be compared against the boot's read, so it is not what
 // this asks.
-func (p plan) appOwners(runtimeName string) func(claim.Role) []string {
+//
+// deployed is the App of each role the deployment defines: such a role's own App is the one its
+// github_app names, and an issue pod runs those roles beside Legion's. A role that acts as no App
+// (appauth.ErrRoleNotDefined) holds no bundle, so its addressing names no owner.
+func (p plan) appOwners(runtimeName string, deployed appauth.DeploymentApps) func(claim.Role) []string {
 	return func(role claim.Role) []string {
-		app := appauth.AppRoleFor(role)
+		app, err := appauth.AppRoleFor(role, deployed)
+		if err != nil {
+			return nil
+		}
 		apps := []appauth.AppRole{app}
 		if runtimeName == "kubernetes" {
-			apps = sandbox.PodAppRoles(role)
+			if apps, err = sandbox.PodAppRoles(role, deployed); err != nil {
+				return nil
+			}
 		}
 		owners, read := p.installed.Owners(app)
 		for _, other := range apps {
@@ -1910,7 +1919,7 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
 			// record — so the addressing is this runtime's one reader of it.
-			opts.GitHubCredential, opts.GH = appauth.GitHubCredential(tokens, served, cfg.RepositoryRenames, installed, left, log), gh
+			opts.GitHubCredential, opts.GH = appauth.GitHubCredential(tokens, served, cfg.RepositoryRenames, installed, left, nil, log), gh
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 		}
@@ -2396,7 +2405,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Specs: specs{
 			stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 			identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-			appOwners:   p.appOwners(cfg.Runtime.Name),
+			appOwners:   p.appOwners(cfg.Runtime.Name, nil),
 			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 			runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 			commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
