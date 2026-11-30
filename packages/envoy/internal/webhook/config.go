@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
 
@@ -31,10 +32,10 @@ type GitHubWebhook struct {
 	Secret         string
 	MentionTrigger string
 	// VerdictAppID is the verdict App's id, trimmed, from ENVOY_VERDICT_APP_ID or, while that is
-	// unset or blank, the former ENVOY_REVIEWER_APP_ID (contracts.VerdictAppSetting): the App
-	// whose verdict check runs the CI record takes (contracts.ReviewerVerdictDecision) and whose
-	// own check suites it leaves out. It is never empty: the github provider refuses a start
-	// that sets neither.
+	// unset or blank, its former name ENVOY_REVIEWER_APP_ID (envconf.Renamed): a `tester` or
+	// `architect` run counts only from that App (contracts.ReviewerVerdictDecision), and its own
+	// check suites are left out of the CI record. It is never empty: the github provider refuses a
+	// start that sets neither.
 	VerdictAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository
@@ -115,15 +116,16 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err)
 	}
-	// The verdict App's id, from ENVOY_VERDICT_APP_ID or, while that is unset or blank, the
-	// former ENVOY_REVIEWER_APP_ID, which a deployment configured before the verdict App took its
-	// name still sets. A value of the new name that is not a GitHub App's id would match no App,
-	// so no verdict would be recorded and no suite left out without a word: it refuses the start.
-	// The former name refused no value, so one of its values that is no App id starts as it did
-	// before, matching no App, and is named at WARN.
-	verdictAppID, name := contracts.VerdictAppSetting(os.Getenv, "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID")
+	// The verdict App's id, from ENVOY_VERDICT_APP_ID or, while that is unset or blank, its former
+	// name ENVOY_REVIEWER_APP_ID. A value of ENVOY_VERDICT_APP_ID that is not a GitHub App's id
+	// would match no App, so no verdict would be recorded and no suite left out without a word: it
+	// refuses the start. A value of ENVOY_REVIEWER_APP_ID that is no App id is named at WARN and
+	// matches no App, since that name is set outside this repository and its value was never
+	// checked.
+	name := envconf.Renamed(os.LookupEnv, "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID")
+	verdictAppID := strings.TrimSpace(os.Getenv(name))
 	if verdictAppID == "" {
-		return fmt.Errorf("ENVOY_VERDICT_APP_ID required when github enabled (the former ENVOY_REVIEWER_APP_ID is read while it is unset)")
+		return fmt.Errorf("ENVOY_VERDICT_APP_ID required when github enabled (ENVOY_REVIEWER_APP_ID is read while it is unset)")
 	}
 	if !contracts.IsGithubAppID(verdictAppID) {
 		if name == "ENVOY_VERDICT_APP_ID" {

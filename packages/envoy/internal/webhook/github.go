@@ -92,10 +92,11 @@ var (
 )
 
 // GitHubHandler returns the HTTP handler for GitHub webhook events, which reads its bodies against
-// bodies, the listener's one body budget. verdictAppID is the verdict App's id: the App whose
-// verdict check runs the CI record takes (contracts.ReviewerVerdictDecision) and whose own check
-// suites and `legion-verdict` runs it leaves out (contracts.VerdictAppsOwn), none when empty.
-// Each handler remembers the failed deliveries it has logged (failedDeliveries).
+// bodies, the listener's one body budget. verdictAppID is the verdict App's id: a `tester` or
+// `architect` run is recorded only from that App, no `legion-verdict` run is recorded from any App
+// (contracts.ReviewerVerdictDecision), and that App's own check suites are left out
+// (contracts.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite left
+// out. Each handler remembers the failed deliveries it has logged (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +173,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					continue
 				case contracts.VerdictUntrusted:
 					log.Printf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q pr=%s", o.CheckName, o.AppID, verdictAppID, o.Number)
+					continue
+				case contracts.VerdictAppsOwnRun:
+					log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {

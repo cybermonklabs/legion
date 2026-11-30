@@ -53,11 +53,11 @@ type ListenerEnv struct {
 	NatsReplicas  int
 	Webhooks      []string
 	ReviewerAppId *string // written only with github
-	// VerdictAppId is the verdict App's id, ENVOY_VERDICT_APP_ID: the listener records a
-	// legion-verdict, tester or architect check run only from that App, and leaves its own check
-	// suites and legion-verdict runs out of the CI record. It is optional, and written only with
-	// github and only when given; without it the listener reads ReviewerAppId's
-	// ENVOY_REVIEWER_APP_ID in its place.
+	// VerdictAppId is the verdict App's id, ENVOY_VERDICT_APP_ID: the listener records a tester or
+	// architect check run only from that App and no legion-verdict run from any App, and leaves the
+	// App's own check suites out of the CI record. It is optional, and written only with github and
+	// only when given; without it the listener reads ReviewerAppId's ENVOY_REVIEWER_APP_ID in its
+	// place.
 	VerdictAppId   *string
 	MentionTrigger *string // written only with github
 	// The sender limit as the component's inputs give it, nil for an input left unset; Check
@@ -76,8 +76,10 @@ func (e ListenerEnv) Check() error {
 	set := func(v *string) bool { return v != nil && strings.TrimSpace(*v) != "" }
 	github := WebhookOwner(e.Webhooks, "github")
 	if err := CheckOwnedInputs([]OwnedInput{
-		// The listener reads it as the verdict App's id while VerdictAppId is not given, and
-		// refuses to start without either.
+		// The listener reads it as the verdict App's id while VerdictAppId is not given. It stays
+		// required when VerdictAppId is given: a rollback to a listener older than the one that
+		// reads ENVOY_VERDICT_APP_ID needs ENVOY_REVIEWER_APP_ID, without which that listener
+		// refuses to start.
 		{Owner: github, Field: "reviewerAppId", Given: e.ReviewerAppId != nil, Set: set(e.ReviewerAppId)},
 		// The listener would fall back to a trigger of its own without it.
 		{Owner: github, Field: "mentionTrigger", Given: e.MentionTrigger != nil, Set: set(e.MentionTrigger)},

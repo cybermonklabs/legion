@@ -125,12 +125,12 @@ type bootConfig struct {
 	SpecRoots     string
 	EnvoyURL      string
 	GitHubAPIBase string
-	// VerdictAppID is DISPATCH_VERDICT_APP_ID, or the former DISPATCH_REVIEWER_APP_ID while it is
-	// unset (verdictAppID): the id of the App that writes `legion-verdict`, as the text of the
-	// number GitHub's own objects carry it as. The CI reconcile pass records a verdict check run
-	// only from that App, and leaves that App's check suites out of the record, as the listener
-	// does (ENVOY_VERDICT_APP_ID). Empty means the pass records no verdict check run and every
-	// App's completed suite.
+	// VerdictAppID is DISPATCH_VERDICT_APP_ID, or its former name DISPATCH_REVIEWER_APP_ID while it
+	// is unset (verdictAppID): the id of the App that writes `legion-verdict`, as the text of the
+	// number GitHub's own objects carry it as. The CI reconcile pass records a `tester` or
+	// `architect` check run only from that App and no `legion-verdict` run from any App, and leaves
+	// that App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
+	// means the pass records no verdict check run and every App's completed suite.
 	VerdictAppID   string
 	IdentityHeader string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience

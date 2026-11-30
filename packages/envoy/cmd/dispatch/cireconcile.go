@@ -12,26 +12,25 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // verdictAppID is the verdict App's id as a reconcile pass takes it (appIDSetting), from
-// DISPATCH_VERDICT_APP_ID or, while that is unset or blank, the former DISPATCH_REVIEWER_APP_ID
-// (contracts.VerdictAppSetting), which a deployment configured before the verdict App took its
-// name still sets. The pass compares a verdict check's App against it
-// (contracts.ReviewerVerdictDecision) and leaves that App's own check suites and `legion-verdict`
-// runs out of the record (contracts.VerdictAppsOwn). Unset it is empty: the pass then records no
-// verdict check run and every App's completed suite. A refusal names the setting the value was
-// read from.
+// DISPATCH_VERDICT_APP_ID or, while that is unset or blank, its former name
+// DISPATCH_REVIEWER_APP_ID (envconf.Renamed). The pass records a `tester` or `architect` check
+// run only from that App and no `legion-verdict` run from any App
+// (contracts.ReviewerVerdictDecision), and leaves that App's own check suites out of the record
+// (contracts.VerdictAppsOwnSuite). Unset it is empty: the pass then records no verdict check run
+// and every App's completed suite. A refusal names the setting the value was read from.
 func verdictAppID(env settingValues) (string, error) {
-	_, name := contracts.VerdictAppSetting(env.get, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
+	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	return appIDSetting(env, name, "the verdict App's numeric ID")
 }
 

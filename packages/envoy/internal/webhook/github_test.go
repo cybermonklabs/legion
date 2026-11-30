@@ -1008,10 +1008,16 @@ func TestGitHubHandlerCIRecordsObservations(t *testing.T) {
 	})
 }
 
-func TestGitHubHandlerFiltersReviewerVerdicts(t *testing.T) {
+// A `tester` or `architect` run is a verdict, which the listener records only from the verdict
+// App and from none while that App is unset; every other run is recorded from any App. No
+// `legion-verdict` run reaches the record: the verdict App's is the Legion daemon's output, left
+// out and logged, and another App's is an untrusted verdict, dropped and logged. Nothing of a check
+// run is published raw.
+func TestLegionVerdictRunsNeverReachTheListenersRecord(t *testing.T) {
 	const (
-		secret        = "s"
-		reviewerAppID = "12345"
+		secret       = "s"
+		verdictAppID = "5341240"
+		otherAppID   = "98765"
 	)
 	checkRun := func(name, appID string) string {
 		return fmt.Sprintf(`{
@@ -1028,10 +1034,16 @@ func TestGitHubHandlerFiltersReviewerVerdicts(t *testing.T) {
 			"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
 		}`, name, appID)
 	}
-	post := func(t *testing.T, handler http.HandlerFunc, body string) *httptest.ResponseRecorder {
+	// post delivers body to a handler configured with verdictApp, and answers what it recorded
+	// and what it logged; it fails the test on any publication.
+	post := func(t *testing.T, verdictApp, body string) (*mockRecorder, string) {
 		t.Helper()
+		logged := captureLog(t)
+		pub := &mockPublisher{}
+		rec := &mockRecorder{}
+		handler := GitHubHandler(secret, "@legion", verdictApp, pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
-		req.Header.Set("X-GitHub-Delivery", "d-reviewer-verdict")
+		req.Header.Set("X-GitHub-Delivery", "d-verdict")
 		req.Header.Set("X-GitHub-Event", "check_run")
 		req.Header.Set("X-Hub-Signature-256", githubSign(secret, []byte(body)))
 		rr := httptest.NewRecorder()
@@ -1039,78 +1051,66 @@ func TestGitHubHandlerFiltersReviewerVerdicts(t *testing.T) {
 		if rr.Code != 200 {
 			t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 		}
-		return rr
+		if len(pub.published) != 0 {
+			t.Fatalf("published = %+v, want nothing", pub.published)
+		}
+		return rec, logged.String()
 	}
 
 	for _, name := range []string{"tester", "architect"} {
-		t.Run("right-App "+name+" verdict is recorded without raw publication", func(t *testing.T) {
-			pub := &mockPublisher{}
-			rec := &mockRecorder{}
-			handler := GitHubHandler(secret, "@legion", reviewerAppID, pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-			post(t, handler, checkRun(name, reviewerAppID))
-
-			if len(pub.published) != 0 {
-				t.Fatalf("published = %d, want 0", len(pub.published))
-			}
-			if len(rec.calls) != 1 {
-				t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
-			}
-			if got := rec.calls[0]; got.CheckName != name || got.Conclusion != "success" {
-				t.Fatalf("unexpected recorded verdict: %+v", got)
+		t.Run("the verdict App's "+name+" is recorded", func(t *testing.T) {
+			rec, _ := post(t, verdictAppID, checkRun(name, verdictAppID))
+			if len(rec.calls) != 1 || rec.calls[0].CheckName != name || rec.calls[0].Conclusion != "success" {
+				t.Fatalf("recorded %+v, want the one %s verdict", rec.calls, name)
 			}
 		})
 	}
-
-	t.Run("wrong-App tester verdict is dropped", func(t *testing.T) {
-		pub := &mockPublisher{}
-		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", reviewerAppID, pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-		post(t, handler, checkRun("tester", "98765"))
+	t.Run("the verdict App's legion-verdict is left out", func(t *testing.T) {
+		rec, logged := post(t, verdictAppID, checkRun("legion-verdict", verdictAppID))
 		if len(rec.calls) != 0 {
-			t.Fatalf("recorder calls = %d, want 0 for wrong-App tester", len(rec.calls))
+			t.Fatalf("recorded %+v, want nothing", rec.calls)
 		}
-		if len(pub.published) != 0 {
-			t.Fatalf("published = %d, want 0 for wrong-App tester", len(pub.published))
+		if want := "ci: left out the verdict App's own legion-verdict run check_run=987654321 app_id=" + verdictAppID + " repo=sjawhar/legion sha=deadbeef pr=42"; !strings.Contains(logged, want) {
+			t.Fatalf("log %q does not hold %q", logged, want)
 		}
 	})
-
-	t.Run("missing reviewer App ID drops bare verdict", func(t *testing.T) {
-		pub := &mockPublisher{}
-		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", "", pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-		post(t, handler, checkRun("tester", reviewerAppID))
-		if len(rec.calls) != 0 {
-			t.Fatalf("recorder calls = %d, want 0 without a reviewer App ID", len(rec.calls))
-		}
-		if len(pub.published) != 0 {
-			t.Fatalf("published = %d, want 0 without a reviewer App ID", len(pub.published))
-		}
-	})
-
-	t.Run("ordinary CI check is recorded from another App", func(t *testing.T) {
-		pub := &mockPublisher{}
-		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", reviewerAppID, pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
-		post(t, handler, checkRun("unit-tests", "98765"))
-		if len(rec.calls) != 1 {
-			t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
-		}
-		if got := rec.calls[0].CheckName; got != "unit-tests" {
-			t.Fatalf("recorded check name = %q, want unit-tests", got)
-		}
-		if len(pub.published) != 0 {
-			t.Fatalf("published = %d, want 0", len(pub.published))
+	for _, name := range []string{"legion-verdict", "tester"} {
+		t.Run("another App's "+name+" is dropped", func(t *testing.T) {
+			rec, logged := post(t, verdictAppID, checkRun(name, otherAppID))
+			if len(rec.calls) != 0 {
+				t.Fatalf("recorded %+v, want nothing", rec.calls)
+			}
+			if want := fmt.Sprintf("WARN github ci verdict ignored: untrusted publisher check=%q app_id=%q expected_app_id=%q", name, otherAppID, verdictAppID); !strings.Contains(logged, want) {
+				t.Fatalf("log %q does not hold %q", logged, want)
+			}
+		})
+	}
+	for _, name := range []string{"legion-verdict", "tester"} {
+		t.Run("no "+name+" is recorded while the verdict App is unset", func(t *testing.T) {
+			rec, logged := post(t, "", checkRun(name, verdictAppID))
+			if len(rec.calls) != 0 {
+				t.Fatalf("recorded %+v, want nothing without a verdict App id", rec.calls)
+			}
+			if !strings.Contains(logged, "WARN github ci verdict dropped: ENVOY_VERDICT_APP_ID is not configured") {
+				t.Fatalf("log %q names no dropped verdict", logged)
+			}
+		})
+	}
+	t.Run("an ordinary check is recorded from another App", func(t *testing.T) {
+		rec, _ := post(t, verdictAppID, checkRun("unit-tests", otherAppID))
+		if len(rec.calls) != 1 || rec.calls[0].CheckName != "unit-tests" {
+			t.Fatalf("recorded %+v, want unit-tests", rec.calls)
 		}
 	})
 }
 
 // A check run GitHub names no pull request for is attributed by its check suite's head branch:
 // the handler records it under the pull request refs/pull/<n>/head names, and records nothing for
-// a suite on any other branch. A verdict so attributed passes the reviewer gate like any other.
+// a suite on any other branch. A verdict so attributed passes the verdict App's rule like any other.
 func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 	const (
-		secret        = "s"
-		reviewerAppID = "12345"
+		secret       = "s"
+		verdictAppID = "12345"
 	)
 	checkRun := func(t *testing.T, name, appID string, suite map[string]any) string {
 		t.Helper()
@@ -1141,11 +1141,11 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		}
 		return string(body)
 	}
-	post := func(t *testing.T, reviewerApp, body string) (*mockPublisher, *mockRecorder) {
+	post := func(t *testing.T, verdictApp, body string) (*mockPublisher, *mockRecorder) {
 		t.Helper()
 		pub := &mockPublisher{}
 		rec := &mockRecorder{}
-		handler := GitHubHandler(secret, "@legion", reviewerApp, pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler(secret, "@legion", verdictApp, pub, rec, NewBodyBudget(DefaultBodyBudget, nil))
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
 		req.Header.Set("X-GitHub-Delivery", "d-head-branch")
 		req.Header.Set("X-GitHub-Event", "check_run")
@@ -1160,7 +1160,7 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 	pullHead := map[string]any{"id": 900, "head_branch": "refs/pull/7/head"}
 
 	t.Run("a run on a pull head ref is recorded under its number", func(t *testing.T) {
-		pub, rec := post(t, reviewerAppID, checkRun(t, "unit-tests", "98765", pullHead))
+		pub, rec := post(t, verdictAppID, checkRun(t, "unit-tests", "98765", pullHead))
 		if len(rec.calls) != 1 {
 			t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
 		}
@@ -1186,7 +1186,7 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		{name: "no check suite at all", suite: nil},
 	} {
 		t.Run("a run on "+head.name+" records nothing", func(t *testing.T) {
-			pub, rec := post(t, reviewerAppID, checkRun(t, "unit-tests", "98765", head.suite))
+			pub, rec := post(t, verdictAppID, checkRun(t, "unit-tests", "98765", head.suite))
 			if n := len(rec.calls) + len(rec.suiteCalls); n != 0 {
 				t.Fatalf("recorder calls = %d, want 0: %+v", n, rec.calls)
 			}
@@ -1196,19 +1196,19 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		})
 	}
 
-	t.Run("a verdict on a pull head ref is recorded only for the review App", func(t *testing.T) {
-		_, rec := post(t, reviewerAppID, checkRun(t, "tester", reviewerAppID, pullHead))
+	t.Run("a verdict on a pull head ref is recorded only for the verdict App", func(t *testing.T) {
+		_, rec := post(t, verdictAppID, checkRun(t, "tester", verdictAppID, pullHead))
 		if len(rec.calls) != 1 {
 			t.Fatalf("recorder calls = %d, want 1", len(rec.calls))
 		}
 		if got := rec.calls[0]; got.Number != "7" || got.CheckName != "tester" {
 			t.Fatalf("recorded verdict = %+v", got)
 		}
-		if _, other := post(t, reviewerAppID, checkRun(t, "tester", "98765", pullHead)); len(other.calls) != 0 {
+		if _, other := post(t, verdictAppID, checkRun(t, "tester", "98765", pullHead)); len(other.calls) != 0 {
 			t.Fatalf("another App's verdict was recorded: %+v", other.calls)
 		}
-		if _, unset := post(t, "", checkRun(t, "tester", reviewerAppID, pullHead)); len(unset.calls) != 0 {
-			t.Fatalf("a verdict was recorded without a review App id: %+v", unset.calls)
+		if _, unset := post(t, "", checkRun(t, "tester", verdictAppID, pullHead)); len(unset.calls) != 0 {
+			t.Fatalf("a verdict was recorded without a verdict App id: %+v", unset.calls)
 		}
 	})
 }

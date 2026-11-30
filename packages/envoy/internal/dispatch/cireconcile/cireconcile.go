@@ -155,13 +155,13 @@ type Reconciler struct {
 	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
 	// later one.
 	Open func() (Writer, error)
-	// VerdictAppID is the verdict App's id, Dispatch's DISPATCH_VERDICT_APP_ID (or the former
+	// VerdictAppID is the verdict App's id, Dispatch's DISPATCH_VERDICT_APP_ID (or its former name
 	// DISPATCH_REVIEWER_APP_ID while that is unset), the App that writes `legion-verdict`. A
-	// verdict check run is recorded only when that App created it
-	// (contracts.ReviewerVerdictDecision), and its check suites and `legion-verdict` runs are no
-	// CI result: the listener leaves them out of the record (contracts.VerdictAppsOwn), and the
-	// pass leaves them out too. Unset, no verdict check is recorded at all, and the pass records
-	// every App's completed suite.
+	// `tester` or `architect` run is recorded only when that App created it, and no
+	// `legion-verdict` run is recorded from any App (contracts.ReviewerVerdictDecision). That App's
+	// check suites are no CI result: the listener leaves them out of the record
+	// (contracts.VerdictAppsOwnSuite), and the pass leaves them out too. Unset, no verdict check is
+	// recorded at all, and the pass records every App's completed suite.
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.

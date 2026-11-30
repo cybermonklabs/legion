@@ -1,21 +1,21 @@
 kind: Changed
 body: |-
-  A check run named `legion-verdict` is a verdict, as `tester` and `architect` are: the listener and
-  Dispatch's CI reconcile pass take one only from the verdict App, and none while no verdict App is
-  set. They leave that App's own `legion-verdict` runs out of a head's CI record, as they already
-  leave out its own check suites, and the listener logs
-  `ci: left out the verdict App's own legion-verdict run` for each, so the Legion daemon's own
-  verdict never settles a head or wakes a role. `ENVOY_VERDICT_APP_ID` and `DISPATCH_VERDICT_APP_ID`
-  name that App, and each reads its former name, `ENVOY_REVIEWER_APP_ID` or
-  `DISPATCH_REVIEWER_APP_ID`, while it is unset or blank; the new name wins when both are set. The
-  listener needs one of the two with the GitHub route on. A value of `ENVOY_REVIEWER_APP_ID` that
-  is no GitHub App id is logged at WARN and matches no App, as before; one of
-  `ENVOY_VERDICT_APP_ID` still refuses the start. With this upgrade, give Dispatch the same
-  verdict App id as the listener: a listener that names its App only by `ENVOY_REVIEWER_APP_ID`
-  now leaves that App's suites out, and a Dispatch with no verdict App writes them back into a
-  settled record, which publishes the head twice. The Dispatch compose file passes
-  `ENVOY_REVIEWER_APP_ID` from `compose/.env` to Dispatch as `DISPATCH_REVIEWER_APP_ID` for that
-  reason; `envoy-infra:gcp:Dispatch` takes the id as `verdictAppId`.
+  No check run named `legion-verdict` reaches a head's CI record: the listener and Dispatch's CI
+  reconcile pass record a `tester` or `architect` run only from the verdict App and a
+  `legion-verdict` run from no App. The verdict App's own `legion-verdict` run is the Legion
+  daemon's output, and the listener logs `ci: left out the verdict App's own legion-verdict run`
+  for each, so the daemon's own verdict never settles a head or wakes a role; another App's is an
+  untrusted verdict. `ENVOY_VERDICT_APP_ID` and `DISPATCH_VERDICT_APP_ID` name that App, and each
+  reads its former name, `ENVOY_REVIEWER_APP_ID` or `DISPATCH_REVIEWER_APP_ID`, while it is unset or
+  blank; the new name wins when both are set. The listener needs one of the two with the GitHub
+  route on. A value of `ENVOY_REVIEWER_APP_ID` that is no GitHub App id is logged at WARN and
+  matches no App; one of `ENVOY_VERDICT_APP_ID` refuses the start. With this upgrade, give
+  Dispatch the same verdict App id as the listener: a listener that names its App only by
+  `ENVOY_REVIEWER_APP_ID` now leaves that App's suites out, and a Dispatch with no verdict App
+  writes them back into a settled record, which publishes the head twice. The Dispatch compose
+  file gives Dispatch the listener's App from one `compose/.env`: `DISPATCH_VERDICT_APP_ID` where it
+  is set, else `ENVOY_VERDICT_APP_ID`, and `ENVOY_REVIEWER_APP_ID` as `DISPATCH_REVIEWER_APP_ID`;
+  `envoy-infra:gcp:Dispatch` takes the id as `verdictAppId`.
 time: 2026-11-30T00:45:37Z
 custom:
     Issue: pr6365

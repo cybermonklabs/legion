@@ -2,11 +2,10 @@ package main
 
 import "testing"
 
-// Dispatch reads the verdict App's id from DISPATCH_VERDICT_APP_ID, and from the setting a
-// deployment configured before it, DISPATCH_REVIEWER_APP_ID, while the new one is unset or blank:
-// so a release that reads the new name can be pinned under the configuration of the release
-// before it. When both are set the new name wins, and a refusal names the setting the value came
-// from.
+// Dispatch reads the verdict App's id under the name envconf.Renamed picks of
+// DISPATCH_VERDICT_APP_ID and DISPATCH_REVIEWER_APP_ID, in that order (the table of which name
+// wins is envconf's test), and a value that is no App id is refused naming the setting it was
+// read from.
 func TestOldVerdictAppSettingIsRead(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -16,8 +15,6 @@ func TestOldVerdictAppSettingIsRead(t *testing.T) {
 	}{
 		{name: "the old name alone", env: map[string]string{"DISPATCH_REVIEWER_APP_ID": " 5341243 "}, want: "5341243"},
 		{name: "both names", env: map[string]string{"DISPATCH_VERDICT_APP_ID": "5341240", "DISPATCH_REVIEWER_APP_ID": "5341243"}, want: "5341240"},
-		{name: "the new name alone", env: map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 "}, want: "5341240"},
-		{name: "a blank new name beside the old", env: map[string]string{"DISPATCH_VERDICT_APP_ID": "  ", "DISPATCH_REVIEWER_APP_ID": "5341243"}, want: "5341243"},
 		{name: "neither name", env: nil, want: ""},
 	} {
 		if boot := resolveWith(t, c.env); boot.VerdictAppID != c.want {

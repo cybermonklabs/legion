@@ -153,9 +153,9 @@ func TestLoadWebhookConfig(t *testing.T) {
 
 // ENVOY_VERDICT_APP_ID is a GitHub App's id, which GitHub's JSON gives as a whole number above 0
 // and the listener compares as written (contracts.ReviewerVerdictDecision,
-// contracts.VerdictAppsOwn): any other non-blank value would match no App, so the listener
-// refuses to start and names the variable. Unset or blank reads the former ENVOY_REVIEWER_APP_ID
-// in its place, and the value is trimmed.
+// contracts.VerdictAppsOwnSuite): any other non-blank value would match no App, so the listener
+// refuses to start and names the variable. Unset or blank reads ENVOY_REVIEWER_APP_ID in its place
+// (envconf.Renamed), and the value is trimmed.
 func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	for _, tc := range []struct {
 		value, want, err string
@@ -192,14 +192,11 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	}
 }
 
-// The listener reads the verdict App's id from ENVOY_VERDICT_APP_ID, and from the setting a
-// deployment configured before it, ENVOY_REVIEWER_APP_ID, while the new one is unset or blank: so
-// a listener release that reads the new name starts under the configuration of the release before
-// it. When both are set the new name wins. A start that sets neither refuses naming the new one.
-// A value of the new name that is no GitHub App id refuses the start, as it did before this
-// reader. The old name refused no value, so one of its values that is no App id still starts,
-// with a warning naming it: it matches no App, as it did before, so the listener records no
-// verdict check run and leaves no suite out, which is what that deployment ran on.
+// The listener reads the verdict App's id under the name envconf.Renamed picks of
+// ENVOY_VERDICT_APP_ID and ENVOY_REVIEWER_APP_ID, in that order (the table of which name wins is
+// envconf's test). A start that sets neither refuses naming ENVOY_VERDICT_APP_ID. A value of
+// ENVOY_VERDICT_APP_ID that is no GitHub App id refuses the start; a value of
+// ENVOY_REVIEWER_APP_ID that is no App id starts, matching no App, with a warning naming it.
 func TestOldVerdictAppSettingIsRead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -210,8 +207,6 @@ func TestOldVerdictAppSettingIsRead(t *testing.T) {
 	}{
 		{name: "the old name alone", env: map[string]string{"ENVOY_REVIEWER_APP_ID": " 5341243 "}, want: "5341243"},
 		{name: "both names", env: map[string]string{"ENVOY_VERDICT_APP_ID": "5341240", "ENVOY_REVIEWER_APP_ID": "5341243"}, want: "5341240"},
-		{name: "the new name alone", env: map[string]string{"ENVOY_VERDICT_APP_ID": " 5341240 "}, want: "5341240"},
-		{name: "a blank new name beside the old", env: map[string]string{"ENVOY_VERDICT_APP_ID": "  ", "ENVOY_REVIEWER_APP_ID": "5341243"}, want: "5341243"},
 		{name: "neither name", env: map[string]string{}, err: "ENVOY_VERDICT_APP_ID required when github enabled"},
 		{
 			name: "an old value that is no App id", env: map[string]string{"ENVOY_REVIEWER_APP_ID": "app123"}, want: "app123",
