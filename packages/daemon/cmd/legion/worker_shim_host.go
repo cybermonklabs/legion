@@ -24,15 +24,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// hostOps is every op this helper runs, which is every case of hostOp below. A later work item
-// adds the ops that search and carry a recorded session; each is one more constant of
-// internal/paneuser and one more case there.
+// hostOps is every op this helper runs, which is every case of hostOp below.
 var hostOps = []string{
 	paneuser.OpSelfTest, paneuser.OpCanRead, paneuser.OpRun, paneuser.OpWorkspace,
 	paneuser.OpConfigureCredential, paneuser.OpGate, paneuser.OpWarmCodegraph, paneuser.OpWarmCodegraphRun,
+	paneuser.OpFindSession, paneuser.OpCarrySession,
 }
 
 // newWorkerShimHostCommand is `legion worker-shim host <op>`, the one entry an operator's sudo
@@ -133,6 +133,10 @@ func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		return session.gate(ctx, asked)
 	case paneuser.OpWarmCodegraph:
 		return session.warmCodegraph(asked)
+	case paneuser.OpFindSession:
+		return session.findSession(asked)
+	case paneuser.OpCarrySession:
+		return session.carrySession(ctx, asked)
 	}
 	return fmt.Errorf("this helper makes no op %q", op)
 }
@@ -283,12 +287,12 @@ func environmentWith(additions map[string]string) []string {
 	return env
 }
 
-// workspace makes one act on a workspace as this user: the provision, the removal, the read of
-// whether a checkout finished, or the read of why a workspace needs provisioning
-// (internal/workspace). Under a pane user the clones and the workspaces belong to this user and
-// the daemon writes none of them, so the whole act runs here, while what stays the daemon's —
-// the repository's store lock, the place it bounds checkouts by and the GitHub App token — is
-// asked for on this helper's own output and answered on its input (theDaemonsOwn).
+// workspace makes one act on a workspace as this user: the provision, the removal, or the read
+// of why a workspace needs provisioning (internal/workspace). Under a pane user the clones and
+// the workspaces belong to this user and the daemon writes none of them, so the whole act runs
+// here, while what stays the daemon's — the repository's store lock, the place it bounds
+// checkouts by and the GitHub App token — is asked for on this helper's own output and answered
+// on its input (theDaemonsOwn).
 //
 // A request this helper cannot read at all is refused on standard error; an act that ran and
 // failed answers its own words on its done line, which is the daemon's error for it.
@@ -318,18 +322,13 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
 			err = workspace.Remove(ctx, run, located, daemons)
 		}
-	case paneuser.ActCheckedOut:
-		var located workspace.Workspace
-		if located, err = workspaceOf(wanted.Workspace); err == nil {
-			done.Whole, err = workspace.CheckedOut(ctx, run, located)
-		}
 	case paneuser.ActState:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
 			done.Reason, err = workspace.Unprovisioned(ctx, run, located)
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, checked-out and state", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove and state", wanted.Act)
 	}
 	// An exchange with the daemon that broke is the act's error, not the error the act then
 	// failed with: a command killed because this helper's context ended says so, and what the
@@ -518,6 +517,77 @@ func warmCodegraphRun(ctx context.Context, dir string) error {
 	return nil
 }
 
+// findSession searches the sessions directories of a launch for the session it resumes, as this
+// user (tmux.FindSession): the harness of a pane keeps its sessions under this user's home, and
+// what this user cannot read holds no session that harness could resume, so the daemon asks
+// about them rather than read them. It asks the daemon nothing and answers one line: the file
+// found, every directory searched, and what the search passed over because it could not read
+// it.
+func (s *hostSession) findSession(asked paneuser.Request) error {
+	var wanted paneuser.FindSessionRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the find-session request: %w", err)
+	}
+	switch {
+	case wanted.Recorded == "" && wanted.ID == "":
+		return errors.New("the find-session request names neither a recorded session file nor a session id, and a search is for one session")
+	case wanted.Recorded != "" && wanted.ID != "":
+		return fmt.Errorf("the find-session request names both the session file %s and a session id, and a resume continues one session", wanted.Recorded)
+	}
+	return s.say(tmux.FindSession(wanted))
+}
+
+// carrySession writes a session the daemon can read, and this user's search did not find, into
+// this user's own sessions directory (tmux.CarrySession), and answers the path it wrote. The
+// file is the daemon's to read and this user's to keep, so its bytes travel on the one pipe
+// between them: this helper asks for each part of it and the daemon answers with what it read
+// (theSessionsBytes, D16 of the plan of dispatch://INFRA-3930).
+func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) error {
+	var wanted paneuser.CarrySessionRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the carry-session request: %w", err)
+	}
+	daemons := &theDaemonsOwn{session: s, op: paneuser.OpCarrySession, ctx: ctx}
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	path, err := tmux.CarrySession(wanted, &theSessionsBytes{daemons: daemons})
+	// An exchange with the daemon that broke is the act's error: the write that then had
+	// nothing to write says only that it was given nothing.
+	if broke := daemons.broke(); broke != nil {
+		err = broke
+	}
+	if err != nil {
+		done.Error = err.Error()
+	} else {
+		done.Path = path
+	}
+	return s.say(done)
+}
+
+// theSessionsBytes is the session a carry writes, as this helper reads it: each Read answers
+// what is left of the part the daemon last sent, and asks for the next part once that is
+// written out. The part the daemon marks as the last ends the stream.
+type theSessionsBytes struct {
+	daemons *theDaemonsOwn
+	rest    []byte
+	last    bool
+}
+
+func (b *theSessionsBytes) Read(p []byte) (int, error) {
+	for len(b.rest) == 0 {
+		if b.last {
+			return 0, io.EOF
+		}
+		part, last, err := b.daemons.nextPart()
+		if err != nil {
+			return 0, err
+		}
+		b.rest, b.last = part, last
+	}
+	read := copy(p, b.rest)
+	b.rest = b.rest[read:]
+	return read, nil
+}
+
 // provisionRequestOf is the provision the daemon asked for, with everything that stays the
 // daemon's taken from it while the provision runs: its store lock, its checkout place, the token
 // its one-shot credential is written with, the lines it logs and the steps it begins.
@@ -618,6 +688,18 @@ func (d *theDaemonsOwn) token() (string, error) {
 		return "", fmt.Errorf("the daemon answered the %s act's token with no token", d.op)
 	}
 	return reply.Token, nil
+}
+
+// nextPart is the next part of the file a carry writes, and whether it is the last, as the
+// daemon that reads that file answers it. An exchange that failed breaks the act, so that the
+// act's error is what the daemon said and not the write that then had nothing to write.
+func (d *theDaemonsOwn) nextPart() (part []byte, last bool, err error) {
+	reply, err := d.ask(d.ctx, paneuser.LineBytes)
+	if err != nil {
+		d.breakAct(err)
+		return nil, false, err
+	}
+	return reply.Bytes, reply.Last, nil
 }
 
 // log, step and wrote are the lines an act sends the daemon as it runs: what it logged, the name

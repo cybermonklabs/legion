@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// paneActs is every act this daemon makes on a workspace of its own host: a provision, a removal,
-// the read of whether a checkout finished, the read of why a workspace needs provisioning, the
-// clone credential fix-up of each boot, and the warm-up of a provisioned workspace's codegraph
-// index.
+// paneActs is every act this daemon makes on a workspace of its own host: a provision, a
+// removal, the read of why a workspace needs provisioning, the clone credential fix-up of each
+// boot, and the warm-up of a provisioned workspace's codegraph index.
 //
 // Where the deployment names no pane user, each runs in the daemon's own process, exactly as it
 // always has. Where it names one, the clones and the workspaces belong to that user and the
@@ -103,17 +102,6 @@ func (a paneActs) Remove(ctx context.Context, working workspace.Workspace, store
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: workspaceAt(working)},
 		PaneAnswers{Store: store})
 	return err
-}
-
-// CheckedOut is whether the workspace finished its checkout (workspace.CheckedOut).
-func (a paneActs) CheckedOut(ctx context.Context, working workspace.Workspace) (bool, error) {
-	if a.host == nil {
-		return workspace.CheckedOut(ctx, a.runner(), working)
-	}
-	line, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActCheckedOut, Tools: a.tools, Workspace: workspaceAt(working)},
-		PaneAnswers{})
-	return line.Whole, err
 }
 
 // Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where

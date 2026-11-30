@@ -415,9 +415,9 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 //
 // The `warm-codegraph` row reads the detached build too, which is the `warm-codegraph-run` op:
 // the helper has ended by then, and that process holds the lease and makes the codegraph calls.
-// The rows of the ops a later work item adds — `find-session` and `carry-session` — belong here
-// beside these, and are written with those ops. Neither is written yet, and nothing here stands
-// in for one.
+// The `carry-session` row runs the daemon's own end of that op (tmux.SendSession), since the
+// session travels on the helper's input part by part, as the workspace rows run the daemon's
+// own answerer (daemon.PaneAct).
 func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Parallel()
 	account, sudo := paneUserForTheSwitch(t)
@@ -774,13 +774,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 
-		t.Run("the checkout read and the state read", func(t *testing.T) {
-			whole, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
-				paneuser.WorkspaceRequest{Act: paneuser.ActCheckedOut, Tools: rig.tools, Workspace: rig.at()},
-				daemon.PaneAnswers{})
-			if err != nil || !whole.Whole {
-				t.Errorf("the checked-out act answered %t, %v; want a workspace whose checkout finished", whole.Whole, err)
-			}
+		t.Run("the state read", func(t *testing.T) {
 			state, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
 				paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: rig.tools, Workspace: rig.at()},
 				daemon.PaneAnswers{})
@@ -928,7 +922,143 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 				return errors.Is(err, os.ErrNotExist)
 			})
 	})
+
+	t.Run("find-session", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "find", 0o755)
+		sessions := paneDir(t, row, "sessions", 0o755)
+		// A session the pane user's Oh My Pi kept in the folder of another working directory,
+		// which is where a session recorded in a pod lands when the claim is resumed here.
+		carried := filepath.Join(paneDir(t, sessions, carriedFolder, 0o755), carriedSession)
+		if err := os.WriteFile(carried, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pane := []paneuser.SearchedDir{{Dir: sessions, What: "the pane's sessions directory"}}
+		recorded := filepath.Join(row, "pod", "--pod-work--", carriedSession)
+
+		answer := func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			var got [][]byte
+			if err := host.Host(t.Context(), paneuser.OpFindSession, wanted, lines(&got)); err != nil {
+				t.Fatalf("the find-session op: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("the find-session op answered %d lines, want one", len(got))
+			}
+			var answered paneuser.FindSessionAnswer
+			if err := json.Unmarshal(got[0], &answered); err != nil {
+				t.Fatalf("read the answer %q: %v", got[0], err)
+			}
+			return answered
+		}
+
+		// The recorded path, which is not there: the same session is found by its name in the
+		// folder of the pane's own sessions directory that holds it, and the answer names every
+		// directory the search looked in — the recorded path's own among them.
+		byPath := answer(paneuser.FindSessionRequest{Recorded: recorded, Dirs: pane})
+		if byPath.Found != carried || byPath.Error != "" {
+			t.Errorf("the search for %s answered %q, %q; want %s", recorded, byPath.Found, byPath.Error, carried)
+		}
+		if want := []paneuser.SearchedDir{{Dir: filepath.Dir(filepath.Dir(recorded))}, pane[0]}; !slices.Equal(byPath.Searched, want) {
+			t.Errorf("the search answered the directories %+v, want %+v", byPath.Searched, want)
+		}
+
+		// The same session by its id alone, and an id this user holds no file of.
+		byID := answer(paneuser.FindSessionRequest{ID: carriedSessionID, Dirs: pane})
+		if byID.Found != carried || byID.Error != "" {
+			t.Errorf("the search for the session %s answered %q, %q; want %s", carriedSessionID, byID.Found, byID.Error, carried)
+		}
+		gone := answer(paneuser.FindSessionRequest{ID: "4f3b0b6c-0000-7000-8000-000000000000", Dirs: pane})
+		if gone.Found != "" || gone.Error != "" || !slices.Equal(gone.Searched, pane) {
+			t.Errorf("the search for a session this host holds no file of answered %+v; want nothing found in %s and no error", gone, sessions)
+		}
+	})
+
+	t.Run("carry-session", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "carry", 0o755)
+		// The folder of the pane user's own sessions directory the copy lands in, made here
+		// because the helper's own would be that user's alone and this test reads what it
+		// wrote; and the session the daemon holds, which that user cannot read.
+		folder := paneDir(t, paneDir(t, row, "sessions", 0o777), carriedFolder, 0o777)
+		recorded := filepath.Join(row, "recorded.jsonl")
+		// More than one part of the stream (carriedPart of internal/runtime/tmux), so the row
+		// reads a session that travels in several.
+		held := bytes.Repeat([]byte(`{"role":"user","content":"a line of the transcript"}`+"\n"), 12_000)
+		if err := os.WriteFile(recorded, held, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		written := time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC)
+		if err := os.Chtimes(recorded, written, written); err != nil {
+			t.Fatal(err)
+		}
+		wanted := paneuser.CarrySessionRequest{Dir: folder, Name: carriedSession, Modified: written}
+		carry := func(t *testing.T, from io.Reader) string {
+			t.Helper()
+			path, err := tmux.SendSession(t.Context(), host, wanted, from)
+			if err != nil {
+				t.Fatalf("the carry-session op: %v", err)
+			}
+			return path
+		}
+
+		// The daemon reads the file it holds, which under the Job's sudo is one the helper
+		// cannot open at all, and the helper writes what reaches it on its own input.
+		file, err := os.Open(recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := carry(t, file)
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if want := filepath.Join(folder, carriedSession); path != want {
+			t.Errorf("the carry answered the path %q, want %q", path, want)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("the carried session: %v", err)
+		}
+		if info.Size() != int64(len(held)) {
+			t.Errorf("the carried session is %d bytes, want the %d the daemon holds", info.Size(), len(held))
+		}
+		if !info.ModTime().Equal(written) {
+			t.Errorf("the carried session was last modified %s, want the recorded session's own %s", info.ModTime(), written)
+		}
+		// The helper runs as the pane user under the Job's sudo, and writes the copy 0600 as
+		// that user: its bytes are this process's to read only where the two are one user, as
+		// they are in CI and in this pod.
+		if sudo == "" {
+			if body, err := os.ReadFile(path); err != nil || !bytes.Equal(body, held) {
+				t.Errorf("the carried session holds %d bytes, %v; want the %d the daemon streamed", len(body), err, len(held))
+			}
+		}
+
+		// A second carry of the same session overwrites nothing and answers the path all the
+		// same: the file that is there is the session, and a launch resumes it.
+		again := carry(t, bytes.NewReader([]byte("{}\n")))
+
+		if again != path {
+			t.Errorf("the second carry answered %q, want the path the first wrote, %q", again, path)
+		}
+		kept, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("the carried session: %v", err)
+		}
+		if kept.Size() != info.Size() || !kept.ModTime().Equal(info.ModTime()) {
+			t.Errorf("the second carry left %d bytes last modified %s, want the first's %d and %s", kept.Size(), kept.ModTime(), info.Size(), info.ModTime())
+		}
+	})
 }
+
+// carriedSession is the file name of the session the find-session and carry-session rows look
+// for and carry, carriedSessionID the id under its timestamp, and carriedFolder the folder Oh My
+// Pi kept it in, named for the working directory it was recorded in.
+const (
+	carriedSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
+	carriedSession   = "2026-11-19T22-12-27-829Z_" + carriedSessionID + ".jsonl"
+	carriedFolder    = "--legion-workspaces-acme-widgets-legion-43--"
+)
 
 // theGatesContract is the daemon API contract the gate row's request asks for and its installed
 // pi-legion declares. It is a number of the row's own: what the round trip reads is the gate

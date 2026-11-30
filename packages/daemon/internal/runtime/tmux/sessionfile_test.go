@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // writeSession writes a session file at path, its parents made, last modified at.
@@ -200,7 +202,8 @@ func TestSessionFileOfThatCannotReadASessionsDirectoryIsAnError(t *testing.T) {
 // entry of the sessions directory that is no folder holds no session: a file, one it may not read
 // among them, is skipped by its type and never opened, and a symlink to a file or to nothing is
 // skipped because it reads as no folder (not a directory, or not there). Neither is a failure to
-// read, so the list names none of them.
+// read, so the list names none of them. The recorded path itself goes the same way where this
+// user may not even stat it (D16): it is skipped, named in the list, and the search goes on.
 func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 	recorded := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--", "2026-10-20T10-00-00-000Z_ses-abc.jsonl")
 	for name, shut := range map[string]func(t *testing.T, folder string) (unread string){
@@ -289,6 +292,38 @@ func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 			t.Fatalf("sessionFileOf beside a file it may not read = %q, skipped %q, %v; want %s, nothing skipped", got, skipped, err, carried)
 		}
 	})
+
+	t.Run("the recorded path itself, in a folder it may not enter", func(t *testing.T) {
+		// A recorded path this user may not even stat holds no session this user's Oh My Pi
+		// could resume, so it is skipped as a folder it cannot read is and the search goes on
+		// through the folders: a file neither the daemon nor the pane user reads would
+		// otherwise fail every launch of the claim (D16).
+		shut := filepath.Join(t.TempDir(), "sessions", "--legion-workspace--")
+		if err := os.MkdirAll(shut, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		gone := filepath.Join(shut, filepath.Base(recorded))
+		pane := filepath.Join(t.TempDir(), "pane-sessions")
+		carried := filepath.Join(pane, "--pane-work--", filepath.Base(recorded))
+		writeSession(t, carried, time.Now())
+		if err := os.Chmod(shut, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(shut, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+
+		got, _, skipped, err := sessionFileOf(gone, paneAt(pane))
+
+		if err != nil || got != carried {
+			t.Fatalf("sessionFileOf of the recorded %s, which it may not stat = %q, %v; want %s and no error", gone, got, err, carried)
+		}
+		if !slices.Equal(skipped, []string{denied(gone)}) {
+			t.Errorf("skipped %q, want %q", skipped, []string{denied(gone)})
+		}
+	})
 }
 
 // denied is how a search's skipped list names path, a folder it may not read or a file it may not
@@ -321,7 +356,7 @@ func unreadable(t *testing.T, path string) {
 func TestSessionFileOfResolvesThePanesSessionsDirectoryOnlyWhenItSearches(t *testing.T) {
 	here := filepath.Join(t.TempDir(), "--work--", "2026-10-20T10-00-00-000Z_ses-here.jsonl")
 	writeSession(t, here, time.Now())
-	refused := func() ([]searchedDir, error) { return nil, errors.New("no home to resolve under") }
+	refused := func() ([]paneuser.SearchedDir, error) { return nil, errors.New("no home to resolve under") }
 	if got, _, _, err := sessionFileOf(here, refused); err != nil || got != here {
 		t.Fatalf("sessionFileOf of a session at its recorded path = %q, %v; want it, the pane's directory unresolved", got, err)
 	}
@@ -332,20 +367,20 @@ func TestSessionFileOfResolvesThePanesSessionsDirectoryOnlyWhenItSearches(t *tes
 
 // paneDirs is the one sessions directory a launch searches where the pane's own is the only one
 // (launchSessions): the daemons whose panes never kept sessions anywhere else search it alone.
-func paneDirs(dir string) []searchedDir {
-	return []searchedDir{{dir: dir, what: "the pane's sessions directory"}}
+func paneDirs(dir string) []paneuser.SearchedDir {
+	return []paneuser.SearchedDir{{Dir: dir, What: thePanesOwnSessions}}
 }
 
 // paneAt is a launch whose one sessions directory is dir, the pane's own.
-func paneAt(dir string) func() ([]searchedDir, error) {
-	return func() ([]searchedDir, error) { return paneDirs(dir), nil }
+func paneAt(dir string) func() ([]paneuser.SearchedDir, error) {
+	return func() ([]paneuser.SearchedDir, error) { return paneDirs(dir), nil }
 }
 
 // searchedPaths is the path of each sessions directory a search looked in, in the order searched.
-func searchedPaths(searched []searchedDir) []string {
+func searchedPaths(searched []paneuser.SearchedDir) []string {
 	paths := make([]string, len(searched))
 	for i, dir := range searched {
-		paths[i] = dir.dir
+		paths[i] = dir.Dir
 	}
 	return paths
 }

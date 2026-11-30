@@ -30,9 +30,9 @@ const (
 	// (RunRequest, RunAnswer): the Oh My Pi runs of the capability reads and the role overlays.
 	OpRun = "run"
 	// OpWorkspace makes one act on a workspace as the pane user (WorkspaceRequest): a provision,
-	// a removal, the read of whether a checkout finished, or the read of why a workspace needs
-	// provisioning. The daemon keeps the store lock, the checkout place and the GitHub token,
-	// which the helper asks it for while the act runs (ActLine, ActReply).
+	// a removal, or the read of why a workspace needs provisioning. The daemon keeps the store
+	// lock, the checkout place and the GitHub token, which the helper asks it for while the act
+	// runs (ActLine, ActReply).
 	OpWorkspace = "workspace"
 	// OpConfigureCredential brings every shared clone under the state directory to the git
 	// credential helper every clone gets now, as the pane user, which owns them
@@ -53,6 +53,16 @@ const (
 	// input on /dev/null and its output in a log file, and it runs the whole build and exits.
 	// It reads no request, so the workspace it builds is the word after it in its own argv.
 	OpWarmCodegraphRun = "warm-codegraph-run"
+	// OpFindSession searches the sessions directories of a launch for the session it resumes, as
+	// the pane user (FindSessionRequest, FindSessionAnswer): those directories are that user's
+	// to read, and what that user cannot read holds no session the pane's harness could resume.
+	OpFindSession = "find-session"
+	// OpCarrySession writes a session the daemon can read, and the pane user's search did not
+	// find, into the pane user's own sessions directory as that user (CarrySessionRequest): the
+	// file a claim recorded before the deployment named a pane user. The daemon streams its
+	// bytes on the helper's own input, part by part, and the helper answers the path it wrote
+	// (ActLine).
+	OpCarrySession = "carry-session"
 )
 
 // Switch is how the daemon makes an act as the pane user: it sends one op with its request and
@@ -147,14 +157,12 @@ type RunAnswer struct {
 }
 
 // The acts of the workspace op (WorkspaceRequest.Act), one per thing the daemon does to a
-// workspace of its own host: internal/workspace's Provision, Remove and CheckedOut, and the read
-// of why a workspace needs provisioning (Unprovisioned), which a launch makes before it starts a
-// pane.
+// workspace of its own host: internal/workspace's Provision and Remove, and the read of why a
+// workspace needs provisioning (Unprovisioned), which a launch makes before it starts a pane.
 const (
-	ActProvision  = "provision"
-	ActRemove     = "remove"
-	ActCheckedOut = "checked-out"
-	ActState      = "state"
+	ActProvision = "provision"
+	ActRemove    = "remove"
+	ActState     = "state"
 )
 
 // WorkspaceRequest is the workspace op: which act, on which workspace, with which tools. The
@@ -236,11 +244,58 @@ type WarmCodegraphRequest struct {
 	LogDir string `json:"log_dir"`
 }
 
-// The kinds of line an act writes (ActLine.Kind). The first five are questions, which only the
-// workspace op's acts ask, each answered by an ActReply of the same kind on the helper's own
-// standard input, and the exchange is ordered: the helper writes one question and waits for its
-// answer, and each end refuses a line it does not expect by naming the op and the kind, never a
-// token.
+// SearchedDir is one sessions directory a search for a session looks in, and what stands before
+// its path where a refusal that found nothing names it (`the pane's sessions directory
+// /home/…`): the two the launch and the helper read a directory by, which travel together so
+// that a refusal the daemon writes names the directory the pane user searched in that user's own
+// words. What is empty for the directory of a recorded path, which a refusal names by that path.
+type SearchedDir struct {
+	Dir  string `json:"dir"`
+	What string `json:"what,omitempty"`
+}
+
+// FindSessionRequest is the find-session op: the session a launch resumes, named by the path the
+// claim recorded (Recorded) or, for a claim that recorded no path of it, by its id alone (ID),
+// and the sessions directories the launch searches, in the order searched (Dirs, which the
+// daemon resolved: the pane's own and, for an Oh My Pi pane, the one this daemon's panes used
+// before this release). A request names exactly one of Recorded and ID.
+type FindSessionRequest struct {
+	Recorded string        `json:"recorded,omitempty"`
+	ID       string        `json:"id,omitempty"`
+	Dirs     []SearchedDir `json:"dirs,omitempty"`
+}
+
+// FindSessionAnswer is the one line the find-session op answers: the file the search found (""
+// for none), every sessions directory it looked in — the request's, and, for a recorded path,
+// that path's own, which the search adds itself — and what it passed over because this user
+// could not read it, each with why. Error is a failure to look, never the session's absence: the
+// launch keeps the session and tries again, where a session found nowhere starts a fresh agent.
+type FindSessionAnswer struct {
+	Found    string        `json:"found,omitempty"`
+	Searched []SearchedDir `json:"searched,omitempty"`
+	Skipped  []string      `json:"skipped,omitempty"`
+	Error    string        `json:"error,omitempty"`
+}
+
+// CarrySessionRequest is the carry-session op: the folder of the pane user's own sessions
+// directory the session is written into (Dir, an absolute path the helper makes), the file's
+// name there (Name, one name and no separator), and the modification time it keeps, which is the
+// one the daemon read of the file it carries — a resume takes the newest file of a session, so a
+// copy stamped with the hour it was carried would outrank the sessions beside it. The bytes
+// travel on the helper's own input, part by part (LineBytes), and the helper answers the path
+// it wrote (ActLine.Path), or the path of the file that already stood there, which it never
+// overwrites.
+type CarrySessionRequest struct {
+	Dir      string    `json:"dir"`
+	Name     string    `json:"name"`
+	Modified time.Time `json:"modified"`
+}
+
+// The kinds of line an act writes (ActLine.Kind). The first six are questions, each answered by
+// an ActReply of the same kind on the helper's own standard input, and the exchange is ordered:
+// the helper writes one question and waits for its answer, and each end refuses a line it does
+// not expect by naming the op and the kind, never a token. Only the workspace op's acts ask the
+// first five; the sixth is the carry of a session, which asks for the bytes it writes.
 const (
 	// LineLock and LineUnlock take and let go of the repository's store lock, which the daemon
 	// holds for every act on the shared clone of one repository.
@@ -253,6 +308,9 @@ const (
 	// LineToken asks for a GitHub App token, which the daemon mints and sends on this pipe
 	// alone: it is in no argv and no environment of the helper or of anything it starts.
 	LineToken = "token"
+	// LineBytes asks for the next part of the file a carry-session act writes, which the daemon
+	// reads as itself: it answers the part and whether it is the last (ActReply.Bytes, Last).
+	LineBytes = "bytes"
 	// LineLog is a line the act logged, which the daemon hands to the request's own Log — the
 	// provision's, and the boot gate's own log — and LineStep the name of a step it began,
 	// which the daemon begins on the request's own Steps.
@@ -261,9 +319,9 @@ const (
 	// LineClone is one shared clone the configure-credential act rewrote.
 	LineClone = "clone"
 	// LineDone is the act's own answer, and the last line of every act that ran at all: the
-	// workspace a provision made, whether a checkout finished, why a workspace needs
-	// provisioning, the gate's refusal, or the act's error. A helper that ends without one
-	// ended mid-act, which is the act's error.
+	// workspace a provision made, why a workspace needs provisioning, the gate's refusal, the
+	// path a carry wrote, or the act's error. A helper that ends without one ended mid-act,
+	// which is the act's error.
 	LineDone = "done"
 )
 
@@ -275,23 +333,29 @@ type ActLine struct {
 	// Text is what a log, step or clone line carries: the line the act logged, the name of the
 	// step it began, or the clone it rewrote.
 	Text string `json:"text,omitempty"`
-	// Workspace is the workspace a finished provision made, Whole whether a checkout finished,
-	// and Reason why a workspace needs provisioning ("" where it needs none): the answer of the
-	// act the request named, on its done line.
+	// Workspace is the workspace a finished provision made, Reason why a workspace needs
+	// provisioning ("" where it needs none), and Path the file a carry-session act wrote: the
+	// answer of the act the request named, on its done line.
 	Workspace WorkspaceAt `json:"workspace,omitempty"`
-	Whole     bool        `json:"whole,omitempty"`
 	Reason    string      `json:"reason,omitempty"`
+	Path      string      `json:"path,omitempty"`
 	// Error is why the act failed, on its done line, and "" where it did not. It is the act's own
 	// words, which the daemon gives back to its caller.
 	Error string `json:"error,omitempty"`
 }
 
 // ActReply is the daemon's answer to one question of an act's, written on the helper's own
-// standard input (Replies): the kind it answers, the token a token question asked for, and the
-// reason the daemon could not answer it, which the act then fails with.
+// standard input (Replies): the kind it answers, the token a token question asked for, the part
+// of a file a bytes question asked for, and the reason the daemon could not answer it, which the
+// act then fails with.
 type ActReply struct {
 	Kind  string `json:"kind"`
 	Token string `json:"token,omitempty"`
+	// Bytes is the part of the file the daemon read for a bytes question, and Last whether it
+	// is the last part: the stream ends with the first part marked last, which is the empty
+	// part where the file's length is a whole number of parts.
+	Bytes []byte `json:"bytes,omitempty"`
+	Last  bool   `json:"last,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 
