@@ -259,19 +259,6 @@ class ManifestTest(unittest.TestCase):
         self.model['faults'] = []
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
 
-    def test_fault_on_go_checked_property_is_not_counted_for_tlc(self):
-        self.add_go_test()
-        prop = {'name': 'goAgrees', 'kind': 'hold', 'go_test': 'replay'}
-        self.model['properties'].append(prop)
-        self.model['faults'][0]['violates'] = prop['name']
-        for name, depth in self.model['depths'].items():
-            with self.subTest(depth=name):
-                exhaustive = depth.pop('exhaustive')
-                # With no simulation backing the TLC run, only Go checks this fault.
-                self.assertEqual(models.tlc_run_count(self.model, {'exhaustive': exhaustive},
-                                                      models.SEARCH_STAGES)['fault'], 0)
-        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
-
     def test_temporal_flag_must_match_declaration(self):
         self.model['properties'][0]['temporal'] = True
         self.assert_refused('properties[0].temporal', 'must not be true for a non-temporal declaration')

@@ -102,7 +102,7 @@ def quint_entry(config, bounds):
 def tlc_only_fault_targets(properties):
     """Name the properties whose faults simulation cannot decide."""
     return {prop['name'] for prop in properties
-            if 'go_test' not in prop and (prop.get('temporal') or prop['kind'] == 'witness')}
+            if prop.get('temporal') or prop['kind'] == 'witness'}
 
 
 def tlc_run_count(model, depth, stages):
