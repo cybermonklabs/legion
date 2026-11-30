@@ -2,13 +2,27 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"regexp"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
+
+// DashboardEntryChunk is the path of a dashboard build's entry chunk (`/assets/index-*.js`), which
+// its index.html names, dashboard_builds.entry records, and a page names its build by. It lives
+// here rather than in package dashboard, which reads a page's entry with it, for the reason
+// LiveDashboardBuilds does.
+var DashboardEntryChunk = regexp.MustCompile(`^/assets/index-[^/]+\.js$`)
+
+// buildRetiredAfter is how long the one build every live server process serves must have served
+// before a live socket of another build is closed as retired (retiredBuild), so a tab loaded just
+// before a release keeps its socket through the release's first hour.
+const buildRetiredAfter = time.Hour
 
 // dashboardBuilds is GET /api/v1/dashboard/builds: the entry chunk of the dashboard build this
 // process serves ("" when it serves none), and the distinct entry chunks of the builds every live
@@ -73,4 +87,29 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 	}
 	// CollectRows answers a non-nil slice when there are no rows, which keeps "live":[] in the JSON.
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// retiredBuild reports whether a page of build, the entry chunk its live socket names
+// (contracts.LiveSocketWebBuildParam), runs a retired build, and answers the entry chunk of the
+// live build when it does. A build is retired when the live server processes serve exactly one
+// dashboard build (LiveDashboardBuilds), that build first started more than buildRetiredAfter ago
+// (dashboard_builds.first_started_at, on the database's clock), and its entry chunk is another. A
+// value that names no entry chunk - none, an agent's, Vite's dev server's build id - is never
+// retired, and neither is any build while two are live, as during a rolling update or a rollback,
+// when a reload could land on either.
+func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
+	if !DashboardEntryChunk.MatchString(build) {
+		return "", false, nil
+	}
+	builds, err := LiveDashboardBuilds(ctx, s.deps.Store.Pool)
+	if err != nil || len(builds) != 1 {
+		return "", false, err
+	}
+	err = s.deps.Store.Pool.QueryRow(ctx, `
+		select entry, entry <> '' and entry <> $2 and first_started_at < now() - make_interval(secs => $3)
+		from dashboard_builds where build = $1`, builds[0], build, buildRetiredAfter.Seconds()).Scan(&live, &retired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return live, retired, err
 }

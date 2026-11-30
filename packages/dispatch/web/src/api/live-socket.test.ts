@@ -1,6 +1,10 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { type AgentStreamFrame, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+import {
+  type AgentStreamFrame,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+  LIVE_SOCKET_MAX_AGE_CLOSE,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -12,6 +16,7 @@ import {
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
 import { ApiError, isDeliveryNotConfigured } from "./client";
+import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
   createLiveSocket,
@@ -978,6 +983,53 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   } finally {
     random.mockRestore();
     stop();
+  }
+});
+
+// A browser sets no header on a websocket, so the socket names the page's build in its address,
+// which is how Dispatch tells a socket of one build from another's.
+test("the socket names the page's entry chunk in its address", async () => {
+  const script = document.createElement("script");
+  script.type = "application/json";
+  script.src = "/assets/index-current.js";
+  document.head.append(script);
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  try {
+    const address = new URL(sockets.latest().url);
+    expect(address.pathname).toBe("/ws/live");
+    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+  } finally {
+    stop();
+    script.remove();
+  }
+});
+
+// Dispatch closes the socket of a retired build with 4002. Another socket would be closed the same
+// way, so the page stops: no reconnect on any timer, on the network coming back or on a new
+// subscription, and the shell is told to offer Reload.
+test("a 4002 stops reconnecting and asks the shell for a reload", () => {
+  jest.useFakeTimers();
+  const reasons: ReloadReason[] = [];
+  const stopReload = subscribeReload((reason) => {
+    reasons.push(reason);
+  });
+  const stop = live.subscribeEvents(eventFeed().handlers);
+  let stopLater: (() => void) | undefined;
+  try {
+    sockets.latest().open();
+    sockets.latest().drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+    expect(reasons).toEqual(["build-retired"]);
+    expect(live.state()).toMatchObject({ state: "closed", since: null, stuck: false });
+
+    jest.advanceTimersByTime(5 * 60_000);
+    window.dispatchEvent(new Event("online"));
+    stopLater = live.subscribeEvents(eventFeed().handlers);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(live.state().state).toBe("closed");
+  } finally {
+    stopLater?.();
+    stop();
+    stopReload();
   }
 });
 

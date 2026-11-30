@@ -5,9 +5,10 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { requireEventReload } from "../../api/event-compatibility";
+import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { writeStorage } from "../writes/write-storage";
 import {
   DeploymentResilience,
   importWhenOnline,
@@ -524,6 +525,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
+      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
       signal: expect.any(AbortSignal),
     });
 
@@ -558,6 +560,108 @@ test("an unknown event offers Reload without a build check or automatic reload",
     view.unmount();
     reload.mockRestore();
     fetch.mockRestore();
+  }
+});
+
+/** Runs `run` with the page's visibility reading `state`, as a tab in the background reads it. */
+function whileVisibility(state: DocumentVisibilityState, run: () => void): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+  try {
+    run();
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+}
+
+// Dispatch closes the live socket of a retired build (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`). A tab in
+// the background that holds nothing the reader would lose loads the current build at once, so it
+// stops its old reads with no one to disturb, and spends one of the tab's recovery reloads, so a
+// page that comes back retired cannot reload for ever.
+test("a retired build reloads a hidden page that holds no unconfirmed write", () => {
+  window.sessionStorage.clear();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    whileVisibility("hidden", () => act(() => requireBuildReload()));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(storedChunkReloads()).toHaveLength(1);
+  } finally {
+    view.unmount();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// Any other page offers Reload and reloads nothing: one the reader is looking at, one in the
+// background that holds a write still out (the reload would ask to confirm leaving), and one whose
+// recovery reloads are spent.
+test("a retired build offers Reload on a visible page, one holding an unconfirmed write, or one with no reload left", () => {
+  const start = 1_800_000_000_000;
+  const pages: [string, DocumentVisibilityState, () => () => void][] = [
+    ["a visible page", "visible", () => () => undefined],
+    [
+      "a hidden page holding an unconfirmed write",
+      "hidden",
+      () => {
+        writeStorage().keepNothing({
+          key: "write-out",
+          presentation: "indicator",
+          state: { status: "sending" },
+        });
+        return () => writeStorage().forget("write-out");
+      },
+    ],
+    [
+      "a hidden page with its recovery reloads spent",
+      "hidden",
+      () => {
+        window.sessionStorage.setItem(
+          "dispatch.chunk-reloads",
+          JSON.stringify([start, start, start])
+        );
+        return () => undefined;
+      },
+    ],
+  ];
+  const dateNow = spyOn(Date, "now").mockReturnValue(start + minute);
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    const seen = pages.map(([name, visibility, arrange]) => {
+      window.sessionStorage.clear();
+      const undo = arrange();
+      const view = render(<DeploymentResilience />);
+      try {
+        whileVisibility(visibility, () => act(() => requireBuildReload()));
+        return {
+          name,
+          offered: screen.queryByRole("button", { name: "Reload" }) !== null,
+          reloads: reload.mock.calls.length,
+        };
+      } finally {
+        view.unmount();
+        undo();
+      }
+    });
+    expect(seen).toEqual(pages.map(([name]) => ({ name, offered: true, reloads: 0 })));
+  } finally {
+    reload.mockRestore();
+    dateNow.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// An unknown event never reloads by itself, hidden or not: its page may hold reads a reload of the
+// same build would only repeat, and #6348 offers Reload for it instead.
+test("an unknown event on a hidden page offers Reload and reloads nothing", () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    whileVisibility("hidden", () => act(() => requireEventReload()));
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    reload.mockRestore();
   }
 });
 
@@ -607,6 +711,7 @@ for (const [when, builds] of noNotice) {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
         cache: "no-store",
+        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -643,6 +748,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
       cache: "no-store",
+      headers: { "Dispatch-Web-Build": "dev-build" },
       signal: expect.any(AbortSignal),
     });
   } finally {

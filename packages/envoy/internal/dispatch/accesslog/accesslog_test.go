@@ -432,3 +432,43 @@ func TestANamedSessionIsClipped(t *testing.T) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
 	}
 }
+
+// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
+// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
+// websocket), and the line writes it as web_build, after the timings. The header wins over the
+// parameter; a request that names neither carries no field and no other query parameter; and the
+// value, the caller's own text, is clipped to fieldBytes.
+func TestTheLineNamesThePagesBuild(t *testing.T) {
+	long := strings.Repeat("b", 4*fieldBytes)
+	for _, row := range []struct {
+		name, target, header string
+		want                 []string
+		absent               []string
+	}{
+		{name: "a request's header", target: "/r", header: "/assets/index-a.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+		{name: "a socket's parameter", target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+		{name: "the header over the parameter", target: "/r?web_build=other", header: "/assets/index-a.js",
+			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
+		{name: "neither", target: "/r?q=hidden-query", absent: []string{"web_build=", "hidden-query"}},
+		{name: "a long header", target: "/r", header: long,
+			want: []string{` web_build=` + strings.Repeat("b", fieldBytes)}, absent: []string{strings.Repeat("b", fieldBytes+1)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != "" {
+				request.Header.Set("Dispatch-Web-Build", row.header)
+			}
+			Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+		})
+	}
+}

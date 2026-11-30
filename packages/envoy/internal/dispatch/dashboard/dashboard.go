@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -42,10 +43,7 @@ const lockName = "dispatch-dashboard-assets"
 // test rigs serve an empty directory.
 var ErrNoBuild = errors.New("no build: the web dist holds no index.html")
 
-var (
-	scriptSource = regexp.MustCompile(`(?i)<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>`)
-	entryPath    = regexp.MustCompile(`^/assets/index-[^/]+\.js$`)
-)
+var scriptSource = regexp.MustCompile(`(?i)<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>`)
 
 // BuildID returns the build id of the web dist at distDir — routes.DashboardBuild's name for it,
 // the one each process records in the registry of live server processes — and the entry chunk
@@ -66,7 +64,7 @@ func BuildID(distDir string) (build, entry string, err error) {
 	for _, match := range scriptSource.FindAllSubmatch(page, -1) {
 		source, _, _ := strings.Cut(string(match[1]), "?")
 		source, _, _ = strings.Cut(source, "#")
-		if entryPath.MatchString(source) {
+		if api.DashboardEntryChunk.MatchString(source) {
 			entry = source
 			break
 		}

@@ -28,13 +28,16 @@ import {
   type DeliveryLiveSnapshot,
   type DeliveryLiveView,
   type DeliveryTimelineWithMeasures,
+  DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
   LIVE_SOCKET_MAX_SUBSCRIPTIONS,
   LIVE_SOCKET_MIN_AGE_MS,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
   type LiveClientFrame,
   type LiveEnded,
@@ -353,4 +356,13 @@ test("a socket ends at an age between thirty minutes and an hour, closing 4001, 
   // An application code, apart from 4000, the page's own close of a silent socket.
   expect(LIVE_SOCKET_MAX_AGE_CLOSE).toBe(4001);
   expect(LIVE_SOCKET_MAX_SUBSCRIPTIONS).toBe(64);
+});
+
+// A page names its build on every request and on its live socket, and Dispatch ends the socket of
+// a retired build with its own code, apart from 4000 and 4001, which the page answers with Reload
+// rather than a reconnect. The server, the page and the e2e rows read these.
+test("a page names its build in Dispatch-Web-Build and web_build, and a retired build's socket closes 4002", () => {
+  expect(DISPATCH_WEB_BUILD_HEADER).toBe("Dispatch-Web-Build");
+  expect(LIVE_SOCKET_WEB_BUILD_PARAM).toBe("web_build");
+  expect(LIVE_SOCKET_BUILD_RETIRED_CLOSE).toBe(4002);
 });

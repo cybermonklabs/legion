@@ -810,6 +810,11 @@ What a reader sees while two servers are serving:
   can load the earlier version again, which offers it again at the next such event, and nothing
   is lost. A page that fails to load one of its files reloads itself, at most three times in five
   minutes.
+- Every page names its version to Dispatch. An hour after every server runs one version, Dispatch
+  closes the live connection of a page of another version, which then offers the same notice and
+  receives no live updates until it reloads; a page in a background tab with no change still being
+  sent reloads itself, within the same budget of three reloads in five minutes. While two versions
+  are serving, no page is closed for its version.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 

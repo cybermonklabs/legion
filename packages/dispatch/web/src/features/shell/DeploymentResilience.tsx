@@ -1,7 +1,9 @@
+import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { ENTRY_CHUNK_PATH, runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeEventReload } from "../../api/event-compatibility";
+import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -13,6 +15,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import * as markdownEngine from "../refs/markdown-engine";
+import { writeStorage } from "../writes/write-storage";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
@@ -26,12 +29,9 @@ const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const INDEX_ASSET_PATH = /^\/assets\/index-[^/]+\.js$/;
 // GET /api/v1/dashboard/builds answers `{serving, live}`: the entry chunk of the build the
 // answering process serves, and the entry chunks of the builds every live server process serves.
 const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
-
-declare const __DISPATCH_BUILD__: string;
 
 // The Navigation API, as much of it as this module uses: TypeScript's DOM library does not declare
 // it yet, and a browser without it leaves `window.navigation` undefined.
@@ -51,26 +51,6 @@ declare global {
   }
 }
 
-function indexAssetPath(source: string): string | undefined {
-  const pathname = source.startsWith("/") ? source.split(/[?#]/, 1)[0] : new URL(source).pathname;
-  return INDEX_ASSET_PATH.test(pathname) ? pathname : undefined;
-}
-
-function runningIndexAsset(): string {
-  const scripts = document.querySelectorAll<HTMLScriptElement>("script[src]");
-  for (const script of scripts) {
-    const asset = indexAssetPath(script.src);
-    if (asset !== undefined) {
-      return asset;
-    }
-  }
-  // The build ID keeps Vite's entry chunk distinct for every deployment, including a rebuild with
-  // no source change: vite.config.ts defines it, and this is the reference that writes it into the
-  // entry chunk, so it stays. It is not an entry path, and deploymentChanged compares nothing with
-  // it: a page that names no entry chunk (Vite's dev server loads /src/main.tsx) offers no reload.
-  return __DISPATCH_BUILD__;
-}
-
 // Whether to offer the reload notice: only when every live server process serves one build, and it
 // is not this tab's. One request answers it, from whichever process the load balancer picks, since
 // every process reads the same registry; asking `/` instead named the build of that one process,
@@ -78,14 +58,17 @@ function runningIndexAsset(): string {
 // into a page the next request could replace with its own build again. Anything but a 200 offers
 // nothing: a 404 from a process older than the route (one of the two during a roll), a 401, a 5xx,
 // and a network failure, which rejects and which the caller swallows. A page that names no entry
-// chunk offers nothing either: the build ID it falls back to is never a live entry path, so under
-// `bun run dev` every focus would offer a reload.
+// chunk offers nothing either: the build ID it falls back to (`runningBuild`) is never a live entry
+// path, so under `bun run dev` every focus would offer a reload. The check names the page's build,
+// as every request of the page does (`DispatchApiClient.answered`).
 //
 // The request is held to the read deadline, its body included, so a check Dispatch never answers
 // gives up rather than holding one of the browser's few connections to it for good (INFRA-258).
 async function deploymentChanged(): Promise<boolean> {
+  const running = runningBuild();
   const response = await fetch(DASHBOARD_BUILDS_PATH, {
     cache: "no-store",
+    ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
     signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
   });
   if (response.status !== 200) {
@@ -96,8 +79,7 @@ async function deploymentChanged(): Promise<boolean> {
     return false;
   }
   const [newest] = live;
-  const running = runningIndexAsset();
-  return typeof newest === "string" && INDEX_ASSET_PATH.test(running) && newest !== running;
+  return typeof newest === "string" && ENTRY_CHUNK_PATH.test(running) && newest !== running;
 }
 
 // Set from the start of a navigation away from this page (`beforeunload`, or the Navigation API's
@@ -286,7 +268,9 @@ export async function importWhenOnline<T>(load: () => Promise<T>): Promise<T> {
 
 /**
  * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's.
+ * deliberate reload once every live server process serves one build other than the page's. A page
+ * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
+ * hidden, holds no write still out and has a recovery reload left; any other page offers Reload.
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -308,7 +292,16 @@ export function DeploymentResilience(): ReactNode {
 
   useEffect(
     () =>
-      subscribeEventReload(() => {
+      subscribeReload((reason) => {
+        if (
+          reason === "build-retired" &&
+          document.visibilityState === "hidden" &&
+          !writeStorage().holdsUnconfirmed() &&
+          spendChunkReload(Date.now())
+        ) {
+          window.location.reload();
+          return;
+        }
         if (!dismissed.current) setUpdateAvailable(true);
       }),
     []

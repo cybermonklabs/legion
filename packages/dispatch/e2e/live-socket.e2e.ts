@@ -9,7 +9,13 @@ import {
   setAgentStreamResponder,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
+import {
+  connect,
+  isLiveSocket,
+  isLiveSocketUrl,
+  type LiveSockets,
+  watchLiveSockets,
+} from "./live-socket-watch";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
@@ -325,7 +331,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
     const reconnectReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       if (holdReconnect) {
         held = route;
         await reconnectReleased.promise;
@@ -385,7 +391,7 @@ test("a change committed while the page loads is shown without a reload @pr", as
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
     const loaded = trackDocumentLoads(page);
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);
@@ -422,7 +428,7 @@ test("a first live socket opening without a change makes no API request", async 
     const sockets = watchLiveSockets(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);
