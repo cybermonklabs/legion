@@ -170,18 +170,21 @@ that starts the step:
   version, with the exact release the step's files name. A setup action is always `prepare`.
 * `# prepush: completion`: a step that joins work earlier steps started in the background and
   reads its verdict, as `harness-pool.sh wait` does.
+* `# prepush: ci-only: <reason>`: a check that reads GitHub state that exists only after the
+  push, which it does not run: the priority-conflict check and the pull request's title check.
+  The result names it CI-only, never passed, and CI alone judges it.
 * `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`
   (checkouts, caches, uploads and labels for people, the ci-ok report), `behavior` (a product
-  test or build, and the tests of CI's own machinery), `reporting`, `merge queue`, `reads a
-  product build`, and `reads GitHub state that exists only after the push` (the priority-conflict
-  check, the pull request's title check), which the result names CI-only, never passed.
+  test or build, and the tests of CI's own machinery), `reporting`, `merge queue` and `reads a
+  product build`.
 
 `TestInventoryClassifiesEveryWorkflowAndCompositeStep` in `tools/quality/internal/prepush` reads
 every workflow a pull request or a merge group starts, the reusable workflows they call and the
-local actions they use. It fails on a step with no marker, with two, with an unknown class or with
-an out-of-scope marker that gives no reason, and on a harness started with no completion after it,
-and its message gives the marker's form. So a change that adds a step adds its marker. When a merge
-of main conflicts beside a marker, keep both sides' steps, each with its own marker line.
+local actions they use. It fails on a step with no marker, with two, with an unknown class, with
+an out-of-scope or ci-only marker that gives no reason, and on a harness started with no
+completion after it, and its message gives the marker's form. So a change that adds a step adds
+its marker. When a merge of main conflicts beside a marker, keep both sides' steps, each with its
+own marker line.
 
 A local run differs from CI's run in these ways:
 

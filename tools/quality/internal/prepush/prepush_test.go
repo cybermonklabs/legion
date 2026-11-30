@@ -96,7 +96,7 @@ func TestCallerHeadMovementCannotPass(t *testing.T) {
 // and the summary, never passed, and its verdict is CI's.
 func TestGitHubStateChecksAreNamedCIOnly(t *testing.T) {
 	lint := "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n" +
-		"  priority:\n    runs-on: x\n    steps:\n      # prepush: out-of-scope: reads GitHub state that exists only after the push\n      - name: Check against the queued pull requests\n        run: exit 1\n"
+		"  priority:\n    runs-on: x\n    steps:\n      # prepush: ci-only: reads the queue's pull requests\n      - name: Check against the queued pull requests\n        run: exit 1\n"
 	co := runCheckout(t, lint)
 	var stdout, stderr bytes.Buffer
 	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
@@ -112,5 +112,40 @@ func TestGitHubStateChecksAreNamedCIOnly(t *testing.T) {
 	}
 	if res.Verdict != run.StepPassed {
 		t.Fatalf("verdict %s: %v; a CI-only check decides nothing here", res.Verdict, res.Reasons)
+	}
+	if !strings.Contains(r.Reason, "reads the queue's pull requests") {
+		t.Fatalf("the CI-only check's reason %q names not its marker's", r.Reason)
+	}
+}
+
+// CI-only is a class of its own: an out-of-scope step that says the same words is out of scope,
+// and a misspelt class or a CI-only step with no reason is refused.
+func TestCIOnlyIsAMarkerClass(t *testing.T) {
+	step := func(marker string) string {
+		return routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # " + marker + "\n      - name: Reads GitHub\n        run: exit 1\n"
+	}
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"+
+		"      # prepush: out-of-scope: reads GitHub state that exists only after the push\n      - name: Reads GitHub\n        run: exit 1\n")
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res.Steps {
+		if r.Status == run.StepCIOnly {
+			t.Fatalf("an out-of-scope step is CI-only by its reason's words: %+v", r)
+		}
+	}
+	for _, marker := range []string{"prepush: ci-onyl: reads the queue", "prepush: ci-only"} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(step(marker)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(context.Background(), dir); err == nil {
+			t.Errorf("%q is accepted", marker)
+		}
 	}
 }

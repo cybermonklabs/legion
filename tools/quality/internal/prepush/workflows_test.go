@@ -155,7 +155,7 @@ func TestInventoryClassifiesEveryWorkflowAndCompositeStep(t *testing.T) {
 		mustHave(t, problems(t, root), ".github/workflows/ci.yaml:10: step lint/Check one has no `# prepush:` marker")
 		// The refusal names the marker's form and its classes, so a step added on a branch can
 		// be marked from the message alone.
-		mustHave(t, problems(t, root), "add `# prepush: check`, `# prepush: prepare`, `# prepush: completion` or `# prepush: out-of-scope: <reason>` on the line right above its `- `")
+		mustHave(t, problems(t, root), "add `# prepush: check`, `# prepush: prepare`, `# prepush: completion`, `# prepush: ci-only: <reason>` or `# prepush: out-of-scope: <reason>` on the line right above its `- `")
 	})
 
 	t.Run("an out-of-scope step with no reason is refused", func(t *testing.T) {

@@ -300,7 +300,7 @@ func (l *loader) job(w *run.Workflow, id string, n *yaml.Node) *run.Job {
 // a failing harness would pass.
 func (l *loader) joined(j *run.Job) {
 	for i, s := range j.Steps {
-		if !strings.Contains(s.Run, "harness-pool.sh start") || s.Marker.Class == run.ClassOutOfScope {
+		if !strings.Contains(s.Run, "harness-pool.sh start") || !s.Marker.Runs() {
 			continue
 		}
 		waits := slices.ContainsFunc(j.Steps[i+1:], func(w *run.Step) bool {
@@ -388,9 +388,9 @@ func (l *loader) mark(s *run.Step, n *yaml.Node) {
 		if s.Marker.Reason != "" {
 			l.refuse("%s:%d: step %s is %s, which takes no reason", s.File, at, s.Display(), s.Marker.Class)
 		}
-	case run.ClassOutOfScope:
+	case run.ClassOutOfScope, run.ClassCIOnly:
 		if s.Marker.Reason == "" {
-			l.refuse("%s:%d: step %s is out-of-scope with no reason", s.File, at, s.Display())
+			l.refuse("%s:%d: step %s is %s with no reason", s.File, at, s.Display(), s.Marker.Class)
 		}
 	default:
 		l.refuse("%s:%d: step %s has the unknown class %q: %s", s.File, at, s.Display(), string(s.Marker.Class), markerForm)
@@ -398,7 +398,7 @@ func (l *loader) mark(s *run.Step, n *yaml.Node) {
 }
 
 // markerForm is how a refusal says to mark a step.
-const markerForm = "add `# prepush: check`, `# prepush: prepare`, `# prepush: completion` or `# prepush: out-of-scope: <reason>` on the line right above its `- ` (.github/ci-notes/ci.md, \"Local runs before a push\")"
+const markerForm = "add `# prepush: check`, `# prepush: prepare`, `# prepush: completion`, `# prepush: ci-only: <reason>` or `# prepush: out-of-scope: <reason>` on the line right above its `- ` (.github/ci-notes/ci.md, \"Local runs before a push\")"
 
 // uses reads the action a step names: a local composite action, expanded; a remote action,
 // held to its kind.
@@ -410,7 +410,7 @@ func (l *loader) uses(s *run.Step) {
 		if !strings.HasPrefix(local, ".github/actions/") {
 			// An action of another checkout (./base/... is the base tree a step checked out),
 			// which this tree does not hold.
-			if s.Marker.Class != "" && s.Marker.Class != run.ClassOutOfScope {
+			if s.Marker.Runs() {
 				l.refuse("%s:%d: step %s calls %s, an action of another checkout, which only an out-of-scope marker can name", s.File, s.Line, s.Display(), s.Uses)
 			}
 			return
@@ -426,7 +426,7 @@ func (l *loader) uses(s *run.Step) {
 	case s.Marker.Class == "":
 	case kind == remoteSetup && s.Marker.Class != run.ClassPrepare:
 		l.refuse("%s:%d: step %s: %s is tool setup, which only a prepare marker can name", s.File, s.Line, s.Display(), name)
-	case kind == remoteSetup, s.Marker.Class == run.ClassOutOfScope:
+	case kind == remoteSetup, s.Marker.Class == run.ClassOutOfScope, s.Marker.Class == run.ClassCIOnly:
 	case kind == remotePrepare && s.Marker.Class == run.ClassPrepare:
 	default:
 		l.refuse("%s:%d: step %s: %s is %s, which only an out-of-scope marker can name", s.File, s.Line, s.Display(), name, kind)

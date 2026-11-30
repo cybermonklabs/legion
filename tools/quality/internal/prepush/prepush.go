@@ -496,15 +496,11 @@ func short(sha string) string {
 	return sha
 }
 
-// CIOnlyReason is the out-of-scope reason of a check that reads GitHub state that exists only
-// after the push (the pull request's title, the queue's approved pull requests).
-const CIOnlyReason = "reads GitHub state that exists only after the push"
-
-// ciOnly is a CI-only result for each such check of plan: named, never passed, CI's to judge.
+// ciOnly is a CI-only result for each ci-only step of plan: named, never passed, CI's to judge.
 func ciOnly(plan run.CIPlan) []run.StepResult {
 	var out []run.StepResult
 	for _, s := range plan.Steps {
-		if s.Marker.Class != run.ClassOutOfScope || s.Marker.Reason != CIOnlyReason {
+		if s.Marker.Class != run.ClassCIOnly {
 			continue
 		}
 		index := s.Index
@@ -513,8 +509,8 @@ func ciOnly(plan run.CIPlan) []run.StepResult {
 		}
 		out = append(out, run.StepResult{
 			Identity: s.Identity, Index: index, File: s.File, Line: s.Line, Job: s.Job, Name: s.Display(),
-			Class: string(run.ClassOutOfScope), Status: run.StepCIOnly,
-			Reason: "it " + CIOnlyReason + ", so CI alone judges it",
+			Class: string(run.ClassCIOnly), Status: run.StepCIOnly,
+			Reason: "it " + s.Marker.Reason + ", so CI alone judges it",
 		})
 	}
 	return out

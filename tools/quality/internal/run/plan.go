@@ -17,7 +17,16 @@ const (
 	ClassPrepare    Class = "prepare"
 	ClassCompletion Class = "completion"
 	ClassOutOfScope Class = "out-of-scope"
+	// ClassCIOnly is a check that reads GitHub state that exists only after the push (a pull
+	// request's title, the queue's pull requests): a local run does not run it, and names it.
+	ClassCIOnly Class = "ci-only"
 )
+
+// Runs reports whether a local run runs a step of this marker: a check, a preparation or a
+// completion.
+func (m Marker) Runs() bool {
+	return m.Class == ClassCheck || m.Class == ClassPrepare || m.Class == ClassCompletion
+}
 
 // Marker is a step's classification: its class and, for an out-of-scope step, why.
 type Marker struct {

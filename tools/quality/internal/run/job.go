@@ -151,7 +151,7 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 		}
 	}
 	for i, s := range job.Steps[:last+1] {
-		if s.Marker.Class == ClassOutOfScope {
+		if !s.Marker.Runs() {
 			js.unread(s, s.Marker.String())
 			continue
 		}
@@ -979,7 +979,7 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 	// healthy job incomplete, while those that run on a failed one (always(), failure()) run.
 	prepFailed, checkFailed, checkIncomplete := "", "", ""
 	for _, s := range a.Steps {
-		if s.Marker.Class == ClassOutOfScope {
+		if !s.Marker.Runs() {
 			if s.ID != "" {
 				c.Unread[s.ID] = s.Marker.String()
 			}

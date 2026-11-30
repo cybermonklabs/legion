@@ -287,7 +287,7 @@ func holdsVerdict(steps []*Step) bool {
 		case ClassCheck, ClassCompletion:
 			return true
 		}
-		if s.Action != nil && s.Marker.Class != ClassOutOfScope && holdsVerdict(s.Action.Steps) {
+		if s.Action != nil && s.Marker.Runs() && holdsVerdict(s.Action.Steps) {
 			return true
 		}
 	}
@@ -691,7 +691,7 @@ func (e *executor) record(n *node, steps []*Step, status, reason string) {
 				index = -1
 			}
 			e.add(StepResult{Identity: n.key + "/" + stepKey(s), Index: index, File: s.File, Line: s.Line, Job: n.display, Name: s.Display(), Class: string(s.Marker.Class), Status: status, Reason: reason})
-		case s.Action != nil && s.Marker.Class != ClassOutOfScope:
+		case s.Action != nil && s.Marker.Runs():
 			e.record(n, s.Action.Steps, status, reason)
 		}
 	}
