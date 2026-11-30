@@ -1533,10 +1533,13 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Fatalf("the event's transaction ran no write:%s", listing.String())
 	}
 	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
-	// before the first write, and no read of one link on either side of it.
+	// before the first write, and no read of one link on either side of it. The owners read takes
+	// a link in any letter case and in each form of a pull request's link under each name of its
+	// repository (refuseTakenExternalLinks, linkFormsSQL), so it reads lower(l.url) = any(…) for
+	// every sent URL at once, over unnest($1), rather than url = any($1).
 	var byURL []int
 	for index, sql := range statements {
-		if strings.Contains(sql, "issue_external_links where url") {
+		if strings.Contains(sql, "issue_external_links where url") || strings.Contains(sql, "issue_external_links l where lower(l.url)") {
 			byURL = append(byURL, index)
 		}
 	}
@@ -1545,8 +1548,9 @@ func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T)
 		t.Errorf("the transaction read issue_external_links by URL in statements %v, want one, the owners read:%s", byURL, listing.String())
 	case byURL[0] >= first:
 		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", byURL[0], first, listing.String())
-	case !strings.Contains(statements[byURL[0]], "issue_external_links where url = any"):
-		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (url = any):%s", byURL[0], listing.String())
+	case !strings.Contains(statements[byURL[0]], "from unnest($1::text[]) u(url)") ||
+		!strings.Contains(statements[byURL[0]], "issue_external_links l where lower(l.url) = any("):
+		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (lower(l.url) = any over unnest($1)):%s", byURL[0], listing.String())
 	}
 	var linkWrites []string
 	for _, sql := range statements[first:] {

@@ -74,6 +74,7 @@ func sqlNamingRepoProjects(t *testing.T, file string, src []byte) []string {
 // controls are a planted statement, which it must find, and a comment naming the table, which it
 // must not count.
 func TestNoStatementOfTheDeliveryOrAPIPackagesNamesRepoProjects(t *testing.T) {
+	t.Parallel()
 	planted := sqlNamingRepoProjects(t, "delivery/planted.go", []byte("package delivery\n\n"+
 		"// repo_projects in a comment is no statement.\n"+
 		"const planted = `select renamed_to from repo_projects`\n"))

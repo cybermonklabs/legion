@@ -115,7 +115,7 @@ func TestALinkToARepositoryTheAppIsNotInstalledOnIsReadOnceUntilTheLinkIsWritten
 }
 
 // A link spelled in other letters than the owed row of its pull request is named in
-// unreadable_links too: a pull request is owed once in any letter case (delivery.oweLinkedRead),
+// unreadable_links too: a pull request is owed once in any letter case (delivery.linkedOwesStatement),
 // so the second spelling's owe goes into the row the first wrote, and the results read finds that
 // row in any case. One issue of acme/tools links upstream/project#42, of a repository the App is
 // not installed on, as Upstream/Project and as upstream/project: one row is owed, under

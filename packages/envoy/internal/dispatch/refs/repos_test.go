@@ -50,6 +50,7 @@ func TestCanonicalAnswersTheNewNameOfAPairInAnyCase(t *testing.T) {
 // GitHub can hold, among them one at each bound, are held, in the order given (Pairs). No route,
 // event or migration writes a pair, so such a pair comes only from SQL by hand.
 func TestNewRenamesDropsAPairWhoseNewNameGitHubCannotHold(t *testing.T) {
+	t.Parallel()
 	longest := strings.Repeat("o", 39) + "/" + strings.Repeat("n", 100)
 	held := []store.RepoRename{
 		{From: "sjawhar/legion", To: "cybermonklabs/legion"},
@@ -268,6 +269,7 @@ func nullText(value *string) string {
 // are none: an inverse that took the given name itself whatever its pair would answer it. With
 // no pairs every name is its own canonical name, and its names are itself in any case.
 func TestNamesSQLIsTheInverseOfTheCanonicalNameRule(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	renamed := NewRenames([]store.RepoRename{
@@ -325,6 +327,7 @@ func TestNamesSQLIsTheInverseOfTheCanonicalNameRule(t *testing.T) {
 // name of the pair; a quote in a name is a literal. With no pairs the relation has no rows, so
 // every name is itself.
 func TestRenamesSQLAnswersWhatCanonicalAnswers(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	names := []string{"O'Neil/Widgets", "ACME/Older"}

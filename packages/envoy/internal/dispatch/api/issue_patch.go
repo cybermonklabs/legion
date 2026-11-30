@@ -915,14 +915,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 
 	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
-			return issueWriteResult{}, err
-		}
 		// No event of a pull request carries a link to it. So each pull request that this write
 		// links owes a read of GitHub, in any repository, where no head row of it is stored. The
 		// next reconcile pass reads it and stores its head (R5 of the results lookup,
-		// delivery.Attributor.OweLinkedPullRequestReads).
-		if err := s.deps.Attributor.OweLinkedPullRequestReads(ctx, tx, addedLinks(heldExternalLinks, *input.ExternalLinks)); err != nil {
+		// delivery.Attributor.OweLinkedPullRequestReads). The owes go in the links' own batch.
+		owed := addedLinks(heldExternalLinks, *input.ExternalLinks)
+		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks, func(write *store.WriteBatch) error {
+			return s.deps.Attributor.QueueLinkedPullRequestReads(write, owed)
+		}); err != nil {
 			return issueWriteResult{}, err
 		}
 		changed = true
@@ -1472,7 +1472,8 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, renames refs.Renam
 }
 
 // writeExternalLinks replaces key's external links with links in one round trip: the delete of
-// the links it holds and one insert of every link it names, as a batch of their own
+// the links it holds and one insert of every link it names, with what owe queues after them (the
+// reads the links owe, delivery.Attributor.QueueLinkedPullRequestReads), as a batch of their own
 // (store.RunWrite), so nothing of this process comes between the statements while the
 // transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 // first write; one another issue took since is the unique index's refusal
@@ -1489,7 +1490,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, renames refs.Renam
 // (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
 // links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
 // answer.
-func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink, owe func(*store.WriteBatch) error) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))
 	for index, link := range links {
@@ -1505,7 +1506,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 				order by link.url
 			`, key, urls, kinds)
 		}
-		return nil
+		return owe(write)
 	})
 	if isUniqueViolation(err) {
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))

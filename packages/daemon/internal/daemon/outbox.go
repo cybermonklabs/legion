@@ -212,6 +212,10 @@ type outbox struct {
 	// later (runRow): a test's seam alone (overrides.holdOutbox), nil in production and in every
 	// outbox a test builds by hand, which holds nothing.
 	hold func(record.OutboxRow) bool
+	// beforeStartTask runs before a start hands its claim the task its row carries (supervise's
+	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
+	// outbox a test builds by hand, which runs nothing.
+	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
 	// pause made or ended through another daemon of a rolling restart holds this daemon's launches
@@ -2338,9 +2342,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // undelivered, are heldMessageOwed's, the one statement of the rule: the role is owed the row
 // while its claim is not gone (supervise.Claim.Gone) or is released with an issue that can be
 // woken. A row whose debt has ended takes the path above unchanged.
+//
+// A conflict notice instead waits for the assigned owner's session and can wake its released
+// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
+	}
+	if payload.Conflict != nil {
+		return r.conflictRoleMessage(ctx, row, payload)
 	}
 	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
 	// not owed.
@@ -3708,6 +3718,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		} else if task != nil {
+			if r.beforeStartTask != nil {
+				r.beforeStartTask(ctx, row, payload)
+			}
 			if err := machine.Handle(ctx, *task); err != nil {
 				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}

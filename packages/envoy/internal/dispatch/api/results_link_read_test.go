@@ -134,7 +134,7 @@ func TestALinkByHandByTheNameBeforeARenameGivesItsIssueTheHead(t *testing.T) {
 // a new link reaches a stored pull request with no read of GitHub). The held head is found under
 // the repository's canonical name in any letter case: a link of https://github.com/ACME/Tools/pull/12
 // owes no read, and nor does a link of acme/tools#12 where the head row is stored under
-// oldco/tools, the name the repository had before its rename to acme/tools (oweLinkedRead), as a
+// oldco/tools, the name the repository had before its rename to acme/tools (linkedOwesStatement), as a
 // release before the rename stored it. The test fails where a link to a held head owes a read, in
 // either of those spellings, and where a link to a head Dispatch does not hold owes none. No route
 // writes a rename pair, so the pair of oldco/tools is seeded by SQL, as the last release left it,

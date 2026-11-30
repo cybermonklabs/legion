@@ -91,12 +91,10 @@ package delivery
 // neither reads nor writes the three columns refused_as, refused_since and linked_revision.
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -214,7 +212,7 @@ func owedRevision(ctx context.Context, pool *store.Pool, repoFull string, number
 // reason is one of this package's two constants. So no value this writes is one the table
 // refuses, and a failure of a statement is the database's alone, which the intake hands back
 // (recordRefused). Its statements run within owedReadWriteTimeout of the call. The check and the
-// canonical name are owedName's, which a link by hand shares (oweLinkedRead).
+// canonical name are owedName's, which a link by hand shares (linkedOwesStatement).
 //
 // refusedAs is the word of GitHub's refusal where reason is owedRefusal (refusalOf), and "" for a
 // failure. A row that becomes a refusal takes the time of this write as refused_since, a row that
@@ -372,8 +370,8 @@ func linkFormsOf(names, number string) string {
 // the App read the repository, the read stays owed until a read succeeds (R4), as a refusal after
 // its first read (recordOwedReadOutcome).
 //
-// A link owes no read where a head row of the pull request is stored (oweLinkedRead): a link says
-// nothing of the head, the row holds the head that a read of GitHub or an event gave, and the
+// A link owes no read where a head row of the pull request is stored (linkedOwesStatement): a
+// link says nothing of the head, the row holds the head that a read of GitHub or an event gave, and the
 // statement ties the pull request to the linking issue from the stored texts at the next read
 // (R7), so a read would ask GitHub what Dispatch holds already. A pull request whose head moves
 // gets its event, or the reconcile's open arm, as every other does.
@@ -392,18 +390,59 @@ func linkFormsOf(names, number string) string {
 // A new row is a failure, as for an event whose read failed. So the next reconcile pass reads it
 // before any refusal (readOwedPullRequests), and a read of GitHub that answers settles it. A pull
 // request is owed once in every letter case: a row owed already under another spelling takes the
-// owe (oweLinkedRead), and two links of one pull request in two spellings owe one row, under the
-// spelling first in byte order. The owes go in the order of the owed name in lower case, the
+// owe (linkedOwesStatement), and two links of one pull request in two spellings owe one row,
+// under the spelling first in byte order. The owes go in the order of the owed name in lower case, the
 // number and the owed name. So two link writes lock the rows of pull_request_reads_owed in one
 // order. The backfill of the links stored before this release owes what this owes for those links
 // (migration 20261120171308_pull_request_reads_owed_link_backfill), which its test holds by
 // running this over the same links (TestTheLinkBackfillOwesWhatALinkWriteOwes).
+//
+// The owes are one statement (linkedOwesStatement), so a write that stores the links owes their
+// reads in the round trip that stores them (QueueLinkedPullRequestReads): a statement per link
+// after the write's first was two statements more per link in the transaction's xid window.
 func (a *Attributor) OweLinkedPullRequestReads(ctx context.Context, tx pgx.Tx, urls []string) error {
-	type owed struct {
-		repo   string
-		number int
+	statement, args, err := a.linkedOwesStatement(urls)
+	if err != nil || statement == "" {
+		return err
 	}
-	var links []owed
+	ctx, cancel := owedTableBound(ctx)
+	defer cancel()
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return fmt.Errorf("record the reads owed for the links of %d pull requests: %w", len(urls), err)
+	}
+	return nil
+}
+
+// QueueLinkedPullRequestReads queues OweLinkedPullRequestReads's one statement in write, the batch
+// of the write that stores the links (api's writeExternalLinks), so the owes go in the same round
+// trip as the links and add no statement to the write's xid window. Links that owe nothing queue
+// nothing.
+func (a *Attributor) QueueLinkedPullRequestReads(write *store.WriteBatch, urls []string) error {
+	statement, args, err := a.linkedOwesStatement(urls)
+	if err != nil || statement == "" {
+		return err
+	}
+	write.Queue("record the reads owed for the linked pull requests", statement, args...)
+	return nil
+}
+
+// linkedOwesStatement is the one statement that owes the read of each pull request urls link, with
+// its arguments, and "" where no URL links a pull request. Each URL is read by the one link rule
+// (linkedPullRequest) under its owed name (owedName, whose errNoPullRequestNamed it answers). The
+// statement owes a pull request where no head row of it is stored: a row whose repository, under
+// its canonical name, is the owed name in any letter case, and whose number is the link's. A row
+// owed already under the owed name in another letter case is the row it owes (owedRowInAnyCase):
+// GitHub reads a name in any case, so a second row would cost a second read of one pull request.
+// Two links of one pull request in two letter cases owe one row, under the spelling first in byte
+// order. A new row is a failure whose linked_revision is its revision, a value of its own of the
+// revision sequence. A row that is owed already takes a new revision and the time of now, and
+// keeps its reason, its refusal and its count of reads; it keeps linked_revision equal to its
+// revision only where a link alone owed the read before (recordLinkedOwe's rule). The rows go in
+// the order of the owed name in lower case, the number and the owed name, so two link writes lock
+// the rows of pull_request_reads_owed in one order.
+func (a *Attributor) linkedOwesStatement(urls []string) (string, []any, error) {
+	var repos []string
+	var numbers []int32
 	for _, url := range urls {
 		given, number, ok := linkedPullRequest(url)
 		if !ok {
@@ -411,65 +450,50 @@ func (a *Attributor) OweLinkedPullRequestReads(ctx context.Context, tx pgx.Tx, u
 		}
 		repoFull, err := a.owedName(given, number)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
-		links = append(links, owed{repo: repoFull, number: number})
+		repos, numbers = append(repos, repoFull), append(numbers, int32(number))
 	}
-	slices.SortFunc(links, func(a, b owed) int {
-		return cmp.Or(strings.Compare(strings.ToLower(a.repo), strings.ToLower(b.repo)), cmp.Compare(a.number, b.number),
-			strings.Compare(a.repo, b.repo))
-	})
-	for _, link := range links {
-		if err := a.oweLinkedRead(ctx, tx, link.repo, link.number); err != nil {
-			return err
-		}
+	if len(repos) == 0 {
+		return "", nil, nil
 	}
-	return nil
+	return `
+		insert into pull_request_reads_owed (repo, number, reason, revision, linked_revision)
+		select owed.repo, owed.number, $3::text, owed.revision, owed.revision
+		from (
+			select p.repo, p.number, nextval('pull_request_reads_owed_revision_seq') as revision
+			from (
+				select distinct on (lower(l.repo), l.number) coalesce(o.repo, l.repo) as repo, l.number
+				from unnest($1::text[], $2::integer[]) as l(repo, number)
+				left join lateral (
+					select o.repo from pull_request_reads_owed o where lower(o.repo) = lower(l.repo) and o.number = l.number
+					order by o.repo collate "C" limit 1) o on true
+				where not exists (select 1 from pull_request_heads h
+					where h.number = l.number and lower(` + refs.CanonicalRepoSQL(a.renames, "h.repo") + `) = lower(l.repo))
+				order by lower(l.repo), l.number, l.repo collate "C"
+			) p
+			order by lower(p.repo), p.number, p.repo collate "C"
+		) owed
+		on conflict (repo, number) do update
+			set owed_at = excluded.owed_at, revision = excluded.revision,
+				linked_revision = case when pull_request_reads_owed.linked_revision = pull_request_reads_owed.revision
+					then excluded.revision end`, []any{repos, numbers, string(owedFailure)}, nil
 }
 
 // owedRowInAnyCase is the FROM clause of the one owed row of pull request $2 of the repository $1
 // in any letter case, aliased o: the row first in byte order of its repository's name where an
-// earlier release left two spellings. oweLinkedRead owes into that row, and UnreadableLinksOf reads
-// it, so a link names the row its owe wrote however the link and the row are spelled. A pull
-// request is owed once in any case, since GitHub reads a name in any case.
+// earlier release left two spellings. linkedOwesStatement owes into that row, and
+// UnreadableLinksOf reads it, so a link names the row its owe wrote however the link and the row
+// are spelled. A pull request is owed once in any case, since GitHub reads a name in any case.
 const owedRowInAnyCase = `pull_request_reads_owed o where lower(o.repo) = lower($1) and o.number = $2
 	order by o.repo collate "C" limit 1`
 
-// oweLinkedRead owes the read of pull request number of repoFull, the owed name of a link by hand
-// (OweLinkedPullRequestReads), within the bound of owePullRequestRead, where no head row of that
-// pull request is stored: a row whose repository, under its canonical name, is repoFull in any
-// letter case, and whose number is number. Where one is stored it writes nothing. A row owed
-// already under repoFull in another letter case is the row it owes: GitHub reads a name in any
-// case, so a second row would cost a second read of one pull request. A new row is a failure
-// whose linked_revision is its revision. A row that is owed already takes a new revision and the
-// time of now, and keeps its reason, its refusal and its count of reads. It keeps linked_revision
-// equal to its revision only where a link alone owed the read before.
-func (a *Attributor) oweLinkedRead(ctx context.Context, tx pgx.Tx, repoFull string, number int) error {
-	ctx, cancel := owedTableBound(ctx)
-	defer cancel()
-	var held bool
-	var owedAs *string
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from pull_request_heads h
-			where h.number = $2 and lower(`+refs.CanonicalRepoSQL(a.renames, "h.repo")+`) = lower($1)),
-			(select o.repo from `+owedRowInAnyCase+`)
-	`, repoFull, number).Scan(&held, &owedAs); err != nil {
-		return fmt.Errorf("read whether the head of %s#%d is stored for a link: %w", repoFull, number, err)
-	}
-	if held {
-		return nil
-	}
-	if owedAs != nil {
-		repoFull = *owedAs
-	}
-	return recordLinkedOwe(ctx, tx, repoFull, number)
-}
-
 // recordLinkedOwe writes the owe of a link by hand of pull request number of repoFull, the owed
-// name (oweLinkedRead), in tx. A new row is a failure whose linked_revision is its revision. A row
+// name, in tx, by linkedOwesStatement's rule for one row. A new row is a failure whose
+// linked_revision is its revision. A row
 // that is owed already takes a new revision and the time of now, and keeps its reason, its refusal
 // and its count of reads; it keeps linked_revision equal to its revision only where a link alone
-// owed the read before. oweLinkedRead writes it only where no head row is stored, so a head row
+// owed the read before. A link owes it only where no head row is stored, so a head row
 // beside such a row is one that another writer stored after the link, whose read began before the
 // owe and whose settle therefore leaves it (settleOwedRead).
 func recordLinkedOwe(ctx context.Context, tx pgx.Tx, repoFull string, number int) error {
