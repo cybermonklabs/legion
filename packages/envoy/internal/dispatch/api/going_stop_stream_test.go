@@ -70,8 +70,9 @@ func readGoingStreamWithin(t *testing.T, rig goingRoutesRig, id, login string, w
 // is written the frames the run stored and then that ending at once, rather than held open, its
 // record polled, until the run's window ends and then told that the model did not reply. The
 // server's log names that ending's code: it neither says that the run ran out of time nor gives
-// the code of a model that did not reply. Not parallel: the default logger is the test's own.
+// the code of a model that did not reply.
 func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, stopped := range []struct {
 		how  string
 		code string
