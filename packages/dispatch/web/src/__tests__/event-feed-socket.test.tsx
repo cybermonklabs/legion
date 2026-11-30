@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import {
-  type InfiniteData,
   QueryClient,
   QueryClientProvider,
   QueryObserver,
