@@ -98,17 +98,19 @@
 #                          (dispatch://INFRA-2916/comment/180fdedf-0472-4d35-97e0-a31ef62b9532)
 #   PG_CPU PG_MEMORY       Postgres's request and limit, 6 and 12Gi unless set; a database's share is
 #                          not a served one's, and the run prints it
-#   POD_CPU                the whole pod's CPU request, 19 unless set: the driver gets what the
-#                          server and Postgres leave, 4
+#   POD_CPU                the whole pod's CPU request, 24 unless set: the driver gets what the
+#                          server and Postgres leave, 9
 #   DRIVER_MEMORY SCRATCH  the driver's memory and the size of the volume the run writes, 8Gi and
 #                          32Gi unless set
-# Those sizes are each container's measured peak with a margin (dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc):
+# Postgres's and the volume's sizes are their measured peaks with a margin (dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc):
 # over the 116 tab pods of 2026-11-24 to 2026-11-30, both rates, Cloud Monitoring's
 # kubernetes.io/container metrics (memory: all of it, page cache too, at its one-minute maximum;
 # CPU: the one-minute rate) and kubectl top's 15-second means gave Postgres 3.05 CPUs and 8.8 GiB,
-# the driver 4.01 CPUs (its limit) and 6.5 GiB, the checkout 0.53 CPU and 271 MiB, and the scratch
-# volume 13.5 GiB. The pod no longer asks for the machine's CPUs, so another pod can share its node;
-# its own containers keep their requests equal to their limits.
+# the driver 4.01 CPUs (its limit then) and 6.5 GiB, the checkout 0.53 CPU and 271 MiB, and the
+# scratch volume 13.5 GiB. The driver takes 9 CPUs: at a 4-CPU limit the kernel can throttle
+# Chromium in a timed load, and with 24 the pod leaves a 32-CPU machine fewer CPUs than the
+# server's, which job.sh's shape requires of a run it judges
+# (dispatch://INFRA-2918/comment/c0ea003c-8ff0-4906-9015-5b82ed858216).
 # One attempt takes at most two hours (the pod's deadline), four in mode k14, whose load holds two
 # more projects at INFRA's size and whose catch-up is the longer for them, and three in modes tab
 # and k22; the render writes the deadlines from the mode, the Job's being three attempts', and the

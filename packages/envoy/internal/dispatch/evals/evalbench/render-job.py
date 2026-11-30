@@ -21,14 +21,16 @@ REQUIRED = (
     "COMMIT", "BASE", "MODE", "SCALE", "TEN_TIMES", "JOB_NAME", "OWNER", "BRANCH", "OMP_SESSION", "OMP_SESSION_TITLE",
     "LABEL_DOMAIN", "COMPUTE_CLASS", "COST_USD",
 )
-# Each container's size where the run sets none: the server's is the deployment's this judges, and
-# the rest are each container's measured peak with a margin, Postgres's 3.05 CPUs and 8.8 GiB, the
-# driver's 4.01 CPUs (its limit, so it keeps it) and 6.5 GiB, and the volume's 13.5 GiB over the
-# tab runs of 2026-11-24 to 2026-11-30 (job.yaml's header;
-# dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc). POD_CPU is the server's 9, Postgres's
-# 6 and the driver's 4.
+# Each container's size where the run sets none: the server's is the deployment's this judges;
+# Postgres's and the volume's are their measured peaks with a margin, Postgres's 3.05 CPUs and
+# 8.8 GiB and the volume's 13.5 GiB over the tab runs of 2026-11-24 to 2026-11-30 (job.yaml's
+# header; dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc). The driver ran at its
+# 4-CPU limit (4.01 CPUs), where the kernel can throttle Chromium in a timed load, so it takes 9:
+# the pod's 24 CPUs then leave a 32-CPU machine fewer than the server's 9, which job.sh's shape
+# requires of a run it judges (dispatch://INFRA-2918/comment/c0ea003c-8ff0-4906-9015-5b82ed858216).
+# Its memory, 8Gi, holds its 6.5 GiB peak.
 SIZES = {
-    "SERVER_CPU": "9", "SERVER_MEMORY": "21Gi", "PG_CPU": "6", "PG_MEMORY": "12Gi", "POD_CPU": "19",
+    "SERVER_CPU": "9", "SERVER_MEMORY": "21Gi", "PG_CPU": "6", "PG_MEMORY": "12Gi", "POD_CPU": "24",
     "DRIVER_MEMORY": "8Gi", "SCRATCH": "32Gi",
 }
 OPTIONAL = ("RUNTIME_CLASS", "GATING_CLASS", "PAINT_RUNS", "CATCHUP", "SPLIT", "FRESH_PROFILE", "BOTH_WAYS")
