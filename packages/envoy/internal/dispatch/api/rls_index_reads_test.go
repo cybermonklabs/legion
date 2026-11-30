@@ -992,7 +992,7 @@ var (
 	groupACut   = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 	groupASince = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 	// groupASearchArguments bind search's keyword statement, of the present and at a cut, for
-	// groupAWord over every project, as runFusedSearchQuery binds them.
+	// groupAWord over every project, as runKeywordSearch binds them.
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
 	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, ""), groupACut)
