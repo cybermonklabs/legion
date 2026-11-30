@@ -269,6 +269,28 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 	}
 }
 
+// A delivery's design-news item at a root's new generation counts after the migration. A daemon of
+// the release before re-admits the root, which raises its generation and leaves tree_generation as
+// it was, and a delivery rendered then names the root's new generation. design_news_credits reads
+// generation, which the functions this migration leaves as main defines them, so the item counts.
+//
+// At 8f2e2712ed58 the migration rewrote design_news_current to read the root's tree_generation,
+// which the release before leaves behind the generation, so the item went uncounted and this test
+// failed.
+func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "admitted", "todo", 1, 1))
+	// The release before re-admits the root with a next change: its generation rises and
+	// tree_generation stays where the migration left it.
+	execAll(t, store, `update issues set generation = generation + 1 where key = 'ACME-1'`)
+	carried := `{"items": [{"issue": "ACME-1", "audience": "architect", "step": "spec", "from": null, "to": 2, "generation": 2, "tree_generation": 2}]}`
+	counted := rowsAsText(t, store, fmt.Sprintf(`select issue || ' ' || audience from design_news_credits('%s'::jsonb)`, carried))
+	if !reflect.DeepEqual(counted, []string{"ACME-1 architect"}) {
+		t.Fatalf("the credits of the item at the root's new generation = %v, want it counted: design_news_credits reads generation, which the release before raised", counted)
+	}
+}
+
 // seedTheWait is a store migrated to this release, holding what block A acts on for project: a
 // root in verifying at generation 3 whose tree's generation is 2, since a next change raised its
 // own, with an open defect and a withdrawn one, a child at work, the outbox rows of the kinds and
@@ -308,23 +330,16 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
-// stood in verifying and its open defect, moves that issue to merging with status retro, deletes
-// the rows the release before cannot decode and keeps every other, and gives the child's
-// suspension, release and workspace check the root's generation, the tree generation the release
-// before reads. Block B leaves the store exactly as the release before migrated it, which is the
-// store that release boots on: each column, constraint, function, index and version recorded. The
-// release before applies every embedded migration but this one. So the check the release before
-// leaves on the outbox is the removal of the merge holds' of 20261129041016, which block B puts
-// back whole, and a difference is what the block leaves of this migration, or what it takes of the
-// release before.
-// Before that, a delivery's copy in the release before's form is read through design_news_credits,
-// and so through design_news_current, and counts as a credit, and step_run_witness answers for an
-// issue: neither fails on the dropped tree_generation.
+// stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
+// the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
+// as the release before migrated it, which is the store that release boots on: each column,
+// constraint, function, index and version recorded. The release before applies every embedded
+// migration but this one. So the check the release before leaves on the outbox is the removal of the
+// merge holds' of 20261129041016, which block B puts back whole, and a difference is what the block
+// leaves of this migration, or what it takes of the release before.
 //
-// The negative control is block B without its restore of the four function bodies: the read of
-// the credit then fails at run time, on a function or a column the block dropped. A second is
-// block B without its drop of pending_task_deliveries.start_at: the store then holds that column
-// besides the release before's.
+// The negative control is block B without its drop of pending_task_deliveries.start_at: the store
+// then holds that column besides the release before's.
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -348,21 +363,13 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	if got := rowsAsText(t, store, `select kind || ' ' || issue || ' ' || coalesce(payload->>'kind', '') || coalesce(payload->>'treeGeneration', '')
 		from outbox order by id`); !reflect.DeepEqual(got, []string{
 		"notice ACME-1 worker-died", "issue_branch ACME-2 ", "supervise ACME-2 ",
-		"issue_suspend ACME-2 3", "issue_release ACME-2 3", "issue_bundle ACME-2 3",
+		"issue_suspend ACME-2 2", "issue_release ACME-2 2", "issue_bundle ACME-2 2",
 	}) {
-		t.Fatalf("the outbox after block A = %v, want the rows of the release before alone, each of the child's pod rows at the root's generation", got)
+		t.Fatalf("the outbox after block A = %v, want the rows of the release before alone, each of the child's pod rows as it held them", got)
 	}
 
 	if _, err := conn.run(t, blockB, ""); err != nil {
 		t.Fatalf("run block B: %v", err)
-	}
-	carried := `{"items": [{"issue": "ACME-2", "audience": "holder", "step": "spec", "from": null, "to": 2, "generation": 1, "tree_generation": 3}]}`
-	counted := rowsAsText(t, store, fmt.Sprintf(`select issue || ' ' || audience from design_news_credits('%s'::jsonb)`, carried))
-	if !reflect.DeepEqual(counted, []string{"ACME-2 holder"}) {
-		t.Fatalf("the credits of the copy after the way back = %v, want its one item counted: it was rendered in the run the record holds", counted)
-	}
-	if got := rowsAsText(t, store, `select coalesce(step_run_witness('ACME-2', 'ACME-1')->>'root_generation', 'none')`); !reflect.DeepEqual(got, []string{"3"}) {
-		t.Fatalf("step_run_witness of the child after the way back names the root generation %v, want the root's 3", got)
 	}
 
 	before := emptyStore(t)
@@ -377,7 +384,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 // rolled back first moves its own issue in verifying to merging and prints its own list, and leaves
 // the other project's alone. Block B, run while another project's issue still stands in verifying,
 // refuses with the words that say what to do, and changes nothing: the table of defects, the
-// columns, the four-argument design_news_current and the migration's version all stand, and the
+// columns and the migration's version all stand, and the
 // other project's issue still stands in verifying. Once that project's block A ran, block B runs.
 //
 // The negative control is block B without its refusal: run first, it fails on outbox_kind_check
@@ -455,44 +462,6 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 			t.Fatalf("block A again after block B = %q, %v, want nothing printed and no failure", notices, err)
 		}
 	})
-}
-
-// doneByChecksStandsAbove is the newest migration main carries:
-// `20261129140936_pull_request_conflict_notice`, the delivery state of a confirmed conflict's
-// notice on pull_requests, which cybermonklabs/legion#6233 landed on main (above
-// `20261129041016_drop_merge_holds`) and the merge of main `73fb109d` brought here. It names that
-// migration and the change that wrote it, not whichever merge of main was this branch's last: a
-// later merge that brings no migration leaves this line true, and the line goes stale only when
-// main lands a migration above this one, which is the one event that asks the reader to act. The
-// name is this file's own, since migration_upgrade_from_main_test.go, which is main's, declares
-// `mainsNewestMigration` in the same package for main's newest at another merge.
-const doneByChecksStandsAbove = 20261129140936
-
-// This migration stands above every migration main carries. Migrate applies every
-// unrecorded migration in version order, so on a database main migrated, a migration of main
-// above this one is already recorded when this one runs; this one would then write
-// outbox_kind_check, issues_phase_check and its four functions over main's, and a list that leaves
-// out the kind of a waiting row fails its ADD CONSTRAINT (SQLSTATE 23514). This test holds the
-// stamp against doneByChecksStandsAbove, a constant, so a merge of main that brings no migration
-// does not turn it red. What does is
-// TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase, where that migration rewrites a list or
-// a function this one writes (its control, this branch at the old stamp below main's
-// 20261126110259, failed), and store_test.go's "a database main migrated through 20261129140936",
-// which fails 23514 on a waiting row of a kind left out. At a merge that brings a newer migration
-// of main, renumber this file above main's newest and move this constant and its comment with it.
-func TestTheDoneByChecksMigrationStandsAboveEveryMigrationMainCarries(t *testing.T) {
-	t.Parallel()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == doneByChecksStandsAbove }) {
-		t.Fatalf("no embedded migration is %d: doneByChecksStandsAbove names the newest migration main carries", doneByChecksStandsAbove)
-	}
-	if doneByChecksVersion <= doneByChecksStandsAbove {
-		t.Fatalf("the done-by-checks migration is %d, which stands below main's newest, %d: rename the file and this one above it, and move every reference with it",
-			doneByChecksVersion, doneByChecksStandsAbove)
-	}
 }
 
 // A database main migrated, upgraded with this release, ends at the schema a fresh database of

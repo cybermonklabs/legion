@@ -29,17 +29,12 @@
 -- whose start of the working copy at the issue's branch has run, 0 for none. Every row the upgrade
 -- finds reads 0: no start at the branch ran before this release.
 --
--- tree_generation is the tree's run: what fences each member's idle release, its suspension and its
--- design-news credits, and the tree's architect's run. The upgrade gives each row its own generation,
--- which on a root is the tree's run, and only a root's tree_generation is read, since until now the
--- root's generation was the tree's run, and a root's next change raises the root's generation alone.
--- Only a rerun of the whole tree raises it. Its default, 1, is
--- the generation a root is first recorded at, for an insert that names none: the daemon's own insert
--- (PutIssue) always names it. design_news_current takes the item's audience, so an item told to the
--- architect of a tree root counts while the root's tree_generation equals the item's generation, and
--- every other item while its issue's generation does. design_news_credits and design_news_openings
--- pass each item's audience. step_run_witness's root_generation reads the root's tree_generation.
--- The three-argument design_news_current is dropped, replaced by a four-argument one.
+-- tree_generation is the tree's run. The upgrade gives each row its own generation, which on a root
+-- is the tree's run, since until now the root's generation was the tree's run, and a root's next
+-- change raises the root's generation alone, where only a rerun of the whole tree raises the tree's
+-- run. Its default, 1, is the generation a root is first recorded at, for an insert that names none:
+-- the daemon's own insert (PutIssue) always names it, and writes each row's tree_generation as its
+-- generation.
 --
 -- production_checks.relook_seq is the Dispatch sequence of the event that opened the newest look
 -- after a close not_run, so a redelivery opens no second one. production_checks.generation is the
@@ -74,41 +69,25 @@
 -- fails such a row at every attempt: the close_read and close_wait_publish rows, the notices and
 -- controller notices of the kinds this release adds, the issue_branch rows whose payload holds
 -- from, and the supervise rows whose payload holds startAt. An issue's close-wait.md stays in
--- Dispatch as its last version left it. It gives each issue_bundle, issue_release and
--- issue_suspend row the outbox still holds the tree generation the release before reads, its
--- root's generation: after a way back a member of a tree whose root ran a next change can be told
--- one item of design news again, since its credits name the old tree generation. Each statement
--- that names a table or a column this migration adds runs only where it still exists, so block A
--- run again, or after block B, prints nothing it cannot read and deletes that project's rows.
+-- Dispatch as its last version left it. Each statement that names a table or a column this
+-- migration adds runs only where it still exists, so block A run again, or after block B, prints
+-- nothing it cannot read and deletes that project's rows.
 --
--- Block B refuses, and changes nothing, while any issue stands in verifying. Then it puts back the
--- SQL functions as the release before reads them, before it drops a column: design_news_current
--- with three arguments, design_news_credits and design_news_openings with their bodies of
--- 20261119203047, and step_run_witness with its body of 20261117004117. PostgreSQL records no
--- dependency of a language sql body on a column, so a body left reading tree_generation would fail at
--- run time after the drop, with nothing to refuse the drop. Only then does it drop the four-argument
--- design_news_current, the two tables and the new columns, put back outbox_kind_check and
--- issues_phase_check without the new values, and delete this migration's schema_version row, so the
--- roll forward applies this file again. The kind list it puts back is the one of
--- 20261129041016_drop_merge_holds, the last list the release before writes, so the three state
--- kinds and retro_bound stand while merge_holds_changed stays out and close_read and
--- close_wait_publish go, after block A deleted every row of both.
+-- Block B refuses, and changes nothing, while any issue stands in verifying. Then it drops the two
+-- tables and the new columns, puts back outbox_kind_check and issues_phase_check without the new
+-- values, and deletes this migration's schema_version row, so the roll forward applies this file
+-- again. The kind list it puts back is the one of 20261129041016_drop_merge_holds, the last list the
+-- release before writes, so the three state kinds and retro_bound stand while merge_holds_changed
+-- stays out and close_read and close_wait_publish go, after block A deleted every row of both.
 -- An issue on a next change is an ordinary generation, which the release before runs to its merge
 -- and closes there.
 --
--- This migration was numbered 20261125004932 until the forward merge of 2026-11-26 brought in
--- 20261126110259, which stood above it, 20261126223725 until the forward merge of 2026-11-28
--- brought in 20261127193428_claim_left, and moved again at the forward merge of 2026-11-30, which
--- brought in 20261129041016_drop_merge_holds and 20261129140936_pull_request_conflict_notice. Its
--- version stands above every migration main carries at those merges,
--- 20261129041016_drop_merge_holds and 20261129140936_pull_request_conflict_notice among them, so
--- each list and each function it writes
--- applies after main's on a fresh database and on a database main migrated alike: Migrate applies
--- every unrecorded migration in version order, so a migration of main above this one that wrote
--- outbox_kind_check, issues_phase_check or one of the four functions would run after this one on a
--- fresh database, and before this one on a database main migrated, leaving the two databases with
--- different schemas. A database a build of this branch migrated before this merge records the
--- older version, and it is a test's own, to make again.
+-- This migration's version stands above every migration main carries, so each list it writes
+-- (outbox_kind_check and issues_phase_check) applies after main's on a fresh database and on a
+-- database main migrated alike: Migrate applies every unrecorded migration in version order, so a
+-- migration of main above this one that wrote one of these lists would run after this one on a fresh
+-- database, and before this one on a database main migrated, leaving the two databases with
+-- different schemas.
 --
 -- -- Block A: once for each project, with <PROJECT> its key, in any order.
 -- begin;
@@ -125,42 +104,10 @@
 -- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('close-waits', 'check-failed', 'check-unknown', 'defect-reported', 'next-change', 'close-wait-no-result', 'close-wait-standing', 'checks-unapproved', 'next-change-count', 'next-change-workspace', 'closed-check-failed') and split_part(issue, '-', 1) = '<PROJECT>';
 -- delete from outbox where kind = 'issue_branch' and payload ? 'from' and split_part(issue, '-', 1) = '<PROJECT>';
 -- delete from outbox where kind = 'supervise' and payload ? 'startAt' and split_part(issue, '-', 1) = '<PROJECT>';
--- update outbox o set payload = jsonb_set(o.payload, '{treeGeneration}', to_jsonb(root.generation)) from issues i join issues root on root.key = i.tree where i.key = o.issue and o.kind in ('issue_bundle', 'issue_release', 'issue_suspend') and split_part(o.issue, '-', 1) = '<PROJECT>';
 -- commit;
 -- -- Block B: once, after block A ran for every project.
 -- begin;
 -- do $$ begin if exists (select 1 from issues where phase = 'verifying') then raise exception 'an issue still stands in verifying: run block A for its project first'; end if; end $$;
--- create or replace function design_news_current(told_issue text, told_generation bigint, told_tree_generation bigint)
---   returns boolean language sql stable as $$
---   select exists (select 1 from issues owner join issues root on root.key = owner.tree
---     where owner.key = told_issue and owner.generation = told_generation and root.generation = told_tree_generation)
--- $$;
--- create or replace function design_news_credits(carried jsonb)
---   returns table (issue text, audience text, link jsonb) language sql stable as $$
---   select item.issue, item.audience, jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to")
---   from jsonb_to_recordset(coalesce(carried -> 'items', '[]'::jsonb))
---     as item (issue text, audience text, step text, "from" int, "to" int, generation bigint, tree_generation bigint)
---   where design_news_current(item.issue, item.generation, item.tree_generation)
--- $$;
--- create or replace function design_news_openings(carried jsonb)
---   returns table (issue text, audience text, seq integer) language sql stable as $$
---   select opened.issue, opened.audience, opened.seq
---   from jsonb_to_recordset(coalesce(carried -> 'openings', '[]'::jsonb))
---     as opened (issue text, audience text, seq int, closed boolean, generation bigint, tree_generation bigint)
---   where not coalesce(opened.closed, false) and design_news_current(opened.issue, opened.generation, opened.tree_generation)
--- $$;
--- create or replace function step_run_witness(issue_key text, tree_key text) returns jsonb language sql stable as $$
---   select jsonb_build_object(
---     'at', coalesce(case when i.phase = 'held' then i.held_from end, i.phase),
---     'generation', i.generation,
---     'pass', (select p.pass from phases p where p.issue = i.key and p.role = 'implementer'),
---     'entries', (select jsonb_object_agg(p.role, p.entry) from phases p where p.issue = i.key),
---     'root_generation', root.generation,
---     'lingers', root.linger_until is not null)
---   from issues i left join issues root on root.key = tree_key
---   where i.key = issue_key
--- $$;
--- drop function if exists design_news_current(text, text, bigint, bigint);
 -- drop table if exists close_reads;
 -- drop table if exists defects;
 -- alter table issues drop column if exists merge_number, drop column if exists merge_head, drop column if exists merge_sha, drop column if exists merge_base, drop column if exists merge_repo, drop column if exists merged_at, drop column if exists close_wait_since, drop column if exists close_wait, drop column if exists closed_on_checks_at, drop column if exists next_change, drop column if exists next_change_follows, drop column if exists branch_started_generation, drop column if exists next_changes, drop column if exists merger_completion_owed, drop column if exists standing_told_at, drop column if exists tree_generation;
@@ -253,51 +200,3 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
   'state_change', 'state_admission', 'state_boot', 'retro_bound', 'close_read',
   'close_wait_publish'));
-
--- design_news_current is the one rule of which news of a delivery's copy still counts, now read on
--- the tree's run: an item or an opening rendered for told_issue in a tree whose run stood at
--- told_tree_generation counts while the root of the tree it stands in now holds that tree
--- generation. An item told to the architect of a tree root (told_audience architect, told_issue the
--- root) was rendered at the tree's generation, and counts while the root's tree_generation is
--- told_generation: a root's next change raises its own generation and not the tree's, and so does
--- not end its tree's architect's run. Every other item counts while its issue's generation is
--- told_generation, as before.
-create function design_news_current(told_issue text, told_audience text, told_generation bigint, told_tree_generation bigint)
-  returns boolean language sql stable as $$
-  select exists (select 1 from issues owner join issues root on root.key = owner.tree
-    where owner.key = told_issue and root.tree_generation = told_tree_generation
-      and case when told_audience = 'architect' and owner.key = owner.tree then owner.tree_generation else owner.generation end = told_generation)
-$$;
-
-create or replace function design_news_credits(carried jsonb)
-  returns table (issue text, audience text, link jsonb) language sql stable as $$
-  select item.issue, item.audience, jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to")
-  from jsonb_to_recordset(coalesce(carried -> 'items', '[]'::jsonb))
-    as item (issue text, audience text, step text, "from" int, "to" int, generation bigint, tree_generation bigint)
-  where design_news_current(item.issue, item.audience, item.generation, item.tree_generation)
-$$;
-
-create or replace function design_news_openings(carried jsonb)
-  returns table (issue text, audience text, seq integer) language sql stable as $$
-  select opened.issue, opened.audience, opened.seq
-  from jsonb_to_recordset(coalesce(carried -> 'openings', '[]'::jsonb))
-    as opened (issue text, audience text, seq int, closed boolean, generation bigint, tree_generation bigint)
-  where not coalesce(opened.closed, false) and design_news_current(opened.issue, opened.audience, opened.generation, opened.tree_generation)
-$$;
-
-drop function design_news_current(text, bigint, bigint);
-
--- step_run_witness's root_generation is the tree's run, which a root's re-admission raises: a
--- member's step the linger ended starts again at its promotion, and a root's next change, which
--- raises the root's own generation alone, ends no member's step.
-create or replace function step_run_witness(issue_key text, tree_key text) returns jsonb language sql stable as $$
-  select jsonb_build_object(
-    'at', coalesce(case when i.phase = 'held' then i.held_from end, i.phase),
-    'generation', i.generation,
-    'pass', (select p.pass from phases p where p.issue = i.key and p.role = 'implementer'),
-    'entries', (select jsonb_object_agg(p.role, p.entry) from phases p where p.issue = i.key),
-    'root_generation', root.tree_generation,
-    'lingers', root.linger_until is not null)
-  from issues i left join issues root on root.key = tree_key
-  where i.key = issue_key
-$$;

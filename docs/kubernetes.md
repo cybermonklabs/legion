@@ -3458,8 +3458,7 @@ Rolling forward again also costs the window the other way: an issue the earlier 
 
 This release's migration `20261130081101_done_by_checks.up.sql` adds the phase `verifying` to `issues_phase_check`: the phase of an issue whose pull request merged and whose close waits for the checks of its goal (The close).
 It adds the merge snapshot and the close wait's columns to `issues` (`merge_number`, `merge_head`, `merge_sha`, `merge_base`, `merge_repo`, `merged_at`, `close_wait_since`, `close_wait`, `closed_on_checks_at`, `next_change`, `next_change_follows`, `next_changes`, `merger_completion_owed`, `standing_told_at` and `tree_generation`), the mark of the newest generation whose start of the working copy at the issue's branch has run (`issues.branch_started_generation`), `production_checks.relook_seq` and `production_checks.generation`, `pending_task_deliveries.start_at`, the tables `defects` and `close_reads`, and the outbox kinds `close_read` and `close_wait_publish`.
-It writes `design_news_current` again with four arguments, writes the two functions that call it and `step_run_witness` again, and these read the tree's run from `issues.tree_generation`.
-An earlier release knows no phase `verifying`, calls the three-argument `design_news_current`, and decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
+An earlier release knows no phase `verifying`, and decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is two transactions.
@@ -3475,11 +3474,9 @@ So after the roll forward to this release, a person reads the kept list and sets
 `dispatch results --issue <KEY>` shows the state of each check of an issue.
 The open defects go with the table `defects`: the kept list, and the last version of each issue's `close-wait.md` in Dispatch, are where they are read after the way back.
 Block A deletes the rows of the project that the earlier release cannot decode: the `close_read` and `close_wait_publish` rows, the notices and controller notices of the eleven kinds this release adds, the `issue_branch` rows whose payload holds `from`, and the `supervise` rows whose payload holds `startAt`.
-It gives each `issue_bundle`, `issue_release` and `issue_suspend` row of the project the tree generation the earlier release reads, its root's generation.
 Each of its statements that names a table or a column this migration adds runs only where that table or column still exists, so block A run again, or after block B, prints nothing it cannot read and deletes that project's rows.
 
-Before it drops a column, block B puts back the four SQL functions as the earlier release reads them, since PostgreSQL records no dependency of a `language sql` body on a column, and a body left reading `tree_generation` would fail at run time after the drop.
-It then drops the four-argument `design_news_current`, the two tables and the new columns, puts back `outbox_kind_check` and `issues_phase_check` without the new values, and deletes the migration's version row, so the roll forward's `Migrate` applies the file again (`versionRecorded` in `internal/store/store.go`).
+Block B drops the two tables and the new columns, puts back `outbox_kind_check` and `issues_phase_check` without the new values, and deletes the migration's version row, so the roll forward's `Migrate` applies the file again (`versionRecorded` in `internal/store/store.go`).
 The kind list it puts back is the one of `20261129041016_drop_merge_holds`, the last list the earlier release writes, so the three state kinds and `retro_bound` stand while `merge_holds_changed` stays out and `close_read` and `close_wait_publish` go, after block A deleted every row of both.
 The tables and the columns are the database's, so every project's daemon on it rolls back too.
 
@@ -3499,42 +3496,10 @@ delete from outbox where kind in ('close_read', 'close_wait_publish') and split_
 delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('close-waits', 'check-failed', 'check-unknown', 'defect-reported', 'next-change', 'close-wait-no-result', 'close-wait-standing', 'checks-unapproved', 'next-change-count', 'next-change-workspace', 'closed-check-failed') and split_part(issue, '-', 1) = '<PROJECT>';
 delete from outbox where kind = 'issue_branch' and payload ? 'from' and split_part(issue, '-', 1) = '<PROJECT>';
 delete from outbox where kind = 'supervise' and payload ? 'startAt' and split_part(issue, '-', 1) = '<PROJECT>';
-update outbox o set payload = jsonb_set(o.payload, '{treeGeneration}', to_jsonb(root.generation)) from issues i join issues root on root.key = i.tree where i.key = o.issue and o.kind in ('issue_bundle', 'issue_release', 'issue_suspend') and split_part(o.issue, '-', 1) = '<PROJECT>';
 commit;
 -- Block B: once, after block A ran for every project.
 begin;
 do $$ begin if exists (select 1 from issues where phase = 'verifying') then raise exception 'an issue still stands in verifying: run block A for its project first'; end if; end $$;
-create or replace function design_news_current(told_issue text, told_generation bigint, told_tree_generation bigint)
-  returns boolean language sql stable as $$
-  select exists (select 1 from issues owner join issues root on root.key = owner.tree
-    where owner.key = told_issue and owner.generation = told_generation and root.generation = told_tree_generation)
-$$;
-create or replace function design_news_credits(carried jsonb)
-  returns table (issue text, audience text, link jsonb) language sql stable as $$
-  select item.issue, item.audience, jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to")
-  from jsonb_to_recordset(coalesce(carried -> 'items', '[]'::jsonb))
-    as item (issue text, audience text, step text, "from" int, "to" int, generation bigint, tree_generation bigint)
-  where design_news_current(item.issue, item.generation, item.tree_generation)
-$$;
-create or replace function design_news_openings(carried jsonb)
-  returns table (issue text, audience text, seq integer) language sql stable as $$
-  select opened.issue, opened.audience, opened.seq
-  from jsonb_to_recordset(coalesce(carried -> 'openings', '[]'::jsonb))
-    as opened (issue text, audience text, seq int, closed boolean, generation bigint, tree_generation bigint)
-  where not coalesce(opened.closed, false) and design_news_current(opened.issue, opened.generation, opened.tree_generation)
-$$;
-create or replace function step_run_witness(issue_key text, tree_key text) returns jsonb language sql stable as $$
-  select jsonb_build_object(
-    'at', coalesce(case when i.phase = 'held' then i.held_from end, i.phase),
-    'generation', i.generation,
-    'pass', (select p.pass from phases p where p.issue = i.key and p.role = 'implementer'),
-    'entries', (select jsonb_object_agg(p.role, p.entry) from phases p where p.issue = i.key),
-    'root_generation', root.generation,
-    'lingers', root.linger_until is not null)
-  from issues i left join issues root on root.key = tree_key
-  where i.key = issue_key
-$$;
-drop function if exists design_news_current(text, text, bigint, bigint);
 drop table if exists close_reads;
 drop table if exists defects;
 alter table issues drop column if exists merge_number, drop column if exists merge_head, drop column if exists merge_sha, drop column if exists merge_base, drop column if exists merge_repo, drop column if exists merged_at, drop column if exists close_wait_since, drop column if exists close_wait, drop column if exists closed_on_checks_at, drop column if exists next_change, drop column if exists next_change_follows, drop column if exists branch_started_generation, drop column if exists next_changes, drop column if exists merger_completion_owed, drop column if exists standing_told_at, drop column if exists tree_generation;
@@ -3554,7 +3519,6 @@ What the way back costs is the close of each issue that waited in `verifying`: u
 A deleted notice is a telling that its architect, or the controller, never gets.
 A deleted `issue_branch` row that holds `from` is a next change's move of its branch to the head of its base that does not happen, and a deleted `supervise` row that holds `startAt` is a start of a next change at the branch's new head that does not happen.
 An issue on a next change is an ordinary generation to the earlier release, which runs it to its merge and closes it there.
-A member of a tree whose root ran a next change can be told one item of design news again, since its credits name the old tree generation.
 An issue's `close-wait.md` stays in Dispatch as its last version left it.
 
 #### Rolling back the release that names the variant on each step record
@@ -4886,7 +4850,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
-20261130081101_done_by_checks adds the phase `verifying`, the merge snapshot, the close wait's columns and the branch start's mark of `issues`, two columns of `production_checks`, one of `pending_task_deliveries`, the tables `defects` and `close_reads` and two outbox kinds, and writes `step_run_witness` again, which reads `phases.entry`, and it writes none of the six, so the block holds over it; a rollback past it runs the two blocks of its own section first, [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which put the function back as 20261117004117_step_starts wrote it, drop what the migration adds and delete its version row, while `phases.entry` stands.
+20261130081101_done_by_checks adds the phase `verifying`, the merge snapshot, the close wait's columns and the branch start's mark of `issues`, two columns of `production_checks`, one of `pending_task_deliveries`, the tables `defects` and `close_reads` and two outbox kinds, and it writes none of the six, so the block holds over it; a rollback past it runs the two blocks of its own section first, [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which drop what the migration adds and delete its version row, while `phases.entry` stands.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

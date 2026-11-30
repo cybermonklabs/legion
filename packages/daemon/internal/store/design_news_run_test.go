@@ -73,12 +73,7 @@ func TestACopyCountsAndFoldsOnlyWhileTheRecordHoldsTheRunItWasRenderedIn(t *test
 				r.wantTold("after the confirmation, in the run the copy was rendered in", toldRoot, record.AudienceArchitect, rootTold, false)
 			}
 			if tc.moved != "" {
-				// A root set back to todo reruns its whole tree, raising the root's generation; a
-				// child's own generation moves alone. In this slice PutIssue writes each row's
-				// tree_generation as its generation (record.Postgres.PutIssue), for a root and a
-				// child alike, so the root's tree_generation moves with its new generation.
-				r.exec(`update issues set generation = generation + 1,
-					tree_generation = case when key = tree then generation + 1 else tree_generation end where key = $1`, tc.moved)
+				r.exec(`update issues set generation = generation + 1 where key = $1`, tc.moved)
 			}
 			r.wantTold("while the credit stands", toldChild, record.AudienceHolder, childSeed, true)
 			r.wantTold("while the credit stands", toldRoot, record.AudienceArchitect, tc.root, false)
