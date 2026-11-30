@@ -342,6 +342,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"cancel_started_act_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
 
+      - name: Test the check and the masks of the CI results secret (placeholder values)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_results_private_forms_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
+
       - name: Test the main bypass check's decision
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"main_bypass_check_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
@@ -735,9 +739,11 @@ jobs:
 
       # scripts/e2e/lib is no workspace either. Its tsconfig.json takes every TypeScript file under
       # the directory (`**/*.ts`): the read tools and the step models comparator, and every other
-      # script, fixture and test there. The answers of the plan ratings read and the step records
-      # read are typed to the contract. The root package pins their TypeScript and Bun types. The
-      # tests themselves run in the test job's bun test of scripts/e2e/lib.
+      # script, fixture and test there. It takes the TypeScript drivers beside it in scripts/e2e
+      # too (`../*.ts`), which the live proofs run and no other program compiles. The answers of
+      # the plan ratings read and the step records read are typed to the contract. The root
+      # package pins their TypeScript and Bun types. The tests themselves run in the test job's
+      # bun test of scripts/e2e/lib.
       - name: Typecheck the e2e scripts and their tests
         run: bunx tsc --noEmit -p scripts/e2e/lib
 

@@ -66,6 +66,12 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
+	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
+	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
+	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
+	// in an engine built without it, judges every owner whose report explains no wait silent at
+	// the fire.
+	WorkerSilence time.Duration
 	// ProductionCheckBound is how long a closed issue's production check waits for its deploy
 	// before its last look (config.Config.ProductionCheckBound, `production_check_hours`): the
 	// check's bound_at is its open plus this. Zero takes the shipped 14 days.
@@ -131,18 +137,15 @@ type Config struct {
 	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
 	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull
 	// request's head: a fact that leaves a review round waiting on GitHub's answer, which is what
-	// moves an approved issue on to its task's next step (accepting, in the default steps); and, by
-	// the gate classify.MergeStateReadOwed, a head move of an issue where a merge forward stands
-	// (classify.MergeForwardStands: implementing, or a phase after it on the task's line), which can
-	// turn the head conflicting with its base (dispatch://INFRA-4374 R0). The daemon answers it
+	// moves an approved issue on to its task's next step; a technical review recorded on a
+	// confirmed conflicting head; or a head move of an issue still in the workflow. The daemon
+	// answers it
 	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
 	// API-only daemon and a test that drives the reads itself.
 	ReadMergeState func(issue string)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
-	// GitHub's merge state for each pull request on that base the push owes a read, by issue: the
-	// same reasons askMergeState reads a fact of one pull request by (mergeStateOwed:
-	// classify.MergeStateReadOwed's base-push reason, a phase after implementing on the task's
-	// line, or a review round waiting on GitHub), named
+	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
+	// The issues are named
 	// all at once, so that one push makes one batch of reads of its base rather than one read of
 	// each pull request (workflowRuntime.queueBaseMergeStates, GraphQL queries of a few pull
 	// requests each, asked for by number). issues is
@@ -268,14 +271,12 @@ func (e *Engine) sameRepository(a, b string) bool { return e.cfg.RepositoryRenam
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.
 //
-// Every fact the handlers are done with goes through askMergeState, which asks the daemon to read
-// GitHub's merge state when the fact is one of those that can change it and the round it left
-// waits on the answer. It is here rather than in the handlers so that a handler's early return
-// cannot silently stop the ladder, and so the facts that ask are one list the compiler checks
-// rather than nine calls and a comment (dispatch://INFRA-714 R3).
+// After applying a fact, askMergeState schedules a read if the round needs one. A refused
+// fact asks for no read. The central switch keeps an early return from a handler from
+// silently stopping the ladder.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := e.apply(ctx, tx, fact)
-	if err != nil {
+	if err != nil || result.Refusal != nil {
 		return result, err
 	}
 	return result, e.askMergeState(ctx, tx, fact)
@@ -354,8 +355,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeStateUnread(ctx, tx, fact)
 	case intake.MergeQueueReadDone:
 		return e.mergeQueueReadDone(ctx, tx, fact)
-	case intake.MergeHoldsChanged:
-		return e.mergeHoldsChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
 	case intake.PullRequestMissing:
@@ -394,6 +393,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.booted(ctx, tx, fact)
 	case intake.CutoverMergerRepair:
 		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.OwnersAcceptanceRepair:
+		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
 		return e.checkReported(ctx, tx, fact)
 	case intake.CheckLookEnded:
@@ -418,6 +419,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.workerBackgroundStalled(ctx, tx, fact)
 	case intake.ControllerTick:
 		return e.statusRepairTick(ctx, tx)
+	case intake.EntrySweep:
+		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}
@@ -1193,8 +1196,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// (mergedForwardRefusal). A completion of a phase the issue has left is not
 	// fenced: it moves nothing, and its handoff is the report of the work the role did before the
 	// move, which the next phase reads (leftItsPhase) and no later completion can make again,
-	// since the review a landed merge forward asks of the reviewer is made with none
-	// (record.MergeForwardReview).
+	// since a landed merge forward asks the reviewer for no new review.
 	if current {
 		if refusal, fenced := mergedForwardRefusal(*issue, fact.Role, reported, fact.Commit, pr); fenced {
 			return refusal.Result(), nil
@@ -1230,6 +1232,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	found := e.reviewRound(*issue, row, pr)
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
+	if current && e.technicalReviewReadOwed(*issue, row, pr) {
+		decision := reviewDecisionCopy(row.Decision)
+		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
+			HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion}
+		row.Decision = &decision
+	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return intake.Result{}, err
 	}
@@ -1307,10 +1315,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // failed claim no longer holds its role, until the child's architect runs again: the daemon starts
 // it again at the child's next phase start (start), and so do a re-admission of the tree while the
 // child stands in a phase (admit's startMidPhaseMembers), an operator's retry and the retry of an
-// architect above it through the agent door (api's retryAgent). The worker-died names the failure,
-// as a finished role's does, so the architect above it reads why the child's architect stopped; no
-// controller copy goes with it, since an architect inside the tree is left to act on it. A child
-// that left the workflow or a member of a lingering tree tells nobody, as below.
+// architect above it through the agent door (api's retryAgent). At the child's acceptance, which
+// is that architect's own step and which no phase start follows while the child waits, the daemon
+// starts it again at once, in this transaction, each time it fails (restartFailedOwner). The
+// worker-died names the failure, as a finished role's does, so the architect above it reads why the
+// child's architect stopped, and its reason says what the daemon does next; no controller copy goes
+// with it, since an architect inside the tree is left to act on it. A child that left the workflow
+// or a member of a lingering tree tells nobody, as below.
 //
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
@@ -1338,10 +1349,27 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// An owner that failed at its acceptance is told the acceptance again at the ready of the
+	// launch that follows, whatever session that launch resumes (forgetOwnerTold).
+	if fact.Role == claim.RoleArchitect {
+		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
 		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+		}
+		// A root's own architect is the owner of the root's acceptance as a child's is of the
+		// child's, so its failure there starts it again at once, each time, and the controller is
+		// told each time, with the failure's cause and how it stops the owner.
+		if noStartOfItsOwn(fact) == "" {
+			restart, err := e.restartFailedOwner(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			died.Reason += rootRestartSentence(*issue, restart)
 		}
 		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, died)
 	}
@@ -1352,12 +1380,24 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
-		again := noStartOfItsOwn(fact)
-		if again == "" {
-			again = fmt.Sprintf("the daemon starts it again at %s's next phase start", issue.Key)
+		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
+		if again := noStartOfItsOwn(fact); again != "" {
+			failed.Reason = fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)
+			return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 		}
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact),
-			Reason: fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)})
+		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		switch {
+		case err != nil:
+			return intake.Result{}, err
+		case restart == ownerStopped:
+			// The architect above stopped the child's task at its acceptance (stop_task), which is
+			// how it stops an owner that fails at each start: a later failure starts nothing and
+			// tells nothing.
+			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
+			return intake.Result{}, nil
+		}
+		failed.Reason = childRestartReason(*issue, restart)
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
 	// The failure of the role an open check records ends the look of its closed issue's production
 	// check, as its bound would, and counts it a failed look, so the next look is named a backoff
@@ -3007,11 +3047,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// fireWorkBackHooks), so a hook sees every way the work goes back and not the review's alone.
 	// The round is the review's alone — it counts the review rounds review_round_cap bounds, so
 	// only a review that requested changes moves it, and a send-back for anything else leaves it
-	// where it stands. The pull request goes with both because each reads it: a move made while
-	// the record holds this head in a confirmed conflict with its base (record.PullRequest's
-	// ConflictingHead) is a conflict round, which review_round_cap does not count and no pair
-	// counts either (recordRound, recordPass). Both count on the walk's task: its plan_tasks row
-	// for an issue with plan rows, the implementer's phases row for an issue with none
+	// where it stands. An open, unwithdrawn merge request at the current head excuses both the
+	// cap's round and the pair's move (recordRound, recordPass), but not the task's pass. The
+	// counters live on the walk's plan task, or on the implementer's phase row without a plan
 	// (record.Store.ReturnCounts).
 	//
 	// The same reading goes onto the entry the start below raises, in this transaction, because
