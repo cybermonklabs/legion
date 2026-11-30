@@ -133,7 +133,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
-		found, err := s.runFusedSearchQuery(ctx, searchParameters{text: "zebraquill", limit: 10})
+		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

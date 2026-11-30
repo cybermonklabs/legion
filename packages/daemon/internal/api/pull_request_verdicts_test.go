@@ -122,7 +122,7 @@ func liveSession(t *testing.T, h *harness, issue string, role claim.Role, sessio
 func (g *sideGitHub) serve(number int, state, ref, head string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pulls[number] = fmt.Sprintf(`{"number":%d,"state":%q,"base":{"ref":"main"},"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}}}`,
+	g.pulls[number] = fmt.Sprintf(`{"number":%d,"state":%q,"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}}}`,
 		number, state, ref, head)
 }
 

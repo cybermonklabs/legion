@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,10 +43,11 @@ func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 // at its head, with GitHub's clock of the pull request the event carries, so a sighting delivered
 // late takes no head back (store.OutsidePullRequestTx). A new head has no verdict, so nothing is
 // written. A pull request on a task's branch arrives as such a sighting too, since the workflow
-// records a pull request on the issue's own branch alone (claim.BranchIssue); its head is a Legion
-// one (claim.LegionBranchIssue), so it is recorded as no outside pull request's.
+// records a pull request on the issue's own branch alone (claim.BranchIssue); where its head is in
+// the repository itself it is a Legion head (legionHead), so it is recorded as no outside pull
+// request's. A fork's pull request is an outside one, whatever its branch is named.
 func (w *workflowRuntime) recordOutsidePullRequest(ctx context.Context, tx pgx.Tx, fact intake.OutsidePullRequest) error {
-	if _, legion := claim.LegionBranchIssue(fact.Branch); legion || !w.namesVerdictRepository(fact.Repo) {
+	if _, legion := legionHead(fact.Branch, !fact.Fork); legion || !w.namesVerdictRepository(fact.Repo) {
 		return nil
 	}
 	repository, err := ghrepo.Parse("the repository of an outside pull request", fact.Repo)

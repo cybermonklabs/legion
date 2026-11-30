@@ -324,7 +324,7 @@ func newSweepRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRe
 		if pull.fork {
 			home = "stranger/widgets"
 		}
-		rig.github.pulls[pull.number] = fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main"},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
+		rig.github.pulls[pull.number] = fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
 			pull.number, pull.ref, pull.head, home)
 	}
 	rig.github.mu.Unlock()

@@ -186,7 +186,7 @@ func pullsAtCommit(commit string, pulls []fakePull) []map[string]any {
 	listed := []map[string]any{}
 	for _, pull := range pulls {
 		if pull.head == commit && !pull.fork {
-			listed = append(listed, map[string]any{"number": pull.number, "state": "open", "base": map[string]any{"ref": "main"},
+			listed = append(listed, map[string]any{"number": pull.number, "state": "open", "base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/widgets"}},
 				"head": map[string]any{"ref": pull.ref, "sha": pull.head, "repo": map[string]any{"full_name": "acme/widgets"}}})
 		}
 	}
@@ -707,7 +707,7 @@ func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	t.Parallel()
 	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
 	rig.github.mu.Lock()
-	rig.github.pulls[91] = `{"number":91,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/OTHER-1","sha":"other-2","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.pulls[91] = `{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/OTHER-1","sha":"other-2","repo":{"full_name":"acme/widgets"}}}`
 	rig.github.mu.Unlock()
 	rig.apply(t, intake.PullRequestOpened{Repo: "acme/widgets", Number: 91, Branch: "legion/OTHER-1", HeadSHA: "other-1", Base: "main"})
 	rig.apply(t, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 91, Branch: "legion/OTHER-1", Before: "other-1", HeadSHA: "other-2"})
@@ -884,7 +884,7 @@ func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
 	t.Parallel()
 	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
 	rig.github.mu.Lock()
-	rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1.d","sha":"task-1","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1.d","sha":"task-1","repo":{"full_name":"acme/widgets"}}}`
 	rig.github.mu.Unlock()
 	rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 95, Branch: "legion/CAPTURE-1.d", HeadSHA: "task-1"})
 	approval := outsideReview(1, "a-writer", "approved")
@@ -897,6 +897,21 @@ func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
 	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if pr, found, err := store.OutsidePullRequestTx(ctx, tx, widgets, 95); err != nil || found {
 			t.Errorf("the outside pull request 95 reads %+v (found %v, %v), want none: a task's branch is a Legion head's", pr, found, err)
+		}
+		return nil
+	})
+}
+
+// A fork's pull request is an outside one whatever its branch is named: its sighting on a task's
+// branch name is recorded as an outside pull request's at its head, as the sweep and a read of
+// GitHub record one.
+func TestLegionVerdictAForksSightingOnATaskBranchIsRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
+	rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 96, Branch: "legion/CAPTURE-1.d", HeadSHA: "fork-2", Fork: true})
+	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if pr, found, err := store.OutsidePullRequestTx(ctx, tx, widgets, 96); err != nil || !found || pr.Head != "fork-2" {
+			t.Errorf("the outside pull request 96 reads %+v (found %v, %v), want it at fork-2", pr, found, err)
 		}
 		return nil
 	})

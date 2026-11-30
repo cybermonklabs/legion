@@ -128,7 +128,7 @@ func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarg
 		return nil, false, gitHubReadError{err: fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
 	}
 	for _, pull := range listed {
-		if pull.State == "open" && pull.Head.SHA == head {
+		if pull.State == "open" && pull.Head.SHA == head && pull.HeadInBase() {
 			numbers = append(numbers, pull.Number)
 		}
 	}
@@ -199,7 +199,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if pull.State != "open" {
 		return verdictDecision{head: head, kind: headOutside}, nil
 	}
-	if key, legion := legionHead(pull.Head.Ref, pull.HeadIn(w.repositories.serving(repository).String(), w.repositories.renames)); legion {
+	if key, legion := legionHead(pull.Head.Ref, pull.HeadInBase()); legion {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
 			return w.otherProjectsHead(repository, number, key, head), nil
 		}
