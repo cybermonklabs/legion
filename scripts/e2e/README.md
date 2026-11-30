@@ -7137,6 +7137,7 @@ bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <rea
 
 The script collects returns from the retro and the merge within a date window, across the projects a Legion daemon runs (checks `c-forward-count-history` and `v-forward-count`).
 `collect` reads Dispatch for the returns, GitHub for each pull request's timeline, and the roles' own transcripts in the transcript store through `tq`; with `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window and `summary-<PROJECT>.txt` for each project.
+Each collect reads its sources again, even when it reuses an output directory.
 Without `--readings` the run stops after `collect`, with `returns.jsonl` for the readers to read.
 The readers read each return by `packages/pi-legion/scripts/skill-scenarios/rubrics/forward-count.md`, the planted returns of `planted-for-readers.jsonl` first.
 Reader 2 reads only returns that reader 1 does not count against R23.

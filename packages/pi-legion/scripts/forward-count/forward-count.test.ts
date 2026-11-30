@@ -1879,9 +1879,13 @@ describe("collect and resolve with local readers", () => {
       timeline?: (before: string | undefined) => unknown;
       tq?: string;
       runAt?: string;
+      nextRun?: (firstCursors: readonly (string | undefined)[]) => {
+        record: StepRecord;
+        runAt: string;
+      };
     } = {}
   ) {
-    const record = options.record ?? step();
+    let record = options.record ?? step();
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
     const server = Bun.serve({
@@ -1945,19 +1949,28 @@ describe("collect and resolve with local readers", () => {
         writeFileSync(path.join(out, "tq"), `#!/bin/sh\n${options.tq}\n`, { mode: 0o700 });
         process.env.PATH = out;
       }
-      setSystemTime(new Date(options.runAt ?? "2026-11-24T00:00:00Z"));
-      await collect({
-        dispatchUrl: server.url.origin,
-        token: "fake-dispatch",
-        githubApiUrl: server.url.origin,
-        githubToken: "fake-github",
-        projects: ["ACME"],
-        from: "2026-11-09",
-        to: "2026-11-22",
-        transcripts: { kind: options.tq === undefined ? "none" : "tq" },
-        reasons: "all",
-        out,
-      });
+      async function run(runAt: string) {
+        setSystemTime(new Date(runAt));
+        await collect({
+          dispatchUrl: server.url.origin,
+          token: "fake-dispatch",
+          githubApiUrl: server.url.origin,
+          githubToken: "fake-github",
+          projects: ["ACME"],
+          from: "2026-11-09",
+          to: "2026-11-22",
+          transcripts: { kind: options.tq === undefined ? "none" : "tq" },
+          reasons: "all",
+          out,
+        });
+      }
+      await run(options.runAt ?? "2026-11-24T00:00:00Z");
+      if (options.nextRun !== undefined) {
+        const next = options.nextRun(cursors);
+        record = next.record;
+        cursors.length = 0;
+        await run(next.runAt);
+      }
     } finally {
       setSystemTime();
       restore();
@@ -2007,30 +2020,44 @@ describe("collect and resolve with local readers", () => {
     ]);
   });
 
-  test("the timeline pages back to a pre-return removal and stops there", async () => {
+  test("the timeline finds a removal on an older page after crossing the return", async () => {
     const out = scratch();
-    const at = "2026-11-20T10:50:00Z";
+    const at = "2026-11-20T10:03:00Z";
     const cursors = await collectFromStandIns(out, {
       record: merge,
+      tq: storeResults([
+        resultRow(
+          "clear",
+          "00",
+          JSON.stringify({ head: { sha: HEAD }, mergeable: true, mergeable_state: "clean" })
+        ),
+      ]),
       timeline: (before) =>
         before === undefined
-          ? laterPage
+          ? {
+              ...laterPage,
+              nodes: laterPage.nodes.map((review, minute) => ({
+                ...review,
+                state: "APPROVED",
+                createdAt: `2026-11-20T10:${String(minute + 4).padStart(2, "0")}:00Z`,
+              })),
+            }
           : {
+              ...emptyPage,
               nodes: [
                 {
                   __typename: "RemovedFromMergeQueueEvent",
                   createdAt: at,
                   beforeCommit: { oid: HEAD },
                 },
-                laterPage.nodes[0],
               ],
-              pageInfo: { hasPreviousPage: true, startCursor: "not-needed" },
             },
     });
-    expect(cursors).toEqual([undefined, "older"]);
     const ret = collectedReturn(out);
+    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "established", step: 6 }]);
     expect(ret.sources.timeline).toBe("read");
-    expect(ret.answers).toEqual([removal(at)]);
+    expect(ret.answers).toContainEqual(removal(at));
+    expect(cursors).toEqual([undefined, "older"]);
   });
 
   test("the timeline is read when paging reaches its start without a pre-return item", async () => {
@@ -2055,39 +2082,155 @@ describe("collect and resolve with local readers", () => {
     expect(collectedReturn(out).sources.timeline).toBe("unread");
   });
 
-  test("a GitHub result cut before its deciding fields leaves the transcript unread", async () => {
+  const storeResultBytes = 40_000;
+
+  const resultRow = (id: string, minute: string, result: string) => ({
+    session_id: merge.session,
+    call_id: id,
+    tool: "bash",
+    command: "gh api repos/acme/example/pulls/41",
+    started_at: `2026-11-20 10:${minute}:00`,
+    ended_at: `2026-11-20 10:${minute}:01`,
+    result: result.slice(0, storeResultBytes),
+    result_length: String(Buffer.byteLength(result)),
+  });
+
+  function storeResults(rows: Record<string, unknown>[]): string {
+    const jsonLines = rows.map((row) => JSON.stringify(row)).join("\n");
+    return `case "$4" in
+  *'substring(text, 1, ${storeResultBytes})'*'length(text)'*) printf '%s\\n' '${jsonLines}' ;;
+  *'request_backward_move'*) exit 0 ;;
+  *) exit 2 ;;
+esac`;
+  }
+
+  test("a second collect into the same output reads a new same-head queue removal", async () => {
     const out = scratch();
+    const second = step({
+      ...merge,
+      id: "step-2",
+      attempt: 2,
+      session: "ses-merge-2",
+      started_at: "2026-11-20T11:11:00Z",
+      ended_at: "2026-11-20T11:30:00Z",
+    });
+    const removedAt = "2026-11-20T11:15:00Z";
     const clear = JSON.stringify({
-      body: "x".repeat(41_000),
       head: { sha: HEAD },
       mergeable: true,
       mergeable_state: "clean",
     });
-    const resultRow = (id: string, minute: string, result: string) => ({
-      session_id: merge.session,
-      call_id: id,
-      tool: "bash",
-      command: "gh api repos/acme/example/pulls/41",
-      started_at: `2026-11-20 10:${minute}:00`,
-      ended_at: `2026-11-20 10:${minute}:01`,
-      result: result.slice(0, 40_000),
-      result_length: String(Buffer.byteLength(result)),
-    });
-    const rows = [resultRow("blocked", "20", CONFLICTING), resultRow("clear", "40", clear)];
-    await collectFromStandIns(out, {
+    const nodes: unknown[] = [];
+    const cursors = await collectFromStandIns(out, {
       record: merge,
-      timeline: () => emptyPage,
-      tq: `case "$4" in
-  *'substring(text, 1, 40000)'*'length(text)'*) printf '%s\\n' '${rows.map((row) => JSON.stringify(row)).join("\n")}' ;;
-  *'request_backward_move'*) exit 0 ;;
-  *) exit 2 ;;
-esac`,
+      runAt: "2026-11-20T11:10:00Z",
+      tq: storeResults([
+        resultRow("clear-1", "00", clear),
+        {
+          ...resultRow("clear-2", "12", clear),
+          session_id: second.session,
+          started_at: "2026-11-20 11:12:00",
+          ended_at: "2026-11-20 11:12:01",
+        },
+      ]),
+      timeline: () => ({ ...emptyPage, nodes }),
+      nextRun(firstCursors) {
+        expect(firstCursors).toEqual([undefined]);
+        expect(collectedReturn(out).causes).toEqual([
+          { cause: "merge-blocked", state: "absent", step: 7 },
+        ]);
+        nodes.push({
+          __typename: "RemovedFromMergeQueueEvent",
+          createdAt: removedAt,
+          beforeCommit: { oid: HEAD },
+        });
+        return { record: second, runAt: "2026-11-24T00:00:00Z" };
+      },
     });
     const ret = collectedReturn(out);
-    expect(ret.answers.map((answer) => answer.value)).toEqual(["blocked"]);
-    expect(ret.sources.transcript).toBe("unread");
-    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "unread", step: 2 }]);
+    expect(ret.at).toBe(second.ended_at);
+    expect({ cursors, causes: ret.causes }).toEqual({
+      cursors: [undefined],
+      causes: [{ cause: "merge-blocked", state: "established", step: 6 }],
+    });
+    expect(ret.answers).toContainEqual(removal(removedAt));
   });
+
+  test("a changes-requested review created before the return but submitted after it gives no answer", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, {
+      record: merge,
+      tq: storeResults([resultRow("pull", "20", "{}")]),
+      timeline: () => ({
+        ...emptyPage,
+        nodes: [
+          {
+            __typename: "PullRequestReview",
+            state: "CHANGES_REQUESTED",
+            createdAt: "2026-11-20T10:50:00Z",
+            submittedAt: "2026-11-20T11:10:00Z",
+            commit: { oid: HEAD },
+          },
+        ],
+      }),
+    });
+    const ret = collectedReturn(out);
+    expect(ret.sources).toMatchObject({ transcript: "read", timeline: "read" });
+    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "undetermined", step: 4 }]);
+    expect(ret.answers).toEqual([]);
+  });
+
+  const cutResults = [
+    {
+      where: "before its deciding fields",
+      row: resultRow(
+        "cut",
+        "40",
+        JSON.stringify({
+          body: "x".repeat(storeResultBytes),
+          head: { sha: HEAD },
+          mergeable: true,
+          mergeable_state: "clean",
+        })
+      ),
+    },
+    {
+      where: "between mergeable and mergeable_state",
+      row: resultRow(
+        "cut",
+        "40",
+        JSON.stringify({
+          head: { sha: HEAD },
+          body: "x".repeat(storeResultBytes - 100),
+          mergeable: true,
+          rebaseable: true,
+          mergeable_state: "blocked",
+        })
+      ),
+    },
+    {
+      where: "after a merge refusal",
+      row: {
+        ...resultRow("cut", "40", `GraphQL: required status check ${"x".repeat(storeResultBytes)}`),
+        command: `gh pr merge 41 --squash --match-head-commit ${HEAD}`,
+        is_error: true,
+      },
+    },
+  ];
+  for (const { where, row } of cutResults) {
+    test(`a GitHub result cut ${where} leaves the transcript unread`, async () => {
+      const out = scratch();
+      await collectFromStandIns(out, {
+        record: merge,
+        timeline: () => emptyPage,
+        tq: storeResults([resultRow("blocked", "20", CONFLICTING), row]),
+      });
+      const ret = collectedReturn(out);
+      expect(ret.sources.transcript).toBe("unread");
+      expect(ret.answers.map((answer) => answer.value)).toEqual(["blocked"]);
+      expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "unread", step: 2 }]);
+    });
+  }
 
   test("resolve refuses each live reader who skips any planted return", async () => {
     const out = scratch();
