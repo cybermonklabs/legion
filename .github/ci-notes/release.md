@@ -12,7 +12,7 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
 pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
-publish, worker_image, worker_image_attest, worker_image_release); nothing runs under this
+publish, worker_image, worker_image_attest, worker_image_release, daemon_boot); nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
 
@@ -31,9 +31,10 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the ref job, which decides whether the run is on
+So a release waits for a runner six times: for the ref job, which decides whether the run is on
 main; for the four build jobs together; for their names
-jobs; for publish beside worker_image's build; and for worker_image_attest's attestation beside
+jobs; for publish beside worker_image's build; for worker_image_attest's attestation beside
+worker_image_release; and for daemon_boot's boot of the image the release names, after
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
@@ -213,6 +214,16 @@ strips that one directory, leaving the binary. THIRD_PARTY_NOTICES is the licens
 Go module that target's binary compiles in (scripts/go-third-party-notices.sh, run with the
 build's own GOOS, GOARCH and CGO_ENABLED), and fails the build when one cannot be determined.
 publish writes SHA256SUMS over the archives it accepts.
+
+## What legion_build's smoke test holds
+
+`legion version` names the release, the commit and the linked plugin pair. Then `legion
+version --contracts` is held line by line to the stamp the build linked: `contract` L plus
+the stamp's count of ids, L the greatest number of
+packages/contracts/fixtures/daemon-api/released-contracts.json; `order stamped`, for the
+stamp `v1:` of no entry too; and each id of the stamp in its order, the k-th numbered L + k
+and followed by its slug. An archive linked with no stamp prints `order id`, so it fails
+here even where its ids fall in the stamp's order.
 
 ## What legion_names checks
 
@@ -544,3 +555,21 @@ the job unless the tag names exactly the digest the release note and the attesta
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+
+## What daemon_boot qualifies and when it runs
+
+The boot qualification of the newest legion release's worker image: .github/workflows/daemon-boot.yaml,
+which .github/ci-notes/daemon-boot.md describes. It waits for worker_image_release, so that on a
+run that released legion the release body already names this run's image, and it runs on main
+whatever was skipped before it (`always()` and the ref job's result): on a run that released no
+legion, worker_image_release skipped, and daemon_boot still boots the newest release's image when
+that image holds no result under the recipe in force. Its call holds contents: read, the one scope
+daemon-boot.yaml's jobs declare, and passes no input and no secret: daemon-boot.yaml reads which
+image to boot off the release itself, as the pin mover does, so no output of this run decides it.
+
+The push trigger names each file of the recipe that its other paths leave out
+(.github/daemon-boot-recipe.json lists the recipe; the boot driver and the NATS image constant are
+under packages/daemon/** and packages/envoy/**), so a change to the recipe alone starts this
+workflow and daemon_boot boots the newest release's image under the new recipe. Such a run builds
+a worker image of its own commit too, as a run for any other path of the trigger does, and no
+release names that image. .github/scripts/daemon-boot.test.sh holds the trigger to the recipe list.
