@@ -13,7 +13,7 @@ var _ = declareRoute(routeDecl{
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, subject, program), its branches as a list if named, and its serves references if named. " +
 		"It carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
-		"A check's text drops every word holding `://`; a Markdown link keeps its text and loses its target. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result. " +
+		"A check's text drops every word that writes a URL with a scheme (a bare URL, an autolink to one), keeps each dispatch:// address as written, and a Markdown link keeps its text and loses its target. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result. " +
 		"Results are ordered by created_at (when the recording transaction began), newest first, then by id descending. Results recorded in overlapping transactions can appear in either order. " +
 		"Each check carries compared_with, the commits and branches it compares with. For before_merge, the bases are stored open and merged pull request heads attributed or linked to the issue. " +
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}} and repo for a linked repository. " +
