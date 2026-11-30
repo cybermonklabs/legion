@@ -1,3 +1,4 @@
+/** the editor that opens on a press is the live document's (`/ws/doc`), and the letter typed there is read back from the document the server stores; the link rows are named by the server's batched names read */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
@@ -21,19 +22,18 @@ import {
 import { caretInNode, caretInRowBlock, focusInside, rowReference } from "./issue-page-i";
 import { caretWord } from "./issue-page-j";
 import { planBody, planView } from "./issue-page-k";
-import { expect, type Locator, type Page, test } from "./test";
 import { connect } from "./live-socket-watch";
+import { expect, type Locator, type Page, test } from "./test";
 import type { Point } from "./touch";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
- * A press on the words of a row of the new issue page, read on the real stack: the editor that
- * opens on a press is the live document's (`/ws/doc`), the letter typed there is read back from
- * the document the server stores, and the link rows are named by the server's batched names
- * read. The rows of the checks c-row-press, c-address-press and c-line-at-press. Each seeds the
- * issues it reads (`seedPresses`, `seedDecision`, `seedNearEnd`) - for most, a spec, a plan and a
- * comment of bob's, with a statement and a task whose words link another issue - turns the new
- * page on for alice with `phase` (`e2e/issue-page.ts`), and reads the page through
+ * A press on the words of a row of the new issue page, read on the real stack, as the reason at
+ * the file's start says (`e2e/__tests__/row-map.test.ts` reads it there): the rows of the checks
+ * c-row-press, c-address-press and c-line-at-press. Each seeds the issues it reads
+ * (`seedPresses`, `seedDecision`, `seedNearEnd`) - for most, a spec, a plan and a comment of
+ * bob's, with a statement and a task whose words link another issue - turns the new page on for
+ * alice with `phase` (`e2e/issue-page.ts`), and reads the page through
  * `e2e/issue-page-g.ts`, `e2e/issue-page-i.ts`, `e2e/issue-page-j.ts` and `e2e/issue-page-k.ts`.
  * The `chromium` project reads it at 1440 px with the mouse, and the `iphone` project at 390 px
  * with a finger's tap.
