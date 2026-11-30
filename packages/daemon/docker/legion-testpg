@@ -234,8 +234,8 @@ ours() {
 # namespace: the launcher runs this script in its own, and this script starts the postmaster with
 # pg_ctl. A role runs in a mount namespace of its own and may `unshare -Urm`, mount a directory of
 # its own over its view of $1's path and keep a process there: read from here, that process's
-# working directory is the same path while it is another directory (measured under gVisor on
-# 2026-11-30). So a process of another namespace is passed over: counted, it would make every
+# working directory is the same path while it is another directory (measured under gVisor).
+# So a process of another namespace is passed over: counted, it would make every
 # reset wait 60 s and die, and every start refuse to clear a stale postmaster.pid. A /proc entry
 # that vanishes between the glob and a readlink, and one whose cwd this user may not read, are
 # skipped: neither can be a backend of a cluster this user started. Where this script cannot read

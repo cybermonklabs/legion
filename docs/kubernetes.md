@@ -515,7 +515,7 @@ Then:
   Its steps run in this order.
   It reads the 20 largest databases the cluster held, each with its owner and size, and the count and total size of any more, where the server answers, as the cluster's superuser over the socket, which a login out of connections leaves open to it.
   It counts every database but `template0` and `template1`, a database a role marked as a template among them, and gives the list 60 s: a list that takes longer, as one of thousands of databases may, fails, and the reset goes on.
-  It stops the server, fast and then immediate, and only where the pid `postmaster.pid` names is a process in the data directory, since a stale file may name any process of the container, a role's among them.
+  It stops the server, fast and then immediate, and only where the pid `postmaster.pid` names is a process of the script's own mount namespace in the data directory, since a stale file may name any process of the container, a role's among them.
   It waits up to 60 s until no process of the script's own mount namespace has the data directory as its working directory.
   It counts that namespace's processes alone, since every backend runs there, and a role's process in a mount namespace of its own shows the data directory's path as its working directory when it works in a directory of its own mounted over its view of that path.
   A process still there at that bound is named with the first 256 bytes of its command line, and the cluster is left where it is, so the next check under the floor tries again and a reset never moves or deletes what a process still holds.

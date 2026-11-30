@@ -66,9 +66,9 @@ func requireRoleNamespaces(t *testing.T) {
 }
 
 // skipOutsideCI skips a test this machine cannot run — a role-namespace test, a TestPGDisk test
-// with no server for legion-testpg (newPGDiskRig), or
-// TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace with no unprivileged user namespaces
-// for its holder's `unshare -Urm` — and fails it under GITHUB_ACTIONS: the job that must run these
+// with no server for legion-testpg (newPGDiskRig), or a test of a process of another mount
+// namespace with no unprivileged user namespaces for its holder's `unshare -Urm`
+// (requireUserNamespaces) — and fails it under GITHUB_ACTIONS: the job that must run these
 // tests is set up to run them, so anything that would make it skip is a broken runner, never a
 // green job with the proof gone from it.
 func skipOutsideCI(t *testing.T, format string, args ...any) {

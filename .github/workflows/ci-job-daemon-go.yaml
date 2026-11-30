@@ -47,8 +47,8 @@ name: CI job daemon-go
 #     job runs (the comment on each step says which), and the images those tests start: NATS in
 #     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
 #     the one test that starts it;
-#   * the user-namespace sysctl internal/launcher's role-namespace tests and its
-#     TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace need, in daemon-go-race-legs,
+#   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
+#     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-legs,
 #     which runs them;
 #   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in leg 4 of daemon-go-race-legs, the
 #     leg that runs internal/launcher's TestPGDisk tests, each of which serves a cluster of its own
@@ -574,12 +574,12 @@ jobs:
 
       # internal/launcher's role-namespace tests start each role generation in unprivileged user,
       # mount, PID and IPC namespaces, as an issue pod's launcher does, and t.Fatal rather than
-      # skip under GITHUB_ACTIONS. Its TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace,
-      # in leg 4, needs unprivileged user and mount namespaces too: it starts a holder with
-      # `unshare -Urm` and fails rather than skips under GITHUB_ACTIONS. Ubuntu 24.04 restricts
-      # unprivileged user namespaces with an AppArmor sysctl, so the job turns it off on its
-      # throwaway runner (`|| true`: a runner image without the key restricts nothing), and the
-      # unshare after it is the verdict that the restriction is gone.
+      # skip under GITHUB_ACTIONS. Its tests of a process of another mount namespace, in leg 4,
+      # need unprivileged user and mount namespaces too: each starts a holder with `unshare -Urm`,
+      # and requireUserNamespaces fails it rather than skips it under GITHUB_ACTIONS. Ubuntu 24.04
+      # restricts unprivileged user namespaces with an AppArmor sysctl, so the job turns it off on
+      # its throwaway runner (`|| true`: a runner image without the key restricts nothing), and
+      # the unshare after it is the verdict that the restriction is gone.
       - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
