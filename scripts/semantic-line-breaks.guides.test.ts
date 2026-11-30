@@ -64,6 +64,33 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
   expect(layout.guide).toBe(guide);
 });
 
+// The check above splits the doc as the command does, refusing a line of a ways-back line's or a
+// list entry's form outside the ledger and the list, so main can hold none: the carry takes such a
+// line where it stands on the merge base, which no author can edit, and a guide that held one again
+// would stand there for every branch after it. Here two are planted in the shipped doc, and the one
+// refusal names both and the ways out.
+test("the Kubernetes doc's check refuses each line of the ledger's or the list's form outside them", () => {
+  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  const waysBack =
+    "A rollback of a store that #9999's release migrated runs the way back in the header of `20990101000009_ninth.up.sql` first.";
+  const entry = "20990101000009_ninth is named here in passing.";
+  const pointer =
+    "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/kubernetes/migrations/`](kubernetes/migrations/).";
+  const planted = guide
+    .replace(pointer, `${pointer}\n\n${waysBack}`)
+    .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
+  expect(planted.length).toBe(guide.length + waysBack.length + entry.length + 3);
+  let message = "";
+  try {
+    splitGuide(planted, STUBBED);
+  } catch (error) {
+    message = error instanceof Error ? error.message : String(error);
+  }
+  expect(message).toContain(waysBack);
+  expect(message).toContain(entry);
+  expect(message).toContain("or, if it is not a ways-back line, reword its opening");
+});
+
 // Each section the split moved keeps its heading in the Kubernetes doc over the one line that names
 // its file, so every link to the doc's anchor and every citation of the doc and the section still
 // reaches it, and that file is there.

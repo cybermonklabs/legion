@@ -238,6 +238,32 @@ for (const [place, from, to, line] of [
   });
 }
 
+/** The message `run` throws, or "" where it throws none. */
+function thrown(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return "";
+}
+
+// Every such line is named in the one refusal, with each way out, so an author who fixes them
+// meets no second refusal for a line the first did not name.
+test("every line of the ledger's or the list's form outside them is named in one refusal", () => {
+  const split = splitGuide(OLD, STUBS).guide;
+  const planted = split
+    .replace(LEDGER_POINTER, `${LEDGER_POINTER}\n\n${LATE_LINE}`)
+    .replace(
+      "The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`.",
+      `$&\n${OTHER_FORM}`
+    );
+  const message = thrown(() => splitGuide(planted, STUBS));
+  expect(message).toContain(LATE_LINE);
+  expect(message).toContain(OTHER_FORM);
+  expect(message).toContain("or, if it is not a ways-back line, reword its opening");
+});
+
 // A ways-back line that opens on a release, not on a migration, joins the file its table names.
 test("a ways-back line the table names goes to the table's migration", () => {
   const line =
@@ -565,6 +591,101 @@ test(
     expect([...splitGuide(guide).files.keys()]).toEqual([]);
     expect(await repo.read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
       "The next release's own steps are in [Rolling back the release that records each step](rolling-back-the-release-that-records-each-step.md).\n\nA paragraph the branch adds.\n"
+    );
+  },
+  GIT_DEADLINE
+);
+
+/** A line of the list's form outside the list, in the paragraph of the list's identifier line, as
+ * old guides held one; and the same words with their opening reworded. */
+const STRAY = "20990101000009_ninth is named here in passing.";
+const REWORDED = "In passing, 20990101000009_ninth is named here.";
+const IDENTIFIER = "The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`.";
+
+/** A scratch repository whose branch `before` holds the old guide with STRAY after its identifier
+ * line; whose branch `split` rewords STRAY, as an author of the split must, and then splits; and
+ * whose branch `pr`, from `before`, edits a sentence of a moved section, so its merge of `split`
+ * stops on the guide, and holds STRAY as `stray` gives it. */
+async function strayRepo(prefix: string, stray: string) {
+  const repo = await scratchRepo(prefix);
+  const withStray = OLD.replace(IDENTIFIER, `${IDENTIFIER}\n${STRAY}`);
+  await repo.commit(withStray, "a line of the list's form outside the list");
+  git(repo.directory, "checkout", "-q", "-b", "split");
+  await repo.commit(withStray.replace(STRAY, REWORDED), "reword");
+  repo.split("split");
+  git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+  await repo.commit(
+    withStray
+      .replace(STRAY, stray)
+      .replace("Re-pin the earlier image", "Re-pin first the earlier image"),
+    "pr"
+  );
+  expect(git(repo.directory, "merge", "-q", "split").exitCode).toBe(1);
+  return repo;
+}
+
+// The merge base is a commit of main's the author cannot edit, so a line of either form outside the
+// ledger and the list there is no refusal: it stays in that side's guide, and the merge goes on.
+test(
+  "the carry takes a line of the list's form outside the list on the merge base, which the author cannot edit",
+  async () => {
+    const repo = await strayRepo("stray-base", REWORDED);
+    const carry = repo.carry();
+    expect(carry.stderr).toBe("");
+    expect(carry.exitCode).toBe(0);
+    const guide = await repo.read(GUIDE);
+    expect(guide).toContain(REWORDED);
+    expect(guide).not.toContain(STRAY);
+    expect(await repo.read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
+      "Re-pin first the earlier image"
+    );
+  },
+  GIT_DEADLINE
+);
+
+// The branch is the side the author edits, so there such a line is refused, naming it and the
+// ways out, and nothing is written.
+test(
+  "the carry refuses a line of the list's form outside the list on the branch, naming it and the ways out",
+  async () => {
+    const repo = await strayRepo("stray-branch", STRAY);
+    const before = await repo.read(GUIDE);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain(`HEAD: ${GUIDE}:`);
+    expect(carry.stderr).toContain(STRAY);
+    expect(carry.stderr).toContain("or, if it is not a ways-back line, reword its opening");
+    expect(await repo.read(GUIDE)).toBe(before);
+  },
+  GIT_DEADLINE
+);
+
+// Main's side holds no such line once its layout check refuses one, but where it does, the merge
+// leaves the line in the working tree, which the author edits: the carry writes the merge, names
+// the line left in the guide, and exits 1.
+test(
+  "the carry names a line of the list's form that the merge leaves in the working tree, and exits 1",
+  async () => {
+    const repo = await scratchRepo("stray-tree");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    await repo.commit(
+      (await repo.read(GUIDE)).replace(IDENTIFIER, `${IDENTIFIER}\n${STRAY}`),
+      "a line of the list's form outside the list, on main"
+    );
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(
+      OLD.replace("Re-pin the earlier image", "Re-pin first the earlier image"),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "-q", "split").exitCode).toBe(1);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain(`${GUIDE}: the merge left`);
+    expect(carry.stderr).toContain(STRAY);
+    expect(await repo.read(GUIDE)).toContain(STRAY);
+    expect(await repo.read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
+      "Re-pin first the earlier image"
     );
   },
   GIT_DEADLINE

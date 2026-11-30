@@ -14,8 +14,9 @@
 //
 // A line of either form anywhere else from that paragraph to the end of its section, or a line of
 // the other ways-back form ("On a store that #N's release migrated, …") that follows no ways-back
-// line, is refused, naming it: it would stay in the guide unseen, or take the prose after it into a
-// file.
+// line, is refused: it would stay in the guide unseen, or take the prose after it into a file. The
+// one refusal names every such line, with the ways out: write it in its migration's file, or in the
+// ledger or the list, or, if it is not a ways-back line, reword its opening.
 //
 // A section in STUBBED, the sections the split of 2026-11-30 moved, keeps its heading in the guide
 // over one line that names its file, so every link and every citation that names the guide and
@@ -42,7 +43,12 @@
 // the merge, or a commit after the merge commit. It refuses a merge with more than one merge base,
 // and a merge commit that holds edits of its own in the guide or its files, where it differs from
 // git's own merge of its two parents (an edit amended into it, or a conflict resolved by hand),
-// since merging the parents again would drop them.
+// since merging the parents again would drop them. A line of either form outside the ledger and
+// the list is refused only on the branch's side (HEAD over an open merge, or the merge commit's
+// first parent), the one the author edits; on the merge base and on the side merged in, which no
+// author edits, it stays in that side's guide. Where the merge leaves such a line in the working
+// tree's guide, the carry writes the merge, names each such line, and exits 1. The layout test
+// refuses such a line in the guide on main, so main holds none.
 //
 // Neither mode writes over a file that holds other text than the split gives it: the plain mode
 // refuses, naming each such file, before it writes anything, and so does --carry where one side's
@@ -229,9 +235,36 @@ interface Section {
 
 /**
  * The guide split, `stubbed` naming the sections whose headings it keeps: the guide and every file
- * the split writes (see the header of this file).
+ * the split writes (see the header of this file). A line of a ways-back line's or a list entry's
+ * form outside the ledger and the list (splitGuideLeavingStrays) is refused, every such line named
+ * in the one refusal with its ways out: the split of the guide an author edits.
  */
 export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED): Layout {
+  const { layout, strays } = splitGuideLeavingStrays(guide, stubbed);
+  if (strays.length > 0) throw new Error(`${GUIDE}: ${strayRefusal(strays)}`);
+  return layout;
+}
+
+/** Why each of `strays` is refused, and the ways out, after the file it stands in. */
+function strayRefusal(strays: readonly string[]): string {
+  return (
+    "each of these lines reads as a ways-back line or an entry of the list of migrations, and stands " +
+    `outside the ledger (the lines after "${LEDGER_AFTER}" in its paragraph) and the list (the lines ` +
+    `between its pointer and "${LIST_END}…"):\n${strays.map((line) => `  ${line}\n`).join("")}` +
+    `Write each in its migration's file in ${MIGRATIONS_DIR}/, or in the ledger or the list, which ` +
+    "this command moves into that file, or, if it is not a ways-back line, reword its opening"
+  );
+}
+
+/**
+ * The guide split as splitGuide splits it, and each line of a ways-back line's or a list entry's
+ * form that stands outside the ledger and the list, which this leaves in the guide where it stands:
+ * the split of a guide no author edits, the merge base of a carry or the side it merges in.
+ */
+export function splitGuideLeavingStrays(
+  guide: string,
+  stubbed: ReadonlySet<string> = STUBBED
+): { layout: Layout; strays: string[] } {
   const lines = guide.split("\n");
   const inFence = fenced(lines);
   const files = new Map<string, string>();
@@ -347,6 +380,8 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
     }
   }
   const out: string[] = [];
+  // Each line of a ways-back line's or a list entry's form outside the ledger and the list.
+  const strays: string[] = [];
   const entries = new Map<string, string[]>();
   const ledger: Array<[string, string[]]> = [];
   let item: string[] | null = null;
@@ -406,12 +441,7 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
       );
     }
     if (i >= regionStart && i < regionEnd && (name || waysBack || OTHER_WAYS_BACK.test(line))) {
-      throw new Error(
-        `${GUIDE}: this line reads as a ways-back line or an entry of the list of migrations, and stands ` +
-          `outside the ledger (the lines after "${LEDGER_AFTER}" in its paragraph) and the list (the ` +
-          `lines between its pointer and "${LIST_END}…"): ${line}\nWrite it in its migration's file in ` +
-          `${MIGRATIONS_DIR}/, or in the ledger or the list, which this command moves into that file`
-      );
+      strays.push(line);
     }
     out.push(line);
   }
@@ -426,7 +456,7 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
       `${relinked(parts.map((part) => part.join("\n")).join("\n\n"), path, moved)}\n`
     );
   }
-  return { guide: relinked(out.join("\n"), GUIDE, moved), files };
+  return { layout: { guide: relinked(out.join("\n"), GUIDE, moved), files }, strays };
 }
 
 /** `path` at `rev` in the repository at `root`, or undefined where `rev` holds no such file. */
@@ -470,14 +500,16 @@ function merged(
  * with the guide at `rev` split over them, so a commit before the split and one after it read
  * alike. A file the split gives that `rev` already holds with other text is refused, naming it,
  * since either text would be lost; `atCommit` says the carry runs at a merge commit, whose sides are
- * committed, which the refusal's advice follows.
+ * committed, which the refusal's advice follows. `edited` says `rev` is the branch's side, the one
+ * the author edits, where a line of a ways-back line's or a list entry's form outside the ledger and
+ * the list is refused (splitGuide); on another side such a line stays in its guide.
  */
-function layoutAt(root: string, rev: string, atCommit: boolean): Layout {
+function layoutAt(root: string, rev: string, atCommit: boolean, edited: boolean): Layout {
   const guide = shown(root, rev, GUIDE);
   if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
   let layout: Layout;
   try {
-    layout = splitGuide(guide);
+    layout = edited ? splitGuide(guide) : splitGuideLeavingStrays(guide).layout;
   } catch (error) {
     throw new Error(`${rev}: ${error instanceof Error ? error.message : error}`);
   }
@@ -572,7 +604,12 @@ async function carry(root: string): Promise<boolean> {
       );
     }
   }
-  const [base, ours, theirs] = [bases[0], ...sides].map((rev) => layoutAt(root, rev, atCommit));
+  // Only the branch's side is the author's to edit: on the merge base and on the side merged in, a
+  // line of a ways-back line's or a list entry's form outside the ledger and the list stays where it
+  // stands, and what the merge leaves of it in the working tree is named below.
+  const [base, ours, theirs] = [bases[0], ...sides].map((rev, i) =>
+    layoutAt(root, rev, atCommit, i === 1)
+  );
   const paths = new Set([
     GUIDE,
     ...base.files.keys(),
@@ -591,7 +628,24 @@ async function carry(root: string): Promise<boolean> {
     await writeFile(join(root, path), text);
     if (conflict) {
       clean = false;
-      process.stderr.write(`kubernetes-guide-entries.ts: ${path}: a conflict is left in it\n`);
+      const after =
+        path === GUIDE
+          ? "; once it is resolved, `bun test scripts/semantic-line-breaks.guides.test.ts` names any line " +
+            "of a ways-back line's or a list entry's form left in it outside the ledger and the list"
+          : "";
+      process.stderr.write(
+        `kubernetes-guide-entries.ts: ${path}: a conflict is left in it${after}\n`
+      );
+    } else if (path === GUIDE) {
+      // The working tree is the author's to edit, so what the merge leaves there is named.
+      const { strays } = splitGuideLeavingStrays(text);
+      if (strays.length > 0) {
+        clean = false;
+        process.stderr.write(
+          `kubernetes-guide-entries.ts: ${GUIDE}: the merge left lines in it that it would refuse: ` +
+            `${strayRefusal(strays)}; then git add ${GUIDE}\n`
+        );
+      }
     }
   }
   return clean;
