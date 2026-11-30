@@ -2210,6 +2210,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "title",
   },
   {
+    file: `${FEATURES}/issue-page/plan-filter/GanttChart.tsx`,
+    holds:
+      "the caller's own word for the heading of the chart's third column, the Plan view's `PLAN_WORDS.serves`",
+    written: "third.heading",
+  },
+  {
     file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
     holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
     written: "CONTROL_LABELS.answer",
