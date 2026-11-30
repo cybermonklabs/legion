@@ -207,7 +207,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		// The decisions the catch-up named and this row claims are told: the telling is recorded
 		// under the key it went out on, before anything forgets them, and the settle after this
-		// run forgets them (toldKept, settleTold).
+		// run forgets them, but for a kept approval that a text published under the key withheld,
+		// which the delivery marked before that publish (toldKept, settleTold, withheldKept).
 		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}

@@ -351,10 +351,11 @@ type Issue struct {
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
-	// issue itself: a copy read for one task of a plan that holds several stands in that task's
-	// phase and hold (TaskStanding), not the issue's (the workflow's walk of the task it names). It
-	// has no column, and PutIssue refuses a copy that names one, which the workflow writes as the
-	// issue, in the phase each of its tasks derives (workflow's putIssue).
+	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
+	// stands where the workflow's scopeStanding puts it, which starts from that task's phase and
+	// hold (TaskStanding) and keeps the issue's own standing in three cases (the workflow's walk of
+	// the task it names). It has no column, and PutIssue refuses a copy that names one, which the
+	// workflow writes as the issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -607,8 +608,9 @@ const HoldForChildren HoldReason = "children"
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
 // (HoldTaskStopped). It is the one reading of a task's standing: the workflow's copy of an issue
-// read for one task (Issue.ViewTask) stands in it, and the derivation of an issue's phase from its
-// tasks ranks it (workflow's issuePhaseOfTasks).
+// read for one task (Issue.ViewTask) starts from it, and stands where the workflow's scopeStanding
+// puts it, which keeps the issue's own standing in three cases; and the derivation of an issue's
+// phase from its tasks ranks it (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
 	switch state {
 	case TaskHeld:
@@ -730,6 +732,28 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+}
+
+// HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
+// issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
+// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
+// of that one task. The task stands running at the place of Start through the wait. The issue keeps
+// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
+// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
+// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
+// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
+// none.
+type HeldStart struct {
+	Start  phase.Phase
+	Task   string
+	Reason string
+}
+
+// Wait is the wait of the task whose start h is, for a return that sends it (workflow's
+// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
+// children it was on, which issue, the issue's own wait, keeps for every task of it.
+func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -1280,7 +1304,7 @@ type PhaseRow struct {
 	// EntryFrom is the phase the start that raised that entry moved the issue from, written beside
 	// the four fields above in the same transaction (workflow's start and enter): the phase a
 	// transition left, awaiting_children for the return from a wait on the children, and held for
-	// the release of a hold that raises one (workflow's restartTask and StartHeldRetro). It is
+	// the release of a hold that raises one (workflow's startAtFirstStep and StartHeldRetro). It is
 	// "" where no move raised the entry: the promotion's start of a mid-phase worker a re-admitted
 	// tree brings back, which hands the role the phase it already stands in, and every row a
 	// daemon upgraded in place found. Like the entry it is never reset: ClearGeneration leaves it
@@ -2386,6 +2410,15 @@ func StepWords() string {
 // approval reads ApprovedByPerson rather than ApprovedVersion. The transitions are written once,
 // in gate_basis.go (OpenOnBasis, PendOnBasis, OpenPendingBasis, CloseBasis, EndPendingBasis) and
 // in classify.ApplyDesignGateEvent, and no caller sets the three fields itself.
+//
+// A row also records Dispatch's verdict on whether the approval of its document stands
+// (dispatch://INFRA-6065, R2). It is in hash mode while Verdict is set and in version mode while
+// Verdict is nil, which is every row the daemon wrote before that migration and every row a
+// Dispatch that sends no digest leaves. In version mode the gate opens on an approval of its
+// latest version, as above; in hash mode it opens on Dispatch's verdict for the latest version
+// whatever version the approval is of, and reads closed while a newer version owes its digest
+// (GateOpen, DigestOwed). ToldOpen keeps, in hash mode, the standing the daemon last told, which
+// such a version leaves as it was (ToldStanding).
 type DesignGate struct {
 	Issue string
 	// Step is the document of Issue this gate holds, and the second half of the record's key: one
@@ -2441,6 +2474,45 @@ type DesignGate struct {
 	// one made again over a step whose basis its first attempt left as it was is not. It is no count
 	// of changes requests: a person's changes request on the basis document moves no basis (R3).
 	BasisMoves int
+	// Verdict is Dispatch's verdict on the approval of the document (GateVerdict): nil while the
+	// row is in version mode, set while it is in hash mode. The transition function moves a row
+	// between the two modes on what each fact carries.
+	Verdict *GateVerdict
+	// ApprovedDigest is the approved_sha256 an artifact.digest named for the approval the row
+	// holds, "" where none did. It is for a reader only: the daemon decides nothing from it, and
+	// Store.PutGate writes it only with an approval.
+	ApprovedDigest string
+	// ToldOpen is, in hash mode, whether the step read open when the daemon last told the tree's
+	// standing (Departure D1 of dispatch://INFRA-6065): a version that owes its digest leaves it
+	// as it was, so a fill window tells nothing. It is nil in version mode, where the told
+	// standing is GateOpen, and Store.PutGate writes it only with a verdict (ToldStanding).
+	ToldOpen *bool
+	// Carried says the row is a copy the re-admission's carry brought from an old root's gate
+	// (admit's carriedGate, Departure D3), on the old root's document, whose events arrive keyed
+	// by that root; false on every step registered on the issue's own document. The migration
+	// that added it marked each copy it found by the hand-over that carried it.
+	Carried bool
+}
+
+// GateVerdict is Dispatch's verdict on whether the approval of a gate's document stands for one
+// version of it (dispatch://INFRA-6065, R2), as the newest fact that gave one carried it: an
+// artifact.digest, a review at or above the gate's latest version in hash mode, or a read of
+// Dispatch whose approval carried digest_owed false.
+type GateVerdict struct {
+	// Version is the newest version of the document Dispatch gave a verdict for
+	// (design_gates.latest_digest_version). Below the gate's LatestVersion, the newer version
+	// owes its digest (DigestOwed).
+	Version int
+	// Current is that verdict: whether the approval stands for Version
+	// (design_gates.approval_current).
+	Current bool
+	// Digest is Version's content_sha256 where the fact named it, "" otherwise
+	// (design_gates.latest_digest). It is for a reader only: the daemon decides nothing from it.
+	Digest string
+	// Mark is where the fact that gave the verdict stands in Dispatch's order
+	// (design_gates.latest_digest_seq and latest_digest_at): the digest event's own mark, the
+	// review's, or a read's verdict mark.
+	Mark EventMark
 }
 
 // GateBasis is an ancestor's approval that a step of a root stands open on, or the ancestor's
@@ -2450,13 +2522,17 @@ type GateBasis struct {
 	// Issue is the ancestor, and ArtifactID its primary document.
 	Issue      string
 	ArtifactID string
-	// Version is the version of the ancestor's document a person approved, or, while pending, the
-	// version the open request asks a person to approve.
+	// Version is the ancestor's latest version when the root registered, whose approval by a
+	// person Dispatch reported standing for it (dispatch.Approval.Stands): the version that person
+	// approved, or, with a Dispatch that sends a digest verdict, a later version Dispatch reported
+	// that approval current for (dispatch://INFRA-6065, R5), so it names no version a person
+	// approved. While pending, it is the version the open request asks a person to approve.
 	Version int
-	// Approval is where Dispatch recorded the person's approval of Version in the ancestor's own
-	// event log, and Approver who gave it as Dispatch names an actor (`user:<login>`). Both are
-	// zero while the basis is pending. The mark is a place in another issue's log than the root's
-	// own reviews, so no rule compares the two (classify.LatestReview reads KeptPerson instead).
+	// Approval is where Dispatch recorded the person's approval that stands for Version in the
+	// ancestor's own event log, and Approver who gave it as Dispatch names an actor
+	// (`user:<login>`). Both are zero while the basis is pending. The mark is a place in another
+	// issue's log than the root's own reviews, so no rule compares the two (classify.LatestReview
+	// reads KeptPerson instead).
 	Approval EventMark
 	Approver string
 	// Serves is the ancestor's requirement references the root's checks serve, as the
@@ -2472,6 +2548,15 @@ type GateBasis struct {
 	// first one's time, so that moment does not move (workflow's registeredBasis). It is never zero
 	// (Store.PutGate refuses a basis without it).
 	RegisteredAt time.Time
+	// RootVersion is the version of the issue's own document the registration stood at
+	// (Departure D2 of dispatch://INFRA-6065): the latest version the gate held when the basis
+	// was set (OpenOnBasis, PendOnBasis), or, for a pending basis a person's approval of the
+	// request opened (OpenPendingBasis), the version that pending registration stood at. A
+	// version of that document that owes its digest raises the gate's LatestVersion and leaves
+	// the basis, so nothing else on a pending row keeps it; a step open on the basis keeps it as
+	// its ApprovedVersion too, which is where RegisteredRootVersion reads it for such a
+	// step. It is 0 on a basis written before the migration that added it.
+	RootVersion int
 	// Pending is the open approval request the step waits on, nil for a basis that stands.
 	Pending *PendingBasis
 }
@@ -2786,7 +2871,7 @@ type Store interface {
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
 	// dispatch://INFRA-3532's own change removes. It refuses a copy read for one task of the
 	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
-	// as the issue (workflow's putIssue).
+	// as the issue (workflow's putScope).
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
@@ -3117,10 +3202,12 @@ type Store interface {
 	// counting claims or holds yet, in the transaction that enqueues row: from then on no other
 	// start or catch-up of that tree names it until that row settles what it named. A published
 	// catch-up tells it (ForgetKeptDecisions); a start whose task the claim queued leaves it to
-	// that delivery, which holds it until its confirmation tells it; a start or catch-up that
-	// reached no architect hands it over (ReleaseKeptClaims, workflow.HandOverKept), and a row's
-	// deletion releases it as a last resort (claimed_by is set null with the row), for the next
-	// start or catch-up to name.
+	// that delivery, which holds it until its confirmation tells it; either lets go of a kept
+	// approval that the told standing alone withholds from the text the architect is given, and
+	// leaves it KEPT (workflow.KeptApprovalWithheld, ReleaseKeptClaims, ReleaseHeldApproval); a
+	// start or catch-up that reached no architect hands it over (ReleaseKeptClaims,
+	// workflow.HandOverKept), and a row's deletion releases it as a last resort (claimed_by is set
+	// null with the row), for the next start or catch-up to name.
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// MoveKeptClaims moves every claim of outbox row from to row to: the re-hold's copy of a catch-up
 	// carries the claims of the row it copies, which then finishes.
@@ -3128,7 +3215,10 @@ type Store interface {
 	// ReleaseKeptClaims unclaims every parked decision and readmitted approval outbox row holds,
 	// and reports the tree each released row is owed to now, by key: the hand-over's first step,
 	// since the row told no architect what it named, and what says which trees' architects the
-	// hand-over must write a fresh catch-up to (workflow.HandOverKept).
+	// hand-over must write a fresh catch-up to (workflow.HandOverKept). It is also the last step
+	// of the settle of a catch-up whose key is marked as withholding the kept approval
+	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
+	// approval, which the release leaves KEPT (the daemon's settleTold).
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 	// ReleaseHeldDecisions clears the hold the delivery of claim token holds on the rows marks
 	// names, and reports the tree each released row is owed to now, by key: the send-time drop of
@@ -3136,6 +3226,12 @@ type Store interface {
 	// (workflow's RootTask). A retired delivery's holds go the same way, in the write that retires
 	// it (the claim store's RetireDelivery).
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
+	// ReleaseHeldApproval clears the hold the delivery of claim token holds on the approval tree
+	// keeps, the pair approval names, and leaves that row KEPT for the next start or ready of
+	// tree to name: the send-time drop of a kept approval that the told standing alone withholds
+	// from a held task (workflow.KeptApprovalWithheld, workflow's RootTask). It queues nothing,
+	// and a row that delivery does not hold is left as it is.
+	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) error
 	// HeldKeptRefs is the reference of every decision the delivery of claim token still holds: what
 	// a held task may still name when it is about to be sent (workflow's RootTask). A reference it
 	// named that is gone from here was told by something else, or replaced by a newer decision on
@@ -3337,9 +3433,9 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
-	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
-	// branch. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch, the needs whose join conflicted and its
+	// held start, and every name from gave a task; without, each task waiting at no act with its
+	// counts at 0, no branch and no held start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3352,15 +3448,20 @@ type Store interface {
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason.
+	// (HoldTask), clears a stop's reason and ends a hold's reason and the task's held start.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason and
+	// the task's held start.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
 	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
+	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
+	// state.
+	SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of
@@ -3690,8 +3791,8 @@ type Store interface {
 	// writes where the pod lacks the slot of the start's claim or the role of its step, where the
 	// start re-roles its claim in a slot whose launcher was built before the credential wait, and
 	// where the pod refused the launch of the start's claim): each one's role and the claim it
-	// reaches (WaitingStart.Claim), distinct and in the order of their rows, each with the moment
-	// its oldest such row was queued. Issue "" is every issue of project.
+	// reaches (WaitingStart.Claim), distinct and in the order of their rows, and nothing of when a
+	// wait began, which the daemon dates by its own clock. Issue "" is every issue of project.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
@@ -3762,7 +3863,9 @@ type Store interface {
 	// architect that already has the publish in its hands a person's decision twice. Such a row is
 	// left for its own ending to settle what it claims (and a row a dead run left claimed waits for
 	// the sweep to claim and settle it after its lease lapses): its publish forgets exactly what it
-	// named (ForgetKeptDecisions), a newer catch-up that supersedes it hands those rows over
+	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
+	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
+	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
 	// (workflow.HandOverKept), and every other ending leaves them to the row's deletion, for the
 	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
 	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either

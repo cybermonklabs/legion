@@ -58,7 +58,7 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 }
 
 // A person's todo on a root held because its owner stopped its task starts the task again at its
-// first step, in one transaction (restartTask): the hold is cleared, the task runs at step 1 with
+// first step, in one transaction (startAtFirstStep): the hold is cleared, the task runs at step 1 with
 // its stop's reason gone, the issue stands in the phase of step 1, and that step's role is
 // started at a raised entry with a task that names why; the task's pass rises by one, and no
 // pair, round or hook is counted. The step the stop ended is not ended again, and the start of
@@ -279,7 +279,7 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 // A restart takes the issue out of held into the phase of step 1, as a move takes an issue into a
 // phase (transition), so after its start it acts on the pull request's merge forward as a move
-// does there (restartTask, mergeForwardOnEntry): a move into implementing drops the record's ask,
+// does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,
 // since the implementer works the head there, so an ask made before the stop no longer holds back
 // a later ask of that head (mergeForward asks once for each head). The news a restart queues is
 // TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment gates the
@@ -311,7 +311,7 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
 // approved while it was held would reach the holder of the phase entered with no change set
 // recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (restartTask); the retry of any other hold back into the phase it is from
+// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
 // (retryPhase), here a person's todo on a root with no plan rows that a failed claim holds; and
 // the start of a parent's retro once nothing beneath it is in the workflow (StartHeldRetro), for
 // a parent walking `implementer reviewer`. Each is crossed with its control, a holder that took

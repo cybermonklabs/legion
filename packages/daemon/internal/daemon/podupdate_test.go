@@ -332,7 +332,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	sup.deps = supervise.Deps{
 		// Every launch is built from the issue's record, as the daemon's own specs builds one:
 		// the repository the record names now and its default branch, which is what a pod is
-		// provisioned from (recordSpecs).
+		// provisioned from (recordSpecs). The runtime is the one the sweep reads, as the daemon
+		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
+		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).

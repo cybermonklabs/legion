@@ -565,8 +565,8 @@ type Claim struct {
 	MessageMarkAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
-	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
-	// deployment defined the claim's slot or its step's role, runtime.AwaitsPodUpdate, which names
+	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or without the claim's
+	// slot, or before the deployment defined its step's role, runtime.AwaitsPodUpdate, which names
 	// the pod by the claim's own locator), and the claim records no
 	// process (Locator is nil) until a later try starts one. It is memory only, as ProcessGone is:
 	// Machine.Claim and View report it, the daemon's pod-update sweep reads it off the machine of
@@ -580,15 +580,18 @@ type Claim struct {
 	// It is what the daemon's update round has of such a claim, which may be the issue's only
 	// one: the round opens over this pod as over a pod a process runs in, waits on no answer and
 	// no turn of the claim, and replaces the pod through this locator where no claim records a
-	// process there. Three functions of internal/daemon read it: podLocator, awaitsRoundPod and
-	// podProcess. The doc of awaitsRoundPod says what the round does with such a claim.
+	// process there. internal/daemon's podUpdateGroups sets it on each claim it groups that
+	// records no process (Machine.AwaitsPod), and three functions there read it: podLocator (which
+	// groupPod, groupDrift and podKnown read the claim's pod through), awaitsRoundPod (which
+	// podProcess reads) and awaitsPod (which awaitingWaiters, awaitingRoleDrift and waitBegan
+	// read). The doc of awaitsRoundPod says what the round does with such a claim.
 	AwaitsPod *runtime.Locator
 	// AwaitsPodSince is when the wait AwaitsPod names began, by the machine's clock: the refusal
 	// that first named that pod, which each later refusal naming the same pod keeps. It is zero
 	// where AwaitsPod is nil, and memory only, as AwaitsPod is, so a restart begins the wait again
-	// at the restarted daemon's first refusal. The daemon's update round reads it against an
-	// earlier round's keep of the pod, or the idle release's decline of it (internal/daemon's
-	// podKeepStands): a keep whose read came before the wait began holds no round back.
+	// at the restarted daemon's first refusal. internal/daemon's podUpdateGroups sets it beside
+	// AwaitsPod, and waitBegan reads it: the walk holds a round back for a decline of the pod only
+	// where the decline's read came at or after the oldest wait on the pod began (podKeepStands).
 	AwaitsPodSince time.Time
 	// RegisteredPods is the set of pods, by uid, in which an agent of this claim registered a
 	// session, as its machine knows it: each registration adds the pod of the process that
@@ -3488,20 +3491,15 @@ func (m *Machine) WaitingWake() *WaitingWake {
 }
 
 // AwaitsPod is the live pod the claim's launch waits on as the machine last published it
-// (Claim.AwaitsPod), nil for none. It never waits on the decision in flight, as View does not, and
-// it copies the locator alone rather than the whole claim, since the daemon's pod-update sweep
-// reads it of every claim it groups that records no process (internal/daemon's
-// reconcilePodUpdates): publish stores a view built fresh and mutates no stored one.
-func (m *Machine) AwaitsPod() *runtime.Locator {
-	return cloneLocator(m.view.Load().AwaitsPod)
-}
-
-// AwaitsPodSince is when the wait AwaitsPod names began, as the machine last published it
-// (Claim.AwaitsPodSince), and zero for none. It never waits on the decision in flight, as AwaitsPod
-// does not, and the daemon's pod-update sweep reads it beside AwaitsPod (internal/daemon's
-// podUpdateGroups).
-func (m *Machine) AwaitsPodSince() time.Time {
-	return m.view.Load().AwaitsPodSince
+// (Claim.AwaitsPod), nil for none, and when that wait began (Claim.AwaitsPodSince), zero for none.
+// Both are read from one load of the view, so a publish between two reads cannot pair a pod with
+// the date of no wait. It never waits on the decision in flight, as View does not, and it copies
+// the locator alone rather than the whole claim, since the daemon's pod-update sweep reads it of
+// every claim it groups that records no process (internal/daemon's podUpdateGroups): publish
+// stores a view built fresh and mutates no stored one.
+func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
+	view := m.view.Load()
+	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
 }
 
 // RegisteredPods is the set of pods an agent of the claim registered a session in
@@ -3656,8 +3654,8 @@ func (m *Machine) stoppingProcess() func() {
 // the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
-// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree, Rerole and the refresh gate's reclaimCredit; the sections that take mu
+// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
+// ReleaseNames, ReadProcess, Retree, Rerole and the refresh gate's reclaimCredit; the sections that take mu
 // without it are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go
 // and secrets.go. It is that rule a section added later has to keep, rather than this list of the
 // sections there are now.
@@ -4044,9 +4042,10 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // (runtime.PromptTooLarge, promptRefused) is no launch failure: the claim fails at once, charged
 // nothing, and a start the session store could not answer is charged nothing and tried again
 // (startWaitsForStore), as is one the runtime refused for want of its pod's update round
-// (startWaitsForPodRound): a pod with no exchange identity, or one built before the slot of the
-// claim or the role of its step (runtime.AwaitsPodUpdate). Nor is a launch the runtime refuses
-// because the launcher of the claim's slot was built before the credential wait
+// (startWaitsForPodRound): a pod with no exchange identity, or one built without the slot of the
+// claim, or before the deployment defined the role of its step (runtime.AwaitsPodUpdate). Nor is
+// a launch the runtime refuses because the launcher of the claim's slot was built before the
+// credential wait
 // (runtime.PodRefusal): it is charged nothing, keeps its refusal as the claim's last start
 // failure, and leaves the claim suspended for the daemon, no launch of it tried while that pod
 // stands, until a start resumes it once another pod stands (podRefused, podStillRefuses). A

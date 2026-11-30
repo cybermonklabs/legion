@@ -63,11 +63,12 @@ type roleForReader struct {
 // architect's completion there, as its reader took the issue's phase while RoleFor named no role
 // (phase.Of, and the completion route's answerCompletion, which reads the phase LeftBy answers
 // where the role does not work the issue's), or reads only the places of a plan's steps, which
-// admitted never is (reportsBefore, Walk.RoleAt, and Engine.restartTask, which reads its task's
-// first step: a planner's, an implementer's or a role of the deployment's, as plan.Supported
-// holds every task to an implementer step with each tester, reviewer and acceptance step after
-// it, and record.StoredPlan.Running, which reads the step, the retro or the merge a running task
-// stands at, and answers an error for a task that stands at no act), or reads the retro's own
+// admitted never is (reportsBefore, Walk.RoleAt, Engine.startAtFirstStep and Engine.startReady,
+// which read their task's first step: a planner's, an implementer's or a role of the deployment's,
+// as plan.Supported holds every task to an implementer step with each tester, reviewer and
+// acceptance step after it, and record.StoredPlan.Running, which reads the step, the retro or the
+// merge a running task stands at, and answers an error for a task that stands at no act), or reads
+// the retro's own
 // phase (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its
 // retro for the issues beneath it, and RetroAgentRole, which names the agent of the retro
 // after a close by the retro's phase alone, the implementer, never the architect, even for an
@@ -140,8 +141,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{
 		"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	// A parent's wait on its open children: the return reads the role of the phase on an issue
-	// with no plan rows and of the step at its place on a task with them.
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {calls: 2, tests: []string{
+	// with no plan rows and of the step at its place on a task with them, for each start it sends
+	// (goBack, which ReturnFromChildren calls for each).
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.goBack"}: {calls: 2, tests: []string{
 		"TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}: {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
 	// The role the move starts, read by the phase on an issue with no plan rows and by the place on
@@ -161,6 +163,12 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
 		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
+	// The first place of a task's line whose work a hook's role does, whose agent a work-back hook
+	// that a task of a plan of several fired prompts (hookWorker). It reads only the places of a
+	// task's steps, its retro and its merge, which admitted never is, and a hook names no architect
+	// (config's readHookRoles), so the architect it answers at accepting matches no role a hook names.
+	{file: "internal/workflow/hooks.go", fn: "taskPlaceOf"}: {calls: 1, tests: []string{
+		"TestTwoTasksOfOneIssueKeepTheirOwnCounts", "TestTheIssuesMessagesOfATasksCountsNameTheTask"}},
 	// The retro's role, the merge's, and the role a step's role runs as.
 	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}: {calls: 3, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
 	// The role whose step a move ends (Engine.transition, Engine.arrive, Engine.holdBeforeRetro and
@@ -168,16 +176,18 @@ var roleForReaders = map[readerSite]roleForReader{
 	// issue with none.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 2, tests: []string{
 		"TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.startAtFirstStep"}: {calls: 1, tests: []string{
 		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	// The role of the step the stop ended, and of the phase where no step of the task ran.
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
-	// The role of the held step, read at the phase the hold is from: the held notice's (HeldNotice)
-	// and a retry's that names a claim (Engine.retryOrEscalate).
-	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
+	// The role of the held step, read at the phase the hold is from: of a copy read for one task,
+	// that task's own step there (RunningAt), else the first role that works the phase, and the
+	// phase's own where none does: the held notice's (HeldNotice) and a retry's (Engine.retryHold,
+	// Engine.retryPhase).
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 2, tests: []string{
 		"TestACarriedRootResumesFromTheApprovedHeadAndTheHold", "TestAHeldStepOfTheDeploymentNamesItsRole",
-		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks", "TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn"}},
 	// The roles of the steps at a phase, a failed claim's (Engine.claimFailed), a late report's
 	// (Engine.leftItsPhase) and an operator's restart's (Engine.restartPhase) through worksAt.
 	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}: {calls: 1, tests: []string{
@@ -215,6 +225,14 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/steps.go", fn: "agentOf"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent", "TestAnIssueAtAdmittedRunsNoStep",
 		"TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote", "TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
+	// The role of the first step of each task whose needs are done, the step the ready start moves
+	// the task into (Walk.RoleAt of step 1), never admitted.
+	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {calls: 1, tests: []string{
+		"TestEachTaskStartsWhenItsNeedsAreDone", "TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt"}},
+	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
+	// CI settlement wakes the owning architect for (Engine.settlementWaker); never admitted.
+	{file: "internal/workflow/wake.go", fn: "ownersAcceptance"}: {calls: 1, tests: []string{
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
 	// The role of a held claim's start that meets its phase waiting on it, read with the issue, so
 	// at step it is the role of the running step.
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{

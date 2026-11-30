@@ -51,22 +51,20 @@ func OwnerClaim(architect claim.Token, run *StoredPlan, task string) (claim.Toke
 	return owner, nil
 }
 
-// RunOwnerClaim is OwnerClaim for the task issue's run is on: the plan of issue at its generation,
-// read in tx, and the plan's one task (StoredPlan.Task), the task this release walks, or architect
-// where the run has no plan rows. architect is the end of the reader's owner walk, as OwnerClaim
-// takes it. A plan that holds more than one task, which a plan with a part does, is the error
-// StoredPlan.Task answers, so no run of this release reaches the owner of a part here.
-func RunOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue, architect claim.Token) (claim.Token, error) {
+// RunOwnerClaim is OwnerClaim for task, the task of issue's run its reader acts for, over the plan
+// of issue at its generation, read in tx: architect for a task of the top level and for every task
+// of a run with no plan rows, the sub-owner of P for a part of P, and an error naming a task the
+// plan does not hold. task "" is a reader that acts for no one task, such as a pull request that is
+// no one task's or a worker whose agent runs no step of the run: its owner is architect, the owner
+// of the top level, whatever the plan's count of tasks, so the plan is not read. architect is the
+// end of the reader's owner walk, as OwnerClaim takes it.
+func RunOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue, architect claim.Token, task string) (claim.Token, error) {
+	if task == "" {
+		return architect, nil
+	}
 	run, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return "", err
 	}
-	if run == nil {
-		return OwnerClaim(architect, nil, "")
-	}
-	task, err := run.Task()
-	if err != nil {
-		return "", err
-	}
-	return OwnerClaim(architect, run, task.Task)
+	return OwnerClaim(architect, run, task)
 }

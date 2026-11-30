@@ -109,10 +109,14 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 	h.store.PutClaim(h.ctx, queuedClaim())
 	h.start(queuedClaim())
 	h.reach(StateIdle)
+	awaitsPod := func() *runtime.Locator {
+		pod, _ := h.m.AwaitsPod()
+		return pod
+	}
 	wantAwaits := func(want *runtime.Locator, when string) {
 		t.Helper()
 		for name, got := range map[string]*runtime.Locator{
-			"Claim": h.claim().AwaitsPod, "View": h.m.View().AwaitsPod, "AwaitsPod": h.m.AwaitsPod(),
+			"Claim": h.claim().AwaitsPod, "View": h.m.View().AwaitsPod, "AwaitsPod": awaitsPod(),
 		} {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s %s reports the awaited pod %+v, want %+v", when, name, got, want)
@@ -137,7 +141,7 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 	// runtime still finds the pod.
 	var during *runtime.Locator
 	h.rt.OnResume = func(context.Context) error {
-		during = h.m.AwaitsPod()
+		during = awaitsPod()
 		return refusal
 	}
 	h.advance(podRoundRetry)

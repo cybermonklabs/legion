@@ -75,7 +75,11 @@ func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, *issue, TriggerReviewRejected, record.TaskPlace{}, reviewer, pr, changesBody)
+		s, err := firstScope(ctx, tx, engine, *issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, reviewer, pr, changesBody)
 	})
 
 }
@@ -612,14 +616,12 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	}
 }
 
-// The walk takes the task its read names: the task a copy read for one task names
-// (record.Issue.ViewTask), and for a read that names none the plan's one task. A plan of two tasks
-// read for none is no walk, and the error names the plan's count of tasks; read for one of them it
-// is that task's walk, whose line holds Legion's retro and merge only where the task is the one
-// that no task needs (Walk.Merges). A read for a task the plan does not hold is no walk either. The
-// control is the same issue with its plan of one task, which walks it, retro and merge after its
-// steps. Each walk is read in a transaction of its own and with no boot pass, which would read the
-// same walk first.
+// The scope takes the task its read names (Engine.scopeOf), and for a read that names none the
+// plan's one task (firstScope). Read for one task of a plan of two it is that task's walk, whose
+// line holds Legion's retro and merge only where the task is the one that no task needs
+// (Walk.Merges). A read for a task the plan does not hold is no scope. The control is the same
+// issue with its plan of one task, which walks it, retro and merge after its steps. Each scope is
+// read in a transaction of its own and with no boot pass, which would read the same walk first.
 func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -630,9 +632,14 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 		var w Walk
 		var walked error
 		read := root
-		read.ViewTask = task
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			w, walked = engine.walk(t.Context(), tx, read)
+			var s TaskScope
+			if task == "" {
+				s, walked = firstScope(t.Context(), tx, engine, read)
+			} else {
+				s, walked = engine.scopeOf(t.Context(), tx, read, task)
+			}
+			w = s.walk
 			return nil
 		})
 		return w, walked
@@ -654,10 +661,6 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 		}
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{first, second}, steps)
 	})
-	_, err := walkOf("")
-	if want := "walk LEGION-208 at generation 1: its plan holds 2 tasks, and this read names none of them"; err == nil || err.Error() != want {
-		t.Fatalf("the walk of a plan of two tasks read for none = %v, want the error %q", err, want)
-	}
 	if w, err := walkOf("a"); err != nil || !w.Stored || w.Task != "a" || w.Merges || !reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing}) {
 		t.Fatalf("the walk of task a, which task b needs = %+v, %v, want task a on its one step, with no retro and no merge", w, err)
 	}
@@ -665,7 +668,7 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 		!reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing, phase.Retro, phase.Merging}) {
 		t.Fatalf("the walk of task b, which no task needs = %+v, %v, want task b on its step, then the retro and the merge", w, err)
 	}
-	if _, err := walkOf("c"); err == nil || err.Error() != "walk LEGION-208 at generation 1: its plan holds no task c" {
+	if _, err := walkOf("c"); err == nil || err.Error() != "read LEGION-208 at generation 1 for task c: its plan holds no such task" {
 		t.Fatalf("the walk of task c, which the plan does not hold = %v, want an error naming c", err)
 	}
 }

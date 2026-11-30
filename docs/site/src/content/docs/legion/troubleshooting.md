@@ -254,7 +254,7 @@ The daemon logs each refusal once, so a launch with no new line carries the same
 
 On SIGTERM (`legion stop`, a rollout, a node drain) the daemon logs `legion daemon stopping`, with
 `deciding` naming each claim whose decision is in flight and its event. It cuts short every
-relaunch and suspension it started itself and, once it has recorded its boot, the boot steps still
+relaunch and suspension it started itself and, once it is ready, the boot steps still
 running. A request in flight from the operator or an agent gets up to 8 seconds to finish, so a
 suspension or stop whose agent is already exiting is recorded. An operator request that would
 change a claim and that the daemon accepted before the stop began, but had not started deciding,
@@ -265,13 +265,15 @@ once it has recorded the boot's end. It waits at most 10 seconds for its own wor
 that, so it stops well inside a pod's termination grace. It ends no agent: the next boot re-adopts
 every pod or pane still running and relaunches each launch the stop cut short.
 
-A signal that comes before the boot is recorded ends the boot step under way only when that step
-is the plugin gate, which runs first, the GitHub Apps' logins read and key proof, the image probe,
-or the NATS and Dispatch readiness checks; the daemon then stops without recording a boot. The
-cluster check, opening and migrating the store, building the runtime and recording the boot are
-not cut short: each runs to its end, with at most 30 seconds between one of the steps that end at
-the signal and the next, and the daemon stops at the next such step, or once its boot is
-recorded, which it then stamps.
+A signal that comes before the daemon is ready ends the boot step under way when that step runs on
+the signal's context, as the plugin gate, the store's open, the GitHub Apps' key proof, the image
+probe and the NATS and Dispatch readiness checks do; a step that runs on the boot's own budget, as
+migrating the store does, is not cut short and runs to its end, within 30 seconds. A daemon with the
+workflow (`dispatch_url` set) records its boot once its key proof has passed, before its image
+probe and its readiness checks: a signal during the record leaves no boot, and a signal after it
+leaves a boot it stamps as it stops, which `daemon.boots` counts; a daemon without the workflow
+records no boot before it is ready. The daemon stops at the step the signal ended, at the next step
+that runs on the signal's context, or once it is ready, and stamps any boot it recorded.
 
 - **`legion daemon stopped draining the API`.** A request was still in flight after those 8
   seconds. The daemon cut it short, the caller got an error, and the next boot takes its claim up;
@@ -600,10 +602,20 @@ JSON log names the issue and the root on each of these lines but one, which the 
 - `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
   root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
   next start runs; nothing to do.
-- `supervise: a decision this held task named is owed to another tree now; the task is sent without
-  it`, or `supervise: everything this held task named is owed to another tree now; it is retired
-  rather than sent`: while the task waited, an issue it named left this tree. What left is owed to
-  the tree it stands in now, whose architect is written a catch-up naming it at once; nothing to do.
+- `supervise: this held task is written again as the record stands at this send, without any item
+  that is no longer this tree's to tell now`, or `supervise: nothing this held task named is this
+  tree's to tell now; it is retired rather than sent`: while the task waited, the record moved under
+  what it named, and the send writes it again from the record as it stands then.
+  It drops an item for reasons such as these: the person's later word superseded it; the step's
+  gate now stands open while it holds the kept approval it named, opened by the person's approval
+  or by an ancestor's approval while the gate keeps the person's apart, so no approval is owed for
+  it; the step of the kept approval it named was told open and a newer version of its document
+  still owes Dispatch's digest, so the send withholds that approval and keeps it for the tree's
+  next start or ready, which names it once the digest reports the approval not current; the
+  deployment no longer gates the step of that approval; or it was decided on an issue that left
+  this tree. A rewrite can also drop nothing, where the kept approval it names is now named at a
+  later version of its document. What left is owed to the tree it stands in now, whose architect
+  is written a catch-up naming it at once; nothing to do.
 - `workflow: a session's reply on a parked tree is not relayed`, `workflow: a session's answer or
   resolution on a parked tree is not relayed`, or `workflow: a session's decision on a tree waiting
   for its slot is not kept`: an agent wrote it. It stays on the ask for the person who asked.
@@ -1872,13 +1884,15 @@ These arrive as messages on the Dispatch issue:
   until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
-  decision that needs your authority.
+  decision that needs your authority. For an issue with a plan, the rounds are one task's, and the
+  line ends with that task: `… not counted. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words once for each role the line names, on the
   topic of the claim of the agent that works that role's step, and posted this record of it. Nothing
   is held: the phase the move opened started its worker, and each agent answers in its own turn. No
-  hook writes to an architect: the daemon's own wake to an architect is a notice.
+  hook writes to an architect: the daemon's own wake to an architect is a notice. For an issue with
+  a plan, the moves back are one task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
 - **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
   conclusion GitHub gave it, in one message to each agent among the architect that owns the issue,
   the worker of the issue's current phase and the implementer, and judges none of them: an agent
@@ -2520,6 +2534,20 @@ notice comes once per handoff commit, from whichever read finds it first.
   the `operation` and `subject`). The daemon's NATS user is missing a grant;
   [Envoy](/legion/dispatch/envoy/) lists the subjects it needs. A daemon can boot healthy and
   consume events with one grant missing, so search the log for this line after a NATS change.
+- **`intake: an earlier release's durable consumer's delete was not answered in time, …`** (a
+  warning with `consumer`, `subject`, `bound` and `error`). Once its consumers are open, each
+  start deletes the consumers the daemon's earlier releases made for its project, today
+  `legion-go-<project>-dispatch-server`, and waits `bound` for each answer. When the
+  `NATS refused the daemon a permission` line names the same `subject`, the daemon's NATS user
+  lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
+  was only slow, and may still delete it. The daemon starts either way. Give the user that delete
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
+  deletes the consumer. A daemon that connects with a service token through the NATS auth service
+  gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
+  delete: on such a daemon both lines are expected at every start, and no grant an operator sets
+  can remove them until that grant holds the delete for each project. Search its log for refusals
+  of other subjects. `intake: an earlier release's durable consumer could not be deleted, …`
+  is a delete that failed with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
   it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
   handling events JetStream stored more than five minutes before; it says so at most once a minute
@@ -2549,7 +2577,11 @@ notice comes once per handoff commit, from whichever read finds it first.
     names each check run that has not finished, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know. `overflowed`, `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning
-    when every recorded check run has finished.
+    when every recorded check run has finished. The listener reads the record from the bucket's
+    stream leader for this line; when that read fails, the line is a warning with
+    `record_unread`, the read's error, and names the head and its holds without `running`,
+    `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    from that record, and a later record that is still held gets its own line.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

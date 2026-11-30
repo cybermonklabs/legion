@@ -148,9 +148,9 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 // The store answers that claim (WaitingStart.Claim), so each reader of the waiting starts reads the
 // slot a start runs in from the store's answer as it is. Here key a's agent works the tester's step
 // of LEGION-840, whose waiting start a row names the claim of and an older row names none: both
-// reach that agent and are one start, dated by the older row. LEGION-841 runs no plan, so its
-// tester's waiting start, which names no claim, reaches the tester's own claim, and its reviewer's
-// start, which waits for no pod, is none. A read for one issue answers that issue's starts alone.
+// reach that agent and are one start. LEGION-841 runs no plan, so its tester's waiting start, which
+// names no claim, reaches the tester's own claim, and its reviewer's start, which waits for no pod,
+// is none. A read for one issue answers that issue's starts alone.
 func TestAStartWaitingForItsPodNamesTheClaimItReaches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -166,30 +166,24 @@ func TestAStartWaitingForItsPodNamesTheClaimItReaches(t *testing.T) {
 		must(t, records.PutIssue(ctx, tx, keyed))
 		must(t, records.PutIssue(ctx, tx, plain))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: keyed.Key, Role: claim.RoleTester, Claim: agent, StepTask: "t", StepPlace: 2, Entry: 2}))
-		for _, row := range []struct {
-			issue, payload, lastError string
-			queued                    time.Time
-		}{
-			{keyed.Key, `{"op":"start","tree":"LEGION-840","role":"tester","claim":"` + string(agent) + `","generation":1}`, waits, older.Add(time.Minute)},
-			{keyed.Key, `{"op":"start","tree":"LEGION-840","role":"tester","generation":1}`, waits, older},
-			{plain.Key, `{"op":"start","tree":"LEGION-841","role":"tester","generation":1}`, waits, older},
-			{plain.Key, `{"op":"start","tree":"LEGION-841","role":"reviewer","generation":1}`, "", older},
+		for _, row := range []struct{ issue, payload, lastError string }{
+			{keyed.Key, `{"op":"start","tree":"LEGION-840","role":"tester","claim":"` + string(agent) + `","generation":1}`, waits},
+			{keyed.Key, `{"op":"start","tree":"LEGION-840","role":"tester","generation":1}`, waits},
+			{plain.Key, `{"op":"start","tree":"LEGION-841","role":"tester","generation":1}`, waits},
+			{plain.Key, `{"op":"start","tree":"LEGION-841","role":"reviewer","generation":1}`, ""},
 		} {
 			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token)
-				values ('supervise', $1, $2, 1, $3, $4, $5, '')`, row.issue, row.payload, older.Add(24*time.Hour), row.lastError, row.queued)
+				values ('supervise', $1, $2, 1, $3, $4, $5, '')`, row.issue, row.payload, older.Add(24*time.Hour), row.lastError, older)
 			must(t, err)
 		}
 	})
-	sameStart := func(a, b WaitingStart) bool {
-		return a.Role == b.Role && a.Claim == b.Claim && a.QueuedAt.Equal(b.QueuedAt)
-	}
-	sameStarts := func(a, b []WaitingStart) bool { return slices.EqualFunc(a, b, sameStart) }
+	sameStarts := func(a, b []WaitingStart) bool { return slices.Equal(a, b) }
 	inTx(t, st, func(tx pgx.Tx) {
 		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION", "")
 		must(t, err)
 		want := map[string][]WaitingStart{
-			keyed.Key: {{Role: claim.RoleTester, Claim: agent, QueuedAt: older}},
-			plain.Key: {{Role: claim.RoleTester, Claim: own, QueuedAt: older}},
+			keyed.Key: {{Role: claim.RoleTester, Claim: agent}},
+			plain.Key: {{Role: claim.RoleTester, Claim: own}},
 		}
 		if !maps.EqualFunc(waiting, want, sameStarts) {
 			t.Fatalf("the starts that wait for their pod = %+v, want %+v: each start once, by the claim it reaches", waiting, want)
