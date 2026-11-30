@@ -6,8 +6,11 @@ on:
   # a dispatched run of ci.yaml that selects that job: those runs build the image, probe it and
   # push nothing. .github/workflows/browser-image-publish.yaml calls it with `export: true` on a
   # push to main that changes the recipe: there this build hands the image over as an OCI archive,
-  # and that workflow pushes and attests it. So every image of this recipe in the package was
-  # built from main (.github/ci-notes/browser-image-publish.md says why).
+  # and that workflow pushes it and attests it as built on main. That attestation is checked only
+  # where a person runs `.github/scripts/mirror-ci-images.sh pin-built`, and pull-request runs
+  # still write this same package through ci.yaml's ci-images job, so the image a row pins is not
+  # yet proven built from main by any CI gate (.github/ci-notes/browser-image-publish.md says
+  # what holds and what does not).
   workflow_call:
     inputs:
       ci-ok-changes:
@@ -49,14 +52,15 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The budget is the rule's arithmetic over the one measurement there is of this shape: job
-    # 141778602066 of run 46397040490, a pull request's run (no export), 136 s whole, cold. Its
-    # steps: 1 s set-up, 18 s checkout, 1 s row, 8 s buildx, 90 s build, 1 s probe, 8 s the second
-    # checkout, 0 s the ci-ok report, 9 s the post steps. The build step, the probe and the two
-    # export steps carry budgets of their own (beside each); the job's is their sum plus the
-    # measured time of every step without one, 136 - 90 - 1 = 45 s -> 1 min: 4 + 2 + 2 + 5 + 1
-    # = 14 min. The export path is not measured until the publisher's first run on main.
-    timeout-minutes: 14
+    # The budget is the rule's arithmetic over the longer of the two shapes measured, the export
+    # the publisher asks for: job 141803520791 of run 46405750385, the publisher's call shape
+    # rehearsed on a branch, 143 s whole, cold. Its steps: 1 s set-up, 18 s checkout, 0 s row,
+    # 10 s buildx, 92 s build, 2 s probe, 0 s record, 11 s upload, 4 s the second checkout, 5 s
+    # the post steps. (ci.yaml's call, job 141778602066 of run 46397040490, took 136 s, 90 of
+    # them the build.) The build, the probe and the two export steps carry budgets of their own,
+    # beside each; the job's is their sum plus the measured time of every step without one,
+    # 143 - 92 - 2 - 0 - 11 = 38 s -> 1 min: 2 + 2 + 2 + 2 + 1 = 9 min.
+    timeout-minutes: 9
     # Job-level (not workflow-level): this file is a called workflow, so its caller's run is the
     # run this group holds.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
@@ -148,9 +152,9 @@ jobs:
       # browser-image-publish.yaml's push paths to every file this build receives.
       - name: Build
         id: build
-        # 90 s measured on that job (49 s of it loading the image into Docker): 90 s x 1.15 = 104 s
-        # -> 2 min, and 2 min more for the archive the export path writes, which no run measured yet.
-        timeout-minutes: 4
+        # 92 s measured on the export run, 90 s on ci.yaml's (49 s of it loading the image into
+        # Docker): 92 s x 1.15 = 106 s -> 2 min.
+        timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the image: the
@@ -195,7 +199,7 @@ jobs:
       # uid 1001 and loads pgvector, the file store's binary, and the three browsers Playwright
       # baked in. The Dockerfile's own assertions run at build time; this runs the built image.
       - name: Probe the image
-        # 1 s measured on that job -> the two-minute floor.
+        # 2 s measured on the export run, 1 s on ci.yaml's -> the two-minute floor.
         timeout-minutes: 2
         run: |
           docker run --rm --user 1001 --ipc=host --init "$BROWSER_CANDIDATE" bash -euo pipefail -c '
@@ -220,8 +224,8 @@ jobs:
       - name: Record the exported image
         id: export
         if: inputs.export
-        # Not measured yet (the export path runs on main alone): one tar read of a 1.2 GB archive
-        # -> the two-minute floor.
+        # 0 s measured on the export run (one tar read of the 1.2 GB archive's index.json) -> the
+        # two-minute floor.
         timeout-minutes: 2
         env:
           ARCHIVE: ${{ runner.temp }}/browser-image.oci.tar
@@ -247,8 +251,9 @@ jobs:
           echo "archive: $(stat -c %s "$ARCHIVE") bytes"
 
       - if: inputs.export
-        # Not measured yet: one upload of about 1.2 GB, uncompressed.
-        timeout-minutes: 5
+        # 11 s measured on the export run for the 1,168,124,416-byte archive, uncompressed:
+        # 11 s x 1.15 = 13 s -> 1 min -> the two-minute floor.
+        timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: browser-image-oci
@@ -260,20 +265,24 @@ jobs:
           compression-level: 0
 
       # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with. ci.yaml calls this workflow on a pull request, on a merge group
-      # and on a dispatched run, and ci-ok is required on the first two, so this reports on every
-      # call rather than on pull requests alone (on the publisher's push run it reports nothing).
+      # ci.yaml job ends with, on ci.yaml's call alone. ci.yaml calls this workflow on a pull
+      # request, on a merge group and on a dispatched run, and ci-ok is required on the first two,
+      # so this reports on every call of ci.yaml's rather than on pull requests alone. The
+      # publisher's call passes no ci-ok-changes, and .github/scripts/ci-ok-report.sh refuses a
+      # report with no CHANGES, so the checkout and the report skip there, as docs-site.yaml's do
+      # under docs-pages.yaml's call; a failed report there would fail the build and skip the
+      # push and the attestation.
       # The build checked out the pull request's head, which may predate that step, so the
       # workspace is first checked out again, .github only, at the commit the run itself checked
       # out (github.sha), whose ci.yaml and report step the rest of the run reads.
-      - if: always()
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this is the run's last job
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image
