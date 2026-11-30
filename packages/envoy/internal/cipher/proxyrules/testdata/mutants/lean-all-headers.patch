@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
 +++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
-@@ -505,8 +505,9 @@
+@@ -685,8 +685,9 @@
  /-- A header the rewrite keeps: every one but `Cipher-Repository`, in any case spelling. -/
  def keepHeader (h : String × String) : Bool := lowerAscii h.1 != cipherRepositoryHeader
  
@@ -15,5 +15,5 @@
 +def swapHeader (_allowed : List String) (p value : String) (h : String × String) : String × String :=
 +  (h.1, substitute p value h.2)
  
- def rewriteReq (rules : Rules) (g : Grant) (value : String) (r : Request) : Option Request :=
-   match check rules g value r with
+ /-- Go's `swap`: the placeholder swapped for the value in the headers the kind names, and every
+ `Cipher-Repository` header removed; the rest of the request as it came in. -/

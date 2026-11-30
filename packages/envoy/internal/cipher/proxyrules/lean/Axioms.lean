@@ -10,3 +10,14 @@ import Airlock
 #print axioms Airlock.swapHeader_fst
 #print axioms Airlock.swapHeader_of_not_allowed
 #print axioms Airlock.filter_keepHeader
+#print axioms Airlock.lowerAscii_eq_empty
+#print axioms Airlock.prefixOK_trans
+#print axioms Airlock.covers_row
+#print axioms Airlock.covers_sound
+#print axioms Airlock.outside_eq_none_iff
+#print axioms Airlock.hostsOKError_eq_none
+#print axioms Airlock.namesUnique_cons
+#print axioms Airlock.validateKinds_ok
+#print axioms Airlock.validateKinds_eq
+#print axioms Airlock.validateNames_none
+#print axioms Airlock.validate_iff

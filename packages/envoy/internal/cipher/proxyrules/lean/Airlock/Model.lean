@@ -1,3 +1,6 @@
+import Airlock.GoText
+import Airlock.Duration
+
 /-!
 # Airlock core model
 
@@ -10,16 +13,19 @@ only in the request headers `S`'s kind names, only on a CONNECT host that kind b
 when the TLS name and the Host header equal that host, and only when both the kind's `allow`
 and the binding's own `allow` allow the request, so a profile narrows its kind and never
 widens it. The query and the body are never touched, and every `Cipher-Repository` header
-is removed.
+is removed. When the policy loads, `checkKind` holds each kind to its rules and `covers`
+holds each profile's rows to its kind's `allow`.
 
 Strings are Lean `String`s (valid UTF-8); the Go side refuses to send anything else.
 Basic credentials are decoded in the model itself (base64, Go `StdEncoding` semantics:
 CR/LF ignored, padding required, non-zero trailing bits accepted); the decoded
 `user:pass` must be valid UTF-8 to count as a Basic credential.
 
-This file is the model of `packages/envoy/internal/cipher/proxyrules/airlock.go`: every
-definition here has a Go function of the same name, and the differential fuzz test drives
-the two against each other. A change on one side is a change on the other.
+This file is the copy of `packages/envoy/internal/cipher/proxyrules/airlock.go`: every
+function of that file has a definition here, named in `../README.md`, and the comparison
+tests drive the two against each other through `Airlock/Link.lean`. A Go slice is an
+`Option (List _)` wherever a function's answer tells a nil slice from an empty one, so the
+two sides answer the same value, nil included. A change on one side is a change on the other.
 -/
 namespace Airlock
 
@@ -36,17 +42,27 @@ structure Allow where
   host : Option String := none
   deriving Repr, BEq
 
-/-- One kind of the profiles file: the hosts it binds, the headers its credential goes
-into and its `allow`. Its ways, variables, placeholder prefix and longest grant are no part
-of the decision, and the Go side's JSON keys for them are not read here. -/
+/-- One kind of the profiles file, every field of Go's `Kind`: the hosts it binds, the headers
+its credential goes into, the shell variables it names, the ways it may go into a call, its
+`allow`, its placeholder prefix and its longest grant. The decision reads the hosts, the headers
+and the `allow`; `checkKind` reads the ways, the variables, the `allow` and `maxGrant`; and the
+functions that answer a kind (`rulesKind`, `kindOf`) answer all of it. A slice is `none` where Go
+holds nil. -/
 structure Kind where
   name : String
-  hosts : List String
+  hosts : Option (List String) := none
   /-- `none` means the default `["authorization"]`. Compared ASCII-case-insensitively. -/
   headers : Option (List String) := none
+  variables : Option (List String) := none
+  ways : Option (List String) := none
   /-- `none`: any method and path. `some []`: nothing allowed. -/
   allow : Option (List Allow) := none
+  placeholderPrefix : String := ""
+  maxGrant : String := ""
   deriving Repr
+
+/-- The kind's hosts as Go ranges over them: a nil list is an empty one. -/
+def Kind.hostList (k : Kind) : List String := k.hosts.getD []
 
 /-- One name behind the proxy: the kind it is decided under, or an inline rule (a binding
 names one or holds the other, never both), and its profile's own `allow`, `none` when the
@@ -117,8 +133,14 @@ def replaceL (pat rep : List Char) : Nat → List Char → List Char
       rep ++ replaceL pat rep n ((c :: cs).drop pat.length)
     else c :: replaceL pat rep n cs
 
+/-- Go's `strings.ReplaceAll`: each leftmost, non-overlapping occurrence of `pat` replaced by
+`rep`. An empty `pat` matches at the start and after each character, as the Go's matches at the
+start and after each UTF-8 sequence, so a string of `k` characters takes `k + 1` copies of
+`rep`. `Rewrite` never swaps an empty placeholder (`admit` refuses it first), but `SwapForScan`
+takes any. -/
 def replaceAll (s pat rep : String) : String :=
-  String.ofList (replaceL pat.toList rep.toList s.length s.toList)
+  if pat.isEmpty then String.ofList (rep.toList ++ s.toList.flatMap (fun c => c :: rep.toList))
+  else String.ofList (replaceL pat.toList rep.toList s.length s.toList)
 
 /-- Trim HTTP optional whitespace (SP, HTAB) at both ends. -/
 def trimOWS (cs : List Char) : List Char :=
@@ -210,18 +232,37 @@ def substitute (p value v : String) : String :=
 def lookup (rules : Rules) (name : String) : Option Binding :=
   rules.names.find? (·.name == name)
 
+/-- Go's `Rules.Kind`: the first kind of that name. -/
+def rulesKind (rules : Rules) (name : String) : Option Kind :=
+  rules.kinds.find? (·.name == name)
+
 /-- The kind a binding is decided under: its inline rule, or the first kind of the name it
-names, as Go's `Rules.KindOf` answers; `none` for a kind the rules do not declare, which a
-valid file never holds. -/
+names, as Go's `Rules.KindOf` answers for a binding; `none` for a kind the rules do not
+declare, which a valid file never holds. -/
 def kindOf (rules : Rules) (b : Binding) : Option Kind :=
   match b.inline with
   | some k => some k
-  | none => rules.kinds.find? (·.name == b.kind)
+  | none => rulesKind rules b.kind
 
-/-- The headers a credential of the kind goes into, ASCII-lower-cased: the kind's own list,
-or `["authorization"]` when it names none (Go's `Kind.HeaderNames`). -/
-def allowedHeaders (k : Kind) : List String :=
-  (k.headers.getD ["authorization"]).map lowerAscii
+/-- Go's `Rules.KindOf` itself, whose binding is a pointer: `none` for a nil one. -/
+def kindOfRef (rules : Rules) : Option Binding → Option Kind
+  | none => none
+  | some b => kindOf rules b
+
+/-- Go's `Rules.HostsOf`: the hosts of the kind a name is decided under, as that kind holds
+them (a nil list included), and `none` for a name of no binding or no kind. -/
+def hostsOf (rules : Rules) (name : String) : Option (List String) :=
+  match kindOfRef rules (lookup rules name) with
+  | some k => k.hosts
+  | none => none
+
+/-- Go's `Kind.HeaderNames`: the kind's own header list, an empty one included, or
+`["authorization"]` when it names none. -/
+def headerNames (k : Kind) : List String := k.headers.getD ["authorization"]
+
+/-- The headers a credential of the kind goes into, ASCII-lower-cased, as `swap` compares a
+request header's name with each of `headerNames`. -/
+def allowedHeaders (k : Kind) : List String := (headerNames k).map lowerAscii
 
 /-- Exact names, or `*.suffix` patterns matching one or more labels before `suffix`.
 Both sides are compared ASCII-lower-cased. -/
@@ -256,6 +297,43 @@ allows nothing. -/
 def allowOK : Option (List Allow) → Request → Bool
   | none, _ => true
   | some l, r => l.any fun a => rowOK a r
+
+/-- Go's `AllowHosts`: the hosts an `allow` narrows its kind's to, and whether it narrows them.
+A missing `allow`, or one that holds a row of no host, does not narrow (`none`, false); otherwise
+each host its rows name, once and in the order they first name it, ASCII-lower-cased, and true,
+so a present empty `allow` answers an empty list that is not nil. -/
+def allowHosts : Option (List Allow) → Option (List String) × Bool
+  | none => (none, false)
+  | some rows => go rows []
+where
+  go : List Allow → List String → Option (List String) × Bool
+    | [], hosts => (some hosts, true)
+    | row :: rest, hosts =>
+      let h := row.host.getD ""
+      if h.isEmpty then (none, false)
+      else
+        let host := lowerAscii h
+        go rest (if hosts.contains host then hosts else hosts ++ [host])
+
+/-- Go's `Covers`, the conservative cover rule: a missing `old` covers every row; otherwise a row
+of `old` of the same method covers `row` when `row`'s prefix equals that row's prefix or continues
+it at a `/` boundary (`prefixOK`), and that row names no host or `row`'s host, the two compared
+ASCII-lower-cased. -/
+def covers (old : Option (List Allow)) (row : Allow) : Bool :=
+  match old with
+  | none => true
+  | some os => os.any fun o =>
+    let oh := o.host.getD ""
+    o.method == row.method && (oh.isEmpty || lowerAscii oh == lowerAscii (row.host.getD "")) &&
+      prefixOK o.pathPrefix row.pathPrefix
+
+/-- Go's `Outside`: the rows `old` does not cover, in order, and `none` (a nil slice) when it
+covers every one. -/
+def outside (old : Option (List Allow)) : List Allow → Option (List Allow)
+  | [] => none
+  | row :: rest =>
+    let tail := outside old rest
+    if covers old row then tail else some (row :: tail.getD [])
 
 /-- The header names a service may read the request's method from instead of the method on
 the request line: `X-HTTP-Method-Override` is the one Google's APIs honour, and
@@ -402,22 +480,117 @@ def hostShapeOK (h : String) : Bool :=
 /-- One kind's hosts, or one inline rule's: at least one, each one `hostShapeOK` takes. -/
 def hostsOK (hosts : List String) : Bool := !hosts.isEmpty && hosts.all hostShapeOK
 
-/-- Rules validation. This is the same answer as Go's `Validate` returning `nil`: the kinds'
-names are distinct, each one lowercase word, and each kind names a host and only hosts the
-airlock can bind; the bindings' names are distinct, and a binding holds an inline rule and
-names no kind, its rule naming a host and only hosts the airlock can bind, or names a kind the
-rules declare. A kind of no host would hold every value of the kind back and carry it
+/-- Rules validation as one Boolean: the kinds' names are distinct, each one lowercase word, and
+each kind names a host and only hosts the airlock can bind; the bindings' names are distinct, and
+a binding holds an inline rule and names no kind, its rule naming a host and only hosts the
+airlock can bind, or names a kind the rules declare. It is no copy of a Go function: it restates
+when `validateError`, the copy of Go's `Validate`, answers nothing, and `validate_iff` proves the
+two agree on every input. A kind of no host would hold every value of the kind back and carry it
 nowhere, so it is refused here (theorem `T4`); `check` still refuses every request for one
 ("secret not behind airlock"), since a decision does not assume a validated file. -/
 def validate (rules : Rules) : Bool :=
   let declared := rules.kinds.map (·.name)
   namesUnique declared &&
-  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hosts) &&
+  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hostList) &&
   namesUnique (rules.names.map (·.name)) &&
   rules.names.all fun b =>
     match b.inline with
-    | some k => b.kind.isEmpty && hostsOK k.hosts
+    | some k => b.kind.isEmpty && hostsOK k.hostList
     | none => declared.contains b.kind
+
+/-- Go's `hostsOK`: why one kind's hosts, or one inline rule's, fail `Validate`'s rule, named
+`at_`, or `none`: no host at all, or the first host `hostShapeOK` refuses. -/
+def hostsOKError (at_ : String) (hosts : List String) : Option String :=
+  if hosts.isEmpty then some s!"{at_}: names no host"
+  else match hosts.find? (!hostShapeOK ·) with
+    | some h => some s!"{at_}: host {goQuote h} is not a DNS name or a {goQuote "*."} suffix, so the airlock binds the credential nowhere"
+    | none => none
+
+/-- The first loop of Go's `Validate`, over the kinds from index `i`: `seen` is the names of the
+kinds before them (the Go's `kinds` map), and the answer is every kind's name, the declared names
+the second loop reads, or the first refusal. -/
+def validateKinds : Nat → List String → List Kind → Except String (List String)
+  | _, seen, [] => .ok seen
+  | i, seen, k :: ks =>
+    let at_ := s!"kinds[{i}] {goQuote k.name}"
+    if seen.contains k.name then .error s!"{at_}: the name is repeated"
+    else if !kindNameOK k.name then .error s!"{at_}: the name is not one lowercase word"
+    else match hostsOKError at_ k.hostList with
+      | some e => .error e
+      | none => validateKinds (i + 1) (k.name :: seen) ks
+
+/-- The second loop of Go's `Validate`, over the bindings from index `i`: `declared` is every
+kind's name, `seen` the names of the bindings before them, and the answer is the first refusal or
+`none`. -/
+def validateNames (declared : List String) : Nat → List String → List Binding → Option String
+  | _, _, [] => none
+  | i, seen, b :: bs =>
+    let at_ := s!"names[{i}] {goQuote b.name}"
+    if seen.contains b.name then some s!"{at_}: the name is repeated"
+    else if b.inline.isSome && b.kind != "" then
+      some s!"{at_}: the binding names the kind {goQuote b.kind} and holds an inline rule"
+    else if b.inline.isNone && !declared.contains b.kind then
+      some s!"{at_}: the kind {goQuote b.kind} is no kind of the rules"
+    else
+      let rest := validateNames declared (i + 1) (b.name :: seen) bs
+      match b.inline with
+      | some k => (hostsOKError at_ k.hostList).or rest
+      | none => rest
+
+/-- Go's `Validate`: the text of the first refusal, or `none` where the Go answers nil. -/
+def validateError (rules : Rules) : Option String :=
+  match validateKinds 0 [] rules.kinds with
+  | .error e => some e
+  | .ok declared => validateNames declared 0 [] rules.names
+
+/-- Go's `Ways`: every way a kind may list, in the order a refusal names them. -/
+def ways : List String := ["swap", "mint", "sign", "exchange", "dpop"]
+
+/-- Go's `shellName`: a shell variable name, `_` or an ASCII letter first and `_`, ASCII letters
+and digits after it, never empty. -/
+def shellName (v : String) : Bool :=
+  match v.toList with
+  | [] => false
+  | c :: cs =>
+    let letter (c : Char) : Bool := c == '_' || ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z')
+    letter c && cs.all fun c => letter c || ('0' ≤ c && c ≤ '9')
+
+/-- The ways loop of Go's `CheckKind`: the first way that is none of `ways`, or that `seen`
+(the ways before it) already holds. -/
+def checkWays : List String → List String → Option String
+  | _, [] => none
+  | seen, w :: ws =>
+    if !ways.contains w then some s!"ways names {goQuote w}, which is not one of {", ".intercalate ways}"
+    else if seen.contains w then some s!"ways names {goQuote w} twice"
+    else checkWays (w :: seen) ws
+
+/-- Go's `CheckKind`'s `max_grant` rule: a `max_grant` that `time.ParseDuration` refuses or reads
+as less than a second. -/
+def maxGrantBad (s : String) : Bool :=
+  match parseDuration s with
+  | some d => d < 1000000000
+  | none => true
+
+/-- Go's `CheckKind`: the text of the first rule the kind breaks, or `none` where the Go answers
+nil. It lists at least one way, each of `ways` and none twice; no row of its `allow` names a
+host; its `max_grant`, when it has one, is a Go duration of at least a second; and each of its
+variables is a shell variable name. -/
+def checkKind (k : Kind) : Option String :=
+  let ws := k.ways.getD []
+  if ws.isEmpty then
+    some s!"ways names no way; a kind takes at least one of {", ".intercalate ways}"
+  else match checkWays [] ws with
+  | some e => some e
+  | none =>
+  match (k.allow.getD []).find? (fun a => !(a.host.getD "").isEmpty) with
+  | some a =>
+    some s!"allow row {a.method} {a.pathPrefix} names the host {goQuote (a.host.getD "")}: a kind's row binds every host of its kind, and only a profile's row names one"
+  | none =>
+  if !k.maxGrant.isEmpty && maxGrantBad k.maxGrant then
+    some s!"max_grant {goQuote k.maxGrant} is not a Go duration of at least a second"
+  else match (k.variables.getD []).find? (!shellName ·) with
+  | some v => some s!"variables names {goQuote v}, which is no shell variable name"
+  | none => none
 
 /-! ## Decision and rewrite -/
 
@@ -425,9 +598,10 @@ def validate (rules : Rules) : Bool :=
 says are read under one. -/
 def listed (k : Kind) (b : Binding) : Bool := k.allow.isSome || b.allow.isSome
 
-/-- The one decision both `decideReq` and `rewriteReq` take: the binding and the kind the
-request is carried under, or the reason it may not be. The reasons and the order they are
-reported in are the contract with Go's `check`.
+/-- Go's `Admit`: every rule of the decision that reads no value. It answers the binding and the
+kind the request may carry, or the reason it may not; Go's `Admit` answers the kind alone, and
+the binding is the one `lookup` answers. The reasons and the order they are reported in are the
+contract with Go's `Admit`.
 
 The name's binding gives its kind, whose hosts and `allow` bind every secret of the kind,
 and its profile's own `allow`, which narrows that one name: a request goes through only when
@@ -455,13 +629,8 @@ method on the request line, while a service that reads `X-HTTP-Method-Override` 
 do), one of its two other spellings, or a `_method` parameter acts on the method that names, so
 a list allowing `{POST, /prefix}` would carry the value on a PATCH or a DELETE under that
 prefix. With neither list every method is allowed already, so they take nothing away and are
-not refused. They are read directly below the `allow` tests.
-
-The last test reads **every** header of the request, not only the ones the kind names, and
-no way is exempt: a request that already carries the real value learnt it somewhere other
-than this swap, so the airlock refuses it. -/
-def check (rules : Rules) (g : Grant) (value : String) (r : Request) :
-    Except String (Binding × Kind) :=
+not refused. They are read directly below the `allow` tests. -/
+def admit (rules : Rules) (g : Grant) (r : Request) : Except String (Binding × Kind) :=
   if g.placeholder.isEmpty then .error "empty placeholder" else
   match lookup rules g.secret with
   | none => .error "unknown secret"
@@ -469,8 +638,8 @@ def check (rules : Rules) (g : Grant) (value : String) (r : Request) :
     match kindOf rules b with
     | none => .error "secret not behind airlock"
     | some k =>
-      if k.hosts.isEmpty then .error "secret not behind airlock"
-      else if !hostBound k.hosts r.connectHost then .error "host not bound"
+      if k.hostList.isEmpty then .error "secret not behind airlock"
+      else if !hostBound k.hostList r.connectHost then .error "host not bound"
       else if r.connectPort != 443 then .error "connect port is not 443"
       else if r.sni != r.connectHost then .error "sni mismatch"
       else if r.hostHeader != r.connectHost then .error "host header mismatch"
@@ -488,10 +657,21 @@ def check (rules : Rules) (g : Grant) (value : String) (r : Request) :
         .error "request carries a method override header"
       else if listed k b && hasMethodOverrideParameter r.query then
         .error "request carries a method override parameter"
-      else if r.headers.any (fun h => carries value h.2) then
-        .error "request already carries the value"
       else .ok (b, k)
 
+/-- The one decision both `decideReq` and `rewriteReq` take, as Go's `check`: `admit`, and then
+the one rule that reads the value. That test reads **every** header of the request, not only the
+ones the kind names, and no way is exempt: a request that already carries the real value learnt
+it somewhere other than this swap, so the airlock refuses it. -/
+def check (rules : Rules) (g : Grant) (value : String) (r : Request) :
+    Except String (Binding × Kind) :=
+  match admit rules g r with
+  | .error e => .error e
+  | .ok bk =>
+    if r.headers.any (fun h => carries value h.2) then .error "request already carries the value"
+    else .ok bk
+
+/-- Go's `Decide`. -/
 def decideReq (rules : Rules) (g : Grant) (value : String) (r : Request) : Decision :=
   match check rules g value r with
   | .ok _ => .allow
@@ -508,10 +688,19 @@ def keepHeader (h : String × String) : Bool := lowerAscii h.1 != cipherReposito
 def swapHeader (allowed : List String) (p value : String) (h : String × String) : String × String :=
   if allowed.contains (lowerAscii h.1) then (h.1, substitute p value h.2) else h
 
+/-- Go's `swap`: the placeholder swapped for the value in the headers the kind names, and every
+`Cipher-Repository` header removed; the rest of the request as it came in. -/
+def swap (k : Kind) (p value : String) (r : Request) : Request :=
+  { r with headers := (r.headers.filter keepHeader).map (swapHeader (allowedHeaders k) p value) }
+
+/-- Go's `Rewrite`: `check`, and then `swap`. -/
 def rewriteReq (rules : Rules) (g : Grant) (value : String) (r : Request) : Option Request :=
   match check rules g value r with
-  | .ok bk =>
-    some { r with headers := (r.headers.filter keepHeader).map (swapHeader (allowedHeaders bk.2) g.placeholder value) }
+  | .ok bk => some (swap bk.2 g.placeholder value r)
   | .error _ => none
+
+/-- Go's `SwapForScan`: `swap` with a space for the value. Go's takes the kind by pointer and a
+nil one panics; this takes a kind. -/
+def swapForScan (k : Kind) (p : String) (r : Request) : Request := swap k p " " r
 
 end Airlock

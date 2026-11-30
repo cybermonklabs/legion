@@ -1,0 +1,15 @@
+# go-headernames-empty-default: HeaderNames answers the default header for a kind whose list is
+# empty, which names no header at all. Caught by the comparison over the committed seed corpus.
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -66,7 +66,7 @@
+ // says what the swap does rather than what a second copy of the default says it does. The slice
+ // a kind names points into that kind; the default is a fresh slice.
+ func (k Kind) HeaderNames() []string {
+-	if k.Headers == nil {
++	if len(k.Headers) == 0 { // MUTANT: a kind that names no header gets the default.
+ 		return []string{"authorization"}
+ 	}
+ 	return k.Headers

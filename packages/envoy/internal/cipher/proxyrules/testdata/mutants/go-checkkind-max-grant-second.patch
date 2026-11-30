@@ -1,0 +1,15 @@
+# go-checkkind-max-grant-second: CheckKind refuses a max_grant of exactly one second, which the
+# rule ("at least a second") takes. Caught by the comparison over the committed seed corpus.
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -237,7 +237,7 @@
+ 	}
+ 	if k.MaxGrant != "" {
+ 		d, err := time.ParseDuration(k.MaxGrant)
+-		if err != nil || d < time.Second {
++		if err != nil || d <= time.Second { // MUTANT: a max_grant of exactly one second is refused.
+ 			return fmt.Errorf("max_grant %q is not a Go duration of at least a second", k.MaxGrant)
+ 		}
+ 	}

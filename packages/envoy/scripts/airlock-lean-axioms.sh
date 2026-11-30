@@ -11,6 +11,9 @@
 # means one was renamed, dropped or no longer compiles, which would otherwise leave the caller
 # printing nothing and passing.
 #
+# It holds the grant decision's copy (internal/cipher/policy/lean) to the same rule: any Lean
+# project whose Axioms.lean names its theorems, whatever their namespace.
+#
 # It runs `lake env lean Axioms.lean` in the Lean project directory it is given and writes what
 # that printed to its standard output, so that a reader of either log sees the axioms. What is
 # wrong goes to standard error and exits 1: an axiom outside the three, a sorryAx, a count of
@@ -111,7 +114,7 @@ if [ "$LAKE_STATUS" -ne 0 ]; then
 fi
 # One line per theorem, opening with its name in quotes, and the axioms between the brackets.
 if ! awk -F'[][]' -v expected="$EXPECTED_THEOREMS" '
-	/^.Airlock\./ {
+	/^.[^ ]+ (depends on axioms|does not depend on any axioms)/ {
 		printed++
 		split($2, names, ", ")
 		for (i in names) {

@@ -1,0 +1,20 @@
+# go-hostsof-ignores-inline: HostsOf answers the hosts of the kind a binding names and never its
+# inline rule's. Caught by the comparison over the committed seed corpus. Applied with patch -p1
+# from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -297,8 +297,11 @@
+ }
+ 
+ func (r Rules) HostsOf(name string) []string {
+-	if k := r.KindOf(r.Lookup(name)); k != nil {
+-		return k.Hosts
++	// MUTANT: the hosts of the kind the binding names, never its inline rule's.
++	if b := r.Lookup(name); b != nil {
++		if k := r.Kind(b.Kind); k != nil {
++			return k.Hosts
++		}
+ 	}
+ 	return nil
+ }

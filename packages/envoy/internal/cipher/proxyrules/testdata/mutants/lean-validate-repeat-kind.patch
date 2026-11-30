@@ -1,0 +1,18 @@
+# lean-validate-repeat-kind: the copy's validateError no longer refuses a repeated kind name.
+# Caught by lake build: validateKinds_ok, which validate_iff and so T4 read, states that the
+# first loop answers only for distinct names, and that proof no longer holds. Applied with patch
+# -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
++++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
+@@ -513,8 +513,8 @@
+   | _, seen, [] => .ok seen
+   | i, seen, k :: ks =>
+     let at_ := s!"kinds[{i}] {goQuote k.name}"
+-    if seen.contains k.name then .error s!"{at_}: the name is repeated"
+-    else if !kindNameOK k.name then .error s!"{at_}: the name is not one lowercase word"
++    -- MUTANT: a repeated kind name is no longer refused.
++    if !kindNameOK k.name then .error s!"{at_}: the name is not one lowercase word"
+     else match hostsOKError at_ k.hostList with
+       | some e => .error e
+       | none => validateKinds (i + 1) (k.name :: seen) ks

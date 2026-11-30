@@ -1,0 +1,15 @@
+# go-checkkind-row-host: CheckKind lets a kind's allow row name a host, which only a profile's
+# row may. Caught by the comparison over the committed seed corpus. Applied with patch -p1 from a
+# copy.
+
+--- a/packages/envoy/internal/cipher/proxyrules/airlock.go
++++ b/packages/envoy/internal/cipher/proxyrules/airlock.go
+@@ -231,7 +231,7 @@
+ 		seen[w] = true
+ 	}
+ 	for _, a := range k.Allow {
+-		if a.Host != "" {
++		if false && a.Host != "" { // MUTANT: a kind row that names a host is let through.
+ 			return fmt.Errorf("allow row %s %s names the host %q: a kind's row binds every host of its kind, and only a profile's row names one", a.Method, a.PathPrefix, a.Host)
+ 		}
+ 	}
