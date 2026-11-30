@@ -550,7 +550,7 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, exclud
 func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int) string {
 	project := meaningOneProjectJoined.candidateProject
 	return `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
+  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows("issue", cut, `e.id`, `
                 from issues i
                 join text_versions v on v.kind = 'issue' and v.id = i.key
@@ -565,7 +565,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ),
 ` + searchMeaningIssueProjection + `meaning_document_candidates as (
   select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at, w.r
+         coalesce(i.updated_at, v.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("document_block", cut, windowOwnerUUID, `
                 from artifacts a
                 left join issues i on i.key = a.issue_key
@@ -582,7 +582,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ),
 ` + searchMeaningDocumentProjection + `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at, w.r
+         coalesce(i.updated_at, c.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, `
                 from comments c
                 join text_versions v on v.kind = 'comment' and v.id = e.item_text
@@ -603,7 +603,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, w.window_id, w.covers,
          i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.r
+         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, `
                 from asks k
                 `+searchAsOfAskDocument+`
@@ -623,7 +623,7 @@ meaning_ask_candidates as (
     left join projects p on p.key = a.project_key
 ),
 ` + searchMeaningAskProjection + `meaning_message_candidates as (
-  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
+  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows("message_block", cut, windowItemUUID, `
                 from messages m
                 join text_versions v on v.kind = 'message' and v.id = e.item_text
@@ -644,7 +644,7 @@ meaning_ask_candidates as (
 // embedding ($9) first, each kept only when check holds of it, until limit of them are kept. check
 // is the from list and the where clause of a select over the window e: the window's item, its
 // version at the cut, its present row and the arm's filters, which the arm joined and filtered
-// before. Each kept window carries its id, its covers, its similarity r and item, an expression
+// before. Each kept window carries its id, its covers, its distance and item, an expression
 // over the window's row e (an embeddings row) that gives the key the arm joins its item by.
 //
 // The walk is two levels. The inner one reads the kind's windows with their cheap filters alone,
@@ -686,7 +686,7 @@ meaning_ask_candidates as (
 // at the corpus's newest event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
 func searchAsOfWindows(kind, cut, item, check, limit string) string {
 	return `(
-      select e.id as window_id, e.covers, e.item, 1 - e.distance as r
+      select e.id as window_id, e.covers, e.item, e.distance
         from (
           select e.id, e.covers, e.embedding <=> $9::vector as distance, ` + item + ` as item, (` + item + `)::text as item_text
             from embeddings e

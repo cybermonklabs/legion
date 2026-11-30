@@ -143,7 +143,9 @@ SETREFS
 set_refs() { "$work/bin/set-refs" "$@"; }
 # The stand-in pause: at the removal act's 10-second pause between its two reads it sets the
 # bare repository's refs as <work>/pause.refs says, one `<branch> <sha|->` a line, so a case
-# can change what the second read sees. It logs every call and sleeps for none.
+# can change what the second read sees. At any pause it makes <work>/pause.cancellers.body the
+# canceller list the next read gets, so a case can have a canceller run appear while the report
+# waits. It logs every call and sleeps for none.
 cat > "$work/bin/sleep" <<SLEEP
 #!/usr/bin/env bash
 echo "sleep \$*" >> "$work/calls"
@@ -152,6 +154,7 @@ if [ "\$*" = 10 ] && [ -e "$work/pause.refs" ]; then
   # shellcheck disable=SC2046
   "$work/bin/set-refs" \$(cat "$work/pause.refs")
 fi
+[ ! -e "$work/pause.cancellers.body" ] || mv "$work/pause.cancellers.body" "$work/cancellers.body"
 SLEEP
 # The real git, with every call logged beside gh's.
 cat > "$work/bin/git" <<GIT
@@ -434,10 +437,12 @@ ci_run() {
     '{databaseId: $id, headBranch: $branch, status: "completed", conclusion: $conclusion, createdAt: $created, updatedAt: $updated}'
 }
 # canceller_run <id> <title> <conclusion> <createdAt>: one run of the canceller's list, titled
-# with the ref it was started for.
+# with the ref it was started for. An empty conclusion is a run that has not concluded: `gh run
+# list` gives it a status other than completed and the conclusion "".
 canceller_run() {
   jq -nc --argjson id "$1" --arg title "$2" --arg conclusion "$3" --arg created "$4" \
-    '{databaseId: $id, displayTitle: $title, conclusion: $conclusion, createdAt: $created}'
+    '{databaseId: $id, displayTitle: $title, conclusion: $conclusion, createdAt: $created,
+      status: (if $conclusion == "" then "queued" else "completed" end)}'
 }
 # list <run>...: a run list.
 list() { printf '%s\n' "$@" | jq -sc '.'; }
@@ -774,5 +779,82 @@ run_report "$since"
 check "it prints the line with its colour off" \
   "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: the list of runs ')"
 check "and no escape character at all" "$(is "$(grep -c $'\e' <<<"$out" || true)" 0)"
+
+echo "case: report: canceller run not concluded yet"
+# A canceller run can wait many minutes for a runner (12 on 2026-11-29): its branch is pending,
+# neither acted nor not acted, until the run concludes or turns 1,800 s old.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000400 "$other_ref" '' "$(ago 900)")")"
+answers runs "$(list "$(removed_run cancelled)" "$held_run" \
+  "$(ci_run 45500000400 "$other_ref" success "$(ago 5400)" "$(ago 1800)")")"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it lists the branch as pending, with its run's status and age" \
+  "$(contains "$out" "^pending $other_ref: run 46000000400 queued for [0-9][0-9]* s\$")"
+check "it does not call it not acted" "$(is "$(contains "$out" '^not acted')" false)"
+check "it judges only the branch whose canceller concluded" "$(contains "$out" '^judged 1$')"
+
+echo "case: report: canceller run not concluded after 1,800 s"
+# A canceller run that has not started 1,800 s after it was created never got a runner in time:
+# its branch is not acted, so a runner outage cannot read as a pass.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000400 "$other_ref" '' "$(ago 2400)")")"
+answers runs "$(list "$(removed_run cancelled)" "$held_run" \
+  "$(ci_run 45500000400 "$other_ref" success "$(ago 5400)" "$(ago 3000)")")"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it names the branch not acted, with the run's status and age" \
+  "$(contains "$out" "^not acted $other_ref: run 46000000400 queued for [0-9][0-9]* s\$")"
+check "it lists nothing as pending" "$(is "$(contains "$out" '^pending ')" false)"
+check "it judges both branches" "$(contains "$out" '^judged 2$')"
+
+echo "case: report: every aged branch pending"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" '' "$(ago 900)")")"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it judges none" "$(contains "$out" '^judged 0$')"
+check "it lists the branch as pending" "$(contains "$out" "^pending $removed_ref: run 46000000100 queued for [0-9][0-9]* s\$")"
+
+echo "case: report: a missing branch beside a pending one"
+# One aged branch has no canceller run and another's is still queued: the trigger does start runs,
+# so this is one branch missing, not a silent trigger.
+missing_ref=gh-readonly-queue/main/pr-5403-$main_tip
+fresh
+set_refs main "$main_first" "$held_ref" "$group_head"
+answers runs "$(list "$held_run" "$(ci_run 45500000500 "$missing_ref" failure "$(ago 5400)" "$(ago 3000)")" \
+  "$(ci_run 45500000400 "$other_ref" failure "$(ago 5400)" "$(ago 3000)")")"
+answers cancellers "$(list "$(canceller_run 46000000400 "$other_ref" '' "$(ago 900)")")"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it names the missing branch" "$(contains "$out" "^missing $missing_ref\$")"
+check "it lists the other as pending" "$(contains "$out" "^pending $other_ref: ")"
+check "it does not say the trigger starts no run" "$(is "$(contains "$out" 'the delete trigger starts no run')" false)"
+
+echo "case: report: a canceller run that appears after read 3"
+# A branch deleted just before read 1 has its canceller run created seconds later, maybe after
+# read 3: the report reads read 3 again before it calls a branch missing.
+one_cancel
+answers cancellers '[]'
+list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" > "$work/pause.cancellers.body"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it calls nothing missing" "$(is "$(contains "$out" '^missing ')" false)"
+check "it counts the canceller run that acted" "$(contains "$out" '^acted 1$')"
+check "it waited, then read the canceller's runs again" \
+  "$(is "$(grep -c '^sleep ' "$work/calls")/$(reads cancellers)" 1/2)"
+
+echo "case: report: non-queue run not concluded yet"
+# Created 600 s or more before read 3, and still queued for a runner: a job the canceller's `if:`
+# skipped would have concluded within seconds, so the census names it.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000500 feature/c-branch '' "$(ago 900)")")"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it counts it as other" "$(contains "$out" '^non-queue deletions: 0 skipped, 1 other$')"
+check "it names the run and its state" "$(contains "$out" '^  run 46000000500 not concluded (queued): feature/c-branch$')"
 
 summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"

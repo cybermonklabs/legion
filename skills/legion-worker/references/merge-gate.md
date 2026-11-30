@@ -1,7 +1,7 @@
 # The merge gate: review and the production check
 
 Read it when you review or approve, or work a look of a closed issue's production check.
-Your role prompt gives the review submission, its footer, the thread rule, the CI read and the forward-merge confirmation; this page gives the rest.
+Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
 The merger's steps are all in its role prompt.
 
 ## The reviewer
@@ -17,6 +17,8 @@ The merger's steps are all in its role prompt.
    Your `APPROVE` needs both halves run at the reviewed head, or both `Thermo` rows reading `not run` because the diff the round reads touches no runtime code, or no `Thermo` line on a docs-only pull request.
 
 ### What the base requires
+
+`merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
 Read the base's required checks, the base name escaped in the same command (a raw `#` or `%` reads another branch):
 

@@ -19,6 +19,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -2889,19 +2890,29 @@ func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
 // bus.ErrPublishDenied.
 func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 	t.Helper()
+	return deniedGrantClientWith(t, nil, deny...)
+}
+
+// deniedGrantClientWith is deniedGrantClient with options of the caller's own on the listener's
+// client, such as the clock its publishes wait for their acknowledgement on
+// (bus.WithPublishAcknowledgementClock) or the logger its connection's reports are written to
+// (bus.WithLogger). The user's seed reaches the client through bus.WithEnvironment rather than the
+// process's environment, so a test that builds one can run beside other tests. Each client is
+// closed through the shared wait (bustest.Close) once the test is over.
+func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...string) *bus.Client {
+	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("the admin creates the stream: %v", err)
 	}
-	t.Cleanup(owner.Close)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	t.Cleanup(func() { bustest.Close(t, owner) })
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
 
@@ -2910,8 +2921,7 @@ func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 // interval until the deadline: the grant refuses it again however often it is sent. It once ended
 // after 2m15s and 69 attempts with "listener durable bind exhausted".
 func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClient).
+	t.Parallel()
 	const consumer = "listener-bind-denied"
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
 	client := deniedGrantClient(t, create, create+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+bus.Stream+"."+consumer)
@@ -2934,8 +2944,7 @@ func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
 // A rebuild's wait for its durable ends at once when the grant refuses the durable's read, naming
 // the refusal, rather than reading it again every interval until the deadline.
 func TestAwaitDurableBoundEndsAtTheGrantsRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClient).
+	t.Parallel()
 	const consumer = "listener-await-denied"
 	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer
 	client := deniedGrantClient(t, info)
@@ -3170,7 +3179,8 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 		t.Fatalf("subscribe exception probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 	if err != nil {
 		t.Fatalf("subscribe core role handler: %v", err)
 	}
@@ -3186,6 +3196,8 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	if kept.Topic != controllerTopic {
 		t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, controllerTopic)
 	}
+	// The role lane's handler runs on the subscription's goroutine, and may publish after the keep.
+	testwait.Receive(t, "the role lane's handler to return for the released role's message", returned)
 	noException(t, probe)
 }
 
@@ -3209,7 +3221,8 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 		t.Fatalf("subscribe exception probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 	if err != nil {
 		t.Fatalf("subscribe role handler: %v", err)
 	}
@@ -3222,6 +3235,8 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 		t.Fatalf("publish role delivery: %v", err)
 	}
 	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
+	// The role lane's handler runs on the subscription's goroutine, and may publish after the keep.
+	testwait.Receive(t, "the role lane's handler to return for the expired holder's message", returned)
 	noException(t, probe)
 	if holder, err := harness.registry.RoleHolder(role); err != nil || holder != "ses_expired" {
 		t.Fatalf("the claim after the kept delivery = %q, %v; want ses_expired's, left for the reaper", holder, err)
@@ -3573,12 +3588,20 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 				t.Fatalf("subscribe exception probe: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
+			// Each handler runs on its subscription's goroutine, and may publish after the keep or
+			// the wake the row waits for: the row waits for it to return for item as well.
+			role := strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+			handler := harness.handler
+			if role {
+				handler = harness.coreHandler
+			}
+			handler, returned := returnedFor(handler, item.EventID)
 			var sub *natsgo.Subscription
-			if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
-				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+			if role {
+				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 			} else {
 				consumer := "listener-no-holder-" + id.New()
-				sub, err = startListenerSubscription(harness.client, consumer, harness.handler)
+				sub, err = startListenerSubscription(harness.client, consumer, handler)
 			}
 			if err != nil {
 				t.Fatalf("start listener subscription: %v", err)
@@ -3596,6 +3619,7 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 			// Then
 			if tc.role == "" {
 				awaitWake(t, wakes, wakeKindAgent, strings.TrimPrefix(tc.topic, contracts.AgentTopicPrefix))
+				testwait.Receive(t, "the durable's handler to return for the agent subject's message", returned)
 				noException(t, probe)
 				return
 			}
@@ -3603,6 +3627,7 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 			if kept.Topic != tc.topic {
 				t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, tc.topic)
 			}
+			testwait.Receive(t, "the role lane's handler to return for the unheld role's message", returned)
 			noException(t, probe)
 		})
 	}
@@ -4120,14 +4145,12 @@ func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) list
 	return wireRoleForwarder(cfg)
 }
 
-// settled waits until every forward the forwarder holds has been reported, within 20 s: a test
-// reads what a forward did after it, since the forwarder publishes and reports off the handler.
+// settled waits until every forward the forwarder holds has been reported: a test reads what a
+// forward did after it, since the forwarder publishes and reports off the handler.
 func (f *roleForwarder) settled(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if !f.wait(ctx) {
-		t.Fatalf("%d role forwards were still outstanding after 20s", f.outstanding())
+	if !f.wait(testwait.Context(t)) {
+		t.Fatalf("%d role forwards were still outstanding when the shared wait gave up", f.outstanding())
 	}
 }
 
