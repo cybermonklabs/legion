@@ -45,7 +45,7 @@ import {
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark } from '@milkdown/preset-commonmark';
+import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService } from '@milkdown/plugin-collab';
@@ -440,6 +440,14 @@ export async function createProofEditor(
       configureDispatchLinks(ctx);
     })
     .config(nord)
+    // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
+    // a text's marks in the order the schema ranks them, so with `link` first a link whose words
+    // hold emphasis, strong, code or strikethrough is drawn as one anchor holding them, rather than
+    // an anchor for each run. Milkdown keeps a plugin used twice at its first place, so the preset's
+    // own `linkSchema` registers nothing new and `link` keeps rank 0. Go's markdown writer ranks
+    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
+    // ProseMirror's own basic schema defines `link` first.
+    .use(linkSchema)
     .use(commonmark)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
