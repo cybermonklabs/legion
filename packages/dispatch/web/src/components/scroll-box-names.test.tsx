@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../__tests__/display-trees";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import type { DisplayTree } from "../api/types";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
 import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
@@ -197,7 +198,7 @@ test("useOutOfTabOrder with out=false names overflowing scrollers without moving
   }
 });
 
-test("MarkdownBody yields to an enclosing useOutOfTabOrder so one owner manages each scroller", async () => {
+test("RowText keeps a focused row's scrollers as named Tab stops and takes an unfocused row's out of the tab order", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
   const restore = overflowing("[data-node-words] pre, [data-node-words] table");
@@ -250,6 +251,75 @@ test("MarkdownBody yields to an enclosing useOutOfTabOrder so one owner manages 
         </div>
       )
     );
+    expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
+  }
+});
+
+/** A box that `useOutOfTabOrder` manages around a `MarkdownBody` that names its own scrollers
+ *  (`namesScrollers` at its default), so two watchers hold the same subtree: the arrangement of
+ *  a row's words wherever a block body is drawn inside a box the row manages, as `NodeOptions` and
+ *  `AnswerChoices` (`NodeRow.tsx`) draw their options. */
+function ManagedBody({
+  keepScrollers,
+  markdown,
+  tree,
+}: {
+  readonly keepScrollers: boolean;
+  readonly markdown: string;
+  readonly tree: DisplayTree | undefined;
+}): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true, { keepScrollers });
+  return (
+    <div data-node-words="" ref={box}>
+      <MarkdownBody markdown={markdown} surface="node-row-words" tree={tree} />
+    </div>
+  );
+}
+
+test("a MarkdownBody that names its own scrollers yields them to the useOutOfTabOrder around it, with and without keepScrollers", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
+  const tree = displayTree(markdown);
+  const draw = (keepScrollers: boolean): ReactNode =>
+    wrap(<ManagedBody keepScrollers={keepScrollers} markdown={markdown} tree={tree} />);
+  const view = render(draw(false));
+  try {
+    await waitFor(() => {
+      expect(view.container.querySelector("[data-node-words] pre")).not.toBeNull();
+    });
+    // The body's own watcher runs in a microtask after it paints: wait for it, so a body that
+    // took a scroller from the box would show here.
+    await act(async () => {});
+    const pre = view.container.querySelector("[data-node-words] pre");
+    const table = view.container.querySelector("[data-node-words] table");
+    expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+
+    view.rerender(draw(true));
+    await act(async () => {});
+    expect(readScroller(pre)).toEqual({
+      kept: true,
+      label: SCROLLER_LABELS.code,
+      role: "region",
+      tabIndex: "0",
+    });
+    expect(readScroller(table)).toEqual({
+      kept: true,
+      label: SCROLLER_LABELS.table,
+      role: null,
+      tabIndex: "0",
+    });
+
+    view.rerender(draw(false));
+    await act(async () => {});
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
   } finally {

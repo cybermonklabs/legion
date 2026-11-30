@@ -1533,7 +1533,7 @@ test("on a phone, a thread reply Dispatch refused keeps its typed text through C
   }
 });
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. On a phone a comment's thread opens full-screen, its card in a list
 // under the dialog's Back that scrolls once the thread runs past the screen.
 // SLOW(>=2s): a thread of thirteen comments seeded, the Conversation loaded at 390 px, the thread
@@ -1580,7 +1580,7 @@ test("the phone Conversation Thread list makes no unnamed Tab stop @firefox", as
   }
 });
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. A phone thread's reply composer stands in a frame fixed at the foot of
 // the screen, bounded at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`). Its field
 // scrolls a long draft inside itself, but on the narrowest phone held sideways the composer's

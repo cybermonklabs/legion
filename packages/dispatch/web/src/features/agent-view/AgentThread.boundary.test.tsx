@@ -184,7 +184,7 @@ function withArguments(argsText: string): KeyedMessage {
   };
 }
 
-// dispatch://INFRA-5614: a live session's tool call streams its arguments in, and each longer text
+// A live session's tool call streams its arguments in, and each longer text
 // is written into the same box's one text node. The box stops growing at its 16 rem, so from the
 // frame after the one that filled it the text runs past it while nothing the box holds was added
 // or removed and its size did not change. Firefox makes it a Tab stop from then on, and it must be

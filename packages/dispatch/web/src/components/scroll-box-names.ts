@@ -16,7 +16,7 @@ const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 /** The mark a scroller carries while `useOutOfTabOrder` keeps its tab stop, so that a tree's keys
  *  can tell a kept scroller from the row's other controls. Its readers are the tree's keys
  *  (`useTreeKeymap.ts`) and the Decisions view's foot rows (`DecisionsFilterBody.tsx`), which
- *  leave a key pressed on a kept scroller, or inside one, to the browser (decision 322). */
+ *  leave a key pressed on a kept scroller, or inside one, to the browser. */
 export const KEPT_SCROLLER = "data-kept-scroller";
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Firefox makes
@@ -36,8 +36,9 @@ function overflows(element: Element): boolean {
  *  that a watched box holds, such as a Spec statement's document stage (`SpecFilterBody.tsx`).
  *  It changes no scroller a watcher owns: a scroller inside the editor is never owned from
  *  outside it (`ownerOf`), the editor names its own (`@legion/proof-editor`'s
- *  `scrollerNamesPlugin`), and the box an editor scrolls in takes no Tab stop (`EditorBox`'s
- *  `tabIndex={-1}`). So a watcher skips it, and a keystroke costs no pass. */
+ *  `scrollerNamesPlugin`), and the box an editor scrolls in takes no Tab stop while the document
+ *  takes typing (`EditorBox`'s `takesTyping`). So a watcher skips it, and a keystroke costs no
+ *  pass. */
 function typedInEditor(record: MutationRecord): boolean {
   return record.type === "characterData" && record.target.parentElement?.isContentEditable === true;
 }
@@ -190,7 +191,7 @@ export function observeScrollers(
   const sized = new Set<Element>();
   let sizes: ResizeObserver | undefined;
   const ensureSizes = (): ResizeObserver | undefined => {
-    if (!namesOverflowing || typeof ResizeObserver === "undefined") return undefined;
+    if (typeof ResizeObserver === "undefined") return undefined;
     if (sizes === undefined) sizes = new ResizeObserver(() => sync());
     return sizes;
   };
@@ -305,9 +306,9 @@ export function observeScrollers(
 
   // Text changed in place counts as much as a node added or removed: React writes each longer
   // text into an element's one text node, so a tool call's arguments that stream in run past their
-  // box with nothing added and the box's size held (dispatch://INFRA-5614). The observer hands
-  // every change of one task to one callback, so a streaming body runs one pass per frame, after
-  // the frame's commit and not inside it.
+  // box with nothing added and the box's size held. The observer hands every change of one task
+  // to one callback, so a streaming body runs one pass per frame, after the frame's commit and
+  // not inside it.
   const watching = new MutationObserver((records) => {
     if (!records.every(typedInEditor)) sync();
   });

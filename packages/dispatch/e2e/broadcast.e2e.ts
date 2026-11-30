@@ -642,7 +642,7 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
   }
 });
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. On a short screen the composer's notice slot is one line high and
 // scrolls a longer notice inside it (`composerLineLayout`); here the Excluded line, which names
 // each excluded agent as a link.

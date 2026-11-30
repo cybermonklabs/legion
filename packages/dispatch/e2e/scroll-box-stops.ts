@@ -1,5 +1,4 @@
-/** How a browser row reads the boxes that scroll on a page, and the Tab stops they make
- *  (dispatch://INFRA-5614).
+/** How a browser row reads the boxes that scroll on a page, and the Tab stops they make.
  *
  *  Firefox makes a box that scrolls a Tab stop of its own, whether or not it holds controls;
  *  Chromium does so only for one that holds no focusable control and whose content runs past it
@@ -299,23 +298,17 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
     // `RowText.tsx`'s `useOutOfTabOrder` does with every scroller in a row's words: it keeps
     // each that runs past its box as a Tab stop (`tabindex="0"`, `data-kept-scroller`) while its
     // row holds the focus, which the tree's arrows give the row, and takes it out (`-1`) while
-    // the row does not (`keepScrollers`, decision 317; `useTreeKeymap.ts` leaves the browser the
-    // arrows, Home and End on such a block). Only a `RowText` given `focused` has that: a row of
-    // the outline (`NodeRow`) and a row of the Decisions view (`DecisionsRow`), the two that
-    // carry `[data-node-row]` and draw their words in `[data-node-words]` without the Spec
-    // view's rows, whose `RowText` takes none (`SpecFilterBody.tsx`), so no key keeps its
-    // scrollers. In the row that holds the focus every scroller that runs past its box is
-    // already kept, so a `-1` one there is no row's doing and is never reached.
+    // the row does not (`keepScrollers`; `useTreeKeymap.ts` leaves the browser the arrows, Home
+    // and End on such a block). Every row that draws its words through a `RowText` given `focused`
+    // has that: a row of the outline, of the Decisions view and of the Spec view (a statement,
+    // another node, `[data-node-row]`) and a decision's cell of the Spec view (`[data-spec-cell]`,
+    // which `w` puts the focus on), each with its words in `[data-node-words]`. In the row that
+    // holds the focus every scroller that runs past its box is already kept, so a `-1` one there
+    // is no row's doing and is never reached.
     const reachedByRowKeys = (node: Element): boolean => {
-      const row = node.closest("[data-node-row]");
+      const row = node.closest("[data-node-row], [data-spec-cell]");
       const words = node.closest("[data-node-words]");
-      return (
-        row !== null &&
-        words !== null &&
-        row.contains(words) &&
-        !row.matches("[data-spec-statement], [data-spec-other]") &&
-        !row.contains(focused())
-      );
+      return row !== null && words !== null && row.contains(words) && !row.contains(focused());
     };
 
     const run = (): PageAnswers[PageRequest] => {

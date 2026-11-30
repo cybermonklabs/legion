@@ -502,9 +502,9 @@ const parallelProjects = [
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
   // The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
-  // Chromium and WebKit make no stop of a box that holds a control, so dispatch://INFRA-5614's
-  // rows read each such box's stop: `scroll-box-names`' three rows, the sweep that finds every box
-  // that scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
+  // Chromium and WebKit make no stop of a box that holds a control, so these rows read each
+  // such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
+  // scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
   // block and Mermaid preview in a document and in a node's words and a wide code block in an ask
   // footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
   // runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`

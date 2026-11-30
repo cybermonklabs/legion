@@ -16,6 +16,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -831,6 +832,16 @@ export function SpecFilterBody({
               ? event.target.closest<HTMLElement>("[data-spec-cell]")
               : null;
           if (step === undefined || cell === null) return;
+          // The arrows on a block of the cell's words that keeps its Tab stop scroll it, as the
+          // outline leaves them to the browser there (`useTreeKeymap.ts`'s `scrollsABlock`);
+          // `j` and `k` still move on.
+          if (
+            (key === "ArrowDown" || key === "ArrowUp") &&
+            event.target instanceof Element &&
+            event.target.closest(`[${KEPT_SCROLLER}]`) !== null
+          ) {
+            return;
+          }
           event.preventDefault();
           leaveCell(cell, step);
         }}
@@ -1285,6 +1296,10 @@ function DecisionCell({
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
   const press = useOnScreenUnderHeads(words, focused);
+  // Whether the focus is anywhere in the cell, on a block of its words included: `focused` holds
+  // for the cell itself alone. The cell's scrollers keep their Tab stop, named, while it does
+  // (`RowText`'s `focused`), so a reader on the keyboard can scroll one.
+  const [holdsFocus, setHoldsFocus] = useState(false);
   const rule = decision === undefined ? pageHairBorder : "border-page-decision";
   const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
   return (
@@ -1300,12 +1315,19 @@ function DecisionCell({
       data-said={decision?.said}
       data-spec-cell=""
       data-spec-statements={statements.map((statement) => statement.node.id).join(" ")}
+      onBlur={(event) => {
+        const to = event.relatedTarget;
+        if (!(to instanceof Node && event.currentTarget.contains(to))) setHoldsFocus(false);
+      }}
       // An item of the outline, as the statements beside it are: it is where the focus goes
       // from a statement (R5's `w`), and the prototype's own cell takes the focus the same way.
       // A person's whole answer and "Author unknown" are drawn only while the cell itself has
       // the focus, never a control inside it: `f` and a press put the focus on its link, and
       // words growing around the link would move it from where the reader found it.
-      onFocus={(event) => onFocus(event.currentTarget, event.target === event.currentTarget)}
+      onFocus={(event) => {
+        setHoldsFocus(true);
+        onFocus(event.currentTarget, event.target === event.currentTarget);
+      }}
       onPointerDown={press}
       role="treeitem"
       tabIndex={-1}
@@ -1352,6 +1374,7 @@ function DecisionCell({
               <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
                 <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
                   <RowText
+                    focused={holdsFocus}
                     markdown={decision.words.markdown}
                     source={decision.words.source}
                     tree={decision.words.tree}
@@ -1562,7 +1585,12 @@ function Statement({
             <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
           ) : (
             <>
-              <RowText markdown={node.text} source={node.source} tree={node.tree} />
+              <RowText
+                focused={focused}
+                markdown={node.text}
+                source={node.source}
+                tree={node.tree}
+              />
               {/* A direct child, so the styles draw the trail after the last word. */}
               {trail}
             </>
@@ -1676,7 +1704,7 @@ function OtherRow({
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
         <div className={`text-[15px] leading-6 ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText markdown={node.text} source={node.source} tree={node.tree} />
+          <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
         </div>
       )}
       <RowReport line={report} />

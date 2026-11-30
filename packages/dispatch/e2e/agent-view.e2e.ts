@@ -2347,7 +2347,7 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
     await context.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): opening a live session with forty turns and walking every Tab stop on the page.
 test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ browser }) => {
@@ -2381,7 +2381,7 @@ test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ br
     await context.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. A tool call's arguments grow in place inside one text node while
 // streaming; once the text reaches the box's 16 rem and keeps growing, the box's size stops
 // changing and nothing is added or removed, so the observer must watch text changed in place too.

@@ -2671,7 +2671,7 @@ test("a link to an approval request opens the Spec view rather than a blank page
   });
 });
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. Below 1024 px the Contents slot stands in the Outline sheet's list box:
 // the issue's three sentences and their two rows, then the Contents list, whose entries scroll
 // in the list's own tree. On the narrowest phone held sideways the sentences, the rows and the

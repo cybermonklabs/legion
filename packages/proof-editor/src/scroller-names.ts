@@ -1,9 +1,8 @@
 /**
- * Names overflowing scroll boxes inside the editor using ProseMirror's own decoration mechanism
- * (dispatch://INFRA-5614). Writing attributes directly into ProseMirror-managed DOM from outside
- * makes ProseMirror read the mutation as a document edit, so tables take `aria-label` via
- * `Decoration.node` while they scroll and overflow, keeping their native `table` role and writing
- * no `tabindex`.
+ * Names overflowing scroll boxes inside the editor using ProseMirror's own decoration mechanism.
+ * Writing attributes directly into ProseMirror-managed DOM from outside makes ProseMirror read
+ * the mutation as a document edit, so tables take `aria-label` via `Decoration.node` while they
+ * scroll and overflow, keeping their native `table` role and writing no `tabindex`.
  */
 
 import type { EditorState } from "@milkdown/kit/prose/state";
@@ -25,7 +24,7 @@ export function overflows(element: Element): boolean {
 }
 
 /** Whether `element`'s computed overflow lets it scroll on either axis. */
-export function scrolls(element: Element): boolean {
+function scrolls(element: Element): boolean {
   const win = element.ownerDocument.defaultView;
   const style = win?.getComputedStyle(element);
   if (style === undefined) return false;
@@ -47,7 +46,7 @@ const EMPTY_STATE: ScrollerNamesState = {
   positions: [],
 };
 
-export const scrollerNamesKey = new PluginKey<ScrollerNamesState>("dispatch-scroller-names");
+const scrollerNamesKey = new PluginKey<ScrollerNamesState>("dispatch-scroller-names");
 
 function samePositions(left: readonly number[], right: readonly number[]): boolean {
   if (left.length !== right.length) return false;

@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
@@ -342,19 +343,6 @@ const TopLevelData = memo(function TopLevelData({ value }: { value: object }): R
   );
 });
 
-/** A list or an object past `HANDOFF_DATA_LEVELS`, as its JSON text (`jsonText`) in a box of its
- *  own (`handoffJsonBox`), named for what it holds while its text runs past the box, as
- *  `TopLevelData`'s box is. */
-function HandoffJson({ value }: { value: object }): ReactNode {
-  const box = useRef<HTMLPreElement>(null);
-  useNamedScrollers(box, { name: CONTROL_LABELS.handoff_data_text, selfOnly: true });
-  return (
-    <pre className={handoffJsonBox} ref={box}>
-      {jsonText(value)}
-    </pre>
-  );
-}
-
 /** A value that holds nothing, read as every row of Details reads a property with no value. */
 export function NoValue(): ReactNode {
   return (
@@ -379,7 +367,13 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
     return <NoValue />;
   }
   if (value !== null && typeof value === "object" && level > HANDOFF_DATA_LEVELS) {
-    return <HandoffJson value={value} />;
+    // Its JSON text in a box of its own (`handoffJsonBox`), named for what it holds while the text
+    // runs past the box, as `TopLevelData`'s box is.
+    return (
+      <ScrollingText className={handoffJsonBox} name={CONTROL_LABELS.handoff_data_text}>
+        {jsonText(value)}
+      </ScrollingText>
+    );
   }
   if (Array.isArray(value)) {
     return (

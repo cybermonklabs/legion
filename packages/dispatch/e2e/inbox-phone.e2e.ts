@@ -3,7 +3,7 @@
  * list and an opened item give to their words, what holds still, and how the page's one bar and
  * an item's one strip reach every control by touch and by key. Each row but the last runs in the
  * `iphone` project alone (`@phone-only`), at a phone's whole screen; the last is a `@firefox` row
- * of dispatch://INFRA-5614, which sets a short phone's screen itself.
+ * that sets a short phone's screen itself.
  */
 import { createAsk, createIssue, createProject, resolveAsk } from "./api";
 import { inboxSearchBox } from "./inbox-filter";
@@ -610,7 +610,7 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
  *  3rem. */
 const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. On a phone an opened item's head controls stand in More's panel over
 // the item, which scrolls once they run past it on a short screen.
 // SLOW(>=2s): two questions and a thread seeded, one item opened with More at a short phone's

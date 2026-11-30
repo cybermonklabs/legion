@@ -1263,7 +1263,7 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     await alice.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): refusing eight bulk writes so Pending changes overflows its list and walking every
 // Tab stop on the page.

@@ -688,7 +688,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await alice.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): seeding fourteen asks so the Inbox list overflows beside the reading column and
 // walking every Tab stop on the page.
@@ -731,7 +731,7 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
     await alice.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. The Inbox View panel holds four radio groups in a 24 rem box that
 // overflows vertically, so it takes role dialog named View rather than menu.
 // SLOW(>=2s): opening the Inbox at 1440 px with its View panel open and walking every Tab stop

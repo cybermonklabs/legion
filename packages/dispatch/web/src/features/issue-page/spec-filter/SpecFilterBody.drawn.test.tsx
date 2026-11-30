@@ -85,6 +85,7 @@ import {
 } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
+import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";
 import {
   answeredAsk,
@@ -3737,5 +3738,203 @@ test("the body drawn again over a refused read asks for it no more times", async
   } finally {
     view.unmount();
     read.mockRestore();
+  }
+});
+
+/** A code block of one line far wider than any box, in a text. */
+const WIDE_CODE = "```sh\nbun run e2e --project=chromium --workers=1 --retries=0\n```";
+
+/** What the first code block in the words of `scope` reads as to the keyboard: its tab index,
+ *  whether `useOutOfTabOrder` marks it kept, and its name and role. */
+function codeBlockOf(scope: Element): {
+  kept: boolean;
+  label: string | null;
+  role: string | null;
+  tabIndex: string | null;
+} {
+  const pre = scope.querySelector("[data-node-words] pre");
+  if (pre === null) throw new Error("the words draw no code block");
+  return {
+    kept: pre.hasAttribute("data-kept-scroller"),
+    label: pre.getAttribute("aria-label"),
+    role: pre.getAttribute("role"),
+    tabIndex: pre.getAttribute("tabindex"),
+  };
+}
+
+/** A code block kept out of the tab order, which has no name while it is. */
+const OUT_OF_THE_TAB_ORDER = { kept: false, label: null, role: null, tabIndex: "-1" } as const;
+
+/** A code block that keeps its Tab stop, named by what it scrolls. */
+const NAMED_TAB_STOP = {
+  kept: true,
+  label: CONTROL_LABELS.scrolls_code,
+  role: "region",
+  tabIndex: "0",
+} as const;
+
+// A code block in a statement's words that runs past its box has a keyboard path: it is a Tab
+// stop named "Code, scrolls sideways" while the statement holds the focus, the focus on the block
+// itself included, and out of the tab order while another does, as a row of the outline keeps it
+// (`RowText`'s `focused`). A statement whose row never told its words it held the focus took every
+// block to `tabindex="-1"` for good, and no key brought it back. happy-dom lays nothing out, so
+// the block is laid out past its box as `components/scroll-box-names.test.tsx` does.
+test("the focused statement's wide code block is a Tab stop named Code, scrolls sideways, and another statement's is out of the tab order", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `Run the command.\n\n${WIDE_CODE}`;
+  const { read, view } = drawBody(
+    issueTree([
+      statement("r1", { text, tree: displayTree(text) }),
+      statement("r2", { text, tree: displayTree(text) }),
+    ])
+  );
+  try {
+    const first = rowOf(view, "spec#b-r1");
+    const second = rowOf(view, "spec#b-r2");
+    await waitFor(() => {
+      expect(codeBlockOf(first)).toEqual(OUT_OF_THE_TAB_ORDER);
+      expect(codeBlockOf(second)).toEqual(OUT_OF_THE_TAB_ORDER);
+    });
+    act(() => first.focus());
+    expect(codeBlockOf(first)).toEqual(NAMED_TAB_STOP);
+    expect(codeBlockOf(second)).toEqual(OUT_OF_THE_TAB_ORDER);
+    // The focus on the block is a focus in the statement, so the block keeps its stop.
+    act(() => first.querySelector<HTMLElement>("[data-node-words] pre")?.focus());
+    expect(codeBlockOf(first)).toEqual(NAMED_TAB_STOP);
+    act(() => second.focus());
+    expect(codeBlockOf(first)).toEqual(OUT_OF_THE_TAB_ORDER);
+    expect(codeBlockOf(second)).toEqual(NAMED_TAB_STOP);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
+  }
+});
+
+// The same for a row the address named that is no statement (`OtherRow`).
+test("the focused row an address named keeps its wide code block as a named Tab stop, and loses it with the focus", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `A remark.\n\n${WIDE_CODE}`;
+  const remark = node({ id: "comment-1", text, tree: displayTree(text), type: "comment" });
+  const { read, view } = drawBody(issueTree([statement("r1"), remark]), [], {
+    named: [remark.id],
+  });
+  try {
+    const other = rowOf(view, "comment-1");
+    await waitFor(() => expect(codeBlockOf(other)).toEqual(OUT_OF_THE_TAB_ORDER));
+    act(() => other.focus());
+    expect(codeBlockOf(other)).toEqual(NAMED_TAB_STOP);
+    act(() => rowOf(view, "spec#b-r1").focus());
+    expect(codeBlockOf(other)).toEqual(OUT_OF_THE_TAB_ORDER);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
+  }
+});
+
+// The browser's keys on a kept block are the browser's, in a statement as in the outline
+// (`useTreeKeymap.ts`'s `scrollsABlock`): the arrows, Home and End scroll it and move no row, and
+// Escape gives the row back; `j`, which scrolls nothing, still moves on.
+test("on a statement's kept code block the keys the browser scrolls by are left to it", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `Run the command.\n\n${WIDE_CODE}`;
+  const { read, view } = drawBody(
+    issueTree([statement("r1", { text, tree: displayTree(text) }), statement("r2")])
+  );
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    act(() => {
+      document.activeElement?.dispatchEvent(event);
+    });
+    return event;
+  };
+  try {
+    const first = rowOf(view, "spec#b-r1");
+    act(() => first.focus());
+    const block = await waitFor(() => {
+      const found = first.querySelector<HTMLElement>("[data-kept-scroller]");
+      if (found === null) throw new Error("the focused statement keeps no block");
+      return found;
+    });
+    act(() => block.focus());
+    for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"]) {
+      expect(press(key).defaultPrevented, `the page took ${key} from the block`).toBe(false);
+      expect(document.activeElement, `${key} moved the focus off the block`).toBe(block);
+    }
+    press("Escape");
+    expect(document.activeElement, "Escape did not give the statement back").toBe(first);
+    act(() => block.focus());
+    expect(press("j").defaultPrevented, "j on the block was left to the browser").toBe(true);
+    expect(document.activeElement).toBe(rowOf(view, "spec#b-r2"));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
+  }
+});
+
+// A decision's cell has no `data-node-row`, and the focus on it is the reader on that decision
+// (`w` from its statement): the wide code block in an agent's words there keeps its named Tab stop
+// while the focus is anywhere in the cell, and the arrows on it are the browser's, but `j` leaves
+// the cell for the statement after its run.
+test("an agent's decision keeps its wide code block as a named Tab stop while the focus is in its cell", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `Draw every statement whole.\n\n${WIDE_CODE}`;
+  const tree = displayTree(text);
+  const { read, view } = drawBody(
+    issueTree([statement("r1"), statement("r2"), decisionNode("d1", { text, tree })]),
+    [
+      decision({
+        block_id: "d1",
+        kind: "agent",
+        links: [shaped(statementRef("r1"))],
+        text,
+        ...(tree === undefined ? {} : { text_tree: tree }),
+      }),
+    ]
+  );
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    act(() => {
+      document.activeElement?.dispatchEvent(event);
+    });
+    return event;
+  };
+  try {
+    const cell = view.container.querySelector<HTMLElement>("[data-spec-cell][data-decision-id]");
+    if (cell === null) throw new Error("the body draws no cell for the agent's decision");
+    await waitFor(() => expect(codeBlockOf(cell)).toEqual(OUT_OF_THE_TAB_ORDER));
+    act(() => cell.focus());
+    expect(codeBlockOf(cell)).toEqual(NAMED_TAB_STOP);
+    // The focus on the block is a focus in the cell: the block keeps its stop, and the cell is
+    // no longer the one that holds the focus itself.
+    const block = cell.querySelector<HTMLElement>("[data-node-words] pre");
+    act(() => block?.focus());
+    expect(document.activeElement).toBe(block);
+    expect(codeBlockOf(cell)).toEqual(NAMED_TAB_STOP);
+    for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"]) {
+      expect(press(key).defaultPrevented, `the page took ${key} from the block`).toBe(false);
+      expect(document.activeElement, `${key} moved the focus off the block`).toBe(block);
+    }
+    expect(press("j").defaultPrevented, "j on the block was left to the browser").toBe(true);
+    expect(document.activeElement).toBe(rowOf(view, "spec#b-r2"));
+    expect(codeBlockOf(cell)).toEqual(OUT_OF_THE_TAB_ORDER);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
   }
 });

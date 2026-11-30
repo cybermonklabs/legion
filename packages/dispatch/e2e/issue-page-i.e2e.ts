@@ -5065,7 +5065,7 @@ test("Tab from a row's editor stops at the references button of the node's own b
 const TABBABLE =
   'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): opening a row's staged document editor on a tall spec, walking every Tab stop on
 // the page, then closing the issue, opening the editor read-only and walking them again.

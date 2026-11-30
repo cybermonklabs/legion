@@ -1,6 +1,6 @@
 import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { useNamedScrollers } from "../../components/scroll-box-names";
+import { ScrollingText } from "../../components/ScrollingText";
 import {
   TableBody,
   TableCell,
@@ -635,19 +635,21 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Put this in <code>~/.config/legion/envoy.json</code>:
           </p>
-          <CopyBlock>
-            {JSON.stringify(
-              {
-                dispatch: {
-                  enabled: true,
-                  serverUrl: window.location.origin,
-                  token: shownToken.token,
+          <ScrollingText className={COPY_BLOCK}>
+            <code>
+              {JSON.stringify(
+                {
+                  dispatch: {
+                    enabled: true,
+                    serverUrl: window.location.origin,
+                    token: shownToken.token,
+                  },
                 },
-              },
-              null,
-              2
-            )}
-          </CopyBlock>
+                null,
+                2
+              )}
+            </code>
+          </ScrollingText>
           <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
             rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
@@ -657,7 +659,9 @@ export function AgentTokensSection(): ReactNode {
           <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
             Or set these environment variables:
           </p>
-          <CopyBlock>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</CopyBlock>
+          <ScrollingText className={COPY_BLOCK}>
+            <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
+          </ScrollingText>
         </div>
       )}
     </section>
@@ -665,17 +669,5 @@ export function AgentTokensSection(): ReactNode {
 }
 
 /** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
- *  block then scrolls sideways. It holds no control, and Firefox makes a box that scrolls a Tab
- *  stop of its own, so the block is named as a code block while its lines run past it. */
-function CopyBlock({ children }: { children: string }): ReactNode {
-  const box = useRef<HTMLPreElement>(null);
-  useNamedScrollers(box, { selfOnly: true });
-  return (
-    <pre
-      className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-      ref={box}
-    >
-      <code>{children}</code>
-    </pre>
-  );
-}
+ *  block then scrolls sideways (`ScrollingText`). */
+const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;

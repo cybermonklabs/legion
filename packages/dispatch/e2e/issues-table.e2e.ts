@@ -2468,7 +2468,7 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     await context.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): seeding eighteen issues, loading the project List and walking every Tab stop on it.
 test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser }) => {

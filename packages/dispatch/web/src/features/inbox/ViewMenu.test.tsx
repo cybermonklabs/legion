@@ -29,9 +29,9 @@ function Host(): ReactNode {
   );
 }
 
-// dispatch://INFRA-5614: the panel holds four radio groups rather than menu items, so it is a
-// non-modal dialog named "View" rather than a menu, Escape closes it back to its trigger, and the
-// radio groups keep their native radio choices.
+// The panel holds four radio groups rather than menu items, so it is a non-modal dialog named
+// "View" rather than a menu, Escape closes it back to its trigger, and the radio groups keep
+// their native radio choices.
 test("opens as a non-modal View dialog with four radio groups and closes on Escape back to the trigger", async () => {
   const user = userEvent.setup();
   const view = render(<Host />);

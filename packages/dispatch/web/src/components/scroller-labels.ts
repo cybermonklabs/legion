@@ -1,7 +1,7 @@
 /**
  * The accessible names a box that scrolls its own content sideways carries while its content runs
  * past its box, by what it scrolls: a code block, a drawn diagram, a table, and content of any
- * other kind (decision 317, dispatch://INFRA-5614).
+ * other kind.
  *
  * Pure data with no React and no DOM, so `features/issue-page/page-words.ts` imports it into
  * `CONTROL_LABELS` while staying data-only, `components/scroll-box-names.ts` names every scroller

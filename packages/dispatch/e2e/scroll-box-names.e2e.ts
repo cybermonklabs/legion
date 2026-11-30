@@ -1,4 +1,4 @@
-/** dispatch://INFRA-5614: every box that scrolls, and so can take the focus, has a fitting role
+/** Every box that scrolls, and so can take the focus, has a fitting role
  *  and an accessible name, or is kept from taking the focus where its content is reachable
  *  without it: through the controls it holds, or through the keys of the row it is in (R1).
  *
@@ -6,10 +6,10 @@
  *  (`e2e/playwright.config.ts`, the clause above the `firefox` project), so a reader on the
  *  keyboard lands on it, and a box with no role and no name is a stop nothing names. The first
  *  row finds every such box on each page of the review corpus by its computed style, at a desktop
- *  and a phone width, rather than by a list of sites, and on two pages of an issue it seeds
+ *  and a phone width, rather than by a list of sites, and on three pages of an issue it seeds
  *  itself, which draw a wide code block in a node's words that is a Tab stop (the corpus draws
- *  none): a comment in the Conversation and a note of the spec in the outline, each with the focus
- *  on its row. The second walks it over the wide
+ *  none): a comment in the Conversation, a note of the spec in the outline and the same note in
+ *  the Spec view, each with the focus on its row. The second walks it over the wide
  *  blocks `styles.css` and the editor let scroll - a table holding a link, a code block and a
  *  Mermaid preview - in a document and in a node's words on the new issue page's outline, and over
  *  a code block in an ask block's footer. The third walks it over a handoff's data in the issue's
@@ -18,6 +18,7 @@
  *  focusable control and whose content runs past it: the sweep reads styles, which no engine
  *  changes, and a walk there meets a subset of the stops Firefox makes. `e2e/scroll-box-stops.ts`
  *  holds the readers. */
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
   createComment,
@@ -33,6 +34,7 @@ import {
   expectIssuePageDrawn,
   expectOpeningLanded,
   focusRow,
+  nodeRow,
   unfoldEveryBranch,
   wideNoteTable,
 } from "./issue-page-g";
@@ -61,13 +63,13 @@ const SWEEP_SIZES = [
 
 // @firefox: the engine makes a box that scrolls a Tab stop of its own, holding controls or not.
 // SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, settled and swept at
-// two widths, then two pages of an issue of its own at the same two widths.
+// two widths, then three pages of an issue of its own at the same two widths.
 test("on each page, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
   browser,
 }) => {
   // Measured at 118 s in Firefox in an issue pod of two cores, on the base build, which fails
   // only after the whole sweep: sixty loads, thirty pages at two widths, each settled for the
-  // Inbox number's half second; the issue's own pages add four loads.
+  // Inbox number's half second; the issue's own pages add six loads.
   test.setTimeout(600_000);
   const seed = await seedReviewRoutes({ boundMs: expectTimeout });
   await withAlice(browser, async (page) => {
@@ -98,7 +100,7 @@ test("on each page, every box that scrolls, found by computed style, has a name 
       await page.setViewportSize(size);
       for (const ownPage of ownPages(own)) {
         const where = `${ownPage.name} at ${size.width}`;
-        const sweep = await sweepOwnPage(page, own.issue, ownPage, where);
+        const sweep = await sweepOwnPage(page, ownPage, where);
         logSweep(where, sweep);
         if (sweep.stopsInWords === 0) unreadWords.push(where);
         refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
@@ -131,6 +133,9 @@ const LINK = "https://example.com/one";
 const TABLE_WORDS = "The table holds sixteen columns.";
 const CODE_WORDS = "The command runs on one line.";
 const DIAGRAM_WORDS = "The chain runs left to right.";
+
+/** The block id of the spec note that holds the wide code block. */
+const CODE_NOTE = "n-code";
 
 /** A line of code far wider than any box that draws it, about 340 characters: the note's, and
  *  another the answer note holds, so a locator of one never finds the other. */
@@ -167,7 +172,7 @@ function wideSpec(): string {
   return `${[
     note("summary", "What the issue is about, in a sentence."),
     note("n-table", `${TABLE_WORDS}\n\n${wideNoteTable(`[a link](${LINK})`)}`),
-    note("n-code", `${CODE_WORDS}\n\n\`\`\`text\n${NOTE_COMMAND}\n\`\`\``),
+    note(CODE_NOTE, `${CODE_WORDS}\n\n\`\`\`text\n${NOTE_COMMAND}\n\`\`\``),
     note("n-diagram", `${DIAGRAM_WORDS}\n\n\`\`\`mermaid\ngraph LR\n${steps.join("\n")}\n\`\`\``),
     ':::ask{#decision urgency="med" multiple="false"}\nWhich one?\n\n- A\n- B\n:::',
   ].join("\n\n")}\n`;
@@ -189,19 +194,25 @@ interface OwnIssue {
 /** One page of the sweep that the review corpus does not draw. */
 interface OwnPage {
   readonly name: string;
+  /** Where the page is opened. */
+  readonly address: string;
   /** The node whose row holds the focus. */
   readonly row: string;
   /** The line of code its words hold, which finds the block among the page's others. */
   readonly command: string;
+  /** Whether the page is the Spec view, whose rows draw no body to wait for when one takes the
+   *  focus. */
+  readonly spec: boolean;
 }
 
 /**
  * An issue of its own, in a project of its own, whose Conversation holds a comment and whose spec
  * holds `wideSpec`'s notes: a comment whose body is a sentence and a fenced code block of one line
- * far wider than any box, and, in the spec, a note holding one too. The outline draws each as the
- * words of a row (`[data-node-words]`), and the new issue page keeps the wide blocks of the row
- * that holds the focus in the tab order (`useOutOfTabOrder` in
- * `web/src/features/issue-page/RowText.tsx`), which is what the sweep reads of them.
+ * far wider than any box, and, in the spec, a note holding one too. The outline and the Spec view
+ * (at the note's address) each draw the note as the words of a row (`[data-node-words]`), and the
+ * new issue page keeps the wide blocks of the row that holds the focus in the tab order
+ * (`useOutOfTabOrder` in `web/src/features/issue-page/RowText.tsx`), which is what the sweep
+ * reads of them.
  */
 async function seedOwnIssue(): Promise<OwnIssue> {
   await createProject({ key: OWN_PROJECT, name: "Sweep" });
@@ -218,55 +229,74 @@ async function seedOwnIssue(): Promise<OwnIssue> {
   return {
     comment: comment.id,
     issue: issue.key,
-    note: blockNode(spec?.slug ?? "", "n-code"),
+    note: blockNode(spec?.slug ?? "", CODE_NOTE),
   };
 }
 
-/** The pages of the issue's own that the sweep reads: the same address, with the focus on the
- *  row of the comment, and on the row of the spec note. */
+/** The pages of the issue's own that the sweep reads: the Conversation with the focus on the row
+ *  of the comment, the same address with the focus on the row of the spec note, and the Spec view
+ *  at the note's address, which draws the note as a row beside its statements. */
 function ownPages(own: OwnIssue): readonly OwnPage[] {
+  const conversation = `/issues/${own.issue}/conversation?issue_page=new`;
   return [
     {
+      address: conversation,
       command: COMMENT_COMMAND,
       name: "the Conversation with the focus on a comment",
       row: own.comment,
+      spec: false,
     },
-    { command: NOTE_COMMAND, name: "the outline with the focus on a spec note", row: own.note },
+    {
+      address: conversation,
+      command: NOTE_COMMAND,
+      name: "the outline with the focus on a spec note",
+      row: own.note,
+      spec: false,
+    },
+    {
+      address: `${presetPath(own.issue, "spec")}?issue_page=new#b-${CODE_NOTE}`,
+      command: NOTE_COMMAND,
+      name: "the Spec view with the focus on a spec note",
+      row: own.note,
+      spec: true,
+    },
   ];
 }
 
 /**
- * Opens the new issue page's Conversation, which draws the whole tree as rows, waits until the
- * code block in `ownPage`'s row has laid out wider than its box, puts the focus on that row, and
- * sweeps the page: a row keeps its wide blocks in the tab order only while it holds the focus
- * (decision 317).
+ * Opens the page, waits until the code block in `ownPage`'s row has laid out wider than its box,
+ * puts the focus on that row, and sweeps the page: a row keeps its wide blocks in the tab order
+ * only while it holds the focus. The Conversation draws the whole tree as rows; the Spec view
+ * draws the note named by its address as a row of its own.
  */
-async function sweepOwnPage(
-  page: Page,
-  issue: string,
-  ownPage: OwnPage,
-  where: string
-): Promise<ScrollBoxSweep> {
-  await page.goto(`/issues/${issue}/conversation?issue_page=new`);
+async function sweepOwnPage(page: Page, ownPage: OwnPage, where: string): Promise<ScrollBoxSweep> {
+  await page.goto(ownPage.address);
   await expectIssuePageDrawn(page);
   await expectOpeningLanded(page);
   const code = page
     .locator("[data-node-words] pre")
     .filter({ hasText: ownPage.command.slice(0, 40) });
-  // The outline folds to the frontier, and a node that arrives late may arrive folded.
+  // The outline folds to the frontier, and a node that arrives late may arrive folded; the Spec
+  // view folds nothing.
   await expect
     .poll(
       async () => {
-        await unfoldEveryBranch(page);
+        if (!ownPage.spec) await unfoldEveryBranch(page);
         return code.count();
       },
-      { message: `${where}: the outline never drew the code block in a node's words` }
+      { message: `${where}: the page never drew the code block in a node's words` }
     )
     .toBe(1);
   await expectRunsPast(code, `${where}: the code block in the words of the row`, {
     axis: "either",
   });
-  await focusRow(page, ownPage.row);
+  if (ownPage.spec) {
+    const row = nodeRow(page, ownPage.row).first();
+    await row.focus();
+    await expect(row, `${where}: the row of the note did not take the focus`).toBeFocused();
+  } else {
+    await focusRow(page, ownPage.row);
+  }
   // The focused row keeps its wide block in the tab order, so the block this page is read for is
   // a Tab stop, and not another row's, which a row without the focus keeps out of it.
   await expect(code, `${where}: the code block of the focused row is no Tab stop`).toHaveAttribute(
@@ -383,7 +413,7 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
       "the Mermaid preview in a note's words",
       { axis: "either", runsPast: false }
     );
-    // A row keeps its wide blocks in the tab order only while it holds the focus (decision 317),
+    // A row keeps its wide blocks in the tab order only while it holds the focus,
     // and the rest of the outline is one Tab stop, so each wide block is walked from its own
     // row: the table's, then the code block's. Each is a stop of that walk, named for what it
     // scrolls. The diagram's note keeps none: its preview cannot run past its words (above).
@@ -391,7 +421,7 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
     expect(spec, `${issue.key} carries no spec`).toBeDefined();
     for (const [note, box, what] of [
       ["n-table", wordsTable, "the table holding the link in a note's words"],
-      ["n-code", wordsCode, "the code block in a note's words"],
+      [CODE_NOTE, wordsCode, "the code block in a note's words"],
     ] as const) {
       await focusRow(page, blockNode(spec?.slug ?? "", note));
       const where = `the outline at 1280 from the row of ${what}`;

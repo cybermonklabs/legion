@@ -355,22 +355,26 @@ export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, 
  * Keeps every control inside `box` out of the tab order while `out` holds: the ones it is drawn
  * with, and the ones that arrive after - a reference's link once its target answers, a picture
  * once it loads - as they arrive. An element that scrolls its own content is one too, since
- * Firefox and Chromium give it a tab stop (`scrolls`). The outline is one tab stop and its keys
- * reach a row's controls (R9); a view that no tree's keys reach passes `out` false, leaving every
- * control's tab index untouched while still naming overflowing scrollers by the shared rule
- * (`observeScrollers` in `components/scroll-box-names.ts`).
+ * Firefox gives it a tab stop of its own, and Chromium does while it holds no control in the tab
+ * order (`observeScrollers` in `components/scroll-box-names.ts` finds each). The outline is one
+ * tab stop and its keys reach a row's controls (R9); a view that no tree's keys reach passes
+ * `out` false, leaving every control's tab index untouched while still naming overflowing
+ * scrollers by the shared rule (`observeScrollers`).
  *
  * `keepScrollers` keeps in the tab order every scroller whose content runs past its box, named
- * by what it scrolls (`scrollerName`), so a reader on the keyboard can scroll it sideways: the
- * focused row's (decision 317). While it keeps its tab stop, a scroller carries
- * `data-kept-scroller` (`KEPT_SCROLLER`); it loses the mark and gets back its own name and role
- * whenever its content fits, `keepScrollers` turns off, or the hook lets it go.
+ * by what it scrolls (`scrollerName` in `components/scroll-box-names.ts`), so a reader on the
+ * keyboard can scroll it sideways: the focused row's. While it keeps its tab stop, a scroller
+ * carries `data-kept-scroller` (`KEPT_SCROLLER`); it loses the mark and gets back its own name
+ * and role whenever its content fits, `keepScrollers` turns off, or the hook lets it go.
  */
 export function useOutOfTabOrder(
   box: RefObject<HTMLElement | null>,
   out: boolean,
   { keepScrollers = false }: { readonly keepScrollers?: boolean } = {}
 ): void {
+  // `keepScrollers` matters only while `out` holds, so a view with tab stops, which draws every
+  // row with `out` false, does not rebuild its watcher at each move of the focus between rows.
+  const keep = out && keepScrollers;
   useLayoutEffect(() => {
     const element = box.current;
     if (element === null) return;
@@ -378,7 +382,7 @@ export function useOutOfTabOrder(
       return observeScrollers(element, { mode: "name-only" });
     }
     return observeScrollers(element, {
-      keepScrollers,
+      keepScrollers: keep,
       mode: "out-of-tab-order",
       onControls: (kept) => {
         for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
@@ -392,7 +396,7 @@ export function useOutOfTabOrder(
         }
       },
     });
-  }, [box, keepScrollers, out]);
+  }, [box, keep, out]);
 }
 
 /** A text drawn from its reading, with every control it holds taken out of the tab order unless

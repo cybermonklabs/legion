@@ -388,7 +388,7 @@ test("a margin suggestion out when its issue closes keeps the draft and shows th
   }
 });
 
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not. On a phone a margin thread opens full-screen over the margin, its card
 // in a box under the dialog's Back that scrolls once the thread runs past the screen.
 // SLOW(>=2s): a thread of thirteen comments seeded, one live document's connect at 390 px, the
@@ -427,7 +427,7 @@ test("the phone margin Thread dialog box makes no unnamed Tab stop @firefox", as
     const thread = page.getByRole("dialog", { name: "Thread" });
     await expect(thread, "the thread did not open full-screen").toBeVisible();
     // The box under the dialog's head that holds the thread's card: the dialog's one `div` child,
-    // read by its place, since the build before INFRA-5614 gave it no mark.
+    // read by its place, since it carries no mark.
     const box = thread.locator(":scope > div");
     await expect(box, "the margin Thread dialog box is not drawn").toBeVisible();
     await expect(

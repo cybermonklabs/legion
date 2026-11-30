@@ -107,9 +107,9 @@ export interface ViewMenuProps {
  * thread order is the reader's own and is kept for their browser (`threads/thread-order.ts`).
  *
  * The panel holds four groups of radios, not menu items, so it is a non-modal `dialog` named
- * **View** and its trigger says `aria-haspopup="dialog"`; the radios keep their native keys
- * (dispatch://INFRA-5614). The panel scrolls past 24 rem, so Firefox makes it a Tab stop that
- * needs that name and a fitting role.
+ * **View** and its trigger says `aria-haspopup="dialog"`; the radios keep their native keys. The
+ * panel scrolls past 24 rem, so Firefox makes it a Tab stop that needs that name and a fitting
+ * role.
  */
 export function ViewMenu({
   group,

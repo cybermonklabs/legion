@@ -115,8 +115,10 @@ const END = Number.MAX_SAFE_INTEGER;
 /** A block of a row's words that scrolls its own content and keeps a tab stop of its own while
  *  its row holds the focus: each code block, table and diagram's preview. It is known by the mark
  *  `RowText.tsx`'s `useOutOfTabOrder` puts on each scroller `keepScrollers` keeps,
- *  `KEPT_SCROLLER`, and takes off wherever it leaves the tab order or the hook lets it go. */
-const KEPT_SCROLLER_IN_ROW = `${NODE_ROW} [${KEPT_SCROLLER}]`;
+ *  `KEPT_SCROLLER`, and takes off wherever it leaves the tab order or the hook lets it go. A row
+ *  of the outline or the Decisions view, and a statement and a decision's cell of the Spec view,
+ *  carry it. */
+const KEPT_SCROLLER_SELECTOR = `[${KEPT_SCROLLER}]`;
 
 /** The keys of this keymap the browser also scrolls by: the arrows, Home and End. It scrolls the
  *  box the focus is in where that box scrolls the key's way - Right a wide code block - and the
@@ -211,9 +213,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     return () => window.removeEventListener("keydown", note, true);
   }, []);
   /** Whether the key being pressed now is one the browser scrolls by, pressed on a block that
-   *  keeps its tab stop or inside one (`KEPT_SCROLLER_IN_ROW`): the browser scrolls the block, or
-   *  the page, so the tree takes none of it, and the keymap prevents nothing. A key the event has
-   *  finished with is pressed no longer, so while `?` reads the bindings this is false. */
+   *  keeps its tab stop or inside one (`KEPT_SCROLLER_SELECTOR`): the browser scrolls the block,
+   *  or the page, so the tree takes none of it, and the keymap prevents nothing. A key the event
+   *  has finished with is pressed no longer, so while `?` reads the bindings this is false. */
   const scrollsABlock = (): boolean => {
     const event = pressing.current;
     return (
@@ -221,7 +223,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       event.eventPhase !== Event.NONE &&
       SCROLL_KEYS[event.key] === true &&
       event.target instanceof Element &&
-      event.target.closest(KEPT_SCROLLER_IN_ROW) !== null
+      event.target.closest(KEPT_SCROLLER_SELECTOR) !== null
     );
   };
 

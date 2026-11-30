@@ -1274,7 +1274,7 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     await context.close();
   }
 });
-// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
 // SLOW(>=2s): opening the board in swimlanes and walking every Tab stop on the page.
 test("a board lane box that draws no card is a Tab stop with a name @firefox", async ({

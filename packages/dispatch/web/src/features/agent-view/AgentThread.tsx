@@ -16,7 +16,7 @@ import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useS
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
-import { useNamedScrollers } from "../../components/scroll-box-names";
+import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
@@ -72,27 +72,6 @@ export const TOOL_TEXT_NAMES = {
   result: "Tool call result",
 } as const;
 
-/** A tool call's arguments or its result, in a box of its own (`preClasses`) that holds words and
- *  no control. Firefox makes a box that scrolls a Tab stop of its own, so the box is named for
- *  what it holds while its text runs past it. */
-function ToolText({
-  name,
-  testId,
-  text,
-}: {
-  name: string;
-  testId?: string;
-  text: string;
-}): ReactNode {
-  const box = useRef<HTMLPreElement>(null);
-  useNamedScrollers(box, { name, selfOnly: true });
-  return (
-    <pre className={preClasses} data-testid={testId} ref={box}>
-      {text}
-    </pre>
-  );
-}
-
 /** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
  *  session's output and a viewer is usually reading the prose around it. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
@@ -123,12 +102,17 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       </button>
       {expanded ? (
         <div className="pb-2">
-          <ToolText
-            name={TOOL_TEXT_NAMES.arguments}
-            text={argsText === "" ? "(no arguments)" : argsText}
-          />
+          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
+            {argsText === "" ? "(no arguments)" : argsText}
+          </ScrollingText>
           {output === "" ? null : (
-            <ToolText name={TOOL_TEXT_NAMES.result} testId="agent-tool-result" text={output} />
+            <ScrollingText
+              className={preClasses}
+              name={TOOL_TEXT_NAMES.result}
+              testId="agent-tool-result"
+            >
+              {output}
+            </ScrollingText>
           )}
         </div>
       ) : null}
@@ -614,7 +598,7 @@ export function AgentThread({
               A region named for what it holds, since a box that scrolls is a Tab stop of its own -
               Firefox's for any such box, and every engine's where the turns hold no control - and
               that stop is how a keyboard reader scrolls turns of prose with no control among
-              them. Unnamed, the stop read as nothing. */}
+              them. */}
           <ThreadPrimitive.Viewport
             aria-label="Transcript"
             autoScroll={false}
