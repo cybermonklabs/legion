@@ -278,6 +278,7 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	// Nothing moves the fake, so the browser's awarenessRelay.query send bound does not expire.
 	database, service := blockIndexServiceOn(t, clocktest.Held())
+	holdRoomsResident(t, service)
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})
 	target := writeIndexedDocument(t, database, service, "target", ":::callout{#k1 kind=\"note\" title=\"\"}\nA callout.\n:::\n")
 	checks := writeIndexedDocument(t, database, service, "checks", "First.\n")

@@ -32,6 +32,7 @@ import (
 func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -61,6 +62,7 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
@@ -91,6 +93,7 @@ func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -132,6 +135,7 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -167,6 +171,7 @@ func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -231,6 +236,7 @@ func latestVersionAuthors(t *testing.T, service *Service, artifactID string) []m
 func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
@@ -278,6 +284,7 @@ func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, wa
 func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	service.settleRoom(artifactID, 0)
@@ -424,6 +431,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -456,6 +464,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	// closeWaitsForRepair) for a room close that waits on the repair, where a close of another
 	// test's service would count as its own.
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	pause := pauseRepairCommits(service)
 	generation := owedStamp(t, service, artifactID)
@@ -533,6 +542,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 			start := time.Now()
 			drainClock := clocktest.New(start)
 			service, artifactID := newTestServiceOnClock(t, drainClock)
+			holdRoomsResident(t, service)
 			// On failure let an armed drain expire before the service cleanup runs.
 			testcleanup.Add(t, func() {
 				if t.Failed() {

@@ -277,6 +277,7 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 			t.Parallel()
 			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
 			service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+			holdRoomsResident(t, service)
 			service.settle = time.Hour
 			ctx := context.Background()
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
@@ -443,6 +444,7 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 			t.Parallel()
 			// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
 			service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+			holdRoomsResident(t, service)
 			service.settle = time.Hour
 			ctx := context.Background()
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)

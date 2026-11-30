@@ -62,6 +62,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	t.Parallel()
 	// Nothing moves the fake, so closeRowFactsTimeout never ends the read.
 	service, artifactID := newTestServiceOnClock(t, clocktest.Held())
+	holdRoomsResident(t, service)
 	service.settle = time.Hour // the issue closes before the edit's own settlement runs
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
 	ctx := context.Background()
@@ -74,6 +75,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 		t.Fatalf("stop the service between close and reopen: %v", err)
 	}
 	restarted, fake := newRestartedService(t, service.store)
+	holdRoomsResident(t, restarted)
 	if err := restarted.resumeOwedSettlements(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlement: %v", err)
 	}

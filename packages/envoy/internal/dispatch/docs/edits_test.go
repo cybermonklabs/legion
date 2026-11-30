@@ -458,6 +458,7 @@ func TestApplyOpsRejectsAmbiguousTargetWithoutChangingDocument(t *testing.T) {
 func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	holdRoomsResident(t, service)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# First")
 	if _, err := joinedReplaceText(service, artifactID, "base", model.Actor{Kind: "user", ID: "alice"}); err != nil {
