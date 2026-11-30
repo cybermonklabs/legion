@@ -45,7 +45,7 @@ import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
-import { buildIssuePath, buildProjectPath, itemRoute } from "../refs/routes";
+import { buildProjectPath, issueArtifactItemPath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { threadLayout } from "../threads/thread-layout";
@@ -233,13 +233,7 @@ function CommentBody({
           : undefined
         : artifactSlug === undefined
           ? undefined
-          : buildIssuePath({
-              item,
-              key: comment.issue_key,
-              kind: "artifact",
-              slug: artifactSlug,
-              version: anchor.version,
-            });
+          : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
       originalPath === undefined ? null : (
         <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>

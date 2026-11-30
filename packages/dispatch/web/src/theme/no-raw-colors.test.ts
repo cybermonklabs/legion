@@ -184,6 +184,23 @@ describe("no raw Tailwind color utilities outside theme/", () => {
     const source = `className="${colors.join(" ")} bg-(image:--hero) text-(length:--size) bg-[length:var(--size)]"`;
     expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
   });
+
+  test("a shadow custom property is refused as a colour only with a color: hint", () => {
+    const prefixes = ["shadow", "inset-shadow", "drop-shadow", "text-shadow"];
+    const shadows = prefixes.flatMap((prefix) => [`${prefix}-(--x)`, `${prefix}-[var(--x)]`]);
+    const colors = prefixes.flatMap((prefix) => [
+      `${prefix}-(color:--x)`,
+      `${prefix}-[color:var(--x)]`,
+      `${prefix}-[rgba(28,25,23,0.25)]`,
+      `${prefix}-[#123]`,
+      `${prefix}-[rebeccapurple]`,
+    ]);
+
+    expect(rawColorOffenders(`className="${shadows.join(" ")}"`)).toEqual([]);
+    expect(rawColorOffenders(`className="${colors.join(" ")}"`)).toEqual(
+      colors.map((text) => ({ line: 1, text }))
+    );
+  });
 });
 
 /**

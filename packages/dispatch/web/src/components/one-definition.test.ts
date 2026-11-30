@@ -23,13 +23,12 @@ import { stripComments } from "../__tests__/strip-comments";
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
  * router's own `<Navigate>` redirect (`ADDRESS_MARKS`).
  *
- * The control and page-owner scans pass over the files `NOT_YET_CONVERTED` names until the
- * last piece of INFRA-3135 converts them. A mark in any other file is a mark to take out, and
- * a control a page genuinely lacks is a control to add here, where every
- * page gets it. Comments are stripped first (`__tests__/strip-comments.ts`, which leaves a `/*`
- * or a `//` inside a string, a template or a regular expression where it is) so this file and
- * the pages it scans can both describe the marks in prose without being refused for it. Each
- * mark is then matched against the whole file rather than a line at a time, because the
+ * The control and page-owner scans pass over the files `NOT_YET_CONVERTED` names. A mark in any
+ * other file is a mark to take out, and a control a page genuinely lacks is a control to add here,
+ * where every page gets it. Comments are stripped first (`__tests__/strip-comments.ts`, which
+ * leaves a `/*` or a `//` inside a string, a template or a regular expression where it is) so this
+ * file and the pages it scans can both describe the marks in prose without being refused for it.
+ * Each mark is then matched against the whole file rather than a line at a time, because the
  * formatter breaks a long construct across lines: a long `<table` sits alone at the end of its
  * line, and a `navigate({` has its `search:` on a line below.
  */
@@ -68,11 +67,11 @@ const SHARED_MARKS: readonly Mark[] = [
 
 const HAND_JOINED_QUERY: Mark = {
   what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
-  // A separator follows a path literal, a template interpolation (possibly with a path
-  // suffix), or `+` opening a string. It can also start a query-only template. An interpolation
-  // can supply the parameter name or the separator itself.
+  // A query separator can start a string, follow a path literal, or follow a template
+  // interpolation with or without a path suffix. An interpolation can supply the parameter
+  // name or the separator itself.
   pattern:
-    /(?:(?:["'`](?:https?:\/\/|\/)[\w./~%:-]*|\}(?:\/[\w./~%:-]*)?|\+\s*["'`]|`)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]+)=/,
+    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]+)=/,
 };
 
 /** The exact request URL expressions the mark sees that do not build app addresses. */
@@ -385,6 +384,10 @@ describe("no page builds a control or an address of its own", () => {
       `\`/issues/\${key}/artifacts/spec?v=2\``,
       '"/issues/CORE-1/spec?comment=one"',
       'path +\n  "&comment=" + id',
+      'const search = "?comment=" + id;',
+      "const suffix = '&ask=' + id;",
+      'to={{ pathname: p, search: "?ask=" + id }}',
+      `to={\`/files/\${name}.md?v=2\`}`,
     ]) {
       expect(handJoinedQueryRefusals(probePath, source), source).toHaveLength(1);
     }

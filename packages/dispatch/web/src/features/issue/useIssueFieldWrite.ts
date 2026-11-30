@@ -38,7 +38,7 @@ export interface IssueFieldWrite<Value> {
    *  made while a board move of its field still waits its turn on its board is never drawn: the
    *  move is newer than it (`fieldWritesOf`), and `host` draws the move's lane. Nor is a pick of
    *  another issue than the one the picker is drawn for: a pick whose host draws the picker for
-   *  another issue before it is told, and a Retry of a pick made before the host did (`retry`). */
+   *  another issue before it is told. */
   shown: Value;
   /** What a save the reader stopped may have done and what pressing the picker does now, while
    *  `error` reports it; undefined after any other end. */

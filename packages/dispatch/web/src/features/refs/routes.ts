@@ -49,7 +49,6 @@ export type IssueRoute =
       kind: "artifact";
       slug: string;
       version?: number;
-      item?: DocumentItem;
     } & BlockTarget)
   | ({ key: string; kind: "ask"; id: string } & BlockTarget)
   | ({ key: string; kind: "comment"; id: string } & BlockTarget)
@@ -1062,6 +1061,17 @@ export function documentItemPath(
   return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
 }
 
+/** The path to an ask or comment on an issue artifact at the version it was anchored to. */
+export function issueArtifactItemPath(
+  key: string,
+  slug: string,
+  version: number,
+  item: DocumentItem
+): string {
+  const path = buildIssuePath({ key, kind: "artifact", slug });
+  return addressPath(path, new URLSearchParams({ v: String(version), [item.kind]: item.id }));
+}
+
 /** A reference's compact plain-text form: what its link shows until the target's title
  * resolves (or if it never does, e.g. a deleted ask), and what a plain-text headline
  * (`useMarkdownHeadline`) writes in its place. Mirrors `buildDispatchReference`'s shape without
@@ -1272,14 +1282,9 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "artifact") {
     const artifact = `${issue}/artifacts/${encodeURIComponent(route.slug)}`;
-    const query = new URLSearchParams();
-    if (route.version !== undefined) {
-      query.set("v", String(route.version));
-    }
-    if (route.item !== undefined) {
-      query.set(route.item.kind, route.item.id);
-    }
-    return addressPath(artifact, query);
+    return route.version === undefined
+      ? artifact
+      : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
   }
   const segment =
     route.kind === "ask" ? "asks" : route.kind === "comment" ? "comments" : "messages";

@@ -12,23 +12,29 @@ if (families.size === 0) {
 }
 export const COLOR_FAMILIES = [...families];
 
-/** A bracketed colour may be a hex value, a CSS colour function, a custom property, or a
- * keyword. Only values that start with one of those spellings count, not a length, image,
- * gradient or shadow that contains a colour. Tailwind's `color:` hint marks the value directly. */
+/** A bracketed value can name a colour directly with a hex value, a CSS colour function,
+ * Tailwind's `color:` hint or a colour keyword. A length, image, gradient or shadow that
+ * contains a colour does not count. */
 const ARBITRARY_COLOR =
-  /\[(?:(?:#|color:|var\(--|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\()[^\]\s]*|(?<keyword>[a-z][a-z-]*))\]/i;
+  /\[(?:(?:#|color:|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\()[^\]\s]*|(?<keyword>[a-z][a-z-]*))\]/i;
 
-/** The parenthesised shorthand also counts, unless a type hint marks a non-colour value. */
-const CUSTOM_PROPERTY_COLOR = /\((?:color:)?--[^():\s]+\)/i;
+const HINTED_PROPERTY = /\(color:--[^():\s]+\)/;
+const UNHINTED_PROPERTY = /(?:\(--[^():\s]+\)|\[var\(--[^\]\s]*\])/;
+const SHADOW_PREFIX = /(?:(?:inset|drop|text)-)?shadow/;
 
+// Without a `color:` hint, a shadow custom property supplies the whole shadow. Match it first
+// so that a property name that looks like a colour utility is not scanned on its own.
 export const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border(?:-[xysetrbl])?|(?:inset-)?ring(?:-offset)?|placeholder|divide|outline|caret|accent|decoration|from|via|to|fill|stroke|(?:(?:inset|drop|text)-)?shadow)-(?:` +
-    `(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b|${ARBITRARY_COLOR.source}|${CUSTOM_PROPERTY_COLOR.source})`,
+  `\\b(?:(?<shadowValue>${SHADOW_PREFIX.source}-${UNHINTED_PROPERTY.source})|` +
+    `(?:text|bg|border(?:-[xysetrbl])?|(?:inset-)?ring(?:-offset)?|placeholder|divide|outline|caret|accent|decoration|from|via|to|fill|stroke|${SHADOW_PREFIX.source})-` +
+    `(?:(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b|` +
+    `${ARBITRARY_COLOR.source}|${HINTED_PROPERTY.source}|${UNHINTED_PROPERTY.source}))`,
   "i"
 );
 
-/** A bare bracketed word counts only if CSS recognizes it as a colour keyword. */
+/** A matched shadow value is not a colour, and a bracketed word must be a CSS colour keyword. */
 export function isColorUtilityMatch(match: RegExpExecArray): boolean {
+  if (match.groups?.shadowValue !== undefined) return false;
   const keyword = match.groups?.keyword;
   return keyword === undefined || Bun.color(keyword, "hex") !== null;
 }

@@ -172,8 +172,6 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
   const seed = readVisualSeed(seedPath);
   await withAlice(browser, async (page) => {
     // Install the guard before navigation so it sees the page's first requests and socket frames.
-    // It stops and names writes, but lets the page repeat the seed's read marks. It drops and
-    // counts derived updates without naming them.
     const writes = await guardSharedCorpus(page, seed.readMarks);
     // The page's clock, pinned a minute after the corpus was written. Every relative label
     // these pages draw - "just now", "2 minutes ago", "0m", "Updated just now" - is that

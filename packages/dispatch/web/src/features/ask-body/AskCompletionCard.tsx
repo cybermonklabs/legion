@@ -32,7 +32,7 @@ import {
 } from "../../theme/classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionBadge, askResolutionReason } from "../refs/actor";
-import { buildIssuePath } from "../refs/routes";
+import { issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -255,12 +255,9 @@ export function OrphanedAnchorNotice({
       {ask.issue_key === null ? null : (
         <Link
           className="underline"
-          to={buildIssuePath({
-            item: { id: ask.id, kind: "ask" },
-            key: ask.issue_key,
-            kind: "artifact",
-            slug: artifactSlug,
-            version: anchor.version,
+          to={issueArtifactItemPath(ask.issue_key, artifactSlug, anchor.version, {
+            id: ask.id,
+            kind: "ask",
           })}
           {...marks?.pageChrome}
         >
