@@ -386,9 +386,6 @@ func Digest(node any) string {
 	return ""
 }
 
-// IsCheck is whether change writes a check.
-func (c Change) IsCheck() bool { return c.Kind == KindCheck }
-
 // Writes is whether the change writes the approved spec: an added, changed or removed node.
 func (c Change) Writes() bool { return c.What != Context }
 
