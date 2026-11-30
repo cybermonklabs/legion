@@ -50,7 +50,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	now := &stateClock{}
+	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(time.Hour),
@@ -151,10 +151,11 @@ func TestAReaperPassDeletesTheReapedSessionsConsumerAndKeepsTheOthers(t *testing
 	rig.register(t, "ses_reaped")
 	rig.now.advance(90 * time.Second)
 	rig.register(t, "ses_stalled")
-	rig.now.advance(60 * time.Second)
+	rig.now.advance(61 * time.Second)
 	rig.register(t, "ses_live")
-	// ses_reaped is 2m30s old (past the 2m horizon), ses_stalled 1m (past the 1m live window,
-	// inside the horizon) and ses_live has just registered.
+	// ses_reaped is 2m31s old (past the 2m horizon), ses_stalled 61s (past the 1m live window,
+	// inside the horizon) and ses_live has just registered. The clock holds still between steps,
+	// so an age exactly at the window would read live: the advance passes it by a second.
 	if _, state := rig.sessions.Lookup("ses_stalled"); state != session.Unresponsive {
 		t.Fatalf("ses_stalled = %s, want %s", state, session.Unresponsive)
 	}

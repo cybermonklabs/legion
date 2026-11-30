@@ -46,8 +46,8 @@ import (
 // and a topic under it is one the deployed stream captures and this build does not store. Each
 // step reports its own result, so a step that fails does not hide the steps after it.
 func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing.T) {
-	// Not parallel: step 5 reads the new subjects during the second pass of the write.
-	// That step keeps the fence's shared budget open while it changes the stream.
+	// Not parallel: step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it
+	// narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 	const (
 		teamT      = "notifications.team.t"
 		teamU      = "notifications.team.u"

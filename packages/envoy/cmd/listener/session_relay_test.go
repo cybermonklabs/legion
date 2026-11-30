@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -301,8 +302,10 @@ func (s *sessionStandIn) receive(t *testing.T, n int) []relayedFrame {
 // noneBefore proves the session receives no further frame before marker, and returns the
 // marker's frame. The test stores marker on a subject the consumer captures, after the last
 // message whose frame the session must not receive. The relay sends frames in stream order
-// (relayNATS) and a restart sends again from the ack floor, so any frame it would still send
-// for a message stored or delivered before marker reaches the stand-in before marker's frame.
+// (relayNATS), but a restart sends again from the ack floor. The marker rules out later delivery
+// of earlier frames only if the session acknowledged them all before the relay sent the marker,
+// or if nothing can restart the relay after it sends the marker. For example, the test can freeze
+// the relay clock and make no further registrations.
 // A silent stand-in or paused relay does not send the marker, so such a row needs another proof.
 func (s *sessionStandIn) noneBefore(t *testing.T, marker contracts.Envelope) relayedFrame {
 	t.Helper()
@@ -507,9 +510,13 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 // A frame is acked only once the session answers done: after received alone the consumer still
 // holds the message for an ack, and after done it holds nothing. The frame carries the contract's
 // headers.
+// The stand-in answers received before the marker, so the first frame no longer counts
+// toward the receipt wait. The relay's fake clock never moves, so neither the first frame
+// nor the marker can time out and start a pause that resends the first frame. The only
+// other timer that can send it again is the server's 60 s ack wait, which done ends.
 func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig, fake := newRelayRigOnFakeClock(t)
 	const sessionID = "ses_ack_on_done"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -541,17 +548,33 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	}
 
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
-	markerFrame := rig.noneThroughMarker(t, standIn, sessionID)
-	awaitAckState(t, rig.consumers, sessionID, 2, 0)
-	// Replies on one inbox run in order. If received wrongly acks the first
-	// message, the ack floor reaches it even if the marker's done is still pending.
 	standIn.reply(frame, relayReplyReceived)
-	standIn.reply(markerFrame, relayReplyDone)
-	info := testwait.Until(t, "the consumer to process the marker's done", func() (*jetstream.ConsumerInfo, bool) {
+	testwait.Eventually(t, "the relay to process the first frame's received reply", func() bool {
+		var answered bool
+		withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { answered = held.answered })
+		return answered
+	})
+	markerFrame := rig.noneThroughMarker(t, standIn, sessionID)
+	fake.AwaitArmedAt(t, "the marker's receipt deadline", fake.Now().Add(relayReceiptWait))
+	readConsumer := func() *jetstream.ConsumerInfo {
 		info, err := rig.consumers.Info(context.Background(), sessionID)
 		if err != nil {
 			t.Fatalf("read the consumer: %v", err)
 		}
+		return info
+	}
+	testwait.Until(t, "the consumer to hold both frames pending", func() (int, bool) {
+		info := readConsumer()
+		if info.AckFloor.Stream >= seq {
+			t.Fatalf("after received alone the ack floor reached %d; want the first frame (seq %d) pending", info.AckFloor.Stream, seq)
+		}
+		return info.NumAckPending, info.NumAckPending == 2
+	})
+	// Replies on one inbox run in order. The marker's done follows received even if
+	// the server has not yet processed a wrong ack for the first frame.
+	standIn.reply(markerFrame, relayReplyDone)
+	info := testwait.Until(t, "the consumer to process the marker's done", func() (*jetstream.ConsumerInfo, bool) {
+		info := readConsumer()
 		return info, info.NumAckPending <= 1
 	})
 	if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
@@ -1719,16 +1742,35 @@ func requireImmediateRelayNaks(t *testing.T, delays <-chan time.Duration, count 
 	}
 }
 
-// This test reads three deliveries from NATS and the delays the live relay requests
-// when the session refuses them. TestTheNakDelayClimbsWithTheMessagesDeliveryCount
-// checks the full ladder at production durations.
+// Read the NAKs that reach NATS to check that the delay doubles with each delivery of the
+// refused frame, without timing the redeliveries. This test checks that startSessionRelays
+// gives the ladder production's first rung before the test shortens it.
+// TestTheNakDelayClimbsWithTheMessagesDeliveryCount checks the full ladder at production durations.
 func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 	t.Parallel()
 	const firstDelay = 20 * time.Millisecond
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	if rig.relays.nakDelay != relayNakDelay {
+		t.Fatalf("the started relay set must carry production's first rung: nakDelay = %s, want relayNakDelay = %s", rig.relays.nakDelay, relayNakDelay)
+	}
 	rig.relays.nakDelay = firstDelay
 	rig.relays.setOwned(true)
 	const sessionID = "ses_nak_relay_ladder"
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	conn := rig.harness.client.Conn
+	acks := make(chan *natsgo.Msg, 16)
+	sub, err := conn.ChanSubscribe("$JS.ACK."+bus.Stream+"."+name+".>", acks)
+	if err != nil {
+		t.Fatalf("watch %s's consumer acknowledgments: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("start watching %s's consumer acknowledgments: %v", sessionID, err)
+	}
+
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -1742,11 +1784,36 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(i+1) {
 			t.Fatalf("frame %d carries %s = %q, want %d", i+1, relayHeaderDelivered, got, i+1)
 		}
-		delays := recordRelayNaks(t, rig, frames)
 		standIn.reply(frame, relayReplyReceived)
 		standIn.reply(frame, relayReplyNak)
-		if got, want := testwait.Receive(t, "the relay's nak delay", delays), firstDelay<<i; got != want {
-			t.Fatalf("the nak of delivery %d asked the server for %s, want %s", i+1, got, want)
+		for {
+			msg := testwait.Receive(t, "the NAK sent to NATS", acks)
+			kind, body, hasBody := bytes.Cut(msg.Data, []byte(" "))
+			if string(kind) != "-NAK" {
+				continue
+			}
+			ack := *msg
+			ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
+			meta, err := ack.Metadata()
+			if err != nil {
+				t.Fatalf("read the delivery named by NAK %q: %v", msg.Subject, err)
+			}
+			if meta.NumDelivered != uint64(i+1) || meta.Sequence.Stream != seq {
+				t.Fatalf("NAK names delivery %d of stream sequence %d, want delivery %d of %d", meta.NumDelivered, meta.Sequence.Stream, i+1, seq)
+			}
+			var payload struct {
+				Delay time.Duration `json:"delay"`
+			}
+			// A bare -NAK requests immediate redelivery.
+			if hasBody {
+				if err := json.Unmarshal(body, &payload); err != nil {
+					t.Fatalf("decode the NAK body for delivery %d: %v", i+1, err)
+				}
+			}
+			if want := firstDelay << i; payload.Delay != want {
+				t.Fatalf("the NAK of delivery %d asked the server for %s, want %s", i+1, payload.Delay, want)
+			}
+			break
 		}
 	}
 }
