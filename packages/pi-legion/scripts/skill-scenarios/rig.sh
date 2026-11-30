@@ -3,10 +3,18 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
-#   rig.sh profile   <label> <checkout> [--envoy-json <file>]
+#   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--no-launch-notices]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
-#                                                  the label's sessions read
+#                                                  the label's sessions read. --no-launch-notices
+#                                                  gives each owner's launch of the label none of
+#                                                  the world's notices (launch_request), so its
+#                                                  launch publishes none; built-from records
+#                                                  `launch-notices none`. The rig is test
+#                                                  infrastructure, and production never builds
+#                                                  such a label: rig.test.ts's notice row builds
+#                                                  one for its control, which publishes a notice of
+#                                                  its own to another role
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -282,19 +290,23 @@
 #                                 which `rig.sh plans-capture` writes (required)
 #   SKILL_SCENARIOS_GUIDANCE_MODELS  forms A, C and D: "<claude model> <gpt model>", the ids the
 #                                 guidance names (owner-walk.ts world), the ids the gateway lists
-#   SKILL_SCENARIOS_LAUNCH_NOTICES  `world` (the default) or `none`: what an owner's launch request
-#                                 holds of the world's notices (launch_request). `none` gives the
-#                                 launch no notice, so the label's launch publishes none. The rig is
-#                                 test infrastructure, and production never sets this: rig.test.ts's
-#                                 notice row sets it for its control, which publishes a notice of
-#                                 its own to another role
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
 #                                 (batch_scored_cell). A run that ends at its bound with no turn is
 #                                 a rig error, so a cell whose every run ends so launches until this
-#                                 cap. Production never sets this: rig.test.ts's notice row sets 1
-#                                 for its control, whose one run ending at its bound is the result
-#                                 the control needs
+#                                 cap. Production never sets this: rig.test.ts's notice row sets 1,
+#                                 since its control's one run ending at its bound is the result the
+#                                 control needs, and its positive cell reads its first run alone
+#   SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS
+#                                 `batch-scored`: a whole number from 0 to 999999999, the owner's
+#                                 LEGION_CLAIM_FIRST_TURN_BOUND_MS (owner_launch), how long its
+#                                 claim boot waits for the session's first turn before it claims
+#                                 the role and the listener hands over what it kept for it; unset,
+#                                 the pane names none and the plugin waits its default, 30 s
+#                                 (packages/pi-shared/src/claim-first-turn-bound.ts). Production
+#                                 never sets this: rig.test.ts's notice row sets 1000, so its child
+#                                 owners, whose turn only a notice starts, claim 1 s after
+#                                 claims/ready rather than 30 s
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -476,16 +488,19 @@ label_dir() {
 
 # The label's checkout, pin and profile name, recorded by `profile`, as the globals P (the label's
 # directory), co, pin and profile that every command and helper below reads. RIG_TEXTS_BIN, the
-# directory label-texts.sh builds the label's test binaries in, is the label's own label-texts/,
-# which every process of the label inherits: label_texts's calls and the daemon stand-in's
-# register_plan.
+# directory label-texts.sh builds the label's test binaries in, is one under the work directory's
+# label-texts/ for each checkout, which every process of the label inherits: label_texts's calls
+# and the daemon stand-in's register_plan. label-texts.sh keys each build by the state of the
+# checkout's tree (its commit, and the digest of its changes), so the labels of one checkout in a
+# batch, as rig.test.ts's notice row and its control are, compile once.
 load_label() {
   P=$(label_dir "$1")
   [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
   co=$(<"$P/checkout")
   pin=$(<"$P/pin")
   profile=$(<"$P/profile")
-  export RIG_TEXTS_BIN=$P/label-texts
+  RIG_TEXTS_BIN=$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)
+  export RIG_TEXTS_BIN
   # AskGate holds its review's deadline 5 s under Oh My Pi's limit for one tool_call handler, and at
   # that limit's 30 s default a review of a long session often times out and its write posts
   # unreviewed (packages/pi-envoy/README.md, "The time limit"): an askgate run would then score the
@@ -709,22 +724,35 @@ checkout_commit() {
 }
 
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
-  [ $# = 2 ] || [ $# = 4 ] || fail "$usage"
-  local label=$1 P co profile=skills-$1 envoy_json=''
-  if [ $# = 4 ]; then
-    [ "$3" = --envoy-json ] || fail "$usage"
-    envoy_json=$(realpath -e -- "$4") || fail "--envoy-json $4 does not exist"
-    jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $4 is not a JSON object"
-  fi
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]"
+  [ $# -ge 2 ] || fail "$usage"
+  local label=$1 checkout=$2 P co profile=skills-$1 envoy_json='' notices=world
+  shift 2
+  while [ $# -gt 0 ]; do
+    case $1 in
+    --envoy-json)
+      [ $# -ge 2 ] || fail "$usage"
+      envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
+      jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $2 is not a JSON object"
+      shift 2
+      ;;
+    --no-launch-notices)
+      notices=none
+      shift
+      ;;
+    *) fail "$usage" ;;
+    esac
+  done
   P=$(label_dir "$label")
   [ ! -e "$P" ] || fail "$P exists; remove it to rebuild label $label"
-  co=$(cd "$2" && pwd -P)
+  co=$(cd "$checkout" && pwd -P)
   [ -f "$co/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "$co is not a Legion checkout"
   mkdir -p "$P"
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
+  # The rig's control label (the header's --no-launch-notices): launch_request reads the mark.
+  [ "$notices" = world ] || : >"$P/no-launch-notices"
   # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
   # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
   # digest is the same in every locale.
@@ -735,6 +763,7 @@ cmd_profile() {
     printf 'commit %s\n' "$commit"
     printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
+    [ "$notices" = world ] || printf 'launch-notices none\n'
     # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
     [ ! -f "$(dirname -- "$co")/label-tree" ] || grep -E '^manifest(-file)? ' "$(dirname -- "$co")/label-tree"
   } >"$P/built-from"
@@ -2190,16 +2219,13 @@ world_request() {
 # workspace, the daemon stand-in, the batch's listener, NATS and Envoy token, the run's boot token,
 # the gh stand-in, the pane's PATH (base_env's), the architect's claim on the owner's issue in R's
 # tree, an empty file of deployment instructions (the rig is no deployment and writes none), every
-# notice of the world's answer (none with SKILL_SCENARIOS_LAUNCH_NOTICES=none, the header), and
+# notice of the world's answer (none for a label built with --no-launch-notices, the header), and
 # planGuidanceFile for a world with guidance (forms A, C and D).
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
-  local notices=${SKILL_SCENARIOS_LAUNCH_NOTICES:-world}
-  case $notices in
-  world | none) ;;
-  *) fail "SKILL_SCENARIOS_LAUNCH_NOTICES is '$notices', not world or none" ;;
-  esac
+  local notices=world
+  [ ! -f "$P/no-launch-notices" ] || notices=none
   : >"$R/instructions.md"
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "$R/cwd" --arg envoy "$(service_value ENVOY_URL)" \
@@ -2242,7 +2268,9 @@ launch_env() {
 # owner_launch DAEMON_URL [GUIDANCE] composes the owner's launch through the label's composer and
 # runtime. The request, answer and pane can name the batch's NATS URL, including a credential, so
 # each is owner-only: the request through owner_only; the answer under umask 077, because the label
-# removes and recreates it; the pane through base_env, whose appends keep its mode.
+# removes and recreates it; the pane through base_env, whose appends keep its mode. The pane names
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS only when SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS is set (the
+# header), so a scored run waits the plugin's default.
 owner_launch() {
   launch_request "$R/texts/world-request.json" "$R/texts/world-answer.json" "$1" "${2:-}" | owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
@@ -2250,6 +2278,8 @@ owner_launch() {
   {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
+    [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
+      echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS"
   } >>"$R/pane.env"
 }
 
@@ -3072,6 +3102,10 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
+  # The plugin reads a value that is no whole number as its 30 s default, with a warning in the
+  # session's log alone, so a misspelt bound would wait the clock it was set to cut.
+  [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
+    fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
   case=$(owner_walk_case) || exit 1
   shift 2
   for label in "$@"; do
