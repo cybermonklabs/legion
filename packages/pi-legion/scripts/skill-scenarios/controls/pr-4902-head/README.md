@@ -1,11 +1,17 @@
-# COPIES of two files of #4902's plan guidance change, at its head `3d4007105cbe`
+# COPIES of two files of #4902's plan guidance change, at its head `f199155b05f9`
 
 `architect-common.md` and `plan.md` here are copies, byte for byte, of
 `packages/daemon/internal/prompts/go/architect-common.md` and
 `skills/legion-architect/references/plan.md` at the change's head
-`3d4007105cbef9f84c1a295c8c1c49f6fdbe0fb4`, the commit of branch `legion/INFRA-4115` that merges
-`main` `3201a5781bc9` into `02c271b83abe`. `main`'s #6198 changed the `children-first` paragraph
-of `architect-common.md` outside the change's lines, and this merge brought it in. Commit
+`f199155b05f9a9ca3e93a52f21ff50b5d63b62d6`, the commit of branch `legion/INFRA-4115` that merges
+`main` `9504b010a246` into `da4b657fc9a2`. `main`'s #6207, #6233, #6192 and #6353 changed the
+`phase-finished` and `checks-red` paragraphs of `architect-common.md` and its paragraph "The
+remedy on that third case, …", and #6353, #6244 and #5879 added the paragraph "Never wait for,
+watch or poll CI or a pull request …" and the `merge-window` and `claim-write-refused`
+paragraphs, all outside the change's lines, and this merge brought them in. The merge
+`3d4007105cbe` before `da4b657fc9a2` merges `main` `3201a5781bc9` into `02c271b83abe`. `main`'s
+#6198 changed the `children-first` paragraph of `architect-common.md` outside the change's
+lines, and this merge brought it in. Commit
 `639918356d03`, the commit after `99526a60ac79`, changes one sentence of the owner's paragraph on
 the choice of an agent and the parenthesis of the `plan_task` example of `plan.md` (lines 19-20),
 and the commit after it, `02c271b83abe`, takes them into these copies and into form E's two drop
