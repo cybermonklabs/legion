@@ -18,10 +18,16 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/prepush"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
 func main() {
+	// A prepush run puts this program first on its steps' PATH as `docker`: the runner of the
+	// pinned images CI's steps name (prepush.DockerMain).
+	if filepath.Base(os.Args[0]) == "docker" {
+		os.Exit(prepush.DockerMain(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -72,7 +78,7 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newCensus(stdout, stderr), newReport(stdout), newPlant(stdout), newRuns(stdout), newReplay(stdout))
+	root.AddCommand(newCensus(stdout, stderr), newReport(stdout), newPlant(stdout), newRuns(stdout), newReplay(stdout), newPrepush(stdout, stderr))
 	return root
 }
 

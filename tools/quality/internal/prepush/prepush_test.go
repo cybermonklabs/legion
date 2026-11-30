@@ -1,0 +1,86 @@
+package prepush
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+// runCheckout is a caller checkout whose CI holds the stand-in router and the lint job lint.
+func runCheckout(t *testing.T, lint string) checkout {
+	t.Helper()
+	co := newCheckout(t, map[string]string{".github/workflows/ci.yaml": routerWorkflow + lint, "a.txt": "a\n"})
+	testgit.Commit(t, co.caller, map[string]string{"b.txt": "b\n"}, nil, "the change")
+	return co
+}
+
+// runOptions runs Run on the checkout with the stand-in filter and no GitHub.
+func runOptions(co checkout, out string) Options {
+	return Options{
+		Repo: co.caller, Target: "main", Out: out, Jobs: 2, Repository: "acme/repo",
+		overrides: map[string]run.LocalAction{"dorny/paths-filter": func(context.Context, run.ActionCall) (run.ActionEffect, error) {
+			return run.ActionEffect{Outputs: map[string]string{"fast": "true", "slow": "false", "changes": `["fast"]`}}, nil
+		}},
+	}
+}
+
+func TestOutFileIsNeverReadForReuse(t *testing.T) {
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Fails\n        run: exit 1\n")
+	out := filepath.Join(t.TempDir(), "result.json")
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(co, out), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Verdict != run.StepFailed {
+		t.Fatalf("verdict %s: %v\n%s", res.Verdict, res.Reasons, stderr.String())
+	}
+	// A receipt that claims a pass for this very head is no reason to skip the check.
+	forged, _ := json.Marshal(run.CIResult{Selection: res.Selection, Verdict: run.StepPassed})
+	if err := os.WriteFile(out, forged, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Run(context.Background(), runOptions(co, out), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, res, "Fails"); res.Verdict != run.StepFailed || r.Status != run.StepFailed {
+		t.Fatalf("with a forged receipt the run is %s and the check %+v, want both failed", res.Verdict, r)
+	}
+	var written run.CIResult
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &written); err != nil || written.Verdict != run.StepFailed {
+		t.Fatalf("the receipt written is %s, %v; want this run's failed verdict", written.Verdict, err)
+	}
+	if !strings.Contains(stdout.String(), "failed") {
+		t.Fatalf("the summary names no failure:\n%s", stdout.String())
+	}
+}
+
+func TestCallerHeadMovementCannotPass(t *testing.T) {
+	lint := "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Moves the caller\n        run: git -C \"$CALLER\" commit -q --allow-empty --no-verify -m moved\n        env:\n          CALLER: %s\n          GIT_AUTHOR_NAME: t\n          GIT_AUTHOR_EMAIL: t@example.invalid\n          GIT_COMMITTER_NAME: t\n          GIT_COMMITTER_EMAIL: t@example.invalid\n"
+	co := newCheckout(t, map[string]string{"a.txt": "a\n"})
+	testgit.Commit(t, co.caller, map[string]string{".github/workflows/ci.yaml": routerWorkflow + strings.Replace(lint, "%s", co.caller, 1)}, nil, "a check that moves the caller")
+	var stdout, stderr bytes.Buffer
+	opts := runOptions(co, "")
+	res, err := Run(context.Background(), opts, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, res, "Moves the caller"); r.Status != run.StepPassed {
+		t.Fatalf("the check is %+v", r)
+	}
+	if res.Verdict != run.StepIncomplete || !strings.Contains(strings.Join(res.Reasons, "\n"), "moved") {
+		t.Fatalf("verdict %s, reasons %v; want incomplete because the caller's head moved", res.Verdict, res.Reasons)
+	}
+}

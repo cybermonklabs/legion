@@ -25,6 +25,7 @@ import (
 // PullRequest is the branch's open pull request, as GitHub reports it.
 type PullRequest struct {
 	Number int
+	Base   string
 	Labels []string
 }
 
@@ -309,7 +310,8 @@ func Repository(url string) (string, error) {
 var githubRemote = regexp.MustCompile(`^(?:https://|ssh://git@|git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/?$`)
 
 // ReadPullRequest is the open pull request from branch into target of repo, through gh, or nil
-// when there is none. A read gh cannot make is an error, never an absent pull request.
+// when there is none; a target of "" takes the branch's one open pull request into any base. A
+// read gh cannot make is an error, never an absent pull request.
 func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*PullRequest, error) {
 	owner, _, _ := strings.Cut(repo, "/")
 	var pulls []struct {
@@ -325,10 +327,10 @@ func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*Pul
 		return nil, err
 	}
 	for _, p := range pulls {
-		if p.Base.Ref != target {
+		if target != "" && p.Base.Ref != target {
 			continue
 		}
-		pr := &PullRequest{Number: p.Number}
+		pr := &PullRequest{Number: p.Number, Base: p.Base.Ref}
 		for _, l := range p.Labels {
 			pr.Labels = append(pr.Labels, l.Name)
 		}

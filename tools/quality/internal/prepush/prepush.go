@@ -1,0 +1,322 @@
+package prepush
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/fetch"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+)
+
+// Options is one prepush run.
+type Options struct {
+	// Repo is the caller checkout; "" is the repository holding the working directory.
+	Repo string
+	// Target is the branch the change merges into; "" is the open pull request's base, else main.
+	Target string
+	// Out, when set, is where the run's result is written as JSON. It is never read.
+	Out string
+	// Jobs bounds the step processes that run at once; 0 is this machine's CPUs, at most eight.
+	Jobs int
+	// GH is the gh program that reads the pull request and the repository's variables; "" reads
+	// nothing from GitHub.
+	GH string
+	// Repository is the GitHub repository, owner/name; "" is read from the caller's origin URL.
+	Repository string
+
+	// overrides replace local actions, for the package's tests.
+	overrides map[string]run.LocalAction
+}
+
+// runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
+// this machine's own PATH stands in for one a step installs.
+var runnerPath = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
+// passed is the environment a step takes from this process: locale, identity, proxies and
+// certificates, which reach the network as this machine does and change no verdict.
+var passed = []string{"USER", "LOGNAME", "TMPDIR", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+
+// Run checks the change the caller's HEAD makes: it locks the checkout's execution tree, fetches
+// the target, builds the merge of HEAD into it, reads CI's definitions from that merge, builds
+// the pull request event, and runs through run.ExecuteCI every check CI selects for the change,
+// with CI's commands, tools and conditions. It prints a summary to stdout and each step's start
+// and end to stderr, and writes the result to o.Out. A result whose caller HEAD moved while the
+// checks ran is incomplete: it judged a head that is no longer the one to push.
+func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResult, error) {
+	repo, err := callerRoot(ctx, o.Repo)
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	tree, err := gitx.OpenTree(ctx, repo)
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	defer tree.Close()
+	var notes []string
+	repository := o.Repository
+	if repository == "" {
+		origin, err := gitx.Run(ctx, repo, nil, "config", "--get", "remote.origin.url")
+		if err != nil {
+			return run.CIResult{}, fmt.Errorf("%s has no origin to name its repository: %w", repo, err)
+		}
+		if repository, err = Repository(string(origin)); err != nil {
+			return run.CIResult{}, err
+		}
+	}
+	branch := strings.TrimSpace(gitOut(ctx, repo, "symbolic-ref", "--short", "-q", "HEAD"))
+	var pr *PullRequest
+	switch {
+	case o.GH == "":
+		notes = append(notes, "no gh was given, so the run is judged as before a pull request exists: number 0 and no label")
+	case branch == "":
+		notes = append(notes, "HEAD is detached, so no pull request of a branch is read: number 0 and no label")
+	default:
+		if pr, err = ReadPullRequest(ctx, o.GH, repository, branch, o.Target); err != nil {
+			notes = append(notes, "the pull request could not be read, so the run is judged as before one exists: "+err.Error())
+		}
+	}
+	target := o.Target
+	if target == "" {
+		target = "main"
+		if pr != nil {
+			target = pr.Base
+		}
+	}
+	checked, err := tree.Check(ctx, target)
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	inv, err := os.MkdirTemp("", "quality-prepush-*")
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	plan, err := Load(ctx, tree.Dir)
+	if err != nil {
+		return run.CIResult{}, fmt.Errorf("the checked merge %s: %w", checked.Merge, err)
+	}
+	changed, err := ChangedFiles(ctx, tree.Dir, checked.MergeBase, checked.Head)
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	var vars map[string]string
+	varsRead := false
+	if o.GH != "" {
+		if vars, err = ReadVariables(ctx, o.GH, repository); err != nil {
+			notes = append(notes, "the repository's variables could not be read, so a step that reads one is incomplete: "+err.Error())
+		} else {
+			varsRead = true
+		}
+	}
+	defaultBranch := strings.TrimPrefix(strings.TrimSpace(gitOut(ctx, repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")), "refs/remotes/origin/")
+	sel, err := Event(EventInputs{
+		Checked: checked, Repository: repository, Branch: branch, DefaultBranch: defaultBranch, PullRequest: pr,
+		Vars: vars, VarsRead: varsRead, Workspace: tree.Dir, EventPath: filepath.Join(inv, "event.json"), Changed: len(changed),
+	})
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	selectRepo := filepath.Join(inv, "select.git")
+	if err := SelectionRepo(ctx, tree.Dir, selectRepo, checked.Head); err != nil {
+		return run.CIResult{}, err
+	}
+	cache, err := fetch.DefaultCache()
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	actions := LocalActions(cache, tree.Dir, &Artifacts{Dir: filepath.Join(inv, "artifacts")})
+	actions["dorny/paths-filter"] = pinnedPathsFilter(cache, selectRepo, checked.MergeBase)
+	maps.Copy(actions, o.overrides)
+	bin, err := dockerShim(inv)
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	var baseEnv []string
+	for _, k := range passed {
+		if v, ok := os.LookupEnv(k); ok {
+			baseEnv = append(baseEnv, k+"="+v)
+		}
+	}
+	baseEnv = append(baseEnv, "LANG=C.UTF-8")
+	var secret func([]string) ([]string, []string, error)
+	if client, err := exec.LookPath("agent-secrets"); err == nil {
+		var brokerEnv []string
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "AGENT_SECRETS_") || strings.HasPrefix(kv, "OMP_SESSION_ID=") {
+				brokerEnv = append(brokerEnv, kv)
+			}
+		}
+		secret = BrokerSecrets(client, brokerEnv)
+		sel.Contexts.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
+	} else {
+		notes = append(notes, "no agent-secrets is on PATH, so a step that reads a secret is incomplete")
+	}
+	jobs := o.Jobs
+	if jobs <= 0 {
+		jobs = min(runtime.NumCPU(), 8)
+	}
+	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
+		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
+		Path: []string{bin}, BasePath: runnerPath, BaseEnv: baseEnv,
+		Actions: actions, Secret: secret, Changed: changed, Log: stderr,
+	})
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	res.Notes, res.Logs = notes, inv
+	if now, err := tree.CallerHead(ctx); err != nil || now != checked.Head {
+		res.Verdict = run.StepIncomplete
+		res.Reasons = append(res.Reasons, fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push (%v)", checked.Head, now, err))
+	}
+	if o.Out != "" {
+		if err := WriteJSON(o.Out, res); err != nil {
+			return res, err
+		}
+	}
+	summary(stdout, res)
+	return res, nil
+}
+
+func callerRoot(ctx context.Context, dir string) (string, error) {
+	if dir == "" {
+		dir = "."
+	}
+	out, err := gitx.Run(ctx, dir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// gitOut is git's standard output, or "" when git fails.
+func gitOut(ctx context.Context, repo string, args ...string) string {
+	out, err := gitx.Run(ctx, repo, nil, args...)
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+// pinnedPathsFilter is the paths filter of the step's pinned commit, on the Node the worker
+// image pins, both fetched when the router's step runs.
+func pinnedPathsFilter(cache fetch.Cache, selectRepo, base string) run.LocalAction {
+	return func(ctx context.Context, call run.ActionCall) (run.ActionEffect, error) {
+		name, sha, ok := strings.Cut(call.Uses, "@")
+		if !ok {
+			return run.ActionEffect{Incomplete: call.Uses + " names no commit"}, nil
+		}
+		dockerfile, err := os.ReadFile(filepath.Join(call.Workspace, "packages", "daemon", "docker", "worker.Dockerfile"))
+		if err != nil {
+			return run.ActionEffect{Incomplete: "the paths filter's Node pin cannot be read: " + err.Error()}, nil
+		}
+		version, digest, err := fetch.NodePin(dockerfile)
+		if err != nil {
+			return run.ActionEffect{Incomplete: err.Error()}, nil
+		}
+		node, err := cache.Node(ctx, version, digest)
+		if err != nil {
+			return run.ActionEffect{Incomplete: "the pinned Node could not be installed: " + err.Error()}, nil
+		}
+		dir, err := cache.Action(ctx, name, sha)
+		if err != nil {
+			return run.ActionEffect{Incomplete: "the pinned " + call.Uses + " could not be fetched: " + err.Error()}, nil
+		}
+		return PathsFilter(node, dir, selectRepo, base)(ctx, call)
+	}
+}
+
+// dockerShim is a directory holding `docker`, this program under that name, which a step finds
+// first on its PATH: DockerMain.
+func dockerShim(inv string) (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	bin := filepath.Join(inv, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return "", err
+	}
+	return bin, os.Symlink(self, filepath.Join(bin, "docker"))
+}
+
+// WriteJSON writes result to path whole: to a temporary file beside it, then renamed.
+func WriteJSON(path string, result run.CIResult) error {
+	raw, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".prepush-*.json")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(append(raw, '\n'))
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// summary prints each check and completion the run judged, then the verdict and why.
+func summary(w io.Writer, res run.CIResult) {
+	counts := map[string]int{}
+	var lines []string
+	for _, r := range res.Steps {
+		if r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion) {
+			continue
+		}
+		counts[r.Status]++
+		if r.Status == run.StepNotApplicable {
+			continue
+		}
+		line := fmt.Sprintf("%-14s %s: %s", r.Status, r.Job, r.Name)
+		if r.Advisory {
+			line += " (report only)"
+		}
+		if r.SelectedBy == "lane" {
+			line += " (a slow lane CI holds back on this pull request)"
+		}
+		if r.Status != run.StepPassed && r.Reason != "" {
+			line += "\n               " + r.Reason
+		}
+		lines = append(lines, line)
+	}
+	slices.Sort(lines)
+	s := res.Selection
+	fmt.Fprintf(w, "prepush: the merge %s of HEAD %s into %s %s (merge base %s)\n", short(s.Merge), short(s.Head), s.TargetRef, short(s.Target), short(s.MergeBase))
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
+	}
+	fmt.Fprintf(w, "prepush: %d passed, %d failed, %d incomplete, %d not applicable\n", counts[run.StepPassed], counts[run.StepFailed], counts[run.StepIncomplete], counts[run.StepNotApplicable])
+	for _, n := range res.Notes {
+		fmt.Fprintln(w, "note:", n)
+	}
+	fmt.Fprintf(w, "prepush: %s\n", res.Verdict)
+	for _, r := range res.Reasons {
+		fmt.Fprintln(w, "  -", r)
+	}
+	if res.Logs != "" {
+		fmt.Fprintln(w, "logs:", res.Logs)
+	}
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}

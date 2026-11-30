@@ -248,4 +248,8 @@ type CIResult struct {
 	// Verdict is passed, failed or incomplete; Reasons say why it is not passed.
 	Verdict string   `json:"verdict"`
 	Reasons []string `json:"reasons,omitempty"`
+	// Notes say what the run could not read that decides no verdict, and Logs where its step
+	// logs are.
+	Notes []string `json:"notes,omitempty"`
+	Logs  string   `json:"logs,omitempty"`
 }
