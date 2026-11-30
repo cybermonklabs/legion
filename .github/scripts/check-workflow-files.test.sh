@@ -476,8 +476,9 @@ check "says why the two must be one number" "$(contains "$out" "gh-read.sh waits
 check "refuses those five and nothing else" "$(contains "$out" '^5 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a misplaced limit name, and a step with its own limit that reaches gh-read.sh without passing it, are refused"
-# gh-read.sh, a script that sources it, a script that only names it in a comment, and an action
-# that runs the first script: the reach follows a run or a source, never a mention.
+# gh-read.sh, a script that sources it, a script that only names it in a comment, an action that
+# runs the first script and one nested under that action's directory that runs it too: the reach
+# follows a run or a source, never a mention.
 root=$(fixture timeout-reach)
 printf '%s\n' 'gh_wait_reset() { "$@"; }' > "$root/.github/scripts/gh-read.sh"
 printf '%s\n' '#!/usr/bin/env bash' 'source "$(dirname "$0")/gh-read.sh"' 'gh_wait_reset gh api x' \
@@ -494,6 +495,8 @@ runs:
     - shell: bash
       run: .github/scripts/reader.sh
 YAML
+mkdir -p "$root/.github/actions/report/nested"
+cp "$root/.github/actions/report/action.yml" "$root/.github/actions/report/nested/action.yml"
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
 on: push
@@ -519,6 +522,8 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 7
       - run: .github/scripts/reader.sh
+      - uses: ./.github/actions/report/nested
+        timeout-minutes: 8
 YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -534,7 +539,9 @@ check "not the step whose script only mentions the reader" "$(is "$(contains "$o
 check "nor the step that only echoes its path" "$(is "$(contains "$out" 'step 4 of job build')" false)"
 check "nor the one that passes its limit, nor the one with no limit of its own" \
   "$(is "$(contains "$out" 'step [56] of job build')" false)"
-check "refuses those four and nothing else" "$(contains "$out" '^4 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+check "and the step that uses the action nested under another's directory" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=26::.github/workflows/ci.yaml${colon}26: step 7 of job build sets timeout-minutes 8 and reaches gh-read.sh (through ./.github/actions/report/nested), but sets no STEP_TIMEOUT_MINUTES")"
+check "refuses those five and nothing else" "$(contains "$out" '^5 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: STEP_TIMEOUT_MINUTES in a workflow's env, and steps reaching gh-read.sh through ./base/, bash -c, \${{ github.workspace }} or a bare source, are refused"
 root=$(fixture timeout-reach-ways)
@@ -774,7 +781,7 @@ check "nor the job with both" "$(is "$(contains "$out" 'job safe ')" false)"
 check "nor the job with no Postgres service" "$(is "$(contains "$out" 'job nats-only ')" false)"
 check "refuses those six and nothing else" "$(contains "$out" '^6 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
-echo "case: an action's Postgres container off the settings' command line, with no name, or with no read-back of its name, is refused, and one with all three passes"
+echo "case: an action's Postgres container off the settings' command line, with no name, or with no read-back of its name, is refused, nested actions among them, and one with all three passes"
 root=$(fixture action-settings)
 workflow "$root/.github/workflows/ci.yaml"
 # action <name>: writes the action.yml of .github/actions/<name> from stdin.
@@ -833,6 +840,17 @@ runs:
         .github/scripts/postgres-service-settings.sh --command
         .github/scripts/postgres-service-settings.sh postgres pg
 YAML
+action group/inner <<'YAML'
+name: Inner
+description: A nested action that starts a Postgres on another command line.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run -d --name inner pgvector/pgvector:pg17 postgres -c fsync=off
+    - shell: bash
+      run: .github/scripts/postgres-service-settings.sh inner inner
+YAML
 action nats <<'YAML'
 name: NATS
 description: Starts a NATS server, which is no business of the rule.
@@ -860,7 +878,9 @@ check "and holds the command line that ends at the next command" \
 check "nor the action with all three, its commented docker run read as no command" \
   "$(is "$(contains "$out" 'actions/safe/')" false)"
 check "nor the action with no Postgres container" "$(is "$(contains "$out" 'actions/nats/')" false)"
-check "refuses those three and nothing else" "$(contains "$out" '^3 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+check "names the nested action whose docker run ends on another command line" \
+  "$(contains "$out" "^::error file=.github/actions/group/inner/action.yml,line=6::.github/actions/group/inner/action.yml${colon}6: a step of this action starts the Postgres container 'inner' with a docker run whose words do not end on the line")"
+check "refuses those four and nothing else" "$(contains "$out" '^4 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"

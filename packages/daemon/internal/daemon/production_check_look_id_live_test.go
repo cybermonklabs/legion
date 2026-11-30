@@ -171,7 +171,7 @@ func (r *lookIDLive) endsByBound() {
 	check := f.closeMerged()
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	r.busyTurn(f, tester, task)
-	read := tester.readLook(task)
+	firstID := tester.readLook(task)
 	r.note("look 1's task reached the tester, which began a turn of its own while that send was in flight and answered it busy")
 	ended := time.Now()
 	f.boundComesDue()
@@ -182,7 +182,7 @@ func (r *lookIDLive) endsByBound() {
 	launched := f.launches(claim.RoleTester)
 	f.wakeComesDue(2)
 	resumed := f.resume(claim.RoleTester, "ses_tester", launched, "look 2's start to resume the tester")
-	r.nextLook(f, resumed, 2, check.OpenedAt, read.id)
+	r.nextLook(f, resumed, 2, check.OpenedAt, firstID)
 	r.silent("silent", ended, 2, check.OpenedAt, tester, resumed)
 }
 
@@ -277,15 +277,15 @@ func (r *lookIDLive) nextLook(f *lookIDFixture, a *lookIDAgent, n int, opened ti
 // look id is that id.
 func (r *lookIDLive) ownLook(f *lookIDFixture, a *lookIDAgent, prompt shimwire.Prompt, n int, opened time.Time, ended []string) {
 	r.t.Helper()
-	read := a.readLook(prompt)
-	if reused, stored := slices.Contains(ended, read.id), f.storedLookID(n, opened); reused || read.id != stored {
+	id := a.readLook(prompt)
+	if reused, stored := slices.Contains(ended, id), f.storedLookID(n, opened); reused || id != stored {
 		r.fails("own-id", "look %d's task gives the look id of an ended look: %t; the id the store holds for look %d: %t, want false and true",
-			n, reused, n, read.id == stored)
+			n, reused, n, id == stored)
 	}
 	task, lookID := f.pendingTask(a.role)
-	if !isLook(task, n, opened) || lookID != read.id {
+	if !isLook(task, n, opened) || lookID != id {
 		r.fails("pending", "the %s's claim holds %q, with the look id of the task that reached it: %t; want the task of look %d",
-			a.role, firstLine(task), lookID == read.id, n)
+			a.role, firstLine(task), lookID == id, n)
 	}
 	r.note("look %d's task reached the %s's connection with its own number and look id, and is the claim's pending task", n, a.role)
 }
@@ -385,7 +385,7 @@ func (f *lookIDFixture) seedImplementing() {
 	f.board.show(f.root, "in_progress")
 	// Dispatch shows the root's spec approved at its latest version, as its gate row records it,
 	// for the read before each start of a gated step (the outbox's designGateStandsInDispatch).
-	f.board.approve("spec-"+f.root, 1, 1)
+	f.board.approve(openSpecGate(f.root, 1).ArtifactID, 1, 1)
 	f.board.place(f.key, "in_progress", f.root, false)
 	parent := f.root
 	f.write("the tree, the child's pull request and the root's slot", func(tx pgx.Tx) error {
@@ -892,30 +892,24 @@ func (a *lookIDAgent) awaitIdle(what string) {
 	})
 }
 
-// lookRead is what the agent read of a look's task: the check's opening time and the look's id.
-type lookRead struct {
-	opened time.Time
-	id     string
-}
-
-// readLook reads the check's opening time and the look's id from prompt, a look's task, as the
-// agent reads them: the task is the one text that gives the id.
-func (a *lookIDAgent) readLook(prompt shimwire.Prompt) lookRead {
+// readLook is the look's id read from prompt, a look's task, as the agent reads it: the task is
+// the one text that gives the id. The task must give the check's opening time too, as an RFC 3339
+// time.
+func (a *lookIDAgent) readLook(prompt shimwire.Prompt) string {
 	t := a.f.t
 	t.Helper()
 	opened := lookIDOpenedLine.FindStringSubmatch(prompt.Message)
 	if opened == nil {
 		t.Fatalf("the look's task gives no check_opened_at: %s", prompt.Message)
 	}
-	at, err := time.Parse(time.RFC3339Nano, opened[1])
-	if err != nil {
+	if _, err := time.Parse(time.RFC3339Nano, opened[1]); err != nil {
 		t.Fatalf("the look's task's check_opened_at %q is no RFC 3339 time: %v", opened[1], err)
 	}
 	found := lookIDLine.FindStringSubmatch(prompt.Message)
 	if found == nil {
 		a.f.r.fails("look-id", "the look's task gives no look id: %s", prompt.Message)
 	}
-	return lookRead{opened: at, id: found[1]}
+	return found[1]
 }
 
 // describeHeld is a claim's pending task as a failure names it.

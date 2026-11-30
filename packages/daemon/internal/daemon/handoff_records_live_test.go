@@ -1045,20 +1045,14 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 // which takes c.mu, so the post holds no lock. It runs on the step's goroutine and fails the test
 // on any answer but 204.
 func (c *handoffClaimant) endTurn() {
-	t := c.r.t
-	t.Helper()
+	c.r.t.Helper()
 	c.mu.Lock()
 	running := c.turn
 	c.mu.Unlock()
 	if !running {
 		return
 	}
-	if status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("the turn's report of %s = %d %s, want 204", c.token, status, body)
-	}
+	c.r.d.reportTurnEnd(c.token, c.session, c.secret)
 	c.mu.Lock()
 	c.turn = false
 	c.mu.Unlock()

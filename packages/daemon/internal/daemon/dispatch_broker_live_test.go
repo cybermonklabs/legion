@@ -89,7 +89,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
@@ -169,16 +168,9 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	if _, err := exec.LookPath("bun"); err != nil {
 		t.Fatalf("bun is not on PATH, and the dispatch command and the clients' driver run under it: %v", err)
 	}
-	// testbuild.RootEnv names another checkout to build Dispatch from and run the clients out of,
-	// as the handoff records proof reads it; unset, the checkout is four directories up.
-	root := os.Getenv(testbuild.RootEnv)
-	if root == "" {
-		root = filepath.Join("..", "..", "..", "..")
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The checkout to build Dispatch from and run the clients out of, as the handoff records proof
+	// reads it (liveCheckout).
+	root := liveCheckout(t)
 	if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
 		t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
 	}

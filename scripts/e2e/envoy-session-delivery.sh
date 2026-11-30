@@ -197,7 +197,7 @@
 # failed, an input or tool among them; 130, 143 on SIGINT, SIGTERM.
 # shellcheck disable=SC2317,SC2329 # cleanup runs from the EXIT trap, the probes from await and
 # wait_until; SC2329 is the half of SC2317 that shellcheck 0.11 split out
-set -euo pipefail
+set -Eeuo pipefail
 # The three inputs the job sets are read before the sweep below takes every other LEGION_*.
 omp=${LEGION_TEST_OMP:-}
 claude_bin=${LEGION_TEST_CLAUDE:-}
@@ -374,7 +374,7 @@ close_fd() {
 }
 cleanup() {
   local status=$? label
-  trap - EXIT
+  trap - EXIT ERR
   set +e
   for label in pi cc; do close_fd "$label"; stop_label "$label"; done
   for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch natsd \
@@ -391,6 +391,10 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+# Any command that fails outside a check's own assertions still names the step it ended: set -E
+# runs this trap inside functions, command substitutions and subshells too, so a failure the run
+# tolerates there carries its own guard (`|| true`), and cleanup, which tolerates every failure,
+# clears the trap first.
 trap 'printf "CHECK %s: FAIL: line %s exited %s: %s\n" "$step" "$LINENO" "$?" "$BASH_COMMAND"' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -606,7 +610,7 @@ listener_held=0
 if grep -rqs --include='*.go' --exclude='*_test.go' ENVOY_LISTEN_FD "$tree/packages/envoy/cmd/listener"; then listener_held=1; fi
 listener_ports="serve on kept ports (ENVOY_LISTEN_FD)"
 ((listener_held == 1)) || listener_ports="take no ENVOY_LISTEN_FD: each binds a picked port, again on its restart"
-note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(jq -r .version "$work/claude-envoy/package.json" 2>/dev/null || jq -r .version "$claude_plugin_after/package.json"); Claude Code ${claude_reported}; omp $("$omp" --version 2>/dev/null | head -n 1); bridge argv ${replay_flag[*]:-without --replay-user-messages}; the listeners ${listener_ports}"
+note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(jq -r .version "$work/claude-envoy/package.json" 2>/dev/null || jq -r .version "$claude_plugin_after/package.json"); Claude Code ${claude_reported}; omp $("$omp" --version 2>/dev/null | head -n 1 || true); bridge argv ${replay_flag[*]:-without --replay-user-messages}; the listeners ${listener_ports}"
 [[ -z "$upgrade_label" ]] || note "upgrade: the sessions start on ${upgrade_label}"
 pass
 
@@ -919,9 +923,9 @@ follows_and_holds() {
 }
 session_view() {
   printf 'entry %s; interest %s; role %s' \
-    "$(curl -fsS --max-time 5 "$(listener_url shared)/v1/sessions" | jq -c --arg s "${sid[$1]}" 'first(.[] | select(.session_id == $s))' 2>/dev/null)" \
-    "$(curl -fsS --max-time 5 "$(listener_url shared)/v1/interests/${sid[$1]}" | jq -c '.topics' 2>/dev/null)" \
-    "$(curl -fsS --max-time 5 "$(listener_url shared)/v1/roles/${role[$1]}" | jq -c . 2>/dev/null)"
+    "$(curl -fsS --max-time 5 "$(listener_url shared)/v1/sessions" | jq -c --arg s "${sid[$1]}" 'first(.[] | select(.session_id == $s))' 2>/dev/null || true)" \
+    "$(curl -fsS --max-time 5 "$(listener_url shared)/v1/interests/${sid[$1]}" | jq -c '.topics' 2>/dev/null || true)" \
+    "$(curl -fsS --max-time 5 "$(listener_url shared)/v1/roles/${role[$1]}" | jq -c . 2>/dev/null || true)"
 }
 
 # stream_consumers WHEN VAR: assigns VAR the names of every consumer the ENVOY_NOTIFICATIONS
@@ -1535,7 +1539,7 @@ compare_issue_order() {
 declare -A stream_seq=()
 while read -r seq_no m; do
   [[ -n "$m" ]] && stream_seq[$m]=$seq_no
-done < <(stored_comments | jq -r '"\(.seq) \(.marker)"')
+done < <(stored_comments | jq -r '"\(.seq) \(.marker)"' || true)
 # Only the first followed issue's comments: the order is read back from that issue's own subject,
 # and --second-followed-issue's comment is stored on another (its delivery is counted like any
 # other event, above). The markers are read once, in the order they were written, and sorted by

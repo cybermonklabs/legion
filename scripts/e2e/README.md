@@ -4612,15 +4612,15 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   On a mismatch at the second read it thaws PID only when its own SIGSTOP stopped it: a process that was stopped already stays stopped.
   A stopped process cannot end and hand its pid to another between the check and the signal
 
-- `env_of PID NAME`, `env_has PID NAME`, `env_length PID NAME`, `process_args PID ARRAY`
+- `env_of PID NAME`, `process_args PID ARRAY`
 
-  read PID's environment or command line whole, in the calling shell, with no pipe between the read and the check: `env_of` prints every value of NAME, `env_has` is 0 when NAME is there, 1 when it is not and 2 when the environment cannot be read, so an absence holds only on 1, and `env_length` prints the length of NAME's value (0 when absent), so a check of a secret never holds its value in a variable.
+  read PID's environment or command line whole, in the calling shell, with no pipe between the read and the check: `env_of` prints every value of NAME.
   Each reader of an environment turns xtrace off for itself, so a run under `bash -x` writes no value of it into its transcript
 
 - `environ_laid_out PID`
 
   succeeds once PID's environment holds a variable.
-  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of`, `env_has` and `env_length` answer 2 there for a process that will run with a full environment.
+  Linux names the program an exec starts in `/proc/<pid>/exe` before it lays out that program's arguments and environment: the command line reads empty until the environment's bounds are first set, and the environment until its end is, so `env_of` and `names_dir` answer 2 there for a process that will run with a full environment.
   A caller that found PID by the program it runs (`launched`, a wait on `/proc/<pid>/exe`) waits on this before it reads the environment, as the rows of `lib/process-tree.test.ts` do.
   It fails, too, for a process that has gone and for one started with an empty environment
 
@@ -4636,11 +4636,6 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it; with GRACE it gives each SIGTERM and GRACE seconds first, and what each had started, its children read while it was stopped for the TERM and theirs under running parents, each parent held to its start (`proc_descendants`), is ended by its own start time if it outlives the process that started it.
   Every stage proof's sweep is this one, and a start that clears its environment (`env -i`) names `LEGION_E2E_RUN` itself.
   A fork of the driver that execs nothing, a background subshell or function such as a `pod_shape_watcher`, carries the driver's environment from the driver's own exec, without the mark, so no sweep sees it: each is stopped by the pid it had when it started (the list is in `run_marks`'s comment)
-
-- `proc_describe PID…`
-
-  prints one line for each PID that runs, with its parent, process group, session, start time (from `/proc/stat`'s `btime`) and command line, the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`, and nothing for one that has ended.
-  No proof calls it; `lib/process-tree.test.ts` runs it
 
 - `record_pid_sh`
 
@@ -4658,32 +4653,18 @@ Each walk's substitution exits with its reader's own status by name (`|| exit "$
   It refuses none and more than one, naming them, and on none it names each process it passed and the program it runs.
   Stage 4b's controller checkpoint and the clean-session-stop proof find their agents with it
 
-- `child_of PID`
-
-  prints PID's one child, refusing none and more than one
-
-- `child_running PID EXE`
-
-  prints the one child of PID itself that runs EXE, refusing none and more than one:
-  a pane's `legion worker-shim` is its process's child that runs the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
-  No proof calls it; `lib/process-tree.test.ts` runs it
-
 - `native_program FILE`
 
   prints FILE's real path, and refuses a script (`#!`) and a mise shim: a script's process runs its interpreter and a mise shim execs the version mise picks, so no process runs either by the kernel's record.
-  `launched`, `child_running` and `omp_program` take their programs through it.
+  `launched` takes its programs through it.
   The clean-session-stop proof refuses an Oh My Pi named in `LEGION_TEST_OMP` that is either a script or a mise shim, since it kills the agent's own process, which it knows by the program the kernel records it runs
-
-- `omp_program PIN`
-
-  prints the program a Legion process this shell starts runs for `omp_invocation: mise x PIN -- omp`: `LEGION_OMP_PATH`'s real path when it is set, since it outranks the invocation, and PIN's own `bin/omp` otherwise
 
 `lib/process-tree.test.ts` (`bun test scripts/e2e/lib`) runs each against processes it starts, under an `ERR` trap that prints:
 the pid file names the process the command execs into and nothing once it ends; a pid running another program, and one of the same program with another start time, are refused;
-`launched` finds a program below `bash` and `sh -c`, and beside a helper child of its parent, which `child_of` refuses as two children, and refuses two matches, none, and a tree where only another program runs;
+`launched` finds a program below `bash` and `sh -c`, and beside a helper child of its parent, and refuses two matches, none, and a tree where only another program runs;
 and the processes of the rows that start a line or a helper are gone when they end.
-Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_parent`, `proc_group`, `proc_children` and `proc_describe` print nothing for a pid that runs nothing, and none of them starts any of the three.
-Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than `/proc/stat` and bash's own `/proc/self/maps`; against the helpers before them each row fails.
+Its process-scan rows put a `ps`, `pgrep` and `pkill` on `PATH` that log each call and run nothing: `signalable` refuses the calling shell and, asked from a child shell that does not lead its group, that group's leader, `stop_tree` leaves a process whose parent is not the one it is given and then ends a parent and its two children, `proc_parent`, `proc_group` and `proc_children` print nothing for a pid that runs nothing, and none of them starts any of the three.
+Where `strace` is on the host, a traced row holds that they open no other process's `/proc` entry, list no directory but the asked processes' `task` directories, and read no other `/proc` file than bash's own `/proc/self/maps`; against the helpers before them each row fails.
 
 ## lib/nats-image.sh
 

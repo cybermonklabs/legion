@@ -1502,6 +1502,19 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 	return response.StatusCode, answered
 }
 
+// reportTurnEnd posts the turn-end activity report of the claim token names, as its session with
+// its secret: no background work running, as pi-legion posts before it ends a turn. Any answer but
+// 204 fails the test with the status and the body.
+func (d *daemon) reportTurnEnd(token claim.Token, session, secret string) {
+	d.t.Helper()
+	if status, body := d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: token, SessionID: session, Secret: secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()},
+	}, false); status != http.StatusNoContent {
+		d.t.Fatalf("report the turn-end activity of %s = %d %s, want 204", token, status, body)
+	}
+}
+
 func (d *daemon) state() api.State {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)

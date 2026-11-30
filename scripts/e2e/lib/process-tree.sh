@@ -274,38 +274,6 @@ env_of() {
     case $entry in "$2="*) printf '%s\n' "${entry#*=}" ;; esac
   done
 }
-# env_has PID NAME succeeds when PID's environment names NAME, with any value or none, fails with 1
-# when it does not, and with 2 when it cannot be read (env_of). A check that a variable is absent
-# holds only on status 1.
-env_has() {
-  local - entry
-  local -a entries=()
-  set +x
-  process_environ "$1" entries || return 2
-  for entry in "${entries[@]}"; do
-    case $entry in "$2="*) return 0 ;; esac
-  done
-  return 1
-}
-# env_length PID NAME prints the length in bytes of the first value PID's environment gives NAME, and
-# 0 when it gives none, and fails with 2 when the environment cannot be read (env_of): a check of a
-# secret's presence reads its length without the value ever standing in a variable of its caller.
-# The count is in the C locale (a local LC_ALL), so a value of multibyte characters counts its bytes.
-env_length() {
-  local - entry LC_ALL=C
-  local -a entries=()
-  set +x
-  process_environ "$1" entries || return 2
-  for entry in "${entries[@]}"; do
-    case $entry in "$2="*)
-      entry=${entry#*=}
-      printf '%s\n' "${#entry}"
-      return 0
-      ;;
-    esac
-  done
-  printf '0\n'
-}
 # environ_laid_out PID succeeds once PID's environment holds a variable, and fails until then. Linux
 # names the program an exec starts (/proc/PID/exe) before it has laid out that program's arguments
 # and environment: in Linux 7.0, begin_new_exec sets the exe and installs the new memory
@@ -315,8 +283,8 @@ env_length() {
 # /proc/PID/environ reads nothing until that end is (fs/proc/base.c). On a devbox at load 1065, a
 # poll saw an exe naming the program and an empty environment in 91 of 200 starts of a copy of
 # sleep, for up to 62 ms. So a caller that found PID by the program it runs (launched, a wait on
-# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of, env_has
-# and env_length answer 2, an environment that could not be read, for a process that will run with
+# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of and
+# names_dir answer 2, an environment that could not be read, for a process that will run with
 # a full one. Read the exe first: before that exec, PID runs another program (env, a shell) with an
 # environment of its own. It fails, too, for a process that has gone, and for one started with an
 # empty environment, which no wait makes readable.
@@ -628,36 +596,6 @@ stop_marked_processes() {
   return "$status"
 }
 
-# proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,
-# session, start time and command line, in the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`,
-# read from that process alone and from /proc/stat, whose btime turns a start into a clock time.
-# The command line's words are joined by spaces, and each control character becomes a space, which
-# keeps one process on one line; procps-ng prints a control character as `?` instead, so a line of
-# this and a line of ps are not the same bytes. A PID that is gone prints nothing, as ps prints no
-# line for it. A host with no /proc asks ps.
-proc_describe() {
-  local pid stat boot ticks IFS=' '
-  local -a fields words
-  if [ ! -d /proc/self ]; then
-    IFS=,
-    ps -o pid,ppid,pgid,sid,lstart,args -p "$*" 2>&1 || true
-    return 0
-  fi
-  boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
-  ticks=$(getconf CLK_TCK)
-  for pid in "$@"; do
-    stat=
-    { IFS= read -r -d '' stat <"/proc/$pid/stat"; } 2>/dev/null || :
-    [ -n "$stat" ] || continue
-    read -r -a fields <<<"${stat##*) }"
-    words=()
-    { mapfile -d '' -t words <"/proc/$pid/cmdline"; } 2>/dev/null || true
-    words=(${words[@]+"${words[@]//[[:cntrl:]]/ }"})
-    printf '%s ppid %s pgid %s sid %s started %s: %s\n' "$pid" "${fields[1]}" "${fields[2]}" \
-      "${fields[3]}" "$(date -d "@$((boot + fields[19] / ticks))" '+%a %b %e %T %Y')" "${words[*]-}"
-  done
-}
-
 # launched PID EXE… prints the one process below PID, in the process tree PID started, that runs
 # one of the EXEs by the kernel's record (/proc/<pid>/exe), whatever name it was called by: below a
 # pane, past the `sh -c` that runs its command as a child, the `legion worker-shim` and the `mise x`
@@ -733,59 +671,4 @@ native_program() {
     return 1
   fi
   printf '%s\n' "$path"
-}
-
-# child_of PID prints PID's one child (proc_children), and fails naming what it found when PID has
-# none or more than one.
-child_of() {
-  local -a children
-  mapfile -t children < <(proc_children "$1")
-  case ${#children[@]} in
-    1) printf '%s\n' "${children[0]}" ;;
-    0)
-      printf 'process %s has no child\n' "$1"
-      return 1
-      ;;
-    *)
-      printf 'process %s has %s children: %s\n' "$1" "${#children[@]}" "${children[*]}"
-      return 1
-      ;;
-  esac
-}
-
-# child_running PID EXE prints the one child of PID itself, not a process further down, that runs
-# EXE by the kernel's record (native_program), and fails naming PID's children and what each runs
-# when none or more than one does: a pane's `legion worker-shim` is its process's child that runs
-# the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
-child_running() {
-  local want child seen
-  local -a hits=() walked=()
-  want=$(native_program "$2") || {
-    printf '%s\n' "$want"
-    return 1
-  }
-  for child in $(proc_children "$1"); do
-    seen=$(readlink "/proc/$child/exe" 2>/dev/null || :)
-    walked+=("$child ${seen:-(unreadable)}")
-    [ "$seen" != "$want" ] || hits+=("$child")
-  done
-  if [ "${#hits[@]}" = 1 ]; then
-    printf '%s\n' "${hits[0]}"
-    return 0
-  fi
-  printf '%s children of %s run %s; its children: %s\n' "${#hits[@]}" "$1" "$want" "$(IFS=,; printf '%s' "${walked[*]:-none}")"
-  return 1
-}
-
-# omp_program PIN prints the program a Legion process started from this shell's environment runs
-# for `omp_invocation: mise x PIN -- omp`: LEGION_OMP_PATH's real path when the environment sets
-# it, since it outranks the invocation (ResolveInvocation, packages/daemon/internal/omplaunch), and
-# PIN's own bin/omp otherwise, refused when it is a script (native_program). A rig whose daemon runs
-# with LEGION_OMP_PATH unset names PIN's bin/omp itself.
-omp_program() {
-  if [ -n "${LEGION_OMP_PATH:-}" ]; then
-    native_program "$LEGION_OMP_PATH"
-  else
-    native_program "$(mise where "$1")/bin/omp"
-  fi
 }

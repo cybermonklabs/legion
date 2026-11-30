@@ -85,11 +85,6 @@ export function text(value: string): Block[] {
   return [{ type: "text", text: value }];
 }
 
-/** `value` as one word of a shell command. */
-export function quoted(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 /** The prompt the model is running on — the last user messages that carry text and no tool result,
  *  joined (a host may put context it injects in a message of its own beside the prompt) — and
  *  every tool the assistant called after it, in order. Undefined when there is none. */

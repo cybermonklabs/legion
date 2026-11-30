@@ -406,8 +406,6 @@ func decodeAttr(value slog.Value) any {
 		return value.Float64()
 	case slog.KindBool:
 		return value.Bool()
-	case slog.KindString:
-		return value.String()
 	default:
 		return value.String()
 	}

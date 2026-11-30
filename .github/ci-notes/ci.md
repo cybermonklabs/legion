@@ -3148,7 +3148,7 @@ which no job of this router ran (dispatch://INFRA-5797). They run here by name, 
 under .github/scripts/go-test.sh, and the daemon-go race step, which runs their package, skips
 them by name: ci_job_reads.py builds the run and the skip from the one list, holds each step to
 the text it builds, and refuses at import a name the package no longer declares and a second test
-in one of their files (hold_daemon_live_tests), so a rename cannot move a test back into
+in one of their files (hold_live_tests), so a rename cannot move a test back into
 daemon-go. The job is written in ci.yaml itself, as test-reach is, since ci.yaml calls as many
 reusable workflows as .github/scripts/check-workflow-files.sh allows
 (#two-jobs-that-call-one-file): its checkout, .github/actions/ci-postgres, which starts its
@@ -3225,7 +3225,7 @@ each is there.
   `legion` and packs both Oh My Pi plugins from this checkout. The daemon-go race step, which
   runs their package, skips them by name, its `-skip` built from the same list, and
   ci_job_reads.py refuses at import a name the package no longer declares and a second test in one
-  of their files (hold_agent_harness_pane_tests). The leg needs the NATS image of
+  of their files (hold_live_tests). The leg needs the NATS image of
   internal/testnats, pulled first, jj, which the daemon refuses to start without, Oh My Pi, Bun
   and the frozen install, and gotestsum.
 - tmux-scripts runs scripts/e2e/clean-session-stop-tmux.sh: a role whose agent is killed under

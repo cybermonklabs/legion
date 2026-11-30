@@ -9,8 +9,8 @@ import { scriptFunctions } from "./script-functions";
 
 // lib/process-tree.sh (sourced through lib/rig.sh): how a proof knows a process it started by the
 // pid it started, never by a search of the machine's /proc — record_pid_sh and recorded_pid,
-// launched, child_of, the proc_* reads of one process and omp_program, and the rig helpers that use
-// them. Each row runs under the stage scripts' own `set -Eeuo pipefail`, with an ERR trap that
+// launched, native_program, the proc_* reads of one process, and the rig helpers that use them.
+// Each row runs under the stage scripts' own `set -Eeuo pipefail`, with an ERR trap that
 // prints, against processes it starts: the stand-in programs are copies of sleep under names of
 // their own, so the kernel's record of what a process runs (/proc/<pid>/exe) tells them apart from
 // every sleep the machine runs.
@@ -185,18 +185,15 @@ started+=("$top")
 until_true 10 "the program to run below $top" launched "$top" "$program"
 found=$(launched "$top" "$program")
 [ "$(readlink "/proc/$found/exe")" = "$program" ] && echo "found the program $found" || echo "found $found"
-st=0
-why=$(child_of "$top") || st=$?
-echo "one child: status $st: $why"
+kids=$(proc_children "$top")
+echo "its children:" $kids
 `);
       expect(r.err).toBe("");
       const lines = r.out.trimEnd().split("\n");
       expect(lines).toHaveLength(2);
       const found = /^found the program (\d+)$/.exec(lines[0] ?? "");
       expect(found).not.toBeNull();
-      const two = /^one child: status 1: process \d+ has 2 children: (\d+) (\d+)$/.exec(
-        lines[1] ?? ""
-      );
+      const two = /^its children: (\d+) (\d+)$/.exec(lines[1] ?? "");
       expect(two).not.toBeNull();
       await untilGone(Number(found?.[1]), "the program beside the helper", waits.end());
       await untilGone(Number(two?.[1]), "a child of the program's parent", waits.end());
@@ -254,50 +251,17 @@ echo "line: status $st: $why"
   );
 });
 
-host.describe("child_of, child_running, native_program and omp_program", () => {
+host.describe("native_program", () => {
   test(
-    "child_of names the one child and refuses none; omp_program takes LEGION_OMP_PATH's real path when it is set",
+    "a link names the program it leads to; a script and a mise shim are no program, and mise itself is one",
     () => {
       const r = run(`
-bash -c '"$0" 600; :' "$program" </dev/null >/dev/null 2>&1 &
-one=$!
-started+=("$one")
-until_true 10 "the child of $one to run the program" sh -c 'c=$(cat /proc/$1/task/*/children); c=\${c%% *}; [ "$(readlink /proc/$c/exe)" = "$2" ]' sh "$one" "$program"
-kid=$(child_of "$one")
-[ "$(readlink "/proc/$kid/exe")" = "$program" ] && echo "one child: the program" || echo "one child: $kid"
-st=0
-why=$(child_of "$kid") || st=$?
-echo "no child: status $st: \${why//"$kid"/KID}"
-ln -s "$program" "$scratch/omp-link"
-echo "omp_program: $(LEGION_OMP_PATH=$scratch/omp-link omp_program unused-pin)"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        `one child: the program\nno child: status 1: process KID has no child\nomp_program: ${program}\n`
-      );
-    },
-    slow
-  );
-  test(
-    "child_running takes the child of the pid itself that runs the program; a script and a mise shim are no program",
-    async () => {
-      const r = run(`
-bash -c '"$1" 600 & sh -c "\\"\\$0\\" 600; :" "$0" & wait' "$program" "$other" </dev/null >/dev/null 2>&1 &
-top=$!
-started+=("$top")
-until_true 10 "the program below $top" launched "$top" "$program"
-st=0
-why=$(child_running "$top" "$program") || st=$?
-echo "not a child of it: status $st: \${why%%;*}"
-kid=$(child_running "$top" "$other")
-[ "$(readlink "/proc/$kid/exe")" = "$other" ] && echo "its child: the other program $kid" || echo "its child: $kid"
+ln -s "$program" "$scratch/link"
+echo "a link: $(native_program "$scratch/link")"
 printf '#!/bin/sh\\nexec sleep 600\\n' >"$scratch/wrapper" && chmod +x "$scratch/wrapper"
 st=0
 why=$(native_program "$scratch/wrapper") || st=$?
 echo "a script: status $st"
-st=0
-why=$(LEGION_OMP_PATH=$scratch/wrapper omp_program unused-pin) || st=$?
-echo "a script as LEGION_OMP_PATH: status $st"
 cp "$program" "$scratch/mise" && ln -s "$scratch/mise" "$scratch/omp"
 st=0
 why=$(native_program "$scratch/omp") || st=$?
@@ -305,21 +269,9 @@ echo "a mise shim: status $st"
 if native_program "$scratch/mise" >/dev/null; then echo "mise itself: named"; else echo "mise itself: refused"; fi
 `);
       expect(r.err).toBe("");
-      const lines = r.out.trimEnd().split("\n");
-      expect(lines[0]).toMatch(
-        new RegExp(
-          `^not a child of it: status 1: 0 children of \\d+ run ${literalPattern(program)}$`
-        )
+      expect(r.out).toBe(
+        `a link: ${program}\na script: status 1\na mise shim: status 1\nmise itself: named\n`
       );
-      const kid = /^its child: the other program (\d+)$/.exec(lines[1] ?? "");
-      expect(kid).not.toBeNull();
-      expect(lines.slice(2)).toEqual([
-        "a script: status 1",
-        "a script as LEGION_OMP_PATH: status 1",
-        "a mise shim: status 1",
-        "mise itself: named",
-      ]);
-      await untilGone(Number(kid?.[1]), "the other program, the child", waits.end());
     },
     slow
   );
@@ -379,7 +331,7 @@ unset -f kill
 echo "stopped: $g" $kids
 if [ -s "$scratch/kills" ]; then echo "the record: holds the right parent's stop"; else echo "the record: empty after the right parent's stop"; fi
 [ "$(proc_parent $$) $(proc_group $$)" = "$PPID $leader" ] && echo "proc_parent and proc_group: this shell's" || echo "proc_parent and proc_group: $(proc_parent $$) $(proc_group $$)"
-echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)$(proc_describe 999999999)]"
+echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)]"
 calls=$(cat "$scratch/calls" 2>/dev/null || :)
 echo "calls: [\${calls//$'\\n'/;}]"
 `);
@@ -425,7 +377,6 @@ strace -f -qq -z -y -e trace=openat,getdents64 -e signal=none -o "$scratch/trace
   proc_parent "$g" >/dev/null
   proc_group "$g" >/dev/null
   proc_children "$g" >/dev/null
-  proc_describe "$g" "$@" 999999999 >/dev/null
   signalable "$g"
   stop_tree "$g" "$asker"' traced "$root" "$g" $$ $kids || st=$?
 { wait "$g"; } 2>/dev/null || :
@@ -448,18 +399,11 @@ echo "scratch: $scratch"
       const others = [
         ...new Set(paths.flatMap((p) => /^\/proc\/(\d+)(\/|$)/.exec(p)?.[1] ?? [])),
       ].filter((pid) => !asked.includes(pid));
-      const globals = paths.filter(
-        (p) => !/^\/proc\/\d+\//.test(p) && p !== "/proc/stat" && p !== "/proc/self/maps"
-      );
+      const globals = paths.filter((p) => !/^\/proc\/\d+\//.test(p) && p !== "/proc/self/maps");
       const listed = [
         ...new Set([...trace.matchAll(/getdents64\(\d+<([^>]*)>/g)].map((m) => m[1] ?? "")),
       ].filter((p) => !asked.some((pid) => p === `/proc/${pid}/task`));
-      expect({ others, globals, listed, readsStat: paths.includes("/proc/stat") }).toEqual({
-        others: [],
-        globals: [],
-        listed: [],
-        readsStat: true,
-      });
+      expect({ others, globals, listed }).toEqual({ others: [], globals: [], listed: [] });
       for (const pid of asked.slice(0, 3)) {
         await untilGone(Number(pid), "a process of the tree the traced shell stopped", waits.end());
       }
@@ -468,7 +412,7 @@ echo "scratch: $scratch"
   );
 });
 
-host.describe("incarnation_pid, env_has and freeze_if", () => {
+host.describe("incarnation_pid and freeze_if", () => {
   test(
     "incarnation_pid names a pid only with its own start ticks, and refuses a reused, an ended and a malformed incarnation",
     () => {
@@ -489,27 +433,6 @@ if incarnation_pid "$ended:$start" >/dev/null; then echo "ended: named"; else ec
 `);
       expect(r.err).toBe("");
       expect(r.out).toBe(`its own ticks: named\n${"refused\n".repeat(6)}ended: refused\n`);
-    },
-    slow
-  );
-
-  test(
-    "env_has says 0 for a name the environment holds even past the pipe buffer, 1 for one it does not, and 2 for an environment it cannot read",
-    () => {
-      // The name stands first in an environment of 200 KB: a `tr | grep -q` stops reading at it,
-      // tr dies of SIGPIPE, and pipefail made a negated check pass while the name was there.
-      const r = run(`
-pad=$(printf '%0100000d' 0)
-env -i LEGION_GRANT_FILE=/grant PADDING1="$pad" PADDING2="$pad" "$program" 600 </dev/null >/dev/null 2>&1 &
-pid=$!
-started+=("$pid")
-until_true 40 "the program's environment" laid_out "$program" "$pid"
-for name in LEGION_GRANT_FILE LEGION_GRANT; do st=0; env_has "$pid" "$name" || st=$?; echo "$name $st"; done
-echo "value $(env_of "$pid" LEGION_GRANT_FILE)"
-st=0; env_has "$(ended_pid)" HOME 2>/dev/null || st=$?; echo "unreadable $st"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe("LEGION_GRANT_FILE 0\nLEGION_GRANT 1\nvalue /grant\nunreadable 2\n");
     },
     slow
   );
@@ -609,9 +532,9 @@ echo "agent $agent"
 const ps = hostGate({ programs: ["ps"] });
 
 // proc_start gives a zombie no start, since a zombie runs nothing any more and a signal held to its
-// start would reach no process; and the environment readers (env_of, env_has, env_length,
-// names_dir) answer 2 for an environment that is empty, a process that has gone or one with no
-// variable at all, never 1, the answer of an environment that lacks the name.
+// start would reach no process; and the environment readers (env_of, names_dir) answer 2 for an
+// environment that is empty, a process that has gone or one with no variable at all, never 1, the
+// answer of an environment that lacks the name.
 host.describe("proc_start and the environment readers", () => {
   // The zombie is a child of a bash that execs sleep, which never reaps it. The child ends only once
   // its parent runs sleep: one that ended before the exec was reaped by the parent's bash and never
@@ -693,16 +616,11 @@ args_laid_out() { local -a words; [ "$(readlink "/proc/$1/exe" 2>/dev/null || :)
 until_true 20 "the empty one's arguments" args_laid_out "$empty"
 for pid in "$empty" "$full"; do
   st=0; v=$(env_of "$pid" NAME) || st=$?; printf 'env_of %s [%s]; ' "$st" "$v"
-  st=0; env_has "$pid" OTHER || st=$?; printf 'env_has %s; ' "$st"
-  st=0; v=$(env_length "$pid" NAME) || st=$?; printf 'env_length %s [%s]; ' "$st" "$v"
   st=0; names_dir /elsewhere NAME "$pid" || st=$?; printf 'names_dir %s\\n' "$st"
 done
 `);
       expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "env_of 2 []; env_has 2; env_length 2 []; names_dir 2\n" +
-          "env_of 0 [value]; env_has 1; env_length 0 [5]; names_dir 1\n"
-      );
+      expect(r.out).toBe("env_of 2 []; names_dir 2\nenv_of 0 [value]; names_dir 1\n");
     },
     slow
   );
