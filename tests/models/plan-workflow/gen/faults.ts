@@ -11,9 +11,9 @@
  * entry in one call of Quint's simulator: workflow.qnt bound as plan_workflow.qnt binds it, with no
  * plan of `PLANS`, no `DROP` and no `FOCUS`, and one setup for each fault, its fixture with `drop`
  * set to the fault (workflow.qnt, `dropOf`); a fault with no fixture runs from every setup that
- * plan_workflow.qnt runs. Its `init` picks a fault in proportion to the fault's `weight`. Its
- * witness `caught_<fault>` holds in a run of the fault once the manifest's property of the fault
- * is broken.
+ * plan_workflow.qnt runs. A fault's `ciBounds` replaces bounds of its setups there, and only there.
+ * Its `init` picks a fault in proportion to the fault's `weight`. Its witness `caught_<fault>`
+ * holds in a run of the fault once the manifest's property of the fault is broken.
  *
  *   bun tests/models/plan-workflow/gen/faults.ts write [<out dir>]
  *     writes faults/<name>.patch for each fault of FAULTS, and faults_ci.qnt, into the model's
@@ -21,8 +21,9 @@
  *
  * gen/faults.test.ts fails when a committed patch or faults_ci.qnt differs from the script's
  * output, when FAULTS and workflow.qnt name different faults, when a fault's weight is no positive
- * integer, when a fault's fixture is no fixture of examples.qnt, and when the manifest's faults are
- * not the faults of FAULTS that break a property that the ci simulation reaches.
+ * integer, when a fault's fixture is no fixture of examples.qnt, when a fault's `ciBounds` names a
+ * field that plan_form.qnt `Bounds` lacks, and when the manifest's faults are not the faults of
+ * FAULTS that break a property that the ci simulation reaches.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -72,6 +73,15 @@ interface Fault {
    * (and, where it says so, another fixture), and after.
    */
   weight?: number;
+  /**
+   * Bounds of the fault's setups in faults_ci.qnt, in place of its fixture's: each field named here
+   * (a field of plan_form.qnt `Bounds`; for `ciTasks`, a list of task ids) replaces the fixture's,
+   * and the other fields stay the fixture's. Only faults_ci.qnt reads it: the patch and every other
+   * module run the fixture with its own bounds. It is for a fault whose random runs seldom break its
+   * property within its fixture's bounds, where larger bounds on the fixture would grow the TLC run
+   * of every main module, since each main module runs every fixture.
+   */
+  ciBounds?: Record<string, number | number[]>;
 }
 
 export const FAULTS: Fault[] = [
@@ -88,7 +98,7 @@ export const FAULTS: Fault[] = [
     rule: "a part starts only while its parent runs",
     breaks: "startOrder",
     fixture: "nested",
-    weight: 2, // 115 before, 48 after
+    weight: 2, // 115 before, 52 after
   },
   {
     name: "part-added",
@@ -110,7 +120,7 @@ export const FAULTS: Fault[] = [
     rule: "no implementation step starts while a fix waits or runs, and no step starts after a fix ends until it returns",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "later-implementation",
-    weight: 10, // 15 before, 32 after
+    weight: 10, // 15 before, 31 after
   },
   {
     name: "fix-only-push",
@@ -118,7 +128,7 @@ export const FAULTS: Fault[] = [
     rule: "no step of a task pushes while its fix runs",
     breaks: "fixAlone",
     fixture: "independent",
-    weight: 11, // 10 before, 33 after
+    weight: 11, // 10 before, 34 after
   },
   {
     name: "own-pass",
@@ -147,7 +157,7 @@ export const FAULTS: Fault[] = [
     rule: "the default steps' tester and reviewer pass at one head before the acceptance starts",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "default",
-    weight: 6, // 25 before, 39 after
+    weight: 6, // 25 before, 35 after
   },
   {
     name: "preserve-done",
@@ -155,7 +165,7 @@ export const FAULTS: Fault[] = [
     rule: "a Done task neither returns nor stops",
     breaks: "doneStays",
     fixture: "shared-stops",
-    weight: 3, // 2 before (fixture stopped-by-owner), 40 after
+    weight: 3, // 2 before (fixture stopped-by-owner), 28 after
   },
   {
     name: "rejoin-repaired",
@@ -163,14 +173,14 @@ export const FAULTS: Fault[] = [
     rule: "an attesting task runs again only after each target it failed passed its implementation again",
     breaks: "completionOnFixtures",
     fixture: "late-return",
-    weight: 8, // 13 before, 35 after
+    weight: 8, // 13 before, 26 after
   },
   {
     name: "repeat-attestation",
     cites: "R24",
     rule: "Legion tells a target's new head only after the target passed a repeat attestation",
     breaks: "measureDecreases",
-    weight: 2, // 106 before, 40 after
+    weight: 2, // 106 before, 42 after
   },
   {
     name: "take-offer",
@@ -197,7 +207,7 @@ export const FAULTS: Fault[] = [
     rule: "a task that started early finishes only when each early input is attested at a head it holds",
     breaks: "attestedMergeOnFixtures",
     fixture: "early-chain",
-    weight: 8, // 16 before, 20 after
+    weight: 11, // 16 before, 27 after
   },
   {
     name: "no-open-fix",
@@ -205,7 +215,12 @@ export const FAULTS: Fault[] = [
     rule: "a task finishes only when no fix of it waits or runs",
     breaks: "doneStays",
     fixture: "shared-implementer",
-    weight: 73, // 1 before (the fixture with one CI failure, of task 0 only), 32 after
+    weight: 73, // 1 before (the fixture's bounds: one CI failure, of task 0 only), 36 after
+    // Two CI failures of each task, since random runs often spend one at a head where no fix can
+    // start, and either task's fix can wait while the implementer implements the other. The fixture
+    // keeps one, of task 0: every main module runs it, and with these bounds it alone had 108,772
+    // distinct states in TLC's run of deep.qnt, whose hold run then no longer ended in time.
+    ciBounds: { ciFails: 2, ciTasks: [0, 1] },
   },
   {
     name: "current-ci",
@@ -213,7 +228,7 @@ export const FAULTS: Fault[] = [
     rule: "a task finishes only when CI passed at its head",
     breaks: "completionOnFixtures",
     fixture: "stopped",
-    weight: 3, // 62 before, 44 after
+    weight: 3, // 62 before, 32 after
   },
   {
     name: "separate-merge",
@@ -228,7 +243,7 @@ export const FAULTS: Fault[] = [
     rule: "a task merges only after each task it needs is Done",
     breaks: "mergeOrder",
     fixture: "early",
-    weight: 7, // 23 before, 44 after
+    weight: 7, // 23 before, 42 after
   },
   {
     name: "merge-retro",
@@ -250,7 +265,7 @@ export const FAULTS: Fault[] = [
     rule: "a fix starts only for a task whose CI failed after its first implementation step",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "independent",
-    weight: 2, // 69 before, 26 after
+    weight: 2, // 69 before, 25 after
   },
   {
     name: "fix-once",
@@ -258,7 +273,7 @@ export const FAULTS: Fault[] = [
     rule: "one fix starts for each failing check at each head",
     breaks: "oneFixPerHead",
     fixture: "independent",
-    weight: 9, // 20 before, 41 after
+    weight: 9, // 20 before, 35 after
   },
   {
     name: "fix-drained",
@@ -266,7 +281,7 @@ export const FAULTS: Fault[] = [
     rule: "after a fix, its task returns only once no step of the task is active",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "independent",
-    weight: 4, // 46 before, 28 after
+    weight: 4, // 46 before, 37 after
   },
   {
     name: "ci-notice-once",
@@ -280,7 +295,7 @@ export const FAULTS: Fault[] = [
     rule: "only a stopped task restarts",
     breaks: "doneStays",
     fixture: "shared-versions",
-    weight: 4, // 51 before, 35 after
+    weight: 4, // 51 before, 31 after
   },
   {
     name: "defect-after-last",
@@ -313,7 +328,7 @@ export const FAULTS: Fault[] = [
     rule: "the issue closes only when no defect waits",
     breaks: "closeOnlyWhenDone",
     fixture: "stopped-defect",
-    weight: 3, // 0 before (fixture stopped-by-owner), 28 after
+    weight: 3, // 0 before (fixture stopped-by-owner), 34 after
   },
   {
     name: "v-confirm-stale",
@@ -334,7 +349,7 @@ export const FAULTS: Fault[] = [
     rule: "a fresh agent takes an attesting step whose agent wrote behavior of the judged change",
     breaks: "completionOnFixtures",
     fixture: "oldinput-variant",
-    weight: 8, // 14 before, 28 after
+    weight: 8, // 14 before, 42 after
   },
   {
     name: "v-late-defect",
@@ -358,7 +373,7 @@ export const FAULTS: Fault[] = [
     rule: "Legion tells every newly attested head",
     breaks: "completionOnFixtures",
     fixture: "early-variant",
-    weight: 4, // 40 before, 34 after
+    weight: 4, // 40 before, 32 after
   },
   {
     name: "v-adopt-head",
@@ -366,7 +381,7 @@ export const FAULTS: Fault[] = [
     rule: "a task that started early takes in each newly attested head of its inputs before it finishes",
     breaks: "attestedMergeOnFixtures",
     fixture: "early-chain-variant",
-    weight: 16, // 12 before, 40 after
+    weight: 16, // 12 before, 27 after
   },
   {
     name: "v-targets-done",
@@ -374,7 +389,7 @@ export const FAULTS: Fault[] = [
     rule: "an external attester's task finishes only after its targets are Done",
     breaks: "completionOnFixtures",
     fixture: "after-attester-variant",
-    weight: 10, // 18 before, 35 after
+    weight: 10, // 18 before, 29 after
   },
   {
     name: "v2-return-earlier",
@@ -389,7 +404,7 @@ export const FAULTS: Fault[] = [
     rule: "a task's retro starts once: a later pass of its last step, after GitHub refused the merge, starts the merger alone",
     breaks: "oneRetroPerMergeOnFixtures",
     fixture: "independent-variant2",
-    weight: 2, // 120 before, 44 after
+    weight: 2, // 120 before, 43 after
   },
   {
     name: "v2-ci-stop",
@@ -397,7 +412,7 @@ export const FAULTS: Fault[] = [
     rule: "where no fix can start because the task has no implementation step, Legion stops the task and tells its owner",
     breaks: "completionOnFixtures",
     fixture: "stopped-variant2",
-    weight: 2, // 99 before, 44 after
+    weight: 2, // 99 before, 42 after
   },
   {
     name: "refuse-cycle",
@@ -433,7 +448,7 @@ export const FAULTS: Fault[] = [
     rule: "a plan where every step that attests an implementation task has the key of one of its implementers is refused",
     breaks: "completionOnFixtures",
     fixture: "both-author",
-    weight: 3, // 59 before, 35 after
+    weight: 3, // 59 before, 36 after
   },
   {
     name: "refuse-merge-wait",
@@ -585,6 +600,13 @@ function caughtName(fault: string): string {
   return `caught_${fault.replaceAll("-", "_")}`;
 }
 
+/** The Quint updates of a setup's bounds that a fault's `ciBounds` makes: `.with("<field>", <value>)`. */
+function renderCiBounds(ciBounds: Record<string, number | number[]>): string {
+  return Object.entries(ciBounds)
+    .map(([field, v]) => `.with("${field}", ${Array.isArray(v) ? `Set(${v.join(", ")})` : v})`)
+    .join("");
+}
+
 /** faults_ci.qnt: every fault of the manifest's entry, each as a fault mode of one setup or more. */
 async function renderFaultsCi(): Promise<string> {
   const [workflow, main, manifest] = await Promise.all([
@@ -604,6 +626,7 @@ async function renderFaultsCi(): Promise<string> {
     return fault;
   });
   const weighted = known.filter((f) => (f.weight ?? 1) !== 1);
+  const bounded = known.filter((f) => f.ciBounds !== undefined);
   const imports = main
     .split("\n")
     .filter(
@@ -622,27 +645,38 @@ async function renderFaultsCi(): Promise<string> {
     "// PLANS, no DROP and no FOCUS, and SETUPS holding for each fault its fixture of examples.qnt FIXTURES",
     "// (the fault's `fixture` in gen/faults.ts) with `drop` set to the fault: each run drops the fault of",
     "// its setup (workflow.qnt, `dropOf`). A fault with no fixture runs from every setup that",
-    "// plan_workflow.qnt runs. Init picks a fault in proportion to its weight (WEIGHTS: the fault's",
-    "// `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the fault's witness: a run",
-    "// of the fault broke the property that the manifest names for it. The patches of faults/ stay for",
-    '// the deeper run (README.md, "Rules and planted faults").',
+    "// plan_workflow.qnt runs. Where a fault has `ciBounds` in gen/faults.ts, the bounds that it names",
+    "// replace its fixture's, here alone (`ciBounds`). Init picks a fault in proportion to its weight",
+    "// (WEIGHTS: the fault's `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the",
+    "// fault's witness: a run of the fault broke the property that the manifest names for it. The patches",
+    '// of faults/ stay for the deeper run (README.md, "Rules and planted faults").',
     "module faults_ci {",
     ...imports,
+    '  import plan_form.Bounds from "./plan_form"',
     '  import plan_form.Plan from "./plan_form"',
     '  import plan_form.Setup from "./plan_form"',
     '  import plan_form.taskIds from "./plan_form"',
     "",
     `  // workflow.qnt's \`planSetup\`, with the constants of ${CI_MAIN}'s binding.`,
     ...renderPlanSetup(workflow, binding),
+    "  // The bounds of the runs of `fault` from a setup whose bounds are `b`: `b`, with each field that the",
+    "  // fault's `ciBounds` in gen/faults.ts names set to its value there; this module alone reads it.",
+    "  pure def ciBounds(fault: str, b: Bounds): Bounds =",
+    ...bounded.map(
+      (f, i) =>
+        `    ${i > 0 ? "else " : ""}if (fault == "${f.name}") b${renderCiBounds(f.ciBounds ?? {})}`
+    ),
+    `    ${bounded.length > 0 ? "else " : ""}b`,
     "  // The setups of the runs of `fault`, each with `drop` set to it: its fixture of FIXTURES, or, for a",
     `  // fault with no fixture (""), every setup that ${CI_MAIN} runs with no FOCUS: each plan of its`,
-    "  // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS.",
+    "  // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS; each with the bounds",
+    "  // that `ciBounds` gives it.",
     "  pure def faultSetups(fault: str, fixture: str): List[Setup] = {",
     `    val plans = ${binding.get("PLANS")}.foldl([], (l, p) =>`,
     `      l.concat([${texts.map((t) => `planSetup(p, "${t}")`).join(", ")}]))`,
     `    val every = plans.concat(${binding.get("SETUPS")})`,
     '    val starts = if (fixture == "") every else FIXTURES.select(r => r.name == fixture)',
-    '    starts.foldl([], (l, r) => l.append(r.with("drop", fault)))',
+    '    starts.foldl([], (l, r) => l.append(r.with("drop", fault).with("bounds", ciBounds(fault, r.bounds))))',
     "  }",
     "  // The setups of each fault of the manifest, in its order.",
     "  pure val FAULT_SETUPS: List[Setup] = [",

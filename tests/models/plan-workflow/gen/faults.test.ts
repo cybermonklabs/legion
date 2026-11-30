@@ -74,6 +74,20 @@ test("each fault's fixture is a fixture of examples.qnt FIXTURES", async () => {
   }
 });
 
+test("each fault's ciBounds names only fields of plan_form.qnt Bounds", async () => {
+  const form = await readFile(join(MODEL_DIR, "plan_form.qnt"), "utf8");
+  const fields = [...(form.match(/type Bounds = \{([^}]*)\}/)?.[1] ?? "").matchAll(/(\w+):/g)].map(
+    (m) => m[1]
+  );
+  expect(fields).toContain("ciTasks");
+  for (const { name, ciBounds } of FAULTS) {
+    if (ciBounds !== undefined) {
+      const unknown = Object.keys(ciBounds).filter((field) => !fields.includes(field));
+      expect({ name, unknown }).toEqual({ name, unknown: [] });
+    }
+  }
+});
+
 test("the manifest's plan-workflow faults are the faults whose break the ci simulation reaches", async () => {
   const manifest = JSON.parse(await readFile(join(MODEL_DIR, "..", "manifest.json"), "utf8"));
   const model = manifest.models.find((m: { id: string }) => m.id === "plan-workflow");

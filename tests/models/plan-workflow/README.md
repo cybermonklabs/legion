@@ -228,6 +228,8 @@ one property it breaks.
 call each, and each call parses and typechecks the model again. It binds `workflow.qnt` as `plan_workflow.qnt` does,
 with no plan of `PLANS`, `DROP` and `FOCUS` "", and `SETUPS` holding each fault's fixture with `drop` set to the
 fault; `repeat-attestation` and `take-offer` run from every setup of `plan_workflow.qnt`, the corpus plan's included.
+A fault's `ciBounds` in `gen/faults.ts` replaces bounds of its setups here alone, so that `no-open-fix` runs with two
+failed CI results on each task while its fixture, which every main module and so every TLC run holds, keeps one.
 Its `init` picks a fault, then one of its setups, and its witness `caught_<fault>` is reached in a run of the fault
 once the manifest's property of the fault is broken. The fault draw is weighted by `weight` of `gen/faults.ts`, so that
 each fault's `caught_` witness is reached in at least 20 of 10,000 samples at seed 0x6542 and 30 steps.
@@ -397,8 +399,8 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   exhaustive stage: setup 46 s, the fixture model 23 s, this model's `typecheck` and `test` 1 min 33 s, its `simulate`
   stage 18 min 39 s (84 Quint calls, one for each property, each witness and each planted fault; each call parses and
   typechecks the model again, about 13 s), and its `exhaustive` stage more than 3 min 56 s. In a build Job at
-  `f1a663d5` the whole `models.py run plan-workflow --depth ci` took 1,482 s with 0 FAIL (the same run took 928 s at
-  `7ef94cc0` and 1,890 s at `be044c86`, each in another Job: build Jobs vary by twice). With one Quint call for the
+  `e4cfeb32` the whole `models.py run plan-workflow --depth ci` took 1,076 s with 0 FAIL (the same run took 1,482 s at
+  `f1a663d5`, 928 s at `7ef94cc0` and 1,890 s at `be044c86`, each in another Job: build Jobs vary by twice). With one Quint call for the
   `hold` properties and one for the witnesses (dispatch://INFRA-6551, asked by the issue's architect), the `simulate`
   stage makes 44 calls in place of 84.
 - **R4's CI bound.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
@@ -420,12 +422,13 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
   normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
-  and the simulator checks it. Adding INFRA-4681 normal to the `ci` module would add its 313,464 states to the 102,817
-  of each TLC run there, four times the states of the `exhaustive` stage, which does not fit the CI job; so INFRA-1232
+  and the simulator checks it. Adding INFRA-4681 normal to the `ci` module would add its 313,464 states (approved text
+  and variant) to the 164,264 of each TLC run there, about three times the states of the `exhaustive` stage, which does
+  not fit the CI job; so INFRA-1232
   normal is the largest normal plan the `ci` depth holds. The deeper run's TLC stage (`deep.qnt`) holds INFRA-1232
   normal too, and no other corpus plan fits it: the runner counts this model's one `deep` timeout once for each of its
-  71 TLC runs, so with a leg of this model's own (dispatch://INFRA-6551, decision 12) each of the 29 runs that are not
-  planted faults must end within 21,000 s / 71 = 295 s. In `deep.qnt` the hold run takes 127 s as it stands; with
+  74 TLC runs, so with a leg of this model's own (dispatch://INFRA-6551, decision 12) each of the 29 runs that are not
+  planted faults must end within 21,000 s / 74 = 283 s. At `5c0d7582`, in `deep.qnt` the hold run took 127 s; with
   INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it does not end
   within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below). `report.md` gives each plan's
   results, and the corpus README each plan's depth and the time of its last measured run.
@@ -481,8 +484,8 @@ not fit its TLC stage, so `sim_deep.qnt` checks each one (`report.md`, "Corpus p
 gives every run):
 
 - **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
-  each step and every other bound 0), the hold run ends in 1,113 s (739,723 states) and 1,648 s (904,374 states). The
-  runner allows each TLC run 295 s.
+  each step and every other bound 0), at `5c0d7582`, the hold run ends in 1,113 s (739,723 states) and 1,648 s
+  (904,374 states). The runner allows each TLC run 283 s (21,000 s / 74 runs).
 - **INFRA-3585 normal.** Added the same way, the hold run does not end within 3,600 s (2,831,761 states by then).
 - **The other ten plans.** TLC's hold run does not end within 1,800 s at the `ci` depth's bounds for at least one
   text, alone, with no fixture beside it (corpus/README.md gives the states).

@@ -4,15 +4,17 @@
 // PLANS, no DROP and no FOCUS, and SETUPS holding for each fault its fixture of examples.qnt FIXTURES
 // (the fault's `fixture` in gen/faults.ts) with `drop` set to the fault: each run drops the fault of
 // its setup (workflow.qnt, `dropOf`). A fault with no fixture runs from every setup that
-// plan_workflow.qnt runs. Init picks a fault in proportion to its weight (WEIGHTS: the fault's
-// `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the fault's witness: a run
-// of the fault broke the property that the manifest names for it. The patches of faults/ stay for
-// the deeper run (README.md, "Rules and planted faults").
+// plan_workflow.qnt runs. Where a fault has `ciBounds` in gen/faults.ts, the bounds that it names
+// replace its fixture's, here alone (`ciBounds`). Init picks a fault in proportion to its weight
+// (WEIGHTS: the fault's `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the
+// fault's witness: a run of the fault broke the property that the manifest names for it. The patches
+// of faults/ stay for the deeper run (README.md, "Rules and planted faults").
 module faults_ci {
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
+  import plan_form.Bounds from "./plan_form"
   import plan_form.Plan from "./plan_form"
   import plan_form.Setup from "./plan_form"
   import plan_form.taskIds from "./plan_form"
@@ -25,15 +27,21 @@ module faults_ci {
       stops: 0, versions: 0, defects: 0
     }
   }
+  // The bounds of the runs of `fault` from a setup whose bounds are `b`: `b`, with each field that the
+  // fault's `ciBounds` in gen/faults.ts names set to its value there; this module alone reads it.
+  pure def ciBounds(fault: str, b: Bounds): Bounds =
+    if (fault == "no-open-fix") b.with("ciFails", 2).with("ciTasks", Set(0, 1))
+    else b
   // The setups of the runs of `fault`, each with `drop` set to it: its fixture of FIXTURES, or, for a
   // fault with no fixture (""), every setup that plan_workflow.qnt runs with no FOCUS: each plan of its
-  // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS.
+  // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS; each with the bounds
+  // that `ciBounds` gives it.
   pure def faultSetups(fault: str, fixture: str): List[Setup] = {
     val plans = [INFRA_1232_normal::PLAN].foldl([], (l, p) =>
       l.concat([planSetup(p, "approved"), planSetup(p, "variant"), planSetup(p, "variant2")]))
     val every = plans.concat(FIXTURES.concat(WITNESSES))
     val starts = if (fixture == "") every else FIXTURES.select(r => r.name == fixture)
-    starts.foldl([], (l, r) => l.append(r.with("drop", fault)))
+    starts.foldl([], (l, r) => l.append(r.with("drop", fault).with("bounds", ciBounds(fault, r.bounds))))
   }
   // The setups of each fault of the manifest, in its order.
   pure val FAULT_SETUPS: List[Setup] = [
@@ -93,7 +101,7 @@ module faults_ci {
     "preserve-done" -> 3,
     "rejoin-repaired" -> 8,
     "repeat-attestation" -> 2,
-    "early-inputs" -> 8,
+    "early-inputs" -> 11,
     "no-open-fix" -> 73,
     "current-ci" -> 3,
     "merge-needs" -> 7,

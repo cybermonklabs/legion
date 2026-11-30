@@ -179,11 +179,10 @@ module examples {
     fixture("after-attester", afterAttester, "approved", noBounds, Set()),
     // early-inputs, separate-merge
     fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
-    // no-open-fix: the review's cleanup commit makes CI run again while the fix waits. Two CI failures
-    // of each task, since random runs often spend one at a head where no fix can start, and either
-    // task's fix can wait while the implementer implements the other.
+    // no-open-fix: the review's cleanup commit makes CI run again while the fix waits. faults_ci.qnt
+    // runs it with more failed CI results (the fault's `ciBounds` in gen/faults.ts).
     fixture("shared-implementer", sharedImplementer, "approved",
-      noBounds.with("ciFails", 2).with("ciTasks", Set(0, 1)).with("cleanups", 1), Set()),
+      noBounds.with("ciFails", 1).with("ciTasks", Set(0)).with("cleanups", 1), Set()),
     // v-confirm-stale
     fixture("stale-variant", stale, "variant", noBounds, Set("completion")),
     // v-substitute
