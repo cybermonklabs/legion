@@ -18,8 +18,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -235,7 +233,9 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 
 // recordWindowObservation reduces one observation of a head's checks into the head's row, in one
 // transaction under the row's lock, and clears the head's checks from unread: an observation was
-// read. It answers whether the reduced view changed.
+// read. It answers whether the reduced view changed. A head with no row yet gets the observation
+// reduced into nothing; one with a row, an earlier observation's or one another writer has just
+// inserted, is locked, reduced into and written again.
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -245,50 +245,44 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	for range 2 {
-		var raw []byte
-		var unread bool
-		err := tx.QueryRow(ctx, `
-			select settlement, unread from pull_request_window_checks
-			where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread)
-		var held *cistore.Summary
-		switch {
-		case err == nil:
-			held = new(cistore.Summary)
-			if err := json.Unmarshal(raw, held); err != nil {
-				return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
-			}
-		case !errors.Is(err, pgx.ErrNoRows):
-			return false, err
-		}
-		view := reduceWindowChecks(held, in)
-		encoded, err := json.Marshal(view)
-		if err != nil {
-			return false, err
-		}
-		if held != nil {
-			if !unread && windowViewsEqual(*held, view) {
-				return false, tx.Commit(ctx)
-			}
-			if _, err := tx.Exec(ctx, `
-				update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-				where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
-				return false, err
-			}
-			return true, tx.Commit(ctx)
-		}
-		tag, err := tx.Exec(ctx, `
-			insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-			on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, view.FailedChecks())
-		if err != nil {
-			return false, err
-		}
-		if tag.RowsAffected() == 1 {
-			return true, tx.Commit(ctx)
-		}
-		// Another writer inserted the head's row since the read: reduce into it.
+	first := reduceWindowChecks(nil, in)
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return false, err
 	}
-	return false, fmt.Errorf("the window checks of %s#%d at %s were inserted twice under one write", repo, number, head)
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return true, tx.Commit(ctx)
+	}
+	var raw []byte
+	var unread bool
+	if err := tx.QueryRow(ctx, `
+		select settlement, unread from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+		return false, err
+	}
+	var held cistore.Summary
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
+	}
+	view := reduceWindowChecks(&held, in)
+	if !unread && windowViewsEqual(held, view) {
+		return false, tx.Commit(ctx)
+	}
+	if encoded, err = json.Marshal(view); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // windowViewsEqual is whether two reduced views are the same view.

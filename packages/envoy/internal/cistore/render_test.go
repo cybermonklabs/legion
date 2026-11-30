@@ -20,7 +20,7 @@ func mkChecks(spec map[string][2]string) map[string]Check {
 
 func renderOrFail(t *testing.T, s State) (string, Summary) {
 	t.Helper()
-	sum := renderSummary(s)
+	sum := SummaryOf(s)
 	raw, err := json.Marshal(sum)
 	if err != nil {
 		t.Fatalf("marshal summary: %v", err)
@@ -322,7 +322,7 @@ func TestFailedChecksMatchesTheSummary(t *testing.T) {
 	if got := SummaryOf(s).FailedChecks(); !slices.Equal(got, want) {
 		t.Fatalf("FailedChecks = %v, want %v", got, want)
 	}
-	sum := renderSummary(s)
+	sum := SummaryOf(s)
 	fromSummary := append(slices.Clone(sum.Failed.Checks), sum.Cancelled.Checks...)
 	for _, status := range sum.Statuses {
 		if status.State == "failure" || status.State == "error" {

@@ -224,14 +224,18 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 // applied (event_at, GitHub's updated_at) writes none of them. Equal times apply, and an envelope
 // with no time applies.
 //
-// A queue move, enqueued, dequeued or a push (synchronize, after which GitHub takes the pull
-// request out of the queue), says nothing of the queue the window can keep: GitHub leaves
+// A queue move, enqueued or dequeued, says nothing of the queue the window can keep: GitHub leaves
 // updated_at as it is when a pull request enters or leaves the queue, so two moves of one pull
 // request carry one time, and a late delivery of either would win. It is a reason to read the
 // queue instead: it takes the next number of merge_window_queue_requests as the row's
 // queue_request, whatever its time, which keeps the row's queue place unread until a read of the
 // queue that began after it (WindowReconcile.readQueue), and notifies MergeWindowRefreshChannel,
-// which wakes that read.
+// which wakes that read. A push (synchronize) is such a move only for a row the window holds as
+// queued or waiting for a read of the queue, since GitHub takes a pushed pull request out of the
+// queue: a push to any other row leaves what the window holds of the queue as true as it was.
+//
+// The queue request and the facts are two statements of one transaction, since only the facts
+// are fenced by the event's time.
 func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -248,7 +252,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 	case "converted_to_draft":
 		draft = new(true)
 	}
-	queueMove := action == "enqueued" || action == "dequeued" || action == "synchronize"
+	move, push := action == "enqueued" || action == "dequeued", action == "synchronize"
 	if headRepo := e.p["head_repo"]; headRepo != "" {
 		cross = new(!headInOwnRepository(e.p["repo"], headRepo))
 	}
@@ -266,38 +270,46 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 		clear = append(clear, mergewindow.UnreadStack)
 	}
 	head := e.p["head_sha"]
-	// The fence reads the columns of the row the update locks, never a separate read of the
-	// table: a reconcile write that commits while this update waits for the row's lock is then
-	// what it compares with, since Postgres evaluates the update again on the row's newest
-	// version once the lock is granted, where a subquery's row would stay as the statement first
-	// read it.
-	const fresh = `($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`
 	return writeWindowFacts(ctx, pool, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
-		tag, err := tx.Exec(ctx, `
-			update pull_request_window_facts f
-			set head_sha = case when `+fresh+` and $3 <> '' then $3 else f.head_sha end,
-				draft = case when `+fresh+` then coalesce($4, f.draft) else f.draft end,
-				cross_repository = case when `+fresh+` then coalesce($5, f.cross_repository) else f.cross_repository end,
-				stack_head = case when `+fresh+` and $6 then $3 else f.stack_head end,
-				stack_base = case when `+fresh+` and $6 then $7 else f.stack_base end,
-				stack_number = case when `+fresh+` and $6 then $8 else f.stack_number end,
-				stack_base_ref = case when `+fresh+` and $6 then $9 else f.stack_base_ref end,
-				event_at = case when `+fresh+` then greatest(f.event_at, $10) else f.event_at end,
-				queue_request = case when $12 then nextval('merge_window_queue_requests') else f.queue_request end,
-				updated_at = case when `+fresh+` then now() else f.updated_at end,
-				unread = case when `+fresh+` then `+unreadEditOf("f.unread", "'{}'", "$11")+` else f.unread end
-			where f.repo = $1 and f.number = $2 and (`+fresh+` or $12)`,
-			e.repo, number, head, draft, cross, stackRead, e.p["base_ref"], stack, trunk,
-			envelopeTime(e.p["updated_at"]), clear, queueMove)
-		if err != nil || tag.RowsAffected() == 0 {
-			return false, err
-		}
-		if queueMove {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+		requested := false
+		if move || push {
+			tag, err := tx.Exec(ctx, `
+				update pull_request_window_facts set queue_request = nextval('merge_window_queue_requests')
+				where repo = $1 and number = $2 and ($3 or queued or queue_request is not null)`,
+				e.repo, number, move)
+			if err != nil {
 				return false, err
 			}
+			if requested = tag.RowsAffected() > 0; requested {
+				if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+					return false, err
+				}
+			}
 		}
-		return true, nil
+		// The fence reads the columns of the row the update locks, or the queue request above
+		// locked already, never a separate read of the table: a reconcile write that commits while
+		// this transaction waits for the row's lock is then what it compares with, since Postgres
+		// evaluates the update again on the row's newest version once the lock is granted, where a
+		// subquery's row would stay as the statement first read it.
+		tag, err := tx.Exec(ctx, `
+			update pull_request_window_facts f
+			set head_sha = case when $3 <> '' then $3 else f.head_sha end,
+				draft = coalesce($4, f.draft),
+				cross_repository = coalesce($5, f.cross_repository),
+				stack_head = case when $6 then $3 else f.stack_head end,
+				stack_base = case when $6 then $7 else f.stack_base end,
+				stack_number = case when $6 then $8 else f.stack_number end,
+				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
+				event_at = greatest(f.event_at, $10),
+				updated_at = now(),
+				unread = `+unreadEditOf("f.unread", "'{}'", "$11")+`
+			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
+			e.repo, number, head, draft, cross, stackRead, e.p["base_ref"], stack, trunk,
+			envelopeTime(e.p["updated_at"]), clear)
+		if err != nil {
+			return false, err
+		}
+		return requested || tag.RowsAffected() > 0, nil
 	})
 }
 

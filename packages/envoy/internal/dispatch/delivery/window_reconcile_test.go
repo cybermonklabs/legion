@@ -195,18 +195,14 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		default:
 			state.directReads++
 			repository := map[string]any{}
-			for i := 0; ; i++ {
+			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
-				n, ok := body.Variables[fmt.Sprintf("n%d", i)].(float64)
-				if !ok {
-					break
-				}
-				if pull, found := state.direct[int(n)]; found {
+				if pull, found := state.direct[n]; found {
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
 				}
 				repository[alias] = nil
-				errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", int(n)), "path": []any{"repository", alias}})
+				errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", n), "path": []any{"repository", alias}})
 			}
 			data["repository"] = repository
 		}
@@ -373,12 +369,50 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 	}
 }
 
+// windowAliasNumbers is the pull request numbers a direct read asks for, in alias order: the
+// variables n0, n1, ... of the query's aliases p0, p1, ... (readDirect).
+func windowAliasNumbers(variables map[string]any) []int {
+	var numbers []int
+	for i := 0; ; i++ {
+		n, ok := variables[fmt.Sprintf("n%d", i)].(float64)
+		if !ok {
+			return numbers
+		}
+		numbers = append(numbers, int(n))
+	}
+}
+
 // A pass's pace in a heavy case: queries GitHub takes 11.1 s per 9 to answer, 9 search pages of
 // one repository and 8 of the other, 36 pages of direct reads of 720 retained approvals, and the
-// two queue reads, 55 queries in all. Each is followed by twice its duration, and the complete
-// pass takes no more than 204 s.
+// two queue reads, 55 queries in all. At the window's share of 20 s a minute each is followed by
+// twice its duration, and the complete pass takes no more than 204 s. Negative control: the same
+// pass at the old share of 5 s a minute waits eleven times each query's duration and runs past the
+// 4 minutes a complete pass must stay within.
 func TestWindowReconcilePacesWithinThePassBound(t *testing.T) {
 	t.Parallel()
+	const took = 11100 * time.Millisecond / 9
+	waits, pass := windowHeavyPass(t, took, WindowGraphQLTimePerMinute)
+	if len(waits) != 55 {
+		t.Fatalf("the pass made %d waits, want one after each of its 55 queries", len(waits))
+	}
+	for _, wait := range waits {
+		if wait != 2*took {
+			t.Fatalf("a query of %s was followed by a wait of %s, want %s", took, wait, 2*took)
+		}
+	}
+	if pass > 204*time.Second {
+		t.Fatalf("the complete pass took %s, want at most 204s", pass)
+	}
+	if _, old := windowHeavyPass(t, took, 5*time.Second); old <= windowPassTimeout {
+		t.Fatalf("control: the same pass at the old 5 s share took %s, want more than %s; the pace test cannot fail", old, windowPassTimeout)
+	}
+}
+
+// windowHeavyPass runs TestWindowReconcilePacesWithinThePassBound's heavy pass, each query taking
+// took on a fake clock, with the reconcile paced to share, and answers each wait and the pass's
+// time on that clock. It fails the test unless the pass made the 55 queries.
+func windowHeavyPass(t *testing.T, took, share time.Duration) ([]time.Duration, time.Duration) {
+	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	for _, repo := range []string{"acme/widgets", "acme/other"} {
 		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1, 360) n`, repo); err != nil {
@@ -388,7 +422,6 @@ func TestWindowReconcilePacesWithinThePassBound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const took = 11100 * time.Millisecond / 9
 	var mu sync.Mutex
 	now := time.Now()
 	queries := 0
@@ -421,12 +454,8 @@ func TestWindowReconcilePacesWithinThePassBound(t *testing.T) {
 			data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[key] < last, "endCursor": fmt.Sprint(pages[key])}, "nodes": []any{}}
 		default:
 			repository := map[string]any{}
-			for i := 0; ; i++ {
-				n, ok := body.Variables[fmt.Sprintf("n%d", i)].(float64)
-				if !ok {
-					break
-				}
-				pull := windowTestPull(int(n), "main")
+			for i, n := range windowAliasNumbers(body.Variables) {
+				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
 				repository[fmt.Sprintf("p%d", i)] = pull
 			}
@@ -436,6 +465,7 @@ func TestWindowReconcilePacesWithinThePassBound(t *testing.T) {
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
+	r.share = share
 	r.now = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
@@ -450,21 +480,14 @@ func TestWindowReconcilePacesWithinThePassBound(t *testing.T) {
 	}
 	start := r.now()
 	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("Pass: %v", err)
+		t.Fatalf("Pass at a share of %s: %v", share, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if queries != 55 || len(waits) != 55 {
-		t.Fatalf("the pass made %d queries and %d waits, want 55 of each", queries, len(waits))
+	if queries != 55 {
+		t.Fatalf("the pass at a share of %s made %d queries, want 55", share, queries)
 	}
-	for _, wait := range waits {
-		if wait != 2*took {
-			t.Fatalf("a query of %s was followed by a wait of %s, want %s", took, wait, 2*took)
-		}
-	}
-	if pass := now.Sub(start); pass > 204*time.Second {
-		t.Fatalf("the complete pass took %s, want at most 204s", pass)
-	}
+	return waits, now.Sub(start)
 }
 
 // A stacked pull request whose events never said so: #9's base is #8's branch, and the search
@@ -1090,13 +1113,9 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			// beyond the captured search page, which no capture answers, null as a refusal.
 			repository := map[string]any{}
 			var errs []any
-			for i := 0; ; i++ {
+			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
-				n, ok := body.Variables[fmt.Sprintf("n%d", i)].(float64)
-				if !ok {
-					break
-				}
-				if int(n) == merged {
+				if n == merged {
 					repository[alias] = directAnswer.Data.Repository["p0"]
 					continue
 				}

@@ -306,10 +306,11 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 	})
 }
 
-// A queue refresh reads through the reconcile's own pace: three queue moves of three pull
-// requests fold into one read of the queue, that read's query is followed by a wait of twice the
-// query's time, as every query of a complete pass is (githubapp.GraphQLWait at
-// WindowGraphQLTimePerMinute), and a refresh with no move left to answer asks GitHub nothing.
+// A queue refresh reads through the reconcile's own pace: the queue moves of three pull requests,
+// a push to one already waiting for the read among them, fold into one read of the queue, that
+// read's query is followed by a wait of twice the query's time, as every query of a complete pass
+// is (githubapp.GraphQLWait at the reconcile's share), and a refresh with no move left to answer
+// asks GitHub nothing.
 func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -334,7 +335,8 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	for _, move := range []string{
 		`{"kind":"pr","repo":"acme/widgets","number":"7","action":"enqueued","head_sha":"head-7"}`,
 		`{"kind":"pr","repo":"acme/widgets","number":"8","action":"dequeued","head_sha":"head-8"}`,
-		`{"kind":"pr","repo":"acme/widgets","number":"9","action":"synchronize","head_sha":"head-9"}`,
+		`{"kind":"pr","repo":"acme/widgets","number":"9","action":"enqueued","head_sha":"head-9"}`,
+		`{"kind":"pr","repo":"acme/widgets","number":"9","action":"synchronize","head_sha":"head-9b"}`,
 	} {
 		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, move); err != nil {
 			t.Fatal(err)

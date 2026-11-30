@@ -484,11 +484,15 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 }
 
 // The merge window's facts as the intake records them (RecordWindowEnvelope), one envelope after
-// another, the rows exactly after each: a review approved at h1; a settlement at h1 that failed
-// ci-ok, cancelled a run and failed a status; the queue's enqueue and dequeue; a push to h2 that
-// read the pull request's stack; that head's settlement; a merge group asked checks of and then
-// destroyed, whose row stays, marked destroyed. A late settlement of h1 does not replace h2's
-// checks, and an envelope of a repository outside the setting writes nothing.
+// another, the rows exactly after each: a review approved at h1, which counts for nothing until a
+// writers-only read answers it, so its row is no writer's; a settlement at h1 that failed ci-ok,
+// cancelled a run and failed a status; the queue's enqueue and dequeue, each of which takes the
+// next queue request and asserts no membership; a push to h2 that read the pull request's stack,
+// a queue move too, since a queue read is still due; that head's settlement; a merge group asked
+// checks of and then destroyed, whose row stays, marked destroyed. A late settlement of h1 does
+// not replace h2's checks, and an envelope of a repository outside the setting writes nothing.
+// Negative control: a queue move that takes no request leaves request=<nil> after the enqueue,
+// and one that takes no new request after a dequeue leaves request=1.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -502,31 +506,31 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	}{
 		{"a review approved at h1",
 			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"},
-			"facts head=h1 draft=<nil> queued=false failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"a settlement at h1",
 			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}},
-			"facts head=h1 draft=<nil> queued=false failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"an enqueue",
 			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
-			"facts head=h1 draft=false queued=false failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=false queued=false request=1 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a dequeue",
 			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
-			"facts head=h1 draft=false queued=false failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h1 draft=false queued=false request=2 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a push to h2 that read the stack",
 			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"},
-			"facts head=h2 draft=false queued=false failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"the settlement of h2",
 			map[string]any{"kind": "checks", "sha": "h2"},
-			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"a late settlement of h1",
 			map[string]any{"kind": "checks", "sha": "h1", "generation": 2, "failed": map[string]any{"checks": []string{"older-head-check"}}},
-			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"a merge group asked checks of",
 			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"},
-			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
 		{"the merge group destroyed",
 			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"},
-			"facts head=h2 draft=false queued=false failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
+			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
 	}
 	for _, step := range steps {
 		step.payload["repo"], step.payload["number"] = "acme/widgets", "7"
@@ -569,7 +573,7 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 		}
 		want := ""
 		if repos != nil {
-			want = "facts head=h1 draft=<nil> queued=false failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
+			want = "facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok] checks=h1 stack=/:<nil>/<nil> unread=[state]\ngroup group queue base\nreview alice 12 APPROVED h1"
 		}
 		if got := windowRows(t, ctx, pool); got != want {
 			t.Fatalf("the window's rows with window repositories %v:\n%s\nwant\n%s", repos, got, want)
@@ -580,12 +584,23 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 // A window write that fails changes neither of route's answers: it is logged, so a delivery
 // handler's own write, and the event freshness deliver records for it, stand, and the window's
 // reconcile repairs the facts. A review whose payload names no review id is answered not handled
-// with no error.
+// with no error, and the intake's log names the window's failed write, the review and the error.
+// Negative control: a route that returned the error, or dropped it, fails one of the two checks.
 func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: newIntakeTuning()}}
+	logs := captureIntakeLogs(t)
+	in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	if handled, err := in.route(ctx, nil, `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`); err != nil || handled {
 		t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+	}
+	var logged []map[string]any
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: record the merge window's facts; the window's reconcile repairs them" {
+			logged = append(logged, record)
+		}
+	}
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the window's failed write, want one error naming the review and its missing review id", logged)
 	}
 }

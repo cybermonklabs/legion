@@ -712,6 +712,11 @@ The listener's pull request payload carries `draft`, `stack_read` and the pull r
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
 With the window off, or for a repository outside it, the delivery intake does not decode a review, a checks settlement or a merge group (`intakeKey`), so none of them holds one of its in-flight slots.
 
+Two prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
+
+- GitHub sends `merge_group` only to an App that holds the Merge queues read permission and subscribes to the event, and the Envoy App's manifest (`scripts/github-apps/envoy.json`) has neither. Until a person grants both and each installation accepts them, merge groups come only from the reconcile's queue read.
+- The measurement below used a person's `gh` token. Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
+
 Five tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack and queue observations.
@@ -720,7 +725,7 @@ Five tables hold the facts, beside `pull_request_heads`, which stays the record 
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
 Statements that change rows notify the evaluator on `dispatch_merge_window`.
 An older pull request event does not replace head, draft, fork or stack observations.
-A queue move requests a new queue read without asserting membership.
+A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
 An approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`), since GitHub counts no approval from an account that cannot write to the repository, and a public repository takes an approving review from any account.
 A review event's `author_association` does not prove write access, since a `MEMBER` or `COLLABORATOR` may hold read or triage access alone: the event's approval is kept without write access, counts for nothing, and requests that read.
 The last observed membership stays unread until a queue read answers it at the current head.

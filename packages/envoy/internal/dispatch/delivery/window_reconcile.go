@@ -15,9 +15,10 @@ package delivery
 // leaves the queue place of other queued rows unread. A review with no author, commit or time is
 // no opinion and is left out.
 //
-// Between passes, an event that asks for a read wakes that read alone (window_queue_runner.go),
-// under the same lease and the same GraphQL pace: a queue move the read of that repository's merge
-// queue, and an approval no writers-only read has answered a direct read of its pull request.
+// Between passes, an event that asks for a read wakes that read alone (Run), under the same lease
+// and the same GraphQL pace: a queue move the read of that repository's merge queue
+// (window_queue.go), and an approval no writers-only read has answered a direct read of its pull
+// request (RefreshApprovals).
 
 import (
 	"cmp"
@@ -37,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -91,9 +93,12 @@ type WindowReconcile struct {
 	broker     *events.Broker
 	// now times each query for its pacing and the pass for its log line, and wait sleeps the
 	// pacing; a test replaces both. The write fences read the database's clock instead
-	// (windowClock), which every event write stamps.
-	now  func() time.Time
-	wait func(context.Context, time.Duration) error
+	// (windowClock), which every event write stamps. share is the GraphQL time a minute the
+	// reconcile paces itself to (githubapp.GraphQLWait), WindowGraphQLTimePerMinute; a test of
+	// the pace replaces it with another share to show what that share would cost.
+	now   func() time.Time
+	wait  func(context.Context, time.Duration) error
+	share time.Duration
 	// mu guards spelled: each repository of the setting as GitHub spells its owner and name, as
 	// the last read of its queue answered (readQueue), the spelling the listener keys its CI
 	// records by (windowRepoOf).
@@ -104,7 +109,7 @@ type WindowReconcile struct {
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger.
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
-		attributor: NewAttributor(refs.Renames{}), now: time.Now, wait: windowWait, spelled: map[string]string{}}
+		attributor: NewAttributor(refs.Renames{}), now: time.Now, wait: windowWait, share: WindowGraphQLTimePerMinute, spelled: map[string]string{}}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -155,6 +160,94 @@ type windowPassCost struct {
 	github, wait                                                    time.Duration
 }
 
+const (
+	// windowReconcileLease is the lease every complete pass and every refresh between them runs
+	// under.
+	windowReconcileLease = "merge-window-reconcile"
+	// windowPassTimeout bounds one complete Pass, the 4 minutes a complete pass must stay within,
+	// and one refresh between passes (RefreshQueues, RefreshApprovals).
+	windowPassTimeout = 4 * time.Minute
+	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
+	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
+	windowWakeGap = 2 * time.Second
+)
+
+// Run runs the reconcile until ctx ends, as one woken loop (duty.RunWoken) on this goroutine and
+// the one lease connection leases reserves for it, so the complete passes and the refreshes share
+// one connection, one lease and one GraphQL pace (query, githubapp.GraphQLWait), and never run at
+// once. No attempt starts sooner than windowWakeGap after the last one began.
+//
+//   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
+//     that period, so one process serves each period.
+//   - Between them, on each wake (the hub's on MergeWindowRefreshChannel, which a queue move and a
+//     submitted approval notify, and which the hub also signals after each LISTEN), the refreshes
+//     RefreshQueues and RefreshApprovals under the same lease with no period. A wake during a pass
+//     or a refresh is kept, so a move a running read began too early for is read after it. A
+//     complete pass that runs serves every wake before it began, since it reads all a refresh
+//     reads; one another process served, or skipped, is followed by the refreshes. A refresh
+//     another process holds the lease for is tried again a gap later, and of the skips of one
+//     wait only the first is logged. A refresh that fails is not tried again on its own: the next
+//     wake or the next complete pass reads again.
+func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+	if r == nil || len(r.repos) == 0 {
+		return
+	}
+	pass := func(ctx context.Context) {
+		if err := r.Pass(ctx); err != nil {
+			r.logger.Error("dispatch: merge window reconcile", "error", err)
+		}
+	}
+	refresh := func(ctx context.Context) {
+		if err := r.RefreshQueues(ctx); err != nil {
+			r.logger.Error("dispatch: merge window queue refresh", "error", err)
+		}
+		if err := r.RefreshApprovals(ctx); err != nil {
+			r.logger.Error("dispatch: merge window approval refresh", "error", err)
+		}
+	}
+	quiet := slog.New(quietSkips{r.logger.Handler()})
+	due, waiting := time.Now(), false
+	duty.RunWoken(ctx, duty.WokenLoop{
+		Wake:   wake,
+		MinGap: windowWakeGap,
+		Pass: func(ctx context.Context) time.Time {
+			if now := time.Now(); !now.Before(due) {
+				tick := due
+				for !due.After(now) {
+					due = due.Add(WindowReconcileInterval)
+				}
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, tick, WindowReconcileInterval, pass) {
+					waiting = false
+					return due
+				}
+			}
+			logger := r.logger
+			if waiting {
+				logger = quiet
+			}
+			if duty.Exclusive(ctx, logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
+				waiting = false
+				return due
+			}
+			waiting = true
+			if retry := time.Now().Add(duty.Jittered(windowWakeGap)); retry.Before(due) {
+				return retry
+			}
+			return due
+		},
+	})
+}
+
+// quietSkips is a handler that writes no line below Warn: Run's logger for a refresh tried again
+// while another process holds the lease, whose Info skip line (duty.Exclusive) would otherwise
+// come every windowWakeGap of that process's pass. A failure to take the lease is an Error, and
+// is still written.
+type quietSkips struct{ slog.Handler }
+
+func (q quietSkips) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= slog.LevelWarn && q.Handler.Enabled(ctx, level)
+}
+
 // Pass reads every repository once, within windowPassTimeout. A repository whose read
 // fails does not stop the others, except on a rate limit, which ends the pass (githubapp's
 // ledger records it).
@@ -195,7 +288,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	queue, err := r.scanQueue(ctx, repo, cost)
+	queue, err := r.readQueue(ctx, repo, cost)
 	if err != nil {
 		return err
 	}
@@ -260,7 +353,7 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	begin := r.now()
 	body, status, header, err := r.github.GraphQL(ctx, token, query, vars)
 	elapsed := r.now().Sub(begin)
-	wait := githubapp.GraphQLWait(elapsed, WindowGraphQLTimePerMinute)
+	wait := githubapp.GraphQLWait(elapsed, r.share)
 	cost.queries++
 	cost.github += elapsed
 	cost.wait += wait
@@ -310,175 +403,6 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	var now time.Time
 	err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
 	return now, err
-}
-
-// windowQueue is a read of a repository's default branch and merge queue.
-type windowQueue struct {
-	branch, base string
-	started      time.Time
-}
-
-// readQueue reads the default branch, its head and every page of its merge queue, and records
-// them. It is the one writer of the queue place: each entry's pull request is queued, and every
-// other row that was is not. Every queue move an event recorded before the read began
-// (queue_request no higher than the sequence's value then) is answered by it, so its row's queue
-// place is read again; a move recorded after that keeps the row's queue place unread until the
-// next read, which its notification wakes (WindowReconcile.Run). The reads are made one at a
-// time under the reconcile's lease, so a read writes over an older one only.
-//
-// Each entry's head is a merge group. A group no entry heads an hour after it was recorded is
-// marked destroyed as GitHub's destroyed event marks one, and a destroyed group stays destroyed;
-// either is deleted windowReplayHorizon after it was marked. An entry GitHub answers with no pull
-// request names no pull request to take out of the queue: every other row Dispatch holds as
-// queued then has its queue place unread, and every queue move not answered stays so, until a
-// read that names every entry's pull request. An entry with no head commit leaves every group
-// open.
-func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (windowQueue, error) {
-	var read windowQueue
-	queued := map[int]string{}
-	groups := []string{} // never nil: a nil slice is SQL null, which would prune no group
-	everyPull, everyHead := true, true
-	// The newest queue move recorded before the read: a sequence's value is no transaction's, so
-	// it counts a move whose transaction has not committed yet, and that move's event reached
-	// Dispatch before the query below reaches GitHub.
-	var answered int64
-	if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
-		return read, err
-	}
-	var cursor *string
-	for {
-		var data struct {
-			Repository *struct {
-				NameWithOwner string `json:"nameWithOwner"`
-				Default       *struct {
-					Name   string `json:"name"`
-					Target *struct {
-						OID string `json:"oid"`
-					} `json:"target"`
-				} `json:"defaultBranchRef"`
-				Queue *struct {
-					Entries struct {
-						PageInfo windowPage `json:"pageInfo"`
-						Nodes    []struct {
-							Head *struct {
-								OID string `json:"oid"`
-							} `json:"headCommit"`
-							Pull *struct {
-								Number int    `json:"number"`
-								Head   string `json:"headRefOid"`
-							} `json:"pullRequest"`
-						} `json:"nodes"`
-					} `json:"entries"`
-				} `json:"mergeQueue"`
-			} `json:"repository"`
-		}
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
-		if err != nil {
-			return read, err
-		}
-		if read.started.IsZero() {
-			read.started = started
-		}
-		if data.Repository == nil || data.Repository.Default == nil || data.Repository.Default.Target == nil {
-			return read, errors.New("the default branch could not be read")
-		}
-		read.branch, read.base = data.Repository.Default.Name, data.Repository.Default.Target.OID
-		if _, _, splitErr := refs.SplitGitHubRepo(data.Repository.NameWithOwner); splitErr == nil {
-			r.mu.Lock()
-			r.spelled[repo.full] = data.Repository.NameWithOwner
-			r.mu.Unlock()
-		}
-		// A null queue is a repository with no merge queue: a read, not a refusal.
-		if data.Repository.Queue == nil {
-			break
-		}
-		entries := data.Repository.Queue.Entries
-		for _, entry := range entries.Nodes {
-			if entry.Pull != nil && entry.Pull.Head != "" {
-				queued[entry.Pull.Number] = entry.Pull.Head
-			} else {
-				everyPull = false
-				cost.queueEntriesUnread++
-			}
-			if entry.Head != nil {
-				groups = append(groups, entry.Head.OID)
-			} else {
-				everyHead = false
-			}
-		}
-		if !entries.PageInfo.HasNextPage {
-			break
-		}
-		if cursor, err = nextWindowCursor(cursor, entries.PageInfo); err != nil {
-			return read, err
-		}
-	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return read, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	numbers := make([]int, 0, len(queued))
-	for number, head := range queued {
-		numbers = append(numbers, number)
-		if _, err := tx.Exec(ctx, `
-			insert into pull_request_window_facts (repo, number, head_sha, queued, queue_head) values ($1, $2, $3, true, $3)
-			on conflict (repo, number) do update
-			set queued = true, queue_head = excluded.queue_head, queue_request = null, queue_retry_at = null,
-				unread = `+unreadEditOf("pull_request_window_facts.unread", "$4", "$5")+`
-			where pull_request_window_facts.queue_request is null or pull_request_window_facts.queue_request <= $6`,
-			repo.full, number, head, windowNames(), windowNames(mergewindow.UnreadQueue), answered); err != nil {
-			return read, err
-		}
-	}
-	// The rows no entry names: out of the queue when every entry named its pull request, each move
-	// recorded before the read answered; when one entry did not, each row held as queued has its
-	// queue place unread, and every move stays unanswered.
-	others, args := `update pull_request_window_facts set queued = false, queue_head = '',
-			queue_request = null, queue_retry_at = null, unread = `+unreadEdit("'{}'", "$3")+`
-		where repo = $1 and not (number = any($2::integer[]))
-			and (queue_request is null or queue_request <= $4)
-			and (queued or unread && $3::text[] or queue_request is not null)`,
-		[]any{repo.full, numbers, windowNames(mergewindow.UnreadQueue), answered}
-	if !everyPull {
-		others, args = `update pull_request_window_facts set unread = `+unreadEdit("$3", "'{}'")+`
-			where repo = $1 and not (number = any($2::integer[])) and queued`,
-			[]any{repo.full, numbers, windowNames(mergewindow.UnreadQueue)}
-	}
-	if _, err := tx.Exec(ctx, others, args...); err != nil {
-		return read, err
-	}
-	if everyPull {
-		// GitHub answered the queue read. Release the failed-read delay even for a newer
-		// hint that this read cannot answer. Its queue_request remains pending.
-		if _, err := tx.Exec(ctx, `
-			update pull_request_window_facts set queue_retry_at = null
-			where repo = $1 and queue_retry_at is not null`, repo.full); err != nil {
-			return read, err
-		}
-	}
-	for _, head := range groups {
-		if _, err := tx.Exec(ctx, `
-			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
-			on conflict (repo, head_sha) do nothing`, repo.full, head, read.base); err != nil {
-			return read, err
-		}
-	}
-	if everyHead {
-		if _, err := tx.Exec(ctx, `
-			update merge_window_merge_groups set destroyed_at = $3
-			where repo = $1 and destroyed_at is null and not (head_sha = any($2::text[])) and received_at < $3::timestamptz - interval '1 hour'`,
-			repo.full, groups, read.started); err != nil {
-			return read, err
-		}
-	}
-	if _, err := tx.Exec(ctx, `
-		delete from merge_window_merge_groups where repo = $1 and destroyed_at < $2::timestamptz - $3::interval`,
-		repo.full, read.started, windowReplayHorizon); err != nil {
-		return read, err
-	}
-	return read, tx.Commit(ctx)
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the

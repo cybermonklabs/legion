@@ -6,7 +6,10 @@
 --   head_sha      the merge group's commit.
 --   head_ref      its gh-readonly-queue branch; empty where the reconcile read the group from a
 --                 queue entry, which names no branch.
---   base_sha      the default branch's commit the group was made on.
+--   base_sha      the default branch's commit the group was made on, as its checks_requested
+--                 event names it; a group the reconcile recorded from a queue entry holds the
+--                 default branch's head at that read instead, since the read does not ask for
+--                 the entry's own base. Nothing reads it yet.
 --   received_at   when Dispatch first recorded it.
 --   destroyed_at  when GitHub's destroyed event reached Dispatch, or when the reconcile found no
 --                 queue entry heading the group an hour after it was recorded; null while the

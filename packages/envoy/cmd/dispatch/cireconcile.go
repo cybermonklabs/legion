@@ -175,7 +175,7 @@ func (r *windowCIRecords) bind() (*cistore.Reader, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.reader == nil || r.conn != conn {
-		reader, err := cistore.OpenReader(conn, js, logging.New("merge-window"))
+		reader, err := cistore.OpenReader(conn, js)
 		if err != nil {
 			return nil, err
 		}

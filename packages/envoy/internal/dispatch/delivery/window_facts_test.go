@@ -20,17 +20,21 @@ import (
 )
 
 // windowRows is every row of the window's facts, reviews and merge groups, one line each and
-// sorted, without their timestamps: what a test compares after each write.
+// sorted, without their timestamps: what a test compares after each write. A facts row shows the
+// number of the queue move waiting for a queue read (queue_request), and a review a writers-only
+// read answered ends "writer".
 func windowRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
 		select 'facts head=' || f.head_sha || ' draft=' || coalesce(f.draft::text, '<nil>') || ' queued=' || f.queued::text
+			|| ' request=' || coalesce(f.queue_request::text, '<nil>')
 			|| ' failed=[' || coalesce(array_to_string(c.failed_checks, ' '), '') || '] checks=' || coalesce(c.head_sha, '')
 			|| ' stack=' || f.stack_head || '/' || f.stack_base || ':' || coalesce(f.stack_number::text, '<nil>') || '/' || coalesce(f.stack_base_ref, '<nil>')
 			|| ' unread=[' || array_to_string(f.unread, ' ') || ']'
 		from pull_request_window_facts f
 		left join pull_request_window_checks c on (c.repo, c.number, c.head_sha) = (f.repo, f.number, f.head_sha)
-		union all select 'review ' || reviewer || ' ' || review_id || ' ' || state || ' ' || commit_sha from pull_request_reviews
+		union all select 'review ' || reviewer || ' ' || review_id || ' ' || state || ' ' || commit_sha
+			|| case when write_access then ' writer' else '' end from pull_request_reviews
 		union all select 'group ' || head_sha || ' ' || head_ref || ' ' || base_sha || case when destroyed_at is null then '' else ' destroyed' end
 			from merge_window_merge_groups
 		order by 1`)
@@ -176,8 +180,12 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 	}
 }
 
-// An older pull_request event must not move the head back. Queue webhooks are hints:
-// whatever GitHub's updated_at says, neither webhook order establishes membership.
+// An older pull_request event must not move the head back, and a push asks for a read of the
+// queue only of a row that waits for one: GitHub takes a pushed pull request out of the queue, so
+// a push to a row neither queued nor waiting changes nothing the window holds of the queue. Queue
+// webhooks are hints: in whatever order and with whatever updated_at GitHub delivers them, or with
+// none, a queue move never sets queued, and each takes the next queue request, which a read of
+// the queue answers.
 func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 	t.Parallel()
 	const early, middle, late = "2026-01-01T00:00:00Z", "2026-01-01T00:02:00Z", "2026-01-01T00:05:00Z"
@@ -186,27 +194,21 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 		events []map[string]any
 		want   string
 	}{
-		{"an enqueue, then a dequeue delivered late",
-			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1", "updated_at": early}},
-			"head=h1 queued=false"},
-		{"a dequeue, then an enqueue delivered late",
-			[]map[string]any{{"action": "dequeued", "head_sha": "h1", "updated_at": late}, {"action": "enqueued", "head_sha": "h1", "updated_at": early}},
-			"head=h1 queued=false"},
 		{"a push to h2, then the push to h1 delivered late",
 			[]map[string]any{{"action": "synchronize", "head_sha": "h2", "updated_at": late}, {"action": "synchronize", "head_sha": "h1", "updated_at": early}},
-			"head=h2 queued=false"},
-		{"an enqueue, then a dequeue of the same time",
-			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": early}, {"action": "dequeued", "head_sha": "h1", "updated_at": early}},
-			"head=h1 queued=false"},
-		{"an enqueue, then a dequeue with no time",
-			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1"}},
-			"head=h1 queued=false"},
-		{"an enqueue, a newer label, then the dequeue between them delivered late",
-			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": early}, {"action": "labeled", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1", "updated_at": middle}},
-			"head=h1 queued=false"},
-		{"a dequeue, a newer label, then the enqueue between them delivered late",
-			[]map[string]any{{"action": "dequeued", "head_sha": "h1", "updated_at": early}, {"action": "labeled", "head_sha": "h1", "updated_at": late}, {"action": "enqueued", "head_sha": "h1", "updated_at": middle}},
-			"head=h1 queued=false"},
+			"head=h2 queued=false request=<nil>"},
+		{"an enqueue, then a push while the queue read is due",
+			[]map[string]any{{"action": "enqueued", "head_sha": "h1", "updated_at": early}, {"action": "synchronize", "head_sha": "h2", "updated_at": late}},
+			"head=h2 queued=false request=2"},
+		{"queue moves never set queued, in any order and at any time",
+			[]map[string]any{
+				{"action": "enqueued", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1", "updated_at": early},
+				{"action": "dequeued", "head_sha": "h1", "updated_at": late}, {"action": "enqueued", "head_sha": "h1", "updated_at": early},
+				{"action": "dequeued", "head_sha": "h1", "updated_at": early}, {"action": "dequeued", "head_sha": "h1"},
+				{"action": "labeled", "head_sha": "h1", "updated_at": late}, {"action": "dequeued", "head_sha": "h1", "updated_at": middle},
+				{"action": "enqueued", "head_sha": "h1", "updated_at": middle},
+			},
+			"head=h1 queued=false request=8"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -216,7 +218,9 @@ func TestALatePullRequestEventDoesNotMoveTheFactsBack(t *testing.T) {
 				recordWindowPayload(t, ctx, pool, event)
 			}
 			var got string
-			if err := pool.QueryRow(ctx, `select 'head=' || head_sha || ' queued=' || queued::text from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&got); err != nil {
+			if err := pool.QueryRow(ctx, `
+				select 'head=' || head_sha || ' queued=' || queued::text || ' request=' || coalesce(queue_request::text, '<nil>')
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
 			if got != row.want {

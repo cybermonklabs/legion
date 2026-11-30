@@ -221,10 +221,11 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	}
 }
 
-// Every subject but a pull request's own, its review's and its checks', a merge group's, a workflow
-// run's and a push of a branch's is acknowledged on its subject alone, with no decode: a comment and
-// a mention on a pull request, an issue, a push of a tag and a job event. The pull request's own
-// message is decoded, once.
+// With the merge window off, every subject but a pull request's own, a workflow run's and a push
+// of a branch's is acknowledged on its subject alone, with no decode: a comment, a mention, a
+// review and the checks of a pull request, a merge group, an issue, a push of a tag and a job
+// event. The pull request's own message is decoded, once. (A window repository's review, checks
+// and merge group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -241,7 +242,7 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
-	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
+	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "pr.7.checks", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
 		publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", kind), payload)
 	}
 	awaitAcknowledged(t, natsClient)

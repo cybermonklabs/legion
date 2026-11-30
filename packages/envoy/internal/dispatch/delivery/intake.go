@@ -194,25 +194,20 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
 		}
 	}
+	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
-	window := len(in.windowRepos) != 0
 	switch kind {
 	case "pr":
 		handle = in.handlePullRequestEnvelope
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
+		err = in.handlePushEnvelope(ctx, payload)
 	case "review", "checks", "merge_group":
-		if !window {
-			return false, nil
-		}
 	default:
 		return false, nil
 	}
-	payload := flatPayload(fields)
-	if kind == "push" {
-		err = in.handlePushEnvelope(ctx, payload)
-	} else if handle != nil {
+	if handle != nil {
 		var wrote bool
 		wrote, err = handle(ctx, settings, payload)
 		if wrote {
@@ -220,7 +215,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		}
 		handled = settings != nil
 	}
-	if window {
+	if len(in.windowRepos) != 0 {
 		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)

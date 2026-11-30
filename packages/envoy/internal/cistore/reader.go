@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time: it
@@ -17,9 +16,9 @@ import (
 // (delivery.WindowReconcile).
 type Reader struct{ bucket bus.KeyValue }
 
-// OpenReader binds the CI record bucket on conn and js. The logger is the one a Writer's caller
-// passes (OpenWriter); a read logs nothing of its own, and answers its failures instead.
-func OpenReader(conn *nats.Conn, js nats.JetStreamContext, _ *logging.Logger) (*Reader, error) {
+// OpenReader binds the CI record bucket on conn and js. A read logs nothing of its own, and
+// answers its failures instead.
+func OpenReader(conn *nats.Conn, js nats.JetStreamContext) (*Reader, error) {
 	bucket, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
 	if err != nil {
 		return nil, err
