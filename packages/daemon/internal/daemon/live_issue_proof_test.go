@@ -430,12 +430,13 @@ func (c *liveClaimant) startTurn(prompt string) {
 
 // endTurn reports that no work is running in the background, then sends agent_end. A turn that
 // answers a prompt also sends its result (shimwire.PromptResult) to retire the task. It waits
-// for the daemon to record the claim idle.
+// for the daemon to record the claim idle. A report the daemon refuses is logged, as the plugin
+// logs one (daemon.reportActivity).
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
 	if err := c.p.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
-		t.Fatalf("%v", err)
+		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
 	}
 	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {

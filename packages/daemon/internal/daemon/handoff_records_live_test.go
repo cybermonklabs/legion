@@ -1011,7 +1011,8 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn reports that no background work remains before ending the running turn.
+// endTurn reports that no background work remains before ending the running turn. A report the
+// daemon refuses is logged, as the plugin logs one (daemon.reportActivity).
 func (c *handoffClaimant) endTurn() {
 	c.mu.Lock()
 	running := c.turn
@@ -1023,7 +1024,7 @@ func (c *handoffClaimant) endTurn() {
 		if c.sh.ending() {
 			return
 		}
-		c.r.t.Errorf("%v", err)
+		c.r.t.Logf("the turn-end report of %s was not sent: %v", c.token, err)
 	}
 	c.mu.Lock()
 	c.turn = false

@@ -1498,7 +1498,9 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. Post it
 // before agent_end so the daemon does not hold a task that adopts the shared working copy while
-// it waits for the finished turn's report.
+// it waits for the finished turn's report. The report is best effort, as the plugin's is
+// (packages/pi-shared/src/session-activity.ts): the daemon refuses it once it no longer holds the
+// claim, as after the issue's close, so a fake agent logs a refusal and fails nothing on it.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
