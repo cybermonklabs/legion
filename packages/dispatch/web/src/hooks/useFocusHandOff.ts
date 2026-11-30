@@ -76,7 +76,14 @@ export function useFormFocusHandOff(
   return useCallback(
     (element: HTMLElement | null) => {
       if (element === null) return undefined;
-      const press = () => pressHeld.start(true, (into) => element.contains(into));
+      // A `pointerdown` reaches this listener after the document's, so a watch started here does
+      // not know of that press, and Safari's walk at its `mousedown` ends it. A live hold saw the
+      // press at the document and keeps through the walk, so the `pointerdown` leaves it be, and
+      // the press's `click`, after the walk, starts the next hold.
+      const press = (event: Event) => {
+        if (event.type === "pointerdown" && pressHeld.held() !== undefined) return;
+        pressHeld.start(true, (into) => element.contains(into));
+      };
       const listening = new AbortController();
       for (const type of ["pointerdown", "click"] as const) {
         element.addEventListener(type, press, { capture: true, signal: listening.signal });

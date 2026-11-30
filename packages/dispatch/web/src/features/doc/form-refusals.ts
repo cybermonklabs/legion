@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { ArtifactApproval } from "../../api/types";
-import { focusIsLoose, focusOnDocument, watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -235,7 +235,7 @@ export function takeFormRefusalReason(key: string): boolean {
  */
 function focusIsFreeFor(root: Element | null, press: FormRefusalPress): boolean {
   const active = document.activeElement;
-  if (!focusOnDocument() && root?.contains(active) === true) return true;
+  if (root?.contains(active) === true) return true;
   if (watched?.at !== press.at || watched.moved) return false;
   return focusIsLoose(root) || (active !== null && watched.inSurface(active));
 }

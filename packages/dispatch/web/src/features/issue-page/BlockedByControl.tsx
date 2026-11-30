@@ -91,12 +91,13 @@ export function BlockedByControl({
   // The reader's own act closes the editor - Cancel, Escape, or a save of theirs that lands - and
   // the focus goes back to that control where it was inside the editor as it closed, or after a
   // press of the reader's in the editor, where Safari's pointer press of Cancel or Save leaves it:
-  // on the page's main element or the nearest element above the editor with a `tabindex`, or on
-  // the page's body where there is none (`useFormFocusHandOff`). While the save is out Save and
-  // Cancel are held (`aria-disabled`), never disabled, so the focus stays where the press left it
-  // until it lands unless the reader moves it. A focus that the reader has moved out of the editor
-  // by then stays where it is: one on another control, and one on the page's body that a live
-  // update left there after taking away the control they moved to, which no act of theirs caused.
+  // on the page's body at a desktop width, where Details stands in the margin and nothing above
+  // the editor takes a mouse focus, and on Details' sheet on a phone (`useFormFocusHandOff`).
+  // While the save is out Save and Cancel are held (`aria-disabled`), never disabled, so the focus
+  // stays where the press left it until it lands unless the reader moves it. A focus that the
+  // reader has moved out of the editor by then stays where it is: one on another control, and one
+  // on the page's body that a live update left there after taking away the control they moved to,
+  // which no act of theirs caused.
   // The hand-on passes over a control that takes no press (`usableControl`), read once the close
   // is drawn: on a closed issue the row draws no control, so the focus goes to the first issue the
   // row waits on, and where it waits on none, to `focusFallback`.

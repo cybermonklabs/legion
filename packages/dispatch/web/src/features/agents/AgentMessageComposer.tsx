@@ -225,12 +225,13 @@ export function AgentMessageComposer({
   // That wait is the whole latency of `GET /issues`, and a reader who has roved on in the
   // meantime keeps where they went: focus is the list's to take only while it is still where the
   // open left it - on the row, where `i` was pressed or where Safari's press of the toggle puts
-  // it, or on the toggle a press focused (`focusOnOpen={false}`) - and the reader has not moved it
-  // since the open (`opened`, `useLeavingWatch`). The places the open leaves the focus in are the
-  // row itself, not the controls inside it (the session's other sends among them), the toggle,
-  // and the list's own panel, which is portalled out of the row and found through the toggle
-  // (`issuePanelOf`). The list takes the focus once per open, and ends the watch as it does, so a
-  // refetch behind the reader never pulls them back either.
+  // it, on the toggle a press focused (`focusOnOpen={false}`), or on the document, where no
+  // control holds it - and the reader has not moved it since the open (`opened`,
+  // `useLeavingWatch`). The places the open leaves the focus in are the row itself, not the
+  // controls inside it (the session's other sends among them), the toggle, and the list's own
+  // panel, which is portalled out of the row and found through the toggle (`issuePanelOf`). The
+  // list takes the focus once per open, and ends the watch as it does, so a refetch behind the
+  // reader never pulls them back either.
   const opened = useLeavingWatch();
   useEffect(() => {
     if (!issuePickerOpen) {

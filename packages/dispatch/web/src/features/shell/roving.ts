@@ -13,11 +13,12 @@ export function focusOnDocument(): boolean {
 }
 
 /** Whether nothing holds the focus that `place` is to keep from it: it is on nothing, on the page
- *  itself, or on an element that holds `place`, which no reader put there. The app focuses its
- *  main element at each page change but the first (`app.tsx`), so a page opened by a link starts
- *  with the focus there. And Safari's pointer press of a button, which takes no focus there,
- *  focuses the first element above it that takes a mouse focus: the main element, or a closer one
- *  with a `tabindex`, and the page itself only where there is none (`watchFocusLeaving`). */
+ *  itself, or on an element that holds `place`, where no move of the reader's away from `place`
+ *  put it. The app focuses its main element at each page change but the first (`app.tsx`), so a
+ *  page opened by a link starts with the focus there. And Safari's pointer press of a control
+ *  inside `place`, which takes no focus there, focuses the first element above it that takes a
+ *  mouse focus: the main element, or a closer one with a `tabindex`, and the page itself only
+ *  where there is none (`watchFocusLeaving`). */
 export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
 }
