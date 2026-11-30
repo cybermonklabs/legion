@@ -325,11 +325,18 @@ func (r *operatorRig) connectOperator(t *testing.T, reader natscred.TokenReader)
 	return connectService(t, r.cluster.URL(), reader, natsgrant.OperatorInbox)
 }
 
-// connectService connects a service to url through reader, its inboxes under inbox ("" for
-// nats.go's own).
+// connectService connects a service to url through reader as the user service (natscred.Service),
+// its inboxes under inbox ("" for nats.go's own).
 func connectService(t *testing.T, url string, reader natscred.TokenReader, inbox string) *operatorConn {
 	t.Helper()
 	option, _ := natscred.Service(reader)
+	return connectWith(t, url, option, inbox)
+}
+
+// connectWith connects a client to url with option, the credential it presents at each CONNECT,
+// its inboxes under inbox ("" for nats.go's own).
+func connectWith(t *testing.T, url string, option nats.Option, inbox string) *operatorConn {
+	t.Helper()
 	o := &operatorConn{errs: &serverErrors{}, disconnected: make(chan struct{}, 16), reconnected: make(chan struct{}, 16)}
 	signal := func(ch chan struct{}) {
 		select {
