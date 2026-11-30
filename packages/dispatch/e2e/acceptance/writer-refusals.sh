@@ -178,11 +178,43 @@
 #                                                       mark and no daemon_proven row of the project,
 #                                                       and both counts as before it
 #                 marks-unchanged                       the same publication again: the same
+#   text        c-text (plan.md R10 and Departure D2): reads every command's --help from
+#               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
+#               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
+#               packages/envoy/cmd/dispatch/README.md outside its "Database migrations" section
+#               (skipping removed-settings lists and printing each skipped line),
+#               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
+#               Reads cybermonklabs/legion#6279's state at run time (exempting only
+#               components.x-refusal-codes.BROWSER_SIGN_IN_REQUIRED of dispatch-openapi-v2.json
+#               while OPEN). Prints every hit with its source, entry and line:
+#                 base-token-<id>, token-<id>           six bare tokens (three codes in all nine
+#                                                       sources; DISPATCH_LEGION_STATUS_SCOPE,
+#                                                       \bR26\b and `lets through` in the six
+#                                                       non-doc sources), each asserted at 51af16d8
+#                 base-sentence-<nn>, sentence-<nn>     each base sentence in
+#                                                       writer-refusals-text.tsv, asserted at its
+#                                                       51af16d8 path:line and searched in all nine
+#                                                       sources
+#                 help-{artifact-rename,accept-suggestion,reject-suggestion,reopen-comment}
+#                                                       the four new commands' --help exits 0 and
+#                                                       names its flags
+#                 cli-close-include-children            dispatch issue-update --status done
+#                                                       --include-children closes root and child
+#                 cli-refuse-include-and-unlink         refuses --include-children --unlink-children,
+#                                                       event count unchanged
+#                 cli-refuse-cascade-no-status          refuses --include-children with no status,
+#                                                       event count unchanged
+#                 cli-refuse-cascade-other-field        refuses --title beside --include-children,
+#                                                       event count unchanged
 #
 # Output:
 #   PASS: <section>/<row>
 #   FAIL: <section>/<row>: <status> <code> <message>
 #   DIFF: kept/openapi-compare: <ok|FAIL> <difference>
+#   INFO: text/pr-6279: state=<OPEN|CLOSED|MERGED>
+#   EXEMPT: text/openapi-v2: <path> (PR #6279 state=OPEN)
+#   SKIPPED: text/<source>:<lineno>: <line>
+#   HIT: text/<row>: source=<source> entry=<entry> line=<loc>: <line>
 #   <section>: <n> rows, <f> failed
 #
 # A failed row does not stop the section; exit is 1 when any row failed, 0 when every row passed,
@@ -210,6 +242,8 @@ sections:
                 refused and then admitted
   setting       the removed status-scope setting refuses the server's boot, and a daemon's
                 publication writes no role-holder mark
+  text          no text names a removed refusal, the four new commands have help, and issue-update
+                sends close with --include-children while keeping its three other cascade refusals
 USAGE
 }
 
@@ -220,7 +254,7 @@ fi
 
 readonly section="$1"
 case "$section" in
-  close | close-rule | spec | tree | person-scope | own-post | reads | kept | setting) ;;
+  close | close-rule | spec | tree | person-scope | own-post | reads | kept | setting | text) ;;
   *)
     printf 'unknown section: %s\n' "$section" >&2
     usage
@@ -2871,6 +2905,429 @@ run_setting() {
   setting_publication marks-unchanged "$before"
 }
 
+# --- section: text -------------------------------------------------------------------------------
+
+run_text() {
+  require_commands gh awk grep
+
+  local sentence_file="$script_dir/writer-refusals-text.tsv"
+  [[ -r "$sentence_file" ]] || fixture_fail "read sentence list" "missing ${sentence_file}"
+
+  # Departure D2: read cybermonklabs/legion#6279's state at run time and print it.
+  local pr_6279_state
+  pr_6279_state="$(gh pr view 6279 -R cybermonklabs/legion --json state --jq .state 2>"$work/gh.err")" ||
+    fixture_fail "read cybermonklabs/legion#6279 state" "$(<"$work/gh.err")"
+  [[ -n "$pr_6279_state" ]] || fixture_fail "read cybermonklabs/legion#6279 state" "empty state"
+  printf 'INFO: text/pr-6279: state=%s\n' "$pr_6279_state"
+
+  # Collect every source into $work/text-sources/<source>.tsv as `<location><TAB><text>`.
+  local src_dir="$work/text-sources"
+  mkdir -p "$src_dir"
+
+  # 1. help: `dispatch --help` and `<cmd> --help` for every command it lists.
+  cli --help >"$work/help-root.txt" 2>&1 ||
+    fixture_fail "dispatch --help" "$(<"$work/help-root.txt")"
+  awk -v p="dispatch --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
+    "$work/help-root.txt" >"$src_dir/help.tsv"
+  local -a help_cmds=()
+  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\)  .*/\1/p' "$work/help-root.txt")
+  ((${#help_cmds[@]} > 0)) || fixture_fail "list dispatch commands" "dispatch --help listed 0 commands"
+  local help_cmd
+  for help_cmd in "${help_cmds[@]}"; do
+    cli "$help_cmd" --help >"$work/help-cmd.txt" 2>&1 ||
+      fixture_fail "dispatch ${help_cmd} --help" "$(<"$work/help-cmd.txt")"
+    awk -v p="dispatch ${help_cmd} --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
+      "$work/help-cmd.txt" >>"$src_dir/help.tsv"
+  done
+
+  # 2. claim: `dispatch claim` (and release) on a Legion-labelled issue of this run's project.
+  make_issue
+  local claim_issue="$plain_issue"
+  person_send PATCH "/api/v1/issues/${claim_issue}" '{"labels":["legion"]}'
+  fixture_want_status 200 "add legion label to ${claim_issue}"
+  cli claim --issue "$claim_issue" >"$work/claim-take.txt" 2>&1 ||
+    fixture_fail "dispatch claim ${claim_issue}" "$(<"$work/claim-take.txt")"
+  cli claim --issue "$claim_issue" --release >"$work/claim-release.txt" 2>&1 ||
+    fixture_fail "dispatch claim --release ${claim_issue}" "$(<"$work/claim-release.txt")"
+  awk -v p="dispatch claim" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
+    "$work/claim-take.txt" >"$src_dir/claim.tsv"
+  awk -v p="dispatch claim --release" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
+    "$work/claim-release.txt" >>"$src_dir/claim.tsv"
+
+  # 3. api-v1: decoded GET /api/v1 of the running stack.
+  get "/api/v1"
+  fixture_want_status 200 "GET /api/v1"
+  jq -r '
+    ("docs\t" + ((.docs // "") | gsub("[\r\n\t]+"; " "))),
+    (.routes[] | "\(.method) \(.path)\t" + ((.description // "") | gsub("[\r\n\t]+"; " ")))
+  ' "$work/body" >"$src_dir/api-v1.tsv" 2>"$work/jq" ||
+    fixture_fail "decode GET /api/v1" "$(<"$work/jq")"
+  [[ -s "$src_dir/api-v1.tsv" ]] || fixture_fail "decode GET /api/v1" "no routes decoded"
+
+  # 4. api-v2: decoded GET /api/v2 of the running stack.
+  get "/api/v2"
+  fixture_want_status 200 "GET /api/v2"
+  jq -r '
+    ("docs\t" + ((.docs // "") | gsub("[\r\n\t]+"; " "))),
+    (.items[] | "\(.method) \(.path)\t" + ((.description // "") | gsub("[\r\n\t]+"; " ")))
+  ' "$work/body" >"$src_dir/api-v2.tsv" 2>"$work/jq" ||
+    fixture_fail "decode GET /api/v2" "$(<"$work/jq")"
+  [[ -s "$src_dir/api-v2.tsv" ]] || fixture_fail "decode GET /api/v2" "no routes decoded"
+
+  # 5 & 6. openapi-v1 and openapi-v2: decoded keys and string values from this tree's documents.
+  local openapi_flatten_filter='
+    def walk_lines($p):
+      if type == "object" then
+        to_entries[]
+        | ($p + (if $p == "" then "" else "." end) + .key) as $np
+        | ($np + "\t" + (.key | gsub("[\r\n\t]+"; " "))),
+          (.value | walk_lines($np))
+      elif type == "array" then
+        . as $a | range(0; length) | . as $i | $a[$i] | walk_lines($p + "[" + ($i | tostring) + "]")
+      elif type == "string" then
+        $p + "\t" + (gsub("[\r\n\t]+"; " "))
+      else empty
+      end;
+    (if $exempt == "1" then del(.components["x-refusal-codes"]["BROWSER_SIGN_IN_REQUIRED"]) else . end)
+    | walk_lines("")
+  '
+  local oa1="$repo_root/${openapi_documents[0]}" oa2="$repo_root/${openapi_documents[1]}"
+  [[ -s "$oa1" ]] || fixture_fail "read ${oa1}" "no such file"
+  [[ -s "$oa2" ]] || fixture_fail "read ${oa2}" "no such file"
+  jq -r --arg exempt 0 "$openapi_flatten_filter" "$oa1" >"$src_dir/openapi-v1.tsv" 2>"$work/jq" ||
+    fixture_fail "decode ${oa1}" "$(<"$work/jq")"
+  local exempt_v2_browser=0
+  if [[ "$pr_6279_state" == "OPEN" ]] &&
+    jq -e '.components["x-refusal-codes"]["BROWSER_SIGN_IN_REQUIRED"] != null' "$oa2" >/dev/null 2>&1; then
+    exempt_v2_browser=1
+    printf 'EXEMPT: text/openapi-v2: components.x-refusal-codes.BROWSER_SIGN_IN_REQUIRED (PR #6279 state=%s)\n' \
+      "$pr_6279_state"
+  fi
+  jq -r --arg exempt "$exempt_v2_browser" "$openapi_flatten_filter" "$oa2" \
+    >"$src_dir/openapi-v2.tsv" 2>"$work/jq" ||
+    fixture_fail "decode ${oa2}" "$(<"$work/jq")"
+
+  # 7-9. Markdown docs: dispatch README (outside "Database migrations"), infra README, broker concepts.
+  # Lists of removed settings are skipped by heading/paragraph and every skipped line is printed.
+  local -a doc_specs=(
+    "dispatch-readme|packages/envoy/cmd/dispatch/README.md|1"
+    "infra-readme|packages/envoy/infra/README.md|0"
+    "broker-concepts|docs/site/src/content/docs/broker/concepts.md|0"
+  )
+  local doc_spec doc_src doc_rel doc_skip_mig doc_path awk_rc skipped_line
+  for doc_spec in "${doc_specs[@]}"; do
+    IFS='|' read -r doc_src doc_rel doc_skip_mig <<<"$doc_spec"
+    doc_path="$repo_root/$doc_rel"
+    [[ -s "$doc_path" ]] || fixture_fail "read ${doc_path}" "no such file"
+    : >"$work/skipped-${doc_src}.txt"
+    awk_rc=0
+    awk -v rel="$doc_rel" -v skip_mig="$doc_skip_mig" -v skip_out="$work/skipped-${doc_src}.txt" '
+      BEGIN {
+        found_mig = 0
+        in_mig = 0
+        in_rem_h = 0
+        rem_level = 0
+        in_rem_p = 0
+      }
+      {
+        if (skip_mig == 1 && $0 ~ /^## Database migrations[[:space:]]*$/) {
+          found_mig = 1
+          in_mig = 1
+          next
+        }
+        if (in_mig == 1) {
+          if ($0 ~ /^##? [^#]/) {
+            in_mig = 0
+          } else {
+            next
+          }
+        }
+        if (in_rem_h == 1) {
+          if ($0 ~ /^#+ /) {
+            match($0, /^#+/)
+            if (RLENGTH <= rem_level) {
+              in_rem_h = 0
+            }
+          }
+          if (in_rem_h == 1) {
+            printf "%d: %s\n", NR, $0 >> skip_out
+            next
+          }
+        }
+        if ($0 ~ /^#+[[:space:]]+[Rr]emoved [Ss]ettings/) {
+          match($0, /^#+/)
+          rem_level = RLENGTH
+          in_rem_h = 1
+          printf "%d: %s\n", NR, $0 >> skip_out
+          next
+        }
+        if (in_rem_p == 1) {
+          if ($0 ~ /^[[:space:]]*$/) {
+            in_rem_p = 0
+          } else {
+            printf "%d: %s\n", NR, $0 >> skip_out
+            next
+          }
+        }
+        if ($0 ~ /^`DISPATCH_[A-Z0-9_]+`.* are removed:[[:space:]]*$/) {
+          in_rem_p = 1
+          printf "%d: %s\n", NR, $0 >> skip_out
+          next
+        }
+        line = $0
+        gsub(/\t/, " ", line)
+        printf "%s:%d\t%s\n", rel, NR, line
+      }
+      END {
+        if (skip_mig == 1 && found_mig == 0) {
+          exit 4
+        }
+      }
+    ' "$doc_path" >"$src_dir/${doc_src}.tsv" || awk_rc=$?
+    if ((awk_rc == 4)); then
+      fixture_fail "locate Database migrations heading in ${doc_path}" "heading not found"
+    elif ((awk_rc != 0)); then
+      fixture_fail "filter ${doc_path}" "awk exited ${awk_rc}"
+    fi
+    while IFS= read -r skipped_line; do
+      printf 'SKIPPED: text/%s:%s\n' "$doc_src" "$skipped_line"
+    done <"$work/skipped-${doc_src}.txt"
+  done
+
+  # Cache `git show 51af16d8:<path>` reads under $work/base-files for base-existence assertions.
+  local base_cache="$work/base-files"
+  mkdir -p "$base_cache"
+  local -A base_file_map=()
+  local base_seq=0
+
+  local -a non_doc_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2)
+  local -a all_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2 dispatch-readme infra-readme broker-concepts)
+
+  # List 1: six bare tokens. The three refusal codes are searched in all nine sources; the other
+  # three tokens are searched only in the six non-doc sources.
+  local -a bare_tokens=(
+    $'document-writer-not-architect\tF\tDOCUMENT_WRITER_NOT_ARCHITECT\tDOCUMENT_WRITER_NOT_ARCHITECT\tpackages/contracts/schemas/dispatch-openapi.json\tall'
+    $'legion-status-scope-required\tF\tLEGION_STATUS_SCOPE_REQUIRED\tLEGION_STATUS_SCOPE_REQUIRED\tpackages/contracts/schemas/dispatch-openapi.json\tall'
+    $'browser-sign-in-required\tF\tBROWSER_SIGN_IN_REQUIRED\tBROWSER_SIGN_IN_REQUIRED\tpackages/contracts/schemas/dispatch-openapi.json\tall'
+    $'dispatch-legion-status-scope\tF\tDISPATCH_LEGION_STATUS_SCOPE\tDISPATCH_LEGION_STATUS_SCOPE\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
+    $'r26\tE\t(^|[^[:alnum:]_])R26([^[:alnum:]_]|$)\t\\bR26\\b\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
+    $'lets-through\tF\tlets through\tlets through\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
+  )
+  local tok_spec tok_slug tok_mode tok_pat tok_label tok_base_path tok_scope cached_base
+  local search_src hit_loc hit_text hits first_hit clean_hit
+  local -a target_sources=()
+  for tok_spec in "${bare_tokens[@]}"; do
+    IFS=$'\t' read -r tok_slug tok_mode tok_pat tok_label tok_base_path tok_scope <<<"$tok_spec"
+    if [[ -z "${base_file_map[$tok_base_path]:-}" ]]; then
+      base_seq=$((base_seq + 1))
+      cached_base="$base_cache/${base_seq}.txt"
+      git -C "$head_tree" show "${openapi_base_commit}:${tok_base_path}" >"$cached_base" 2>"$work/git" ||
+        fixture_fail "read ${tok_base_path} at ${openapi_base_commit} in ${head_tree}" "$(<"$work/git")"
+      base_file_map["$tok_base_path"]="$cached_base"
+    else
+      cached_base="${base_file_map[$tok_base_path]}"
+    fi
+
+    if [[ "$tok_mode" == "E" ]]; then
+      if grep -qE -- "$tok_pat" "$cached_base"; then
+        row_pass "base-token-${tok_slug}"
+      else
+        row_fail "base-token-${tok_slug}" "base" "BASE_MISS" \
+          "${tok_label} did not match ${openapi_base_commit}:${tok_base_path}"
+      fi
+    else
+      if grep -qF -- "$tok_pat" "$cached_base"; then
+        row_pass "base-token-${tok_slug}"
+      else
+        row_fail "base-token-${tok_slug}" "base" "BASE_MISS" \
+          "${tok_label} did not match ${openapi_base_commit}:${tok_base_path}"
+      fi
+    fi
+
+    if [[ "$tok_scope" == "all" ]]; then
+      target_sources=("${all_sources[@]}")
+    else
+      target_sources=("${non_doc_sources[@]}")
+    fi
+    hits=0
+    first_hit=""
+    for search_src in "${target_sources[@]}"; do
+      if [[ "$tok_mode" == "E" ]]; then
+        while IFS=$'\t' read -r hit_loc hit_text; do
+          [[ "$hit_text" =~ $tok_pat ]] || continue
+          hits=$((hits + 1))
+          clean_hit="$(printf '%s' "$hit_text" | sanitize_line)"
+          if [[ -z "$first_hit" ]]; then
+            first_hit="${search_src} (${hit_loc})"
+          fi
+          printf 'HIT: text/token-%s: source=%s entry=%s line=%s: %s\n' \
+            "$tok_slug" "$search_src" "$tok_label" "$hit_loc" "$clean_hit"
+        done < <(grep -E -- "$tok_pat" "$src_dir/${search_src}.tsv" || true)
+      else
+        while IFS=$'\t' read -r hit_loc hit_text; do
+          [[ "$hit_text" == *"$tok_pat"* ]] || continue
+          hits=$((hits + 1))
+          clean_hit="$(printf '%s' "$hit_text" | sanitize_line)"
+          if [[ -z "$first_hit" ]]; then
+            first_hit="${search_src} (${hit_loc})"
+          fi
+          printf 'HIT: text/token-%s: source=%s entry=%s line=%s: %s\n' \
+            "$tok_slug" "$search_src" "$tok_label" "$hit_loc" "$clean_hit"
+        done < <(grep -F -- "$tok_pat" "$src_dir/${search_src}.tsv" || true)
+      fi
+    done
+    if ((hits == 0)); then
+      row_pass "token-${tok_slug}"
+    else
+      row_fail "token-${tok_slug}" "text" "TEXT_HIT" \
+        "${hits} hit(s) for ${tok_label}; first in ${first_hit}"
+    fi
+  done
+
+  # List 2: base sentences from writer-refusals-text.tsv, each asserted at its 51af16d8 path:line
+  # and searched verbatim across all nine sources.
+  local s_idx=0 s_num s_src s_loc s_text s_path s_line base_line_text clean_entry
+  while IFS=$'\t' read -r s_src s_loc s_text; do
+    [[ -z "$s_src" || "$s_src" == \#* ]] && continue
+    [[ -n "$s_loc" && -n "$s_text" ]] ||
+      fixture_fail "parse ${sentence_file}" "malformed row: ${s_src}"
+    s_idx=$((s_idx + 1))
+    printf -v s_num '%02d' "$s_idx"
+    s_path="${s_loc%:*}"
+    s_line="${s_loc##*:}"
+    if [[ -z "${base_file_map[$s_path]:-}" ]]; then
+      base_seq=$((base_seq + 1))
+      cached_base="$base_cache/${base_seq}.txt"
+      git -C "$head_tree" show "${openapi_base_commit}:${s_path}" >"$cached_base" 2>"$work/git" ||
+        fixture_fail "read ${s_path} at ${openapi_base_commit} in ${head_tree}" "$(<"$work/git")"
+      base_file_map["$s_path"]="$cached_base"
+    else
+      cached_base="${base_file_map[$s_path]}"
+    fi
+
+    base_line_text="$(sed -n "${s_line}p" "$cached_base")"
+    if [[ "$base_line_text" == *"$s_text"* ]]; then
+      row_pass "base-sentence-${s_num}"
+    else
+      row_fail "base-sentence-${s_num}" "base" "BASE_MISS" \
+        "${s_loc} at ${openapi_base_commit} did not match: ${s_text}"
+    fi
+
+    hits=0
+    first_hit=""
+    clean_entry="$(printf '%s' "$s_text" | sanitize_line)"
+    for search_src in "${all_sources[@]}"; do
+      while IFS=$'\t' read -r hit_loc hit_text; do
+        [[ "$hit_text" == *"$s_text"* ]] || continue
+        hits=$((hits + 1))
+        clean_hit="$(printf '%s' "$hit_text" | sanitize_line)"
+        if [[ -z "$first_hit" ]]; then
+          first_hit="${search_src} (${hit_loc})"
+        fi
+        printf 'HIT: text/sentence-%s: source=%s entry=%s (%s) line=%s: %s\n' \
+          "$s_num" "$search_src" "$s_loc" "$clean_entry" "$hit_loc" "$clean_hit"
+      done < <(grep -F -- "$s_text" "$src_dir/${search_src}.tsv" || true)
+    done
+    if ((hits == 0)); then
+      row_pass "sentence-${s_num}"
+    else
+      row_fail "sentence-${s_num}" "text" "TEXT_HIT" \
+        "${hits} hit(s) for ${s_loc} (${clean_entry}); first in ${first_hit}"
+    fi
+  done <"$sentence_file"
+  ((s_idx > 0)) || fixture_fail "read ${sentence_file}" "0 entries loaded"
+
+  # Command rows: the four new commands' --help exit 0 and name their flags.
+  local -a new_help_specs=(
+    "artifact-rename|--issue --project --artifact --name"
+    "accept-suggestion|--comment"
+    "reject-suggestion|--comment"
+    "reopen-comment|--comment"
+  )
+  local help_spec new_cmd want_flags_str flag missing_flags rc row
+  local -a want_flags=()
+  for help_spec in "${new_help_specs[@]}"; do
+    IFS='|' read -r new_cmd want_flags_str <<<"$help_spec"
+    row="help-${new_cmd}"
+    rc=0
+    cli "$new_cmd" --help >"$work/out" 2>&1 || rc=$?
+    if ((rc != 0)); then
+      row_fail_cli "$row" "$rc"
+      continue
+    fi
+    missing_flags=""
+    read -ra want_flags <<<"$want_flags_str"
+    for flag in "${want_flags[@]}"; do
+      if ! grep -qE -- "(^|[[:space:]])${flag}([[:space:]]|\$)" "$work/out"; then
+        missing_flags="${missing_flags:+${missing_flags}, }${flag}"
+      fi
+    done
+    if [[ -n "$missing_flags" ]]; then
+      row_fail "$row" "exit=0" "MISSING_FLAGS" "help missing ${missing_flags}"
+    else
+      row_pass "$row"
+    fi
+  done
+
+  # Command row: `dispatch issue-update --issue <ROOT> --status done --include-children --reason`
+  # sends the close and closes both the issue and its child.
+  row="cli-close-include-children"
+  make_unmarked_tree 1
+  rc=0
+  cli issue-update --issue "$tree_root" --status 'done' --include-children \
+    --reason "Closing issue and child from CLI." >"$work/out" 2>&1 || rc=$?
+  if ((rc != 0)); then
+    row_fail_cli "$row" "$rc"
+  elif check_issue_status_and_actor "$row" "$tree_root" "done" &&
+       check_issue_status_and_actor "$row" "$tree_child" "done"; then
+    row_pass "$row"
+  fi
+
+  # Command rows: the three kept cascade refusals exit non-zero with their refusal and leave the
+  # issue's event count unchanged.
+  local -a cascade_refusals=(
+    "cli-refuse-include-and-unlink|include_children does not go with unlink_children|--status|backlog|--include-children|--unlink-children"
+    "cli-refuse-cascade-no-status|status is required with include_children|--include-children"
+    "cli-refuse-cascade-other-field|With include_children, give status alone|--status|backlog|--include-children|--title|Should not apply"
+  )
+  local cr_spec cr_row cr_want before_events after_events
+  local -a cr_parts=() cr_args=()
+  for cr_spec in "${cascade_refusals[@]}"; do
+    IFS='|' read -ra cr_parts <<<"$cr_spec"
+    cr_row="${cr_parts[0]}"
+    cr_want="${cr_parts[1]}"
+    cr_args=("${cr_parts[@]:2}")
+
+    make_issue
+    get "/api/v1/issues/${plain_issue}/events?limit=200"
+    fixture_want_status 200 "read events of ${plain_issue} before ${cr_row}"
+    before_events="$(jq -er 'length' "$work/body")" ||
+      fixture_fail "count events before ${cr_row}" "$(body)"
+
+    rc=0
+    cli issue-update --issue "$plain_issue" "${cr_args[@]}" >"$work/out" 2>&1 || rc=$?
+
+    get "/api/v1/issues/${plain_issue}/events?limit=200"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$cr_row"
+      continue
+    fi
+    after_events="$(jq -er 'length' "$work/body" 2>/dev/null || true)"
+
+    if ((rc == 0)); then
+      row_fail "$cr_row" "exit=0" "UNEXPECTED_OK" "command succeeded; want refusal (${cr_want})"
+    elif ! grep -qF -- "$cr_want" "$work/out"; then
+      row_fail "$cr_row" "exit=$rc" "WRONG_REFUSAL" \
+        "output missing '${cr_want}': $(sanitize_line <"$work/out")"
+    elif [[ "$after_events" != "$before_events" ]]; then
+      row_fail "$cr_row" "exit=$rc" "EVENTS_CHANGED" \
+        "${plain_issue} events=${after_events}, want ${before_events}"
+    else
+      row_pass "$cr_row"
+    fi
+  done
+}
+
 # --- dispatch ------------------------------------------------------------------------------------
 
 case "$section" in
@@ -2883,6 +3340,7 @@ case "$section" in
   reads)      run_reads ;;
   kept)       run_kept ;;
   setting)    run_setting ;;
+  text)       run_text ;;
 esac
 
 printf '%s: %d rows, %d failed\n' "$section" "$row_total" "$row_failed"
