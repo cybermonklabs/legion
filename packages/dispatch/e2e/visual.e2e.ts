@@ -76,6 +76,7 @@ import { fileURLToPath } from "node:url";
 import { type Browser, expect, test } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
+import { nextFrames } from "./frames";
 import {
   listedRequests,
   phoneShotRoutes,
@@ -185,6 +186,10 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     // is the gap between the two: a literal would drift against a corpus written now.
     await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + 60_000) });
     await page.goto(route.path(seed));
+    // Read the live context's pointer rather than the row's name. The layout uses this query.
+    const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))
+      ? page.viewportSize()
+      : null;
     for (const colorScheme of SCHEMES) {
       await page.emulateMedia({ colorScheme });
       // Before the shot, so no baseline is taken of a loading skeleton, a 404 or a page
@@ -196,8 +201,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       // assertion throws out of the `SCHEMES` loop, so a change that moved both schemes was
       // reported as one, and the reader fixed light, re-ran, and met dark the round after.
       // It also costs one screenshot on a failing row only, which a failing row can afford.
-      await expect.soft(page).toHaveScreenshot(`${route.name}-${colorScheme}.png`, {
-        fullPage: true,
+      const screenshotOptions = {
         // The one thing on these pages that is not the same twice and cannot be waited for:
         // the moment the page answered. A `<time>` carries the relative labels of the Inbox
         // and the Agents page, and the page's own clock is pinned above so each reads the
@@ -350,7 +354,25 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         // `e2e/review-routes.ts`.
         threshold: 0,
         maxDiffPixels: 20,
-      });
+      };
+      const name = `${route.name}-${colorScheme}.png`;
+      if (touchViewport === null) {
+        await expect.soft(page).toHaveScreenshot(name, { fullPage: true, ...screenshotOptions });
+        continue;
+      }
+
+      // Chromium's capture beyond the viewport lays the page out without touch emulation, so
+      // the page drawn for it loses `(any-pointer: coarse)` and the 44 px floor: every phone
+      // row of CI run 46419021218 lost it in light and dark, while the live page kept it. A shot
+      // that fits the viewport keeps touch on, so the viewport takes the whole page's height.
+      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      try {
+        await page.setViewportSize({ width: touchViewport.width, height });
+        await nextFrames(page);
+        await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
+      } finally {
+        await page.setViewportSize(touchViewport);
+      }
     }
     // The server answers the page's reads and live views itself, so a write it made while
     // answering one is outside what the guard stops; the Go test that holds those writes sends
