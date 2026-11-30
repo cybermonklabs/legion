@@ -324,6 +324,7 @@ func TestDocumentEditReadBackUnderABlockPreconditionIsTheSame(t *testing.T) {
 // shown here, and the document holds them`) is 119 characters, which leaves 1,879; for two blocks
 // it says `blocks` and is 120, which leaves 1,878. A cut that stops short of that place fails.
 func TestDocumentEditReadBackBoundIsCharactersNotBytes(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		blocks []string
