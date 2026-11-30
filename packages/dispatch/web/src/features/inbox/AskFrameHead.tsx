@@ -342,8 +342,11 @@ export function AskFrameHead({
       {!head.issueLine && head.trail === undefined ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[28rem]/askhead:order-last @max-[28rem]/askhead:basis-full">
           {!head.issueLine ? null : issueKey !== null ? (
+            // One line that wraps at its spaces and shows the first of its lines alone, so a title
+            // too long for the head ends after a whole word, its whole text the link's tooltip
+            // (the design's Part 5, 21.2 rule 4).
             <IssueUnit
-              className="min-w-0 flex-1 truncate"
+              className="min-w-0 flex-1 line-clamp-1 break-normal"
               issueKey={issueKey}
               status={row.issue?.status}
               title={row.issue?.title ?? issueKey}
