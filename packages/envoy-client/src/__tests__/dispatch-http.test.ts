@@ -574,7 +574,9 @@ describe("DispatchClient", () => {
   // A live text read sent again through `#send`'s wait-out path keeps `Dispatch-Asks: 1` on every
   // presentation and returns the `asks` member from the answer that lands.
   test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
-    const asks = [{ block_id: "q1", state: "answered", answered_by: "alice", answer: "Ship." }];
+    const asks = [
+      { block_id: "q1", state: "answered" as const, answered_by: "alice", answer: "Ship." },
+    ];
     const { fetchImpl, requests } = fakeFetch([
       new Response(JSON.stringify({ code: "OVERLOADED", error: "busy" }), {
         status: 429,
@@ -597,7 +599,7 @@ describe("DispatchClient", () => {
       "http://dispatch.test/",
       bearerCredential("secret"),
       fetchImpl,
-      { writeRetry: { pause: async () => {} } }
+      { writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} } }
     );
 
     const live = await client.docRead("artifact-1");
