@@ -1,4 +1,4 @@
-import { type ReactNode, useContext } from "react";
+import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
@@ -275,8 +275,9 @@ interface AskHeaderFacts {
   readonly askedAt: ReactNode;
   readonly attributes: Record<string, string>;
   /** The copy control, or nothing where this header draws none, with the class the place puts
-   *  on its button (`CopyRefButton`'s own `className`) to stand it where its layout needs it. */
-  readonly copy: (className?: string) => ReactNode;
+   *  on its button (`CopyRefButton`'s own `className`) to stand it where its layout needs it,
+   *  and the place's line for a failed copy's words (`useCopyControl`). */
+  readonly copy: (className: string, failureIn: Element | null) => ReactNode;
   readonly notch: ReactNode;
   /** Whether this header draws who asked, when, and the copy control: the card below a decision
    *  block draws all three, so the block's own header draws none of them. */
@@ -340,8 +341,10 @@ function askHeaderFacts(
   return {
     askedAt: ask === undefined ? null : <Timestamp at={ask.created_at} />,
     attributes,
-    copy: (className) =>
-      copied === undefined ? null : <CopyRefButton className={className} route={copied} />,
+    copy: (className, failureIn) =>
+      copied === undefined ? null : (
+        <CopyRefButton className={className} failureIn={failureIn} route={copied} />
+      ),
     notch,
     provenance,
     stateLabel,
@@ -391,6 +394,12 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  centred one by one, words of three sizes stood up to 2 px apart. */
 function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
   const author = ask?.author;
+  // A failed copy's words take the header's last row, under "Answered by" too.
+  const { copy, failureLine } = useCopyControl(
+    facts,
+    "@max-ask-block-line:self-start",
+    "basis-full order-last"
+  );
   return (
     <header
       className={`@container mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm ${textMutedOnSurfaceMuted}`}
@@ -430,11 +439,45 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
             </span>
           )}
         </span>
-        {facts.copy("@max-ask-block-line:self-start")}
+        {copy}
       </span>
       {trailing}
+      {failureLine}
     </header>
   );
+}
+
+/** The classes of a failed copy's line (`useCopyControl`): as wide as the header at most, its
+ *  words breaking anywhere, the reference among them, and out of the layout while empty. */
+const FAILURE_LINE = "text-xs whitespace-normal [overflow-wrap:anywhere] empty:hidden";
+
+/**
+ * A place's copy control (`copy`, with `className` on its button) and the line it draws a failed
+ * copy's words on (`failureLine`), which the place puts on a line of its own under its first
+ * line with `place`'s classes; both are nothing where the header draws no copy control. The
+ * control draws the words in that line's element once it is on the page (`CopyButton`'s
+ * `failureIn`). The words print the whole reference, which no first line has room for beside
+ * the label and the copy control: drawn there they stood over the header's own parts and past
+ * its edge, where `main`'s card, whose copy control stood on a row of its own under the body,
+ * wrapped them on their own line (the architect's choice A,
+ * dispatch://INFRA-6239/comment/8bfd6e24-d393-4c34-9ba0-27f61c7004d7). The control's "Copied"
+ * stays beside it. The line is empty, and takes no room, until a copy fails; the reference in
+ * it stays selectable text (`CopyButton`'s `select-all`).
+ */
+function useCopyControl(
+  facts: AskHeaderFacts,
+  className: string,
+  place: string
+): { copy: ReactNode; failureLine: ReactNode } {
+  const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
+  const copy = facts.copy(className, failureIn);
+  return {
+    copy,
+    failureLine:
+      copy === null ? null : (
+        <div className={`${FAILURE_LINE} ${place}`} data-ask-copy-failure="" ref={setFailureIn} />
+      ),
+  };
 }
 
 /** What clips the start of a line container's own lines: its left edge, 2 px out so a focus ring
@@ -616,11 +659,14 @@ function CardAskHeader({
   const label = facts.stateLabel;
   const labelled = label !== null || facts.provenance;
   // The copy control, which an ask with no route of its own does not draw (`itemRoute`): the
-  // room under 32rem keeps a box for it only where it is drawn.
-  const copy = facts.copy("shrink-0");
+  // room under 32rem keeps a box for it only where it is drawn. A failed copy's words take a
+  // line of their own under the row's first line: the row wraps while they show, and the
+  // words beside the end take no room of their own (`flex-1`, a zero basis), so its first line
+  // is the one it draws without them.
+  const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
   return (
     <div
-      className="flex items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start"
+      className="flex items-baseline justify-end gap-x-3 has-[>[data-ask-copy-failure]:not(:empty)]:flex-wrap @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start"
       data-ask-card-row=""
       {...facts.attributes}
     >
@@ -763,6 +809,7 @@ function CardAskHeader({
           </span>
         )}
       </div>
+      {failureLine}
     </div>
   );
 }
@@ -795,6 +842,8 @@ function RecordAskHeader({
   trailing,
 }: PlaceProps): ReactNode {
   const author = ask?.author;
+  // A failed copy's words take a line of their own under the record's sentence.
+  const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
     <div {...facts.attributes}>
       {facts.notch}
@@ -831,8 +880,9 @@ function RecordAskHeader({
           )}
           {trailing}
         </span>
-        {facts.copy("shrink-0")}
+        {copy}
       </div>
+      {failureLine}
     </div>
   );
 }

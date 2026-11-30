@@ -29,7 +29,9 @@ import {
   holds,
   holdsAt,
   hostWidth,
+  NARROWEST,
   readAtHostWidth,
+  WIDEST,
 } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
@@ -777,6 +779,141 @@ test("the answered, resolved, retracted and declined records' headers hold their
       await expect(turn.locator("[data-ask-state-label]")).toHaveText(label);
       await holds(
         turn.locator("[data-ask-header]").first(),
+        recordHeader({ anchored: true, notched }),
+        `the ${state} record`
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+/** Makes both of the page's copy paths refuse - the Clipboard API and `execCommand("copy")`
+ *  (`web/src/lib/clipboard.ts`) - so that a press of a copy control reports a failure, whose
+ *  words print the whole reference for the reader to select. */
+async function failCopies(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("refused")) },
+    });
+    document.execCommand = () => false;
+  });
+}
+
+/** The failed copy's words, `CopyButton`'s status in its failed state. */
+const FAILED_COPY = '[data-copy-status="failed"]';
+
+/** Presses `header`'s copy control on a page whose copies fail (`failCopies`), and holds it at
+ *  the narrowest and the widest width a sweep reads (dispatch://INFRA-6239/comment/8bfd6e24-d393-4c34-9ba0-27f61c7004d7,
+ *  choice A): the failure's words stand on a line of their own under the copy control's line,
+ *  inside the header and over no part of it (`Drawn.alone`, and the reader's own checks); the
+ *  label and the copy control stand where they stood before the press; and the reference in the
+ *  words is the header's own, as text a reader selects. */
+async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
+  const widths = [NARROWEST, WIDEST] as const;
+  const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
+  await header.locator("[data-copy-ref] button").first().click();
+  const words = header.locator(FAILED_COPY);
+  await expect(words).toContainText("Copy failed");
+  const after = await holdsAt(
+    header,
+    { ...drawn, alone: FAILED_COPY },
+    widths,
+    `${what}, its copy failed`
+  );
+  // Where each stands in the header, from its top left corner: the press scrolls the header
+  // into view, which moves the page under it.
+  for (const [index, width] of widths.entries()) {
+    const ahead = before[index];
+    const behind = after[index];
+    for (const name of ["label", "copy"]) {
+      const was = ahead?.fields[name]?.span;
+      const is = behind?.fields[name]?.span;
+      expect
+        .soft(
+          ahead === undefined || behind === undefined || was == null || is == null
+            ? Number.POSITIVE_INFINITY
+            : Math.max(
+                Math.abs(is.left - behind.head.left - (was.left - ahead.head.left)),
+                Math.abs(is.top - behind.head.top - (was.top - ahead.head.top))
+              ),
+          `${what} at ${width} px: the ${name} stands where it stood before the copy`
+        )
+        .toBeLessThanOrEqual(1);
+    }
+  }
+  const reference = await header.getAttribute("data-ask-copy");
+  expect(reference, `${what}: the header's reference`).not.toBeNull();
+  const code = words.locator("code");
+  await expect(code).toHaveText(reference ?? "");
+  expect(
+    await code.evaluate((node) => getComputedStyle(node).userSelect),
+    `${what}: the reference is text a reader selects`
+  ).not.toBe("none");
+}
+
+// SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
+// the Conversation each loaded once, and six headers read at two widths before and after a copy
+// that fails.
+test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
+  browser,
+}, testInfo) => {
+  const { answered, issue, resolved, yours } = await seedAsks();
+  const open = await createIssue({ project: "CORE", spec: BLOCKS, title: "Open blocks" }, asker);
+  await indexedBlockAsk(open.key, "yours");
+  const closed = await createIssue(
+    { project: "CORE", spec: BLOCKS, title: "Closed blocks" },
+    asker
+  );
+  const closedAnswered = await indexedBlockAsk(closed.key, "answered");
+  await answerAsk(closedAnswered.id, {
+    expected_edited_at: null,
+    selected: ["Ship"],
+    text: "Ship it.",
+  });
+  await patchIssue(closed.key, { status: "done" });
+  const { alice, page } = await alicePage(browser);
+  try {
+    await failCopies(page);
+    await page.goto("/");
+    const card = await askCard(page, yours.id);
+    await holdsFailedCopy(card.locator("[data-ask-header]").first(), CARD_HEADER, "the Inbox card");
+
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await setSheet(page, testInfo.project.name, true);
+    await holdsFailedCopy(
+      marginCard(page, yours.id).locator("[data-ask-header]").first(),
+      CARD_HEADER,
+      "the margin card"
+    );
+
+    await page.goto(`/issues/${open.key}`);
+    const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
+    await expectHosted(block);
+    await holdsFailedCopy(
+      block.locator("article [data-ask-header]").first(),
+      BLOCK_CARD,
+      "a decision block's card"
+    );
+
+    await page.goto(`/issues/${closed.key}`);
+    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
+    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    await holdsFailedCopy(
+      answeredBlock.locator("header[data-ask-header]"),
+      ANSWERED_BLOCK,
+      "a closed issue's answered block"
+    );
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    for (const [state, ask, notched] of [
+      ["answered", answered, true],
+      ["resolved", resolved, false],
+    ] as const) {
+      await holdsFailedCopy(
+        page.locator(`[data-turn="ask:${ask.id}"] [data-ask-header]`).first(),
         recordHeader({ anchored: true, notched }),
         `the ${state} record`
       );

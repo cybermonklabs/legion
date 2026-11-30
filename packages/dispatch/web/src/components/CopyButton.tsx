@@ -1,4 +1,5 @@
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
@@ -24,16 +25,24 @@ import { useTooltips } from "./tooltips";
  *
  *  `value` may be a function of the click, for a button whose modifier keys choose what it
  *  copies; such a button names itself through `label`, since the default `Copy <what> <value>`
- *  needs one value to print. */
+ *  needs one value to print.
+ *
+ *  `failureIn` is where a host draws the failure's words, which print the whole value: an
+ *  element of the host's own, on a line of its own, where its line beside the button has no
+ *  room for them (an ask header, `features/ask-body/AskHeader.tsx`). They are drawn there
+ *  through a portal, so they stay this button's own status, read by the same live region.
+ *  Without it, or before the host's element is on the page, they stand beside the button. */
 export function CopyButton({
   children,
   className,
+  failureIn,
   label,
   value,
   what,
 }: {
   children?: ReactNode;
   className?: string;
+  failureIn?: Element | null;
   label?: string;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
@@ -75,6 +84,42 @@ export function CopyButton({
     children === undefined
       ? copyIconBoxClassName
       : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+  // `data-copy-status` names the state for a host that keeps room for it, as an ask header does
+  // where its copy control is drawn over a room of its own size (`features/ask-body/AskHeader.tsx`).
+  // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
+  // margin from the button.
+  const failureHost = typeof status === "object" && failureIn ? failureIn : null;
+  const statusNote =
+    status === "idle" ? null : (
+      <span
+        aria-live="polite"
+        className={`${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${
+          status === "copied"
+            ? tooltips
+              ? successText
+              : pageStatusDoneText
+            : tooltips
+              ? dangerText
+              : pageFailedText
+        }`}
+        data-copy-status={status === "copied" ? "copied" : "failed"}
+      >
+        {status === "copied" ? (
+          "Copied"
+        ) : children === status.failed ? (
+          "Copy failed - select the text"
+        ) : (
+          <>
+            Copy failed -{" "}
+            <code
+              className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
+            >
+              {status.failed}
+            </code>
+          </>
+        )}
+      </span>
+    );
 
   return (
     <>
@@ -117,39 +162,7 @@ export function CopyButton({
           />
         </svg>
       </button>
-      {status === "idle" ? null : (
-        // `data-copy-status` names the state for a host that keeps room for it, as an ask
-        // header does where its copy control is drawn over a room of its own size
-        // (`features/ask-body/AskHeader.tsx`).
-        <span
-          aria-live="polite"
-          className={`ml-1 text-xs font-medium ${
-            status === "copied"
-              ? tooltips
-                ? successText
-                : pageStatusDoneText
-              : tooltips
-                ? dangerText
-                : pageFailedText
-          }`}
-          data-copy-status={status === "copied" ? "copied" : "failed"}
-        >
-          {status === "copied" ? (
-            "Copied"
-          ) : children === status.failed ? (
-            "Copy failed - select the text"
-          ) : (
-            <>
-              Copy failed -{" "}
-              <code
-                className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
-              >
-                {status.failed}
-              </code>
-            </>
-          )}
-        </span>
-      )}
+      {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
     </>
   );
 }

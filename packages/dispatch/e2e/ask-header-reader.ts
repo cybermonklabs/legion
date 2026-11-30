@@ -5,8 +5,9 @@
 // holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
 // it; a switch-width row is that reading at the widths a layout switches at alone; and a
 // host-width row is one reading at the width its host draws the header at. Each reading fails
-// on the seven checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`) and
-// what each row holds it to stay beside the rows, in those two files and in
+// on the seven checks `ask-header-sweep.e2e.ts`'s head names, and, where a place names a part
+// that stands on a line of its own (`Drawn.alone`), on that part's line. What each place draws
+// (`Drawn`) and what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
@@ -14,11 +15,11 @@ import { expect, type Locator } from "@playwright/test";
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
  *  and 217 px of a decision block's, where round 10's fault was. */
-const NARROWEST = 216;
+export const NARROWEST = 216;
 /** The width every header is swept to at least: past the widest layout switch (the block's
  *  `ASK_BLOCK_LINE`, `ask-header-rows.ts`), and the width of a tablet's widest header. A
  *  header its host draws wider is swept to its own width. */
-const WIDEST = 960;
+export const WIDEST = 960;
 const STEP = 4;
 
 /** How many lines a row draws, by the header's width: each band is `[from, least, most]`, read
@@ -27,6 +28,11 @@ export type Lines = readonly (readonly [from: number, least: number, most: numbe
 
 /** What one header draws in its place, for the reader to hold at every width. */
 export interface Drawn {
+  /** A part the header draws on a line of its own, under the copy control's line, as a selector
+   *  inside the header: a failed copy's words (`useCopyControl` in `AskHeader.tsx`). A reading
+   *  fails where no such part is drawn, where it starts above the copy control's foot, and where
+   *  any other part stands beside it. */
+  readonly alone?: string;
   /** Each field the header draws there, by name, as a selector inside the header. */
   readonly fields: Readonly<Record<string, string>>;
   /** The lines the row draws, where the place's layout decides them; a record's sentence wraps
@@ -66,7 +72,7 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names. */
+  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -203,9 +209,10 @@ function readHeader(
       if (shown(parent)) yield { parent, text };
     }
   };
-  // A text run's name in a failure: its words, cut after 27 characters.
-  const quoted = (words: string) =>
-    JSON.stringify(words.length > 28 ? `${words.slice(0, 27)}…` : words);
+  // A part's words in a failure: longer than 28 characters, the first 27 and an ellipsis.
+  const cut = (words: string) => (words.length > 28 ? `${words.slice(0, 27)}…` : words);
+  // A text run's name in a failure: its words, cut, in quotes.
+  const quoted = (words: string) => JSON.stringify(cut(words));
   // The descent of the font `element` draws its words in, read once for every run of one text:
   // a run's baseline is the foot of its text's box less that descent. One canvas measures every
   // width, its font set before each reading.
@@ -255,7 +262,7 @@ function readHeader(
     const words = (element.getAttribute("aria-label") ?? element.textContent ?? "")
       .trim()
       .replace(/\s+/g, " ");
-    return `${element.tagName.toLowerCase()} "${words.length > 28 ? `${words.slice(0, 27)}…` : words}"`;
+    return `${element.tagName.toLowerCase()} "${cut(words)}"`;
   };
   // What a boxed part draws inside its box: its text and its marks.
   const inside = (element: Element, rects: Box[]) => {
@@ -377,10 +384,13 @@ function readHeader(
       fail(`no row matches ${drawn.row}`);
     } else {
       const copy = row.querySelector("[data-copy-ref] button");
+      // A part on a line of its own (`Drawn.alone`) is none of the row's: its own check below
+      // holds it, and the row's lines are the ones the place draws without it.
       const inRow = all.filter(
         (part) =>
           row.contains(part.element) &&
           part.element.closest("[data-copy-ref]") === null &&
+          (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );
       // The copy control holds the row's first line, the line of its first part: the kind and who
@@ -520,6 +530,28 @@ function readHeader(
       };
     }
 
+    // A part that stands on a line of its own (`Drawn.alone`): it starts under the foot of the
+    // copy control, and nothing else the header draws stands beside it.
+    if (drawn.alone !== undefined) {
+      const alone = root.querySelector(drawn.alone);
+      const own = alone === null ? [] : drawnIn(alone);
+      if (alone === null || own.length === 0) {
+        fail(`no ${drawn.alone} is drawn`);
+      } else {
+        const span = spanOf(own);
+        for (const part of all) {
+          if (alone.contains(part.element) || part.element.contains(alone)) continue;
+          if (part.rects.some((rect) => sameLine(rect, span))) {
+            fail(`${part.name} stands beside ${drawn.alone}`);
+          }
+        }
+        const copy = root.querySelector("[data-copy-ref] button");
+        if (copy !== null && span.top < copy.getBoundingClientRect().bottom - SLACK) {
+          fail(`${drawn.alone} starts above the copy control's foot`);
+        }
+      }
+    }
+
     return {
       failures,
       fields,
@@ -566,8 +598,8 @@ interface Failure {
   readonly width: number;
 }
 
-/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names in `readings`, with the
- *  width it was read at. */
+/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`, in
+ *  `readings`, with the width it was read at. */
 function failuresOf(readings: readonly Reading[]): Failure[] {
   return readings.flatMap(({ failures, width }) => failures.map((message) => ({ message, width })));
 }
@@ -643,15 +675,17 @@ export async function hostWidth(header: Locator, drawn: Drawn): Promise<number> 
 
 /** Reads `header` at each of `widths` alone, as a sweep reads it at each of its own, and holds it
  *  to its place there, as one reported check of the row: a switch-width row's reading, which
- *  names the widths a layout switches at rather than every width. */
+ *  names the widths a layout switches at rather than every width. The readings, one for each
+ *  width in order, are the row's to hold to more. */
 export async function holdsAt(
   header: Locator,
   drawn: Drawn,
   widths: readonly number[],
   what: string
-): Promise<void> {
+): Promise<readonly Reading[]> {
   await expect(header).toBeVisible();
   const readings = await header.evaluate(readHeader, { drawn, widths: { at: widths } });
   readAtEach(readings, widths.length, what);
   expect.soft(byWidth(failuresOf(readings)), what).toEqual([]);
+  return readings;
 }
