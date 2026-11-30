@@ -1,13 +1,16 @@
 package cistore
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A request the bucket stored longer ago than its stream's MaxAge has expired with no delete
@@ -23,9 +26,7 @@ func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 	kv := dispatchWriter(t, conn).store.kv()
 	list := func() []contracts.CIVerifyRequest {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		listed, err := requests.list(ctx, kv)
+		listed, err := requests.list(testwait.Context(t), kv)
 		if err != nil {
 			t.Fatalf("list the requests: %v", err)
 		}
@@ -35,16 +36,17 @@ func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 		t.Fatalf("the first listing answered %+v, want the request", listed)
 	}
 
-	js, err := conn.JetStream()
+	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	stream, err := js.Stream(testnats.Context(t), "KV_"+bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("read the CI bucket's stream: %v", err)
 	}
-	now = now.Add(info.Config.MaxAge + time.Minute)
+	maxAge := stream.CachedInfo().Config.MaxAge
+	now = now.Add(maxAge + time.Minute)
 	if listed := list(); len(listed) != 0 {
-		t.Fatalf("a listing past the bucket's MaxAge %v since the request was written answered %+v, want it forgotten", info.Config.MaxAge, listed)
+		t.Fatalf("a listing past the bucket's MaxAge %v since the request was written answered %+v, want it forgotten", maxAge, listed)
 	}
 }
