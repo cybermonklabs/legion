@@ -257,6 +257,7 @@ export default function legionExtension(pi: PiApi): void {
     if (claim === undefined || claim.role !== "architect") return false;
     try {
       const record = await roleDaemon().record(claim.issue, {
+        reader: claim,
         signal: AbortSignal.timeout(OWED_READ_BOUND_MS),
       });
       return record?.phase === "accepting";
