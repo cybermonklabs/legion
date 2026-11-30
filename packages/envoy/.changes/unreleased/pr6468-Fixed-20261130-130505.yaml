@@ -1,0 +1,5 @@
+kind: Fixed
+body: A dashboard tab reads what an event can change for a change of who may see a project (the project's summaries, asks, comments and reference lists, and every count or list that may hold them), for a removed document's own panel, and for a cut reference list, whose blocks are a document's alone and whose missing kinds an older server never counted.
+time: 2026-11-30T13:05:05Z
+custom:
+    Issue: pr6468
