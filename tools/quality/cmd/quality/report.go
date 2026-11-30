@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -32,28 +30,8 @@ import (
 // check has a summary when the report step times out.
 const placeholder = "The report did not finish.\n"
 
-// summaryLimit is the most bytes of one step's job summary GitHub keeps (1 MiB), less a margin.
-const summaryLimit = 1_000_000
-
 // toolSet is the report's tools, in the summary's order. A test replaces it with fakes.
 var toolSet = tools.All
-
-// wholeTree names the tools that read a whole tree: they need the base worktree, and the busy
-// limit sheds them.
-var wholeTree = map[string]bool{census.Golangci: true, census.Tsc: true, census.Depcruise: true, census.Knip: true}
-
-// pinFiles are the files that hold a tool's pin: a change to one changes what the counts mean,
-// so the summary names it.
-var pinFiles = []string{
-	"tools/quality/internal/tools/golangci.go",
-	"tools/quality/internal/tools/sqruff.go",
-	"tools/quality/internal/tools/shellcheck.go",
-	"tools/quality/npm/package.json",
-	"tools/quality/npm/bun.lock",
-	".github/ci-images.yaml",
-	"bun.lock",
-	".github/workflows/ci-job-lint.yaml",
-}
 
 // jobMargin is the time the report leaves, inside the job's limit, for the steps after it (the
 // upload and the check) and the job's own end.
@@ -61,6 +39,10 @@ const jobMargin = 3 * time.Minute
 
 // nowFunc is the clock the job's time left is read by. A test replaces it.
 var nowFunc = time.Now
+
+// procRoot is the /proc tree the job's start is read from when its record cannot be read. A test
+// replaces it.
+var procRoot = "/proc"
 
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
@@ -73,11 +55,25 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Use:   "report",
 		Short: "Report each linter's new, fixed and unchanged findings between a base and a head",
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
-			"configuration, and writes report.json and summary.md. It exits 1 when a tool could not read its input or a path has an " +
-			"unknown class, never for a new finding.",
+			"configuration, and writes report.json, summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
+			"past its deadline or ran at a version other than its pin, or when a path has no class or one the census table does not " +
+			"hold; never for a new finding. The conclusion is failure only for the census, neutral for a tool that did not read all " +
+			"of the change, and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			failedRow, err := runReport(cmd.Context(), f, stdout, os.Getenv, http.DefaultClient)
+			// The queue read alone needs the token: it is read here and taken out of this process's
+			// environment, so no tool, git or docker process the report starts inherits it.
+			token := os.Getenv("GH_TOKEN")
+			if err := os.Unsetenv("GH_TOKEN"); err != nil {
+				return err
+			}
+			getenv := func(k string) string {
+				if k == "GH_TOKEN" {
+					return token
+				}
+				return os.Getenv(k)
+			}
+			failedRow, err := runReport(cmd.Context(), f, stdout, getenv, http.DefaultClient)
 			if err != nil {
 				return err
 			}
@@ -100,6 +96,9 @@ func newReport(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
+// runReport runs the report in its phases: the output directory, the two commits, the head's
+// tree, what the change is and selects, the job's limits, the base worktree, the rows and the
+// outputs. It returns whether the report failed (report.Failed).
 func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func(string) string, client *http.Client) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -111,183 +110,277 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	defer cancel()
 	// A GitHub runner is thrown away after its job, so there the report removes nothing it made
 	// and spends none of the step's limit on it.
-	onRunner := getenv("GITHUB_ACTIONS") == "true"
-	out := f.out
-	if out == "" {
-		dir, err := os.MkdirTemp("", "quality-report-")
-		if err != nil {
-			return false, err
-		}
-		out = dir
-	}
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(placeholder), 0o644); err != nil {
-		return false, err
-	}
-	repo, err := repoDir(f.repo)
+	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
+	defer cleanup.run()
+
+	out, err := outputDir(f.out)
 	if err != nil {
 		return false, err
 	}
-	head, err := revParse(ctx, repo, f.head)
+	repo, base, head, err := commits(ctx, f)
 	if err != nil {
-		return false, err
-	}
-	base := f.base
-	if base == "" {
-		if base, err = firstParent(ctx, repo, head); err != nil {
-			return false, err
-		}
-	}
-	if err := ensureCommit(ctx, repo, base); err != nil {
-		return false, err
-	}
-	if base, err = revParse(ctx, repo, base); err != nil {
 		return false, err
 	}
 	temp, err := os.MkdirTemp("", "quality-run-")
 	if err != nil {
 		return false, err
 	}
-	if !onRunner {
-		defer func() {
-			if err := os.RemoveAll(temp); err != nil {
-				log.Printf("quality: remove report directory %s: %v", temp, err)
-			}
-		}()
-	}
-
-	// The head side is the work tree when it is checked out at the head, as in CI; else a
-	// worktree of its own.
-	headRoot := repo
-	if current, err := revParse(ctx, repo, "HEAD"); err != nil || current != head {
-		headRoot = filepath.Join(temp, "head")
-		if err := gitx.AddWorktree(ctx, repo, head, headRoot); err != nil {
-			return false, err
-		}
-		if !onRunner {
-			defer func() {
-				if err := gitx.RemoveWorktree(repo, headRoot); err != nil {
-					log.Printf("quality: remove head worktree %s: %v", headRoot, err)
-				}
-			}()
-		}
-	}
-	c, err := census.Check(headRoot)
+	cleanup.add("report directory "+temp, func() error { return os.RemoveAll(temp) })
+	headRoot, err := headTree(ctx, repo, head, temp, cleanup)
 	if err != nil {
 		return false, err
 	}
-	changes, err := gitx.Changes(repo, base, head)
-	if err != nil {
-		return false, err
-	}
-	env, err := run.NewEnv(repo, base, head, temp, run.DefaultCache())
-	if err != nil {
-		return false, err
-	}
-	env.HeadRoot = headRoot
 	all, err := chosenTools(f.tools)
 	if err != nil {
 		return false, err
 	}
-	unreadClasses, err := unread(env, changes)
+	env, changes, r, err := readChange(ctx, repo, base, head, headRoot, temp, all, getenv)
 	if err != nil {
 		return false, err
 	}
-	r := report.Report{
+	selected, err := selectTools(all, env, changes)
+	if err != nil {
+		return false, err
+	}
+	skipped := map[string]string{}
+	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
+		var stop context.CancelFunc
+		var notes []string
+		ctx, stop, skipped, notes = jobLimits(ctx, f, getenv, client, all, selected)
+		defer stop()
+		r.Notes = append(r.Notes, notes...)
+		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
+			r.Notes = append(r.Notes, note)
+		}
+	}
+	r.Rows = rows(ctx, all, selected, skipped, env, changes)
+	if err := writeOutputs(out, f, r, stdout); err != nil {
+		return false, err
+	}
+	return report.Failed(r), nil
+}
+
+// cleanups removes what the report made, the last made first, logging a removal that fails. On a
+// runner it removes nothing.
+type cleanups struct {
+	skip bool
+	list []func()
+}
+
+func (c *cleanups) add(what string, remove func() error) {
+	if c.skip {
+		return
+	}
+	c.list = append(c.list, func() {
+		if err := remove(); err != nil {
+			log.Printf("quality: remove %s: %v", what, err)
+		}
+	})
+}
+
+func (c *cleanups) run() {
+	for i := len(c.list) - 1; i >= 0; i-- {
+		c.list[i]()
+	}
+}
+
+// outputDir makes the directory report.json and summary.md go to (a new temporary one for "") and
+// writes the placeholder summary into it.
+func outputDir(out string) (string, error) {
+	if out == "" {
+		dir, err := os.MkdirTemp("", "quality-report-")
+		if err != nil {
+			return "", err
+		}
+		out = dir
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return "", err
+	}
+	return out, os.WriteFile(filepath.Join(out, "summary.md"), []byte(placeholder), 0o644)
+}
+
+// commits resolves the repository and the two commits: the head, and the base (by default the
+// head's first parent, which must be a merge commit), fetched when the clone lacks it.
+func commits(ctx context.Context, f reportFlags) (repo, base, head string, err error) {
+	if repo, err = repoDir(ctx, f.repo); err != nil {
+		return "", "", "", err
+	}
+	if head, err = gitx.Commit(ctx, repo, f.head); err != nil {
+		return "", "", "", err
+	}
+	base = f.base
+	if base == "" {
+		if base, err = firstParent(ctx, repo, head); err != nil {
+			return "", "", "", err
+		}
+	}
+	if err := ensureCommit(ctx, repo, base); err != nil {
+		return "", "", "", err
+	}
+	if base, err = gitx.Commit(ctx, repo, base); err != nil {
+		return "", "", "", err
+	}
+	return repo, base, head, nil
+}
+
+// headTree is the head side's tree: the work tree when it is checked out at the head, as in CI;
+// else a worktree of its own under temp.
+func headTree(ctx context.Context, repo, head, temp string, cleanup *cleanups) (string, error) {
+	if current, err := gitx.Commit(ctx, repo, "HEAD"); err == nil && current == head {
+		return repo, nil
+	}
+	root := filepath.Join(temp, "head")
+	if err := gitx.AddWorktree(ctx, repo, head, root); err != nil {
+		return "", err
+	}
+	cleanup.add("head worktree "+root, func() error { return gitx.RemoveWorktree(repo, root) })
+	return root, nil
+}
+
+// readChange reads what the change is: the census of the head's tree, the changed paths, the Env
+// the tools read, and the report's opening fields.
+func readChange(ctx context.Context, repo, base, head, headRoot, temp string, all []run.Tool, getenv func(string) string) (run.Env, []gitx.Change, report.Report, error) {
+	c, err := census.Check(ctx, headRoot)
+	if err != nil {
+		return run.Env{}, nil, report.Report{}, err
+	}
+	changes, err := gitx.Changes(ctx, repo, base, head)
+	if err != nil {
+		return run.Env{}, nil, report.Report{}, err
+	}
+	env, err := run.NewEnv(ctx, repo, base, head, temp, run.DefaultCache())
+	if err != nil {
+		return run.Env{}, nil, report.Report{}, err
+	}
+	env.HeadRoot = headRoot
+	unread, err := report.Unread(env, changes)
+	if err != nil {
+		return run.Env{}, nil, report.Report{}, err
+	}
+	return env, changes, report.Report{
 		Schema:         report.Schema,
 		Base:           base,
 		Head:           head,
 		PullRequest:    pullRequest(getenv("GITHUB_EVENT_PATH")),
 		Census:         c,
-		ChangedPins:    changedOf(changes, func(p string) bool { return slices.Contains(pinFiles, p) }),
+		CensusChanged:  len(changedOf(changes, func(p string) bool { return p == ".gitattributes" })) > 0,
+		ChangedPins:    changedOf(changes, tools.PinFile),
 		ChangedConfigs: changedOf(changes, isConfig(all)),
-		Unread:         unreadClasses,
-	}
+		Unread:         unread,
+	}, nil
+}
+
+// selectTools is whether the change selects each tool (run.Select), asked of every tool before any
+// installs anything.
+func selectTools(all []run.Tool, env run.Env, changes []gitx.Change) (map[string]bool, error) {
 	selected := map[string]bool{}
 	for _, t := range all {
 		b, h, whole, err := run.Select(t, env, changes)
 		if err != nil {
-			return false, fmt.Errorf("%s: %v", t.Name(), err)
+			return nil, fmt.Errorf("%s: %v", t.Name(), err)
 		}
 		selected[t.Name()] = len(b) > 0 || len(h) > 0 || whole
 	}
+	return selected, nil
+}
+
+// jobLimits reads the job's record: a wait for its runner past f.busyLimit sheds the selected
+// whole-tree tools (tools.WholeTree), and with f.jobTimeout the report's ctx ends where the job's
+// limit leaves the steps after it jobMargin. The job's start is the record's started_at, else the
+// start of the step's Runner.Worker process (busy.WorkerStart); with neither, nothing keeps a late
+// job inside its limit, so the whole-tree tools are shed too. It returns the narrowed ctx, its
+// stop, each skipped tool's reason and the notes for the summary.
+func jobLimits(ctx context.Context, f reportFlags, getenv func(string) string, client *http.Client, all []run.Tool, selected map[string]bool) (context.Context, context.CancelFunc, map[string]string, []string) {
 	skipped := map[string]string{}
-	if anySelected(selected) {
-		if q, ok := busy.FromEnv(getenv); ok {
-			job, err := busy.Read(ctx, client, q)
-			if err != nil {
-				r.Notes = append(r.Notes, fmt.Sprintf("queue wait unknown: %v", err))
-			} else {
-				if wait := job.Wait(); wait > f.busyLimit {
-					for _, t := range all {
-						if wholeTree[t.Name()] && selected[t.Name()] {
-							skipped[t.Name()] = fmt.Sprintf("lint waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit))
-						}
-					}
-				}
-				if f.jobTimeout > 0 {
-					var stop context.CancelFunc
-					var note string
-					ctx, stop, note = jobDeadline(ctx, job.Started, f.jobTimeout)
-					defer stop()
-					if note != "" {
-						r.Notes = append(r.Notes, note)
-					}
-				}
-			}
-		}
-		needBase := false
+	var notes []string
+	shed := func(reason string) {
 		for _, t := range all {
-			needBase = needBase || (wholeTree[t.Name()] && selected[t.Name()] && skipped[t.Name()] == "")
-		}
-		if needBase && ctx.Err() == nil {
-			baseRoot := filepath.Join(temp, "base")
-			if err := gitx.AddWorktree(ctx, repo, base, baseRoot); err != nil {
-				// With no base worktree, Execute fails each whole-tree tool ("no base worktree"),
-				// and the other tools still run.
-				r.Notes = append(r.Notes, fmt.Sprintf("the base worktree could not be made: %v", err))
-			} else {
-				env.BaseRoot = baseRoot
-				if !onRunner {
-					defer func() {
-						if err := gitx.RemoveWorktree(repo, baseRoot); err != nil {
-							log.Printf("quality: remove base worktree %s: %v", baseRoot, err)
-						}
-					}()
-				}
+			if tools.WholeTree(t.Name()) && selected[t.Name()] && skipped[t.Name()] == "" {
+				skipped[t.Name()] = reason
 			}
 		}
 	}
+	var started time.Time
+	if q, ok := busy.FromEnv(getenv); ok {
+		job, err := busy.Read(ctx, client, q)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("queue wait unknown: %v", err))
+		} else {
+			started = job.Started
+			if wait := job.Wait(); wait > f.busyLimit {
+				shed(fmt.Sprintf("lint waited %s for a runner, above the %s limit", shortDuration(wait.Round(time.Second)), shortDuration(f.busyLimit)))
+			}
+		}
+	}
+	if f.jobTimeout <= 0 {
+		return ctx, func() {}, skipped, notes
+	}
+	if started.IsZero() {
+		var err error
+		if started, err = busy.WorkerStart(procRoot, os.Getpid()); err != nil {
+			notes = append(notes, fmt.Sprintf("the job's start is unknown (%v): nothing keeps the report inside the job's %s limit", err, shortDuration(f.jobTimeout)))
+			shed("the job's start is unknown, so the time its limit leaves is too")
+			return ctx, func() {}, skipped, notes
+		}
+	}
+	narrowed, stop, note := jobDeadline(ctx, started, f.jobTimeout)
+	if note != "" {
+		notes = append(notes, note)
+	}
+	return narrowed, stop, skipped, notes
+}
+
+// baseTree makes the base worktree that a selected whole-tree tool that is not skipped reads, and
+// sets env.BaseRoot. With no base worktree, Execute fails each whole-tree tool ("no base
+// worktree") and the other tools still run, so a worktree that cannot be made is a note, not an
+// error.
+func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[string]bool, skipped map[string]string, temp string, cleanup *cleanups) string {
+	need := slices.ContainsFunc(all, func(t run.Tool) bool {
+		return tools.WholeTree(t.Name()) && selected[t.Name()] && skipped[t.Name()] == ""
+	})
+	if !need || ctx.Err() != nil {
+		return ""
+	}
+	root := filepath.Join(temp, "base")
+	if err := gitx.AddWorktree(ctx, env.Repo, env.Base, root); err != nil {
+		return fmt.Sprintf("the base worktree could not be made: %v", err)
+	}
+	env.BaseRoot = root
+	cleanup.add("base worktree "+root, func() error { return gitx.RemoveWorktree(env.Repo, root) })
+	return ""
+}
+
+// rows is each tool's row: skipped with its reason, FAILED with ctx's cause when the report's
+// deadline ended before it started, else what Execute read.
+func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped map[string]string, env run.Env, changes []gitx.Change) []run.Row {
+	var out []run.Row
 	for _, t := range all {
 		switch {
 		case skipped[t.Name()] != "":
-			r.Rows = append(r.Rows, run.Row{Tool: t.Name(), Status: run.StatusSkipped, Reason: skipped[t.Name()]})
+			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusSkipped, Reason: skipped[t.Name()]})
 		case selected[t.Name()] && ctx.Err() != nil:
-			r.Rows = append(r.Rows, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
+			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
 		default:
-			r.Rows = append(r.Rows, run.Execute(ctx, t, env, changes))
+			out = append(out, run.Execute(ctx, t, env, changes))
 		}
 	}
+	return out
+}
+
+// writeOutputs writes report.json, summary.md and conclusion into out, which the post step reads
+// (a report that never wrote conclusion, one its step limit ended, is posted as failure), and
+// the summary to f.summary or stdout.
+func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) error {
 	if err := report.WriteJSON(filepath.Join(out, "report.json"), r); err != nil {
-		return false, err
+		return err
 	}
-	summary := report.Markdown(r, summaryLimit)
+	summary := report.Markdown(r, report.SummaryLimit)
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary), 0o644); err != nil {
-		return false, err
+		return err
 	}
-	// The post step reads the check's conclusion here; a report that never wrote it (one its step
-	// limit ended) is posted as failure.
-	conclusion := "success"
-	switch {
-	case report.Failed(r):
-		conclusion = "failure"
-	case report.Partial(r):
-		conclusion = "neutral"
-	}
-	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(conclusion+"\n"), 0o644); err != nil {
-		return false, err
+	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(report.Conclusion(r)+"\n"), 0o644); err != nil {
+		return err
 	}
 	p := textout.Printer{W: stdout}
 	if f.summary == "" {
@@ -295,49 +388,40 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	} else {
 		file, err := os.OpenFile(f.summary, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
-			return false, err
+			return err
 		}
 		_, werr := file.WriteString(summary)
 		if cerr := file.Close(); werr == nil {
 			werr = cerr
 		}
 		if werr != nil {
-			return false, werr
+			return werr
 		}
 	}
 	if f.out == "" {
 		p.Printf("\nreport.json and summary.md are in %s\n", out)
 	}
 	if p.Err != nil {
-		return false, fmt.Errorf("write report summary: %w", p.Err)
+		return fmt.Errorf("write report summary: %w", p.Err)
 	}
-	return report.Failed(r), nil
+	return nil
 }
 
+// chosenTools is the tools --tools names, in the summary's order, or every tool.
 func chosenTools(list string) ([]run.Tool, error) {
 	all := toolSet()
 	if list == "" {
 		return all, nil
 	}
-	var chosen []run.Tool
+	named := map[string]bool{}
 	for _, name := range strings.Split(list, ",") {
 		name = strings.TrimSpace(name)
-		i := slices.IndexFunc(all, func(t run.Tool) bool { return t.Name() == name })
-		if i < 0 {
+		if !slices.ContainsFunc(all, func(t run.Tool) bool { return t.Name() == name }) {
 			return nil, usageError{fmt.Errorf("--tools names %q, which is none of %s", name, strings.Join(census.ToolNames, ", "))}
 		}
-		chosen = append(chosen, all[i])
+		named[name] = true
 	}
-	return chosen, nil
-}
-
-func anySelected(selected map[string]bool) bool {
-	for _, s := range selected {
-		if s {
-			return true
-		}
-	}
-	return false
+	return slices.DeleteFunc(slices.Clone(all), func(t run.Tool) bool { return !named[t.Name()] }), nil
 }
 
 // changedOf lists the changed paths, either side's, that keep says to.
@@ -354,57 +438,14 @@ func changedOf(changes []gitx.Change, keep func(string) bool) []string {
 	return out
 }
 
-// isConfig says whether a path is a tool's configuration file, a tsconfig, or the census
-// (.gitattributes), whose edit can move a changed file out of a tool's class.
+// isConfig says whether a path is a tool's configuration file or a tsconfig.
 func isConfig(all []run.Tool) func(string) bool {
 	return func(p string) bool {
-		if p == ".gitattributes" {
-			return true
-		}
 		if ok, _ := path.Match("tsconfig*.json", path.Base(p)); ok {
 			return true
 		}
-		for _, t := range all {
-			if slices.Contains(t.Configs(), p) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(all, func(t run.Tool) bool { return slices.Contains(t.Configs(), p) })
 	}
-}
-
-// unread lists each class of a changed path that no tool reads, as "class: reason". Each side's
-// paths are classed in one batch: a change against the empty tree adds every tracked path.
-func unread(env run.Env, changes []gitx.Change) ([]string, error) {
-	paths := map[string][]string{}
-	for _, ch := range changes {
-		side := "head"
-		if ch.Status == 'D' {
-			side = "base"
-		}
-		paths[side] = append(paths[side], ch.Path)
-	}
-	var out []string
-	for _, side := range []string{"base", "head"} {
-		if len(paths[side]) == 0 {
-			continue
-		}
-		classes, err := env.Classes(side, paths[side])
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range paths[side] {
-			class, ok := census.Lookup(classes[p])
-			if !ok || len(class.Tools) > 0 {
-				continue
-			}
-			if line := class.Name + ": " + class.Reason; !slices.Contains(out, line) {
-				out = append(out, line)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out, nil
 }
 
 // pullRequest reads the pull request's number from the event payload GitHub Actions writes, 0
@@ -428,23 +469,15 @@ func pullRequest(eventPath string) int {
 	return event.PullRequest.Number
 }
 
-func revParse(ctx context.Context, repo, rev string) (string, error) {
-	out, err := gitOut(ctx, repo, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
-	if err != nil {
-		return "", fmt.Errorf("no commit %s in %s: %v", rev, repo, err)
-	}
-	return strings.TrimSpace(out), nil
-}
-
 // firstParent reads head's first parent from its commit object, as a pull request run's merge
 // commit has it, and refuses a head with fewer than two parents.
 func firstParent(ctx context.Context, repo, head string) (string, error) {
-	out, err := gitOut(ctx, repo, "cat-file", "commit", head)
+	out, err := gitx.Run(ctx, repo, nil, "cat-file", "commit", head)
 	if err != nil {
 		return "", err
 	}
 	var parents []string
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(string(out), "\n") {
 		if line == "" {
 			break
 		}
@@ -461,24 +494,13 @@ func firstParent(ctx context.Context, repo, head string) (string, error) {
 // ensureCommit fetches rev from origin, one commit deep and without blobs, when the clone lacks
 // it, as a one-commit checkout does.
 func ensureCommit(ctx context.Context, repo, rev string) error {
-	if _, err := gitOut(ctx, repo, "cat-file", "-e", rev+"^{commit}"); err == nil {
+	if _, err := gitx.Run(ctx, repo, nil, "cat-file", "-e", rev+"^{commit}"); err == nil {
 		return nil
 	}
-	if _, err := gitOut(ctx, repo, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", rev); err != nil {
+	if _, err := gitx.Run(ctx, repo, nil, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", rev); err != nil {
 		return fmt.Errorf("the base %s is not in this clone, and fetching it failed: %v", rev, err)
 	}
 	return nil
-}
-
-func gitOut(ctx context.Context, repo string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.String(), nil
 }
 
 // jobDeadline narrows ctx to the time the job's limit leaves the report: the job started at

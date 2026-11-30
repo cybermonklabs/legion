@@ -15,16 +15,20 @@ import (
 
 type rylTool struct{}
 
+// rylVersion is the ryl of tools/quality/npm/package.json.
+const rylVersion = "0.30.0"
+
+// rylConfig is ryl's configuration, which the report reads from the base.
+const rylConfig = ".ryl.toml"
+
 // NewRyl reports the changed YAML files with the base's ryl configuration.
 func NewRyl() run.Tool { return rylTool{} }
 
 func (rylTool) Name() string       { return census.Ryl }
-func (rylTool) Pin() string        { return "0.30.0" }
-func (rylTool) Classes() []string  { return []string{"yaml"} }
 func (rylTool) Triggers() []string { return nil }
-func (rylTool) Configs() []string  { return []string{".ryl.toml"} }
+func (rylTool) Configs() []string  { return []string{rylConfig} }
 func (rylTool) Plan(_ context.Context, _ run.Env, _, _ []string, whole bool) (run.Plan, error) {
-	return run.Plan{Whole: whole}, nil
+	return run.Plan{Pin: rylVersion, Whole: whole}, nil
 }
 
 func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
@@ -41,7 +45,11 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 	if version.Exit != 0 || !strings.HasPrefix(text, "ryl ") || len(strings.Fields(text)) != 2 {
 		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("ryl version: exit %d, %q: %s", version.Exit, text, lastLines(version.Stderr, 20))}
 	}
-	args := []string{"check", "--no-cache", "-c", env.Config(".ryl.toml"), "-f", "parsable", "-o", "-", "--"}
+	config, err := env.Config(rylConfig)
+	if err != nil {
+		return run.Result{}, err
+	}
+	args := []string{"check", "--no-cache", "-c", config, "-f", "parsable", "-o", "-", "--"}
 	args = append(args, side.Files...)
 	out, err := command(ctx, side.Root, nil, bin, args...)
 	if err != nil {

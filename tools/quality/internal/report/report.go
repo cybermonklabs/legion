@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -22,7 +23,8 @@ import (
 // the types it holds, so renaming one of those fields is a new schema.
 const Schema = "legion-quality-report/v1"
 
-// SummaryLimit is the most bytes GitHub keeps of one step's job summary.
+// SummaryLimit is the most bytes the summary takes: GitHub keeps 1 MiB of one step's job
+// summary, and this leaves a margin below it.
 const SummaryLimit = 1_000_000
 
 // censusNames is the most paths with no class, and the most paths of one unknown class value, the
@@ -35,8 +37,9 @@ type Report struct {
 	Base, Head     string // commit SHAs
 	PullRequest    int    // from GITHUB_EVENT_PATH; 0 off CI
 	Census         census.Census
+	CensusChanged  bool     // the change edits the census, the root .gitattributes
 	ChangedPins    []string // pin files the change edits
-	ChangedConfigs []string // configuration files the change edits
+	ChangedConfigs []string // tools' configuration files the change edits
 	Unread         []string // changed classes with no tool, each "class: reason"
 	Notes          []string // what else the summary says, such as a queue wait the report could not read
 	Rows           []run.Row
@@ -80,46 +83,84 @@ func WriteJSON(path string, r Report) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
-// ReadJSON reads a report.json that WriteJSON wrote, and refuses one of another schema.
-func ReadJSON(path string) (Report, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Report{}, err
-	}
+// ParseJSON reads the bytes of a report.json that WriteJSON wrote, and refuses one of another
+// schema.
+func ParseJSON(data []byte) (Report, error) {
 	var r Report
 	if err := json.Unmarshal(data, &r); err != nil {
-		return Report{}, fmt.Errorf("%s: %w", path, err)
+		return Report{}, err
 	}
 	if r.Schema != Schema {
-		return Report{}, fmt.Errorf("%s: schema %q is not %s", path, r.Schema, Schema)
+		return Report{}, fmt.Errorf("schema %q is not %s", r.Schema, Schema)
 	}
 	return r, nil
 }
 
-// Failed reports whether the check fails: a FAILED row, an unclassified path, a class value the
-// table does not hold, or a census that read no path. A new finding never fails it.
+// Failed reports whether the report failed, which its exit status says: a FAILED row or a census
+// that fails (census.Census.Failed). A new finding never fails it.
 func Failed(r Report) bool {
-	if r.Census.Tracked == 0 || len(r.Census.Unclassified) > 0 || r.Census.UnknownPaths() > 0 {
-		return true
-	}
-	for _, row := range r.Rows {
-		if row.Status == run.StatusFailed {
-			return true
-		}
-	}
-	return false
+	return r.Census.Failed() || hasStatus(r, run.StatusFailed)
 }
 
-// Partial reports whether a row is PARTIAL: a tool ran and read some of the change but not all
-// of it. A report that has not failed and is partial is neither clean nor failed, so its check
-// is neutral.
-func Partial(r Report) bool {
-	for _, row := range r.Rows {
-		if row.Status == run.StatusPartial {
-			return true
+// The conclusions of the quality-report check run.
+const (
+	ConclusionSuccess = "success"
+	ConclusionNeutral = "neutral"
+	ConclusionFailure = "failure"
+)
+
+// Conclusion is the quality-report check's conclusion. It is failure only where the change itself
+// is at fault: a census that fails, a path with no class or one the table does not hold. A row
+// that is FAILED (a tool could not read its input, ran past its deadline or was not at its pin)
+// or PARTIAL (it read some of the change) is neutral, neither clean nor failed: a check that
+// failed would wake Legion's roles to fix what no finding of the change caused. Otherwise it is
+// success; a new finding never changes it.
+func Conclusion(r Report) string {
+	switch {
+	case r.Census.Failed():
+		return ConclusionFailure
+	case hasStatus(r, run.StatusFailed) || hasStatus(r, run.StatusPartial):
+		return ConclusionNeutral
+	}
+	return ConclusionSuccess
+}
+
+func hasStatus(r Report, status string) bool {
+	return slices.ContainsFunc(r.Rows, func(row run.Row) bool { return row.Status == status })
+}
+
+// Unread lists each class of a changed path that no tool reads, as "class: reason". Each side's
+// paths are classed in one batch: a change against the empty tree adds every tracked path.
+func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
+	paths := map[string][]string{}
+	for _, ch := range changes {
+		side := "head"
+		if ch.Status == 'D' {
+			side = "base"
+		}
+		paths[side] = append(paths[side], ch.Path)
+	}
+	var out []string
+	for _, side := range []string{"base", "head"} {
+		if len(paths[side]) == 0 {
+			continue
+		}
+		classes, err := env.Classes(side, paths[side])
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths[side] {
+			class, ok := census.Lookup(classes[p])
+			if !ok || len(class.Tools) > 0 {
+				continue
+			}
+			if line := class.Name + ": " + class.Reason; !slices.Contains(out, line) {
+				out = append(out, line)
+			}
 		}
 	}
-	return false
+	slices.Sort(out)
+	return out, nil
 }
 
 // line is one line of the summary.
@@ -191,53 +232,30 @@ func summaryLines(r Report) []line {
 		"Census: "+r.Census.Line()+".", "")
 	rows := ordered(r.Rows)
 	var notes []string
-	// At most censusNames paths of each kind are named, so a census with thousands of paths with
-	// no class, as a tree with no .gitattributes has, still leaves room for the table.
-	for _, p := range r.Census.Unclassified[:min(len(r.Census.Unclassified), censusNames)] {
-		notes = append(notes, "- The path "+code(p)+" has no quality-class.")
-	}
-	if more := len(r.Census.Unclassified) - censusNames; more > 0 {
-		notes = append(notes, fmt.Sprintf("- %d more paths have no quality-class; `quality census` lists them all.", more))
+	// Each list of paths names at most censusNames (someOf), so a census with thousands of paths
+	// with no class, as a tree with no .gitattributes has, still leaves room for the table.
+	if len(r.Census.Unclassified) > 0 {
+		notes = append(notes, "- No quality-class on "+someOf(r.Census.Unclassified)+"; `quality census` lists every such path.")
 	}
 	for _, value := range slices.Sorted(maps.Keys(r.Census.Unknown)) {
-		all := r.Census.Unknown[value]
-		var paths []string
-		for _, p := range all[:min(len(all), censusNames)] {
-			paths = append(paths, code(p))
-		}
-		line := "- The quality-class " + code(value) + ", which no class of the table is, is on " + strings.Join(paths, ", ")
-		if more := len(all) - censusNames; more > 0 {
-			line += fmt.Sprintf(" and %d more", more)
-		}
-		notes = append(notes, line+".")
+		notes = append(notes, "- The quality-class "+code(value)+", which no class of the table is, is on "+someOf(r.Census.Unknown[value])+".")
 	}
 	for _, n := range r.Notes {
 		notes = append(notes, "- "+text(n))
 	}
-	for _, row := range ordered(r.Rows) {
-		if row.Status != run.StatusPartial {
-			continue
+	for _, row := range rows {
+		if row.Status == run.StatusPartial {
+			notes = append(notes, "- "+text(row.Tool)+" is PARTIAL, not clean: it did not read "+someOf(row.Unread)+".")
 		}
-		// At most censusNames are named, as for the census, so the table keeps its room.
-		var paths []string
-		for _, p := range row.Unread[:min(len(row.Unread), censusNames)] {
-			paths = append(paths, code(p))
-		}
-		line := "- " + text(row.Tool) + " is PARTIAL, not clean: it did not read " + strings.Join(paths, ", ")
-		if more := len(row.Unread) - censusNames; more > 0 {
-			line += fmt.Sprintf(" and %d more", more)
-		}
-		notes = append(notes, line+".")
 	}
 	for _, p := range r.ChangedPins {
 		notes = append(notes, "- The change edits the tool pin "+code(p)+": the counts do not include its effect.")
 	}
+	if r.CensusChanged {
+		// Each side's classes come from its own commit, so this edit's effect is in the counts.
+		notes = append(notes, "- The change edits the census, "+code(".gitattributes")+": each side reads its own commit's classes, so a changed file the edit moves out of a tool's class shows that file's base findings as Fixed.")
+	}
 	for _, p := range r.ChangedConfigs {
-		if p == ".gitattributes" {
-			// Each side's classes come from its own commit, so this edit's effect is in the counts.
-			notes = append(notes, "- The change edits the census, "+code(p)+": each side reads its own commit's classes, so a changed file the edit moves out of a tool's class shows that file's base findings as Fixed.")
-			continue
-		}
 		notes = append(notes, "- The change edits the configuration file "+code(p)+": the counts do not include its effect.")
 	}
 	for _, row := range rows {
@@ -302,6 +320,20 @@ func ordered(rows []run.Row) []run.Row {
 	out := slices.Clone(rows)
 	slices.SortStableFunc(out, func(a, b run.Row) int { return place(a.Tool) - place(b.Tool) })
 	return out
+}
+
+// someOf names the first censusNames of paths, each as a code span, and the count of the rest:
+// "`a`, `b` and 3 more".
+func someOf(paths []string) string {
+	shown := make([]string, 0, min(len(paths), censusNames))
+	for _, p := range paths[:min(len(paths), censusNames)] {
+		shown = append(shown, code(p))
+	}
+	s := strings.Join(shown, ", ")
+	if more := len(paths) - censusNames; more > 0 {
+		s += fmt.Sprintf(" and %d more", more)
+	}
+	return s
 }
 
 func tableRow(row run.Row) string {

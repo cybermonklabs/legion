@@ -171,3 +171,31 @@ func prepareJSToolVersion(ctx context.Context, dir, script string) (string, erro
 	}
 	return strings.TrimSpace(string(out.Stdout)), nil
 }
+
+// npmWholeTree readies an npm tool that reads side's whole tree (dependency-cruiser, Knip): it
+// prepares the side's tree (PrepareJS), installs the npm tools (NpmTools), and reads the version
+// of script, a path under their node_modules. It returns the arguments of `bun` that run the tool
+// with the configuration file config read from the base, for the caller to add the tool's own
+// arguments to. A side with no package.json, such as an empty base, has no project to read: ok is
+// false, and nothing is installed.
+func npmWholeTree(ctx context.Context, env run.Env, side run.Side, script, config string) (args []string, version string, ok bool, err error) {
+	if !jsPackageAt(side.Root) {
+		return nil, "", false, nil
+	}
+	if err := PrepareJS(ctx, side.Root); err != nil {
+		return nil, "", false, err
+	}
+	npm, err := NpmTools(ctx, env)
+	if err != nil {
+		return nil, "", false, err
+	}
+	bin := filepath.Join(npm, "node_modules", filepath.FromSlash(script))
+	if version, err = prepareJSToolVersion(ctx, side.Root, bin); err != nil {
+		return nil, "", false, err
+	}
+	configPath, err := env.Config(config)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return []string{bin, "--config", configPath}, version, true, nil
+}

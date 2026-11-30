@@ -10,33 +10,30 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
-// emptyTree is Git's empty tree: check-attr with it as --source reads no .gitattributes of any
-// commit, only the census file the replay hands it.
-const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+// ShellCheck runs the gate's ShellCheck, --norc --severity=error, in one process over files
+// (paths relative to dir), and returns its findings. `quality replay` runs tools.ShellCheck.
+type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Finding, error)
 
-// Finding is one ShellCheck finding as the replay compares it.
-type Finding struct {
-	File    string
-	Line    int
-	Code    int
-	Message string
-}
-
-// ShellCheck runs ShellCheck --norc --severity=error over files (paths relative to dir) and
-// returns its findings.
-type ShellCheck func(ctx context.Context, dir string, files []string) ([]Finding, error)
+// shellCheckBatch is the count of files one ShellCheck process reads, as the lint job's gate
+// gives each container, and shellCheckParallel the count of processes at once.
+const (
+	shellCheckBatch    = 32
+	shellCheckParallel = 4
+)
 
 // Options is one replay.
 type Options struct {
@@ -98,10 +95,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if res.Start == "" {
 		return res, fmt.Errorf("the window's oldest commit %s has no parent in this clone: a shallow history that does not reach the window's start", commits[0].sha)
 	}
-	if _, err := git(ctx, opts.Repo, nil, "cat-file", "-e", res.Start+"^{commit}"); err != nil {
+	if _, err := gitx.Run(ctx, opts.Repo, nil, "cat-file", "-e", res.Start+"^{commit}"); err != nil {
 		return res, fmt.Errorf("the window's start commit %s is not in this clone: a shallow history that does not reach it", res.Start)
 	}
-	startPaths, err := git(ctx, opts.Repo, nil, "ls-tree", "-r", "-z", "--name-only", res.Start)
+	startPaths, err := gitx.Run(ctx, opts.Repo, nil, "ls-tree", "-r", "-z", "--name-only", res.Start)
 	if err != nil {
 		return res, err
 	}
@@ -131,7 +128,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			}
 		}
 	}
-	classes, err := classify(ctx, opts.Repo, attrs, append(slices.Clone(added), written...))
+	classes, err := census.ClassifyUnder(ctx, opts.Repo, attrs, append(slices.Clone(added), written...))
 	if err != nil {
 		return res, err
 	}
@@ -193,7 +190,7 @@ func StartCensus(head []byte, exists func(path string) bool) []byte {
 
 func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes [][]change, classes map[string]string, res *Result, p *textout.Printer) error {
 	// One tree holds every copy the stop reads: <i>/new/<path> is the commit's copy and
-	// <i>/old/<path> the parent's, so ShellCheck runs over all of them at once.
+	// <i>/old/<path> the parent's, so ShellCheck runs over all of them in batches.
 	root := filepath.Join(opts.Temp, "shellcheck")
 	var files []string
 	type pair struct{ newFile, oldFile, path string }
@@ -236,29 +233,32 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 			return err
 		}
 	}
-	findings, err := opts.ShellCheck(ctx, root, files)
+	findings, err := inBatches(ctx, opts.ShellCheck, root, files)
 	if err != nil {
 		return err
 	}
-	byFile := map[string][]Finding{}
+	byFile := map[string][]diag.Finding{}
 	for _, f := range findings {
-		byFile[f.File] = append(byFile[f.File], f)
+		byFile[f.Path] = append(byFile[f.Path], f)
 	}
 	for i, c := range commits {
 		r := Refusal{PullRequest: pr(c.subject), Commit: c.sha}
 		for _, p := range pairs[i] {
-			before := map[string]int{}
-			for _, f := range byFile[p.oldFile] {
-				before[findingKey(root, f)]++
+			// Each copy's findings are named by the commit's path and anchored on their copy's
+			// own line, so diag.Compare matches them as the report matches two sides.
+			base, err := asPath(root, p.oldFile, p.path, byFile[p.oldFile])
+			if err != nil {
+				return err
 			}
-			for _, f := range byFile[p.newFile] {
-				if k := findingKey(root, f); before[k] > 0 {
-					before[k]--
-					r.Present++
-					continue
-				}
-				r.New++
-				r.Errors = append(r.Errors, fmt.Sprintf("%s:%d SC%d %s", p.path, f.Line, f.Code, f.Message))
+			head, err := asPath(root, p.newFile, p.path, byFile[p.newFile])
+			if err != nil {
+				return err
+			}
+			delta := diag.Compare(base, head, nil)
+			r.Present += len(delta.Unchanged)
+			r.New += len(delta.New)
+			for _, f := range delta.New {
+				r.Errors = append(r.Errors, fmt.Sprintf("%s:%d %s %s", f.Path, f.Line, f.Rule, f.Message))
 			}
 		}
 		if r.New > 0 {
@@ -275,22 +275,58 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 	return nil
 }
 
-// findingKey is a finding's identity across the two copies of a file: its code, its message and
-// the text of the line it flags, never the line's number.
-func findingKey(root string, f Finding) string {
-	text := ""
-	if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.File))); err == nil {
-		lines := strings.Split(string(data), "\n")
-		if f.Line >= 1 && f.Line <= len(lines) {
-			text = strings.TrimSpace(lines[f.Line-1])
-		}
+// inBatches runs check over files, shellCheckBatch files to a process and shellCheckParallel
+// processes at once, and returns every batch's findings, or every batch's error.
+func inBatches(ctx context.Context, check ShellCheck, dir string, files []string) ([]diag.Finding, error) {
+	var (
+		mu       sync.Mutex
+		findings []diag.Finding
+		errs     []error
+		wg       sync.WaitGroup
+		slots    = make(chan struct{}, shellCheckParallel)
+	)
+	for batch := range slices.Chunk(files, shellCheckBatch) {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			found, err := check(ctx, dir, batch)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			findings = append(findings, found...)
+		}()
 	}
-	return fmt.Sprintf("%d\x00%s\x00%s", f.Code, f.Message, text)
+	wg.Wait()
+	return findings, errors.Join(errs...)
+}
+
+// asPath is the findings of one copy, the file copy under root, named by the repository path p,
+// each anchored on its line of that copy. A copy that is "" (a commit's added file has no parent
+// copy) holds no finding.
+func asPath(root, copy, p string, findings []diag.Finding) ([]diag.Finding, error) {
+	if copy == "" || len(findings) == 0 {
+		return nil, nil
+	}
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(copy)))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]diag.Finding, len(findings))
+	for i, f := range findings {
+		f.Path, f.Anchor = p, diag.AnchorIn(content, f.Line)
+		out[i] = f
+	}
+	return out, nil
 }
 
 func windowCommits(ctx context.Context, opts Options) ([]commit, error) {
 	// --since only bounds the walk; each commit's own time decides, a day of margin either side.
-	out, err := git(ctx, opts.Repo, nil, "log", "--first-parent", "-z", "--format=%H%x1f%P%x1f%ct%x1f%s",
+	out, err := gitx.Run(ctx, opts.Repo, nil, "log", "--first-parent", "-z", "--format=%H%x1f%P%x1f%ct%x1f%s",
 		"--since="+opts.Since.Add(-24*time.Hour).Format(time.RFC3339), opts.Ref)
 	if err != nil {
 		return nil, err
@@ -324,7 +360,7 @@ func commitChanges(ctx context.Context, repo string, c commit) ([]change, error)
 	if c.parent == "" {
 		return nil, fmt.Errorf("commit %s has no parent in this clone: a shallow history", c.sha)
 	}
-	out, err := git(ctx, repo, nil, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--raw", c.parent, c.sha)
+	out, err := gitx.Run(ctx, repo, nil, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--raw", c.parent, c.sha)
 	if err != nil {
 		return nil, err
 	}
@@ -357,44 +393,22 @@ func commitChanges(ctx context.Context, repo string, c commit) ([]change, error)
 	return changes, nil
 }
 
-// classify reads each path's class under the census file attrs alone.
-func classify(ctx context.Context, repo, attrs string, paths []string) (map[string]string, error) {
-	paths = slices.Compact(slices.Sorted(slices.Values(paths)))
-	var stdin bytes.Buffer
-	for _, p := range paths {
-		stdin.WriteString(p)
-		stdin.WriteByte(0)
-	}
-	out, err := git(ctx, repo, &stdin, "-c", "core.attributesFile="+attrs, "check-attr", "-z", "--stdin", "--source", emptyTree, census.Attribute)
-	if err != nil {
-		return nil, err
-	}
-	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	classes := map[string]string{}
-	for i := 0; i+2 < len(fields); i += 3 {
-		if v := fields[i+2]; v != "unspecified" {
-			classes[fields[i]] = v
-		}
-	}
-	return classes, nil
-}
-
 // backfill fetches, in one call, each blob of blobs a partial clone lacks, as Git's own lazy fetch
 // would one at a time. A clone with no promisor remote holds every blob and fetches nothing.
 func backfill(ctx context.Context, repo string, blobs []string) error {
-	if out, err := git(ctx, repo, nil, "config", "--get", "remote.origin.promisor"); err != nil || strings.TrimSpace(string(out)) != "true" {
+	if out, err := gitx.Run(ctx, repo, nil, "config", "--get", "remote.origin.promisor"); err != nil || strings.TrimSpace(string(out)) != "true" {
 		return nil
 	}
 	var stdin bytes.Buffer
 	for _, b := range slices.Compact(slices.Sorted(slices.Values(blobs))) {
 		stdin.WriteString(b + "\n")
 	}
-	_, err := git(ctx, repo, &stdin, "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin")
+	_, err := gitx.Run(ctx, repo, &stdin, "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin")
 	return err
 }
 
 func writeBlob(ctx context.Context, repo, blob, dst string) error {
-	data, err := git(ctx, repo, nil, "cat-file", "blob", blob)
+	data, err := gitx.Run(ctx, repo, nil, "cat-file", "blob", blob)
 	if err != nil {
 		return err
 	}
@@ -402,18 +416,6 @@ func writeBlob(ctx context.Context, repo, blob, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, 0o644)
-}
-
-func git(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	cmd.Stdin = stdin
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.Bytes(), nil
 }
 
 func pr(subject string) int {

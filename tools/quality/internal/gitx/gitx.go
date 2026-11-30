@@ -1,4 +1,5 @@
-// Package gitx reads a change between two commits and makes the base side's worktree.
+// Package gitx runs git for the quality command: the one runner every package calls, the change
+// between two commits, the content of paths at a commit and the base side's worktree.
 package gitx
 
 import (
@@ -11,6 +12,20 @@ import (
 	"strings"
 )
 
+// Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
+// returns its standard output. A failure names the command, its error and its standard error.
+func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	cmd.Stdin = stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
 // Change is one path a change adds, modifies, deletes or renames.
 type Change struct {
 	Status  byte   // 'A', 'M', 'D' or 'R'
@@ -21,8 +36,8 @@ type Change struct {
 // Changes lists the paths head changes against base, as git diff -z --name-status -M
 // --no-ext-diff lists them. A type change (T, such as a file that becomes a symbolic link) is a
 // modification: the path is on both sides.
-func Changes(repo, base, head string) ([]Change, error) {
-	out, err := git(repo, nil, "diff", "-z", "--name-status", "-M", "--no-ext-diff", base, head, "--")
+func Changes(ctx context.Context, repo, base, head string) ([]Change, error) {
+	out, err := Run(ctx, repo, nil, "diff", "-z", "--name-status", "-M", "--no-ext-diff", base, head, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -59,21 +74,22 @@ func Changes(repo, base, head string) ([]Change, error) {
 // AddWorktree checks rev out, detached, into a new worktree at dir. The checkout of a partial
 // clone fetches every blob it needs, so it can be slow: the context bounds it.
 func AddWorktree(ctx context.Context, repo, rev, dir string) error {
-	_, err := gitContext(ctx, repo, nil, "worktree", "add", "--detach", dir, rev)
+	_, err := Run(ctx, repo, nil, "worktree", "add", "--detach", dir, rev)
 	return err
 }
 
-// RemoveWorktree removes the worktree at dir and its registration, whatever it holds.
+// RemoveWorktree removes the worktree at dir and its registration, whatever it holds. It runs
+// in a cleanup, after the report's deadline may have ended, so no context bounds it.
 func RemoveWorktree(repo, dir string) error {
-	_, err := git(repo, nil, "worktree", "remove", "--force", dir)
+	_, err := Run(context.Background(), repo, nil, "worktree", "remove", "--force", dir)
 	return err
 }
 
 // Commit is the SHA of the commit rev names.
-func Commit(repo, rev string) (string, error) {
-	out, err := git(repo, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+func Commit(ctx context.Context, repo, rev string) (string, error) {
+	out, err := Run(ctx, repo, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
 	if err != nil {
-		return "", fmt.Errorf("%s names no commit: %w", rev, err)
+		return "", fmt.Errorf("%s names no commit in %s: %w", rev, repo, err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -81,13 +97,13 @@ func Commit(repo, rev string) (string, error) {
 // Blobs reads the content of each path at rev, in one git cat-file --batch. A path that rev does
 // not hold as a file (absent, a directory or a submodule) is absent from the map. --batch reads
 // one name a line, so a path that holds a newline is read by a git cat-file blob of its own.
-func Blobs(repo, rev string, paths []string) (map[string][]byte, error) {
+func Blobs(ctx context.Context, repo, rev string, paths []string) (map[string][]byte, error) {
 	out := make(map[string][]byte, len(paths))
 	var batch []string
 	var stdin bytes.Buffer
 	for _, p := range paths {
 		if strings.Contains(p, "\n") {
-			content, err := git(repo, nil, "cat-file", "blob", rev+":"+p)
+			content, err := Run(ctx, repo, nil, "cat-file", "blob", rev+":"+p)
 			if err != nil {
 				return nil, err
 			}
@@ -100,7 +116,7 @@ func Blobs(repo, rev string, paths []string) (map[string][]byte, error) {
 	if len(batch) == 0 {
 		return out, nil
 	}
-	answers, err := git(repo, &stdin, "cat-file", "--batch")
+	answers, err := Run(ctx, repo, &stdin, "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
@@ -129,20 +145,4 @@ func Blobs(repo, rev string, paths []string) (map[string][]byte, error) {
 		answers = answers[size+1:]
 	}
 	return out, nil
-}
-
-func git(repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	return gitContext(context.Background(), repo, stdin, args...)
-}
-
-func gitContext(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	cmd.Stdin = stdin
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.Bytes(), nil
 }

@@ -6,15 +6,16 @@
 package plant
 
 import (
-	"bytes"
+	"context"
 	"embed"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
 //go:embed testdata
@@ -44,13 +45,10 @@ func Files() (map[string][]byte, error) {
 // Write writes every planted file into the work tree of repo, a shell file executable. It refuses
 // a work tree whose `git status --porcelain` lists anything, so the planted commit holds the
 // planted files alone.
-func Write(repo string) error {
-	cmd := exec.Command("git", "-C", repo, "status", "--porcelain")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+func Write(ctx context.Context, repo string) error {
+	out, err := gitx.Run(ctx, repo, nil, "status", "--porcelain")
 	if err != nil {
-		return fmt.Errorf("git status --porcelain: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return err
 	}
 	if dirty := strings.TrimSpace(string(out)); dirty != "" {
 		return fmt.Errorf("the work tree of %s is not clean; commit or stash these first:\n%s", repo, dirty)

@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -34,14 +35,17 @@ func DefaultCache() string {
 
 // NewEnv is the Env of one report over the commits base and head of repo. BaseRoot is "": the
 // caller sets it once it has made the base worktree, and HeadRoot is repo until the caller sets
-// the head's own tree. Config copies each base configuration file under temp, and the head
-// commit's copy where the base holds none; ClassOf reads each side's classes from that side's
+// the head's own tree. ConfigSource copies each base configuration file under temp, and the head
+// commit's copy where the base holds none; Classes reads each side's classes from that side's
 // commit (git check-attr --source), each path once, so the checked-out tree decides nothing.
-func NewEnv(repo, base, head, temp, cache string) (Env, error) {
-	return newEnv(repo, base, head, temp, cache, census.ClassifyAt)
+func NewEnv(ctx context.Context, repo, base, head, temp, cache string) (Env, error) {
+	return newEnv(ctx, repo, base, head, temp, cache, census.ClassifyAt)
 }
 
-func newEnv(repo, base, head, temp, cache string, classify func(repo, source string, paths []string) (map[string]string, error)) (Env, error) {
+// classifier is census.ClassifyAt's shape: each path's class at the tree-ish source of repo.
+type classifier func(ctx context.Context, repo, source string, paths []string) (map[string]string, error)
+
+func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify classifier) (Env, error) {
 	if temp == "" {
 		return Env{}, errors.New("no temporary directory")
 	}
@@ -54,11 +58,11 @@ func newEnv(repo, base, head, temp, cache string, classify func(repo, source str
 			return Env{}, err
 		}
 	}
-	baseSHA, err := gitx.Commit(repo, base)
+	baseSHA, err := gitx.Commit(ctx, repo, base)
 	if err != nil {
 		return Env{}, err
 	}
-	headSHA, err := gitx.Commit(repo, head)
+	headSHA, err := gitx.Commit(ctx, repo, head)
 	if err != nil {
 		return Env{}, err
 	}
@@ -73,20 +77,18 @@ func newEnv(repo, base, head, temp, cache string, classify func(repo, source str
 		Repo: repo, HeadRoot: repo,
 		Base: baseSHA, Head: headSHA,
 		Temp: temp, Cache: cache,
-		Config:       configs.path,
-		ConfigSource: configs.source,
-		ClassOf:      classes.classOf,
 		Classes:      classes.classes,
+		ConfigSource: configs.source,
 		Deadline:     DefaultDeadline,
 	}, nil
 }
 
 // classMemo answers each side's classes from one git check-attr per batch of paths it has not
-// seen, and keeps every answer.
+// seen, and keeps every answer. Env.Classes takes no context, so the batch runs to its end.
 type classMemo struct {
 	repo     string
-	sources  map[string]string // side to the tree-ish git check-attr reads; "" is the work tree
-	classify func(repo, source string, paths []string) (map[string]string, error)
+	sources  map[string]string // side to the tree-ish git check-attr reads
+	classify classifier
 
 	mu    sync.Mutex
 	known map[string]map[string]string // side to path to class
@@ -109,7 +111,7 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 		}
 	}
 	if len(missing) > 0 {
-		got, err := m.classify(m.repo, source, missing)
+		got, err := m.classify(context.Background(), m.repo, source, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -122,15 +124,6 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 		out[p] = known[p]
 	}
 	return out, nil
-}
-
-// classOf is classes for one path; a path git cannot classify has no class.
-func (m *classMemo) classOf(side, path string) string {
-	got, err := m.classes(side, []string{path})
-	if err != nil {
-		return ""
-	}
-	return got[path]
 }
 
 // configStore copies each configuration file from the base commit into dir/base once, and the
@@ -159,11 +152,6 @@ func (s *configStore) source(name string) (string, bool, error) {
 	return a.path, a.headCopy, a.err
 }
 
-func (s *configStore) path(name string) string {
-	p, _, _ := s.source(name)
-	return p
-}
-
 func (s *configStore) copy(name string) configAnswer {
 	local := filepath.FromSlash(name)
 	if !filepath.IsLocal(local) {
@@ -172,7 +160,7 @@ func (s *configStore) copy(name string) configAnswer {
 	for _, side := range []struct {
 		name, rev string
 	}{{"base", s.base}, {"head", s.head}} {
-		blobs, err := gitx.Blobs(s.repo, side.rev, []string{name})
+		blobs, err := gitx.Blobs(context.Background(), s.repo, side.rev, []string{name})
 		if err != nil {
 			return configAnswer{err: err}
 		}

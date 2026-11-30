@@ -543,9 +543,12 @@
 # stands in the command, its step's directory, script or env, the env or defaults of its job or
 # its workflow file, the job's earlier steps (for a script's command, the script and every step of
 # each job that may run it) or another go.work (ci_filter_coverage.modules_left_out). So a cd, a
-# `go -C` naming another directory than the Run's or a step in one can only widen what it reads.
-# It fails wide, never narrow: a new evasion is answered by falling to everything, not by more
-# parsing.
+# `go -C` naming another directory than the Run's or a step in one widens what it reads, with one
+# narrowing: a move into such a module that does not name it (a glob such as `cd ../t*`, or a path
+# the command builds as it runs) reads files the check counts as unread. That is the price of not
+# counting every go command of the repository as reading the module, which only its own Runs read.
+# Every other evasion fails wide, never narrow: it is answered by falling to everything, not by
+# more parsing.
 #
 # What it reads, and what it does not: ci.yaml's own steps and those of the jobs of a local
 # workflow one of its jobs calls (their run: text, shell, working directory and env: blocks),

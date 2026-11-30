@@ -78,8 +78,8 @@ func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != NewShellCheck().Pin() {
-		t.Fatalf("version = %q, want %q", version, NewShellCheck().Pin())
+	if version != shellcheckVersion {
+		t.Fatalf("version = %q, want %q", version, shellcheckVersion)
 	}
 	if _, err := shellcheckVersionOf([]byte("ShellCheck\n")); err == nil {
 		t.Fatal("an output with no version line read as a version")
@@ -89,7 +89,7 @@ func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
 func TestShellCheckPathWithGlobCharactersIsLiteral(t *testing.T) {
 	const file = "scripts/a[1] b.sh"
 	for _, docker := range []bool{true, false} {
-		name, args := shellcheckCommand("/work/repo", docker, shellcheckArgs([]string{file}))
+		name, args := shellcheckCommand("/work/repo", docker, shellcheckArgs("error", []string{file}))
 		if n := len(args); n < 2 || args[n-2] != "--" || args[n-1] != file {
 			t.Errorf("docker %v: %s %q does not end in -- and the path as one argument", docker, name, args)
 		}
@@ -158,14 +158,17 @@ func TestIntegrationShellCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if plan.Pin != shellcheckVersion {
+		t.Fatalf("plan pin %q, want %q", plan.Pin, shellcheckVersion)
+	}
 	results := map[string]run.Result{}
 	for name, root := range map[string]string{"base": baseRoot, "head": repo} {
 		result, err := tool.Run(ctx, env, run.Side{Name: name, Root: root, Files: changed}, plan)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if result.Version != tool.Pin() || result.Inputs != 1 {
-			t.Fatalf("%s: version %q, inputs %d; want %q, 1", name, result.Version, result.Inputs, tool.Pin())
+		if result.Version != plan.Pin || result.Inputs != 1 {
+			t.Fatalf("%s: version %q, inputs %d; want %q, 1", name, result.Version, result.Inputs, plan.Pin)
 		}
 		results[name] = result
 	}
@@ -175,5 +178,23 @@ func TestIntegrationShellCheck(t *testing.T) {
 	want := []diag.Finding{{Tool: census.ShellCheck, Rule: "SC2086", Path: planted, Line: 2, Message: shellcheckSC2086}}
 	if !reflect.DeepEqual(results["head"].Findings, want) {
 		t.Errorf("head findings = %+v\nwant %+v", results["head"].Findings, want)
+	}
+}
+
+// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the lint job's error
+// gate runs ShellCheck at error severity, which leaves a warning out.
+func TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone(t *testing.T) {
+	shellcheckRequire(t)
+	dir := t.TempDir()
+	testgit.Write(t, dir, map[string]string{
+		"0/new/e.sh": "#!/bin/sh\nesc=$(printf '\\033')\nprintf '%s\\n' \"$esc[0m\"\n",
+		"0/new/w.sh": "#!/bin/sh\necho $1\n",
+	})
+	got, err := ShellCheck(context.Background(), dir, []string{"0/new/e.sh", "0/new/w.sh"}, "error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "0/new/e.sh" || got[0].Line != 3 || got[0].Rule != "SC1087" || !strings.Contains(got[0].Message, "braces") {
+		t.Fatalf("ShellCheck = %+v, want the SC1087 of 0/new/e.sh:3 alone (SC2086 is below error severity)", got)
 	}
 }

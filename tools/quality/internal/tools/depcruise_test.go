@@ -144,8 +144,8 @@ func TestIntegrationDepcruise(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []run.Result{before, after} {
-		if r.Version != tool.Pin() || r.Inputs != 3 {
-			t.Fatalf("result version %q (pin %q), inputs %d; want the pin and 3 modules", r.Version, tool.Pin(), r.Inputs)
+		if r.Version != plan.Pin || r.Inputs != 3 {
+			t.Fatalf("result version %q (pin %q), inputs %d; want the pin and 3 modules", r.Version, plan.Pin, r.Inputs)
 		}
 	}
 	added := prepareJSNew(before.Findings, after.Findings)

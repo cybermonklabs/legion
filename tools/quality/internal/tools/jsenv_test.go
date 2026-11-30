@@ -154,13 +154,13 @@ func prepareJSEnv(t *testing.T, repo, base string) run.Env {
 		Repo: repo, HeadRoot: repo, BaseRoot: baseRoot,
 		Base: base, Head: testgit.Git(t, repo, "rev-parse", "HEAD"),
 		Temp: t.TempDir(), Cache: integrationCache(t),
-		Config: func(name string) string {
+		ConfigSource: func(name string) (string, bool, error) {
 			if p := filepath.Join(baseRoot, name); prepareJSFileExists(p) {
-				return p
+				return p, false, nil
 			}
-			return filepath.Join(repo, name)
+			return filepath.Join(repo, name), true, nil
 		},
-		ClassOf:  func(side, path string) string { return "" },
+		Classes:  classesAs(""),
 		Deadline: 6 * time.Minute,
 	}
 }

@@ -4,8 +4,10 @@ package census
 //ci:reads .gitattributes TestRootGitattributesSetsEveryClassByValue reads the root census under ../../../..
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -15,22 +17,24 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-func initRepo(t *testing.T, files map[string]string) string {
+// classify is ClassifyAt over the work tree, the attributes the tests below commit.
+func classify(t *testing.T, repo string, paths []string) map[string]string {
 	t.Helper()
-	return testgit.Init(t, files)
+	got, err := ClassifyAt(context.Background(), repo, "", paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func TestClassifyReadsGitAttributes(t *testing.T) {
-	repo := initRepo(t, map[string]string{
+	repo := testgit.Init(t, map[string]string{
 		".gitattributes": "*.sh quality-class=shell\na/run quality-class=shell\n",
 		"x.sh":           "echo\n",
 		"a/run":          "echo\n",
 		"README.md":      "# r\n",
 	})
-	got, err := Classify(repo, []string{"x.sh", "a/run", "README.md"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := classify(t, repo, []string{"x.sh", "a/run", "README.md", "x.sh"})
 	want := map[string]string{"x.sh": "shell", "a/run": "shell", "README.md": ""}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Classify = %v, want %v", got, want)
@@ -38,52 +42,71 @@ func TestClassifyReadsGitAttributes(t *testing.T) {
 }
 
 func TestClassifyLastMatchingLineWins(t *testing.T) {
-	repo := initRepo(t, map[string]string{
+	repo := testgit.Init(t, map[string]string{
 		".gitattributes": "*.md quality-class=markdown\ndocs/** quality-class=history\n",
 		"docs/a.md":      "# a\n",
 		"b.md":           "# b\n",
 	})
-	got, err := Classify(repo, []string{"docs/a.md", "b.md"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := classify(t, repo, []string{"docs/a.md", "b.md"})
 	if got["docs/a.md"] != "history" || got["b.md"] != "markdown" {
 		t.Fatalf("Classify = %v, want docs/a.md history and b.md markdown", got)
 	}
 }
 
 func TestClassifyOfNoPathIsEmpty(t *testing.T) {
-	repo := initRepo(t, map[string]string{"a": "a\n"})
-	got, err := Classify(repo, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo := testgit.Init(t, map[string]string{"a": "a\n"})
+	got := classify(t, repo, nil)
 	if len(got) != 0 {
 		t.Fatalf("Classify of no path = %v, want an empty map", got)
 	}
 }
 
 func TestClassifyReadsAPathWithSpacesAndGlobCharacters(t *testing.T) {
-	repo := initRepo(t, map[string]string{
+	repo := testgit.Init(t, map[string]string{
 		".gitattributes": "*.md quality-class=markdown\n",
 		"docs/a[1] b.md": "# a\n",
 	})
-	got, err := Classify(repo, []string{"docs/a[1] b.md"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := classify(t, repo, []string{"docs/a[1] b.md"})
 	if got["docs/a[1] b.md"] != "markdown" {
 		t.Fatalf("Classify = %v, want docs/a[1] b.md markdown", got)
 	}
 }
 
+// TestClassifyUnderReadsTheGivenFileAlone: the replay classes each path under one census file, so
+// neither the work tree's .gitattributes nor a commit's counts.
+func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{".gitattributes": "*.sh quality-class=text\n", "a.sh": "echo\n"})
+	attrs := filepath.Join(t.TempDir(), "census")
+	if err := os.WriteFile(attrs, []byte("*.sh quality-class=shell\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ClassifyUnder(context.Background(), repo, attrs, []string{"a.sh", "b.md", "a.sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"a.sh": "shell", "b.md": ""}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ClassifyUnder = %v, want %v", got, want)
+	}
+}
+
+func TestClassesOfReadsTheTable(t *testing.T) {
+	for tool, want := range map[string][]string{
+		Golangci: {"go", "go-module"}, Tsc: {"typescript", "javascript"}, Knip: {"typescript", "javascript"},
+		ShellCheck: {"shell"}, Sqruff: {"sql"}, Ryl: {"yaml"}, Markdownlint: {"markdown"}, "no-such-tool": nil,
+	} {
+		if got := ClassesOf(tool); !reflect.DeepEqual(got, want) {
+			t.Errorf("ClassesOf(%q) = %v, want %v", tool, got, want)
+		}
+	}
+}
+
 func TestCheckNamesAPathWithNoClass(t *testing.T) {
-	repo := initRepo(t, map[string]string{
+	repo := testgit.Init(t, map[string]string{
 		".gitattributes": ".gitattributes quality-class=config\n*.sh quality-class=shell\n",
 		"x.sh":           "echo\n",
 		"LICENSE":        "MIT\n",
 	})
-	c, err := Check(repo)
+	c, err := Check(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +119,11 @@ func TestCheckNamesAPathWithNoClass(t *testing.T) {
 }
 
 func TestCheckNamesAnUnknownClassValue(t *testing.T) {
-	repo := initRepo(t, map[string]string{
+	repo := testgit.Init(t, map[string]string{
 		".gitattributes": ".gitattributes quality-class=config\n*.sh quality-class=shel\n",
 		"x.sh":           "echo\n",
 	})
-	c, err := Check(repo)
+	c, err := Check(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +138,7 @@ func TestCheckNamesAnUnknownClassValue(t *testing.T) {
 func TestCheckOnARepositoryWithNoFilesIsUnknown(t *testing.T) {
 	repo := t.TempDir()
 	testgit.Git(t, repo, "init", "-q", "-b", "main")
-	_, err := Check(repo)
+	_, err := Check(context.Background(), repo)
 	if err == nil || !strings.Contains(err.Error(), "UNKNOWN: git ls-files listed no path") {
 		t.Fatalf("Check of an empty repository: err = %v, want UNKNOWN: git ls-files listed no path", err)
 	}
@@ -206,12 +229,12 @@ func TestClassTokenProblemsNamesEachTokenWithNoValue(t *testing.T) {
 }
 
 func TestCheckNamesASetOrUnsetClassAsUnknown(t *testing.T) {
-	repo := initRepo(t, map[string]string{
+	repo := testgit.Init(t, map[string]string{
 		".gitattributes": ".gitattributes quality-class=config\na.sh -quality-class\nb.sh quality-class\n",
 		"a.sh":           "echo\n",
 		"b.sh":           "echo\n",
 	})
-	c, err := Check(repo)
+	c, err := Check(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}

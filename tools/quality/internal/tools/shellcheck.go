@@ -20,10 +20,11 @@ const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c50961
 // shellcheckVersion is the version ShellCheckImage holds, which `shellcheck --version` must print.
 const shellcheckVersion = "0.11.0"
 
-// The limits of ShellCheck's container. ShellCheck runs on one core; its largest file in this
-// repository took 4.0 GB alone, and one process over all 528 shell files took 18.6 GB, so 8g
-// holds a change of many files and stops one that would take the runner's memory, as a FAILED
-// row that says why.
+// The limits of ShellCheck's container. ShellCheck runs on one core. One process holds the
+// memory of every file it read, and the largest shell files here take gigabytes each
+// (.github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate), so the cap
+// lets one process read a change of many files and stops one that would take the runner's
+// memory, as a FAILED row that says why.
 const (
 	shellcheckCPUs   = "1"
 	shellcheckMemory = "8g"
@@ -36,25 +37,22 @@ type shellcheckTool struct{}
 func NewShellCheck() run.Tool { return shellcheckTool{} }
 
 func (shellcheckTool) Name() string       { return census.ShellCheck }
-func (shellcheckTool) Pin() string        { return shellcheckVersion }
-func (shellcheckTool) Classes() []string  { return []string{"shell"} }
 func (shellcheckTool) Triggers() []string { return nil }
 func (shellcheckTool) Configs() []string  { return nil }
 
 // Plan has no units: ShellCheck reads each side's changed files alone.
 func (shellcheckTool) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
-	return run.Plan{}, nil
+	return run.Plan{Pin: shellcheckVersion}, nil
 }
 
-// Run runs ShellCheck over the side's files, in ShellCheckImage when docker is on PATH, else the
-// shellcheck on PATH. Inputs is the file count.
+// Run checks the version, then runs ShellCheck at style severity, every finding, over the side's
+// files. Inputs is the file count.
 func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 	root, err := filepath.Abs(side.Root)
 	if err != nil {
 		return run.Result{}, err
 	}
-	docker := onPath("docker")
-	name, args := shellcheckCommand(root, docker, []string{"--version"})
+	name, args := shellcheckCommand(root, onPath("docker"), []string{"--version"})
 	out, err := command(ctx, root, nil, name, args...)
 	if err != nil {
 		return run.Result{}, err
@@ -66,22 +64,36 @@ func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.P
 	if err != nil {
 		return run.Result{}, err
 	}
-	name, args = shellcheckCommand(root, docker, shellcheckArgs(side.Files))
-	out, err = command(ctx, root, nil, name, args...)
-	if err != nil {
-		return run.Result{}, err
-	}
-	findings, err := shellcheckParse(out)
+	findings, err := ShellCheck(ctx, root, side.Files, "style")
 	if err != nil {
 		return run.Result{}, err
 	}
 	return run.Result{Version: version, Inputs: len(side.Files), Findings: findings}, nil
 }
 
-// shellcheckArgs are ShellCheck's arguments over files: no .shellcheckrc, every severity, JSON,
-// and each path after -- as one argument, which no shell expands.
-func shellcheckArgs(files []string) []string {
-	return append([]string{"--norc", "--severity=style", "--format=json1", "--"}, files...)
+// ShellCheck runs ShellCheck in one process over files, paths relative to root, at severity
+// (error, warning, info or style), with no .shellcheckrc: ShellCheckImage in a container of
+// shellcheckCPUs and shellcheckMemory when docker is on PATH, else the shellcheck on PATH. Its
+// findings carry no anchor. An exit other than 0 or 1 (137 named as the memory cap), and an
+// output that does not parse or holds no comments list, are each *run.Unreadable. The report's
+// adapter and the replay of the lint job's error gate both run it.
+func ShellCheck(ctx context.Context, root string, files []string, severity string) ([]diag.Finding, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	name, args := shellcheckCommand(root, onPath("docker"), shellcheckArgs(severity, files))
+	out, err := command(ctx, root, nil, name, args...)
+	if err != nil {
+		return nil, err
+	}
+	return shellcheckParse(out)
+}
+
+// shellcheckArgs are ShellCheck's arguments over files at severity: no .shellcheckrc, JSON, and
+// each path after -- as one argument, which no shell expands.
+func shellcheckArgs(severity string, files []string) []string {
+	return append([]string{"--norc", "--severity=" + severity, "--format=json1", "--"}, files...)
 }
 
 // shellcheckCommand is the program and arguments that run ShellCheck with args in the tree root:

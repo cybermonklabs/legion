@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/report"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
@@ -42,17 +44,6 @@ type Options struct {
 	Store string    // the directory of stored reports, one <run id>.json each
 	GH    string    // the gh program
 	Out   io.Writer
-}
-
-// stored is the part of a report.json this command reads.
-type stored struct {
-	PullRequest int
-	Rows        []struct {
-		Tool    string
-		Status  string
-		Delta   struct{ New, Fixed []json.RawMessage }
-		Elapsed time.Duration
-	}
 }
 
 type listed struct {
@@ -157,7 +148,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	newest := map[int]struct {
 		run    int64
-		report stored
+		report report.Report
 	}{}
 	read := 0
 	for _, a := range arts {
@@ -168,15 +159,15 @@ func Run(ctx context.Context, opts Options) error {
 		if err != nil {
 			return err
 		}
-		var r stored
-		if err := json.Unmarshal(data, &r); err != nil {
-			return fmt.Errorf("UNKNOWN: the stored report of run %d does not parse: %v", a.run, err)
+		r, err := report.ParseJSON(data)
+		if err != nil {
+			return fmt.Errorf("UNKNOWN: the stored report of run %d: %v", a.run, err)
 		}
 		read++
 		if cur, ok := newest[r.PullRequest]; !ok || a.run > cur.run {
 			newest[r.PullRequest] = struct {
 				run    int64
-				report stored
+				report report.Report
 			}{a.run, r}
 		}
 	}
@@ -202,18 +193,18 @@ func Run(ctx context.Context, opts Options) error {
 				}
 				switch row.Status {
 				// A PARTIAL row ran and read some of the change: it counts with ran.
-				case "ran", "PARTIAL", "FAILED":
+				case run.StatusRan, run.StatusPartial, run.StatusFailed:
 					selected = append(selected, prLabel(pr))
 					times = append(times, row.Elapsed)
 					newCount += len(row.Delta.New)
 					fixedCount += len(row.Delta.Fixed)
 					switch row.Status {
-					case "PARTIAL":
+					case run.StatusPartial:
 						partialPRs = append(partialPRs, prLabel(pr))
-					case "FAILED":
+					case run.StatusFailed:
 						failedPRs = append(failedPRs, prLabel(pr))
 					}
-				case "skipped":
+				case run.StatusSkipped:
 					skippedPRs = append(skippedPRs, prLabel(pr))
 				}
 			}

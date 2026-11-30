@@ -18,7 +18,8 @@ const (
 	Markdownlint = "markdownlint"
 )
 
-// ToolNames lists every tool of the report, in the order the summary prints them.
+// ToolNames lists every tool of the report, in the order the summary prints them; tools.All()
+// builds the adapters in this order.
 var ToolNames = []string{Golangci, Tsc, Depcruise, Knip, ShellCheck, Sqruff, Ryl, Markdownlint}
 
 // Class is one value of quality-class: the tools that read its files, or the reason none does.
@@ -40,16 +41,16 @@ var table = []Class{
 	{Name: "javascript", Tools: jsTools},
 	{Name: "json", Reason: "Biome checks it in the lint job, at zero findings."},
 	{Name: "css", Reason: "Biome checks it in the lint job, at zero findings."},
-	{Name: "html", Reason: "Four files outside research. No HTML linter in this slice."},
+	{Name: "html", Reason: "The Dispatch web app's entry page and the approval service's Go templates. The report pins no HTML linter."},
 	{Name: "shell", Tools: []string{ShellCheck}},
 	{Name: "sql", Tools: []string{Sqruff}},
 	{Name: "yaml", Tools: []string{Ryl}},
 	{Name: "markdown", Tools: []string{Markdownlint}},
-	{Name: "python", Reason: "Each Python file is deleted or ported to Go, and no new one is added."},
+	{Name: "python", Reason: "The report runs no Python tool: every Python file of the repository is to be deleted, so a Python linter would measure only files on their way out."},
 	{Name: "lean", Reason: "The airlock-lean job builds the model with warnings as errors."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
-	{Name: "toml", Reason: "Bun and tool settings. No TOML linter in this slice."},
-	{Name: "dockerfile", Reason: "No Dockerfile linter in this slice."},
+	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
+	{Name: "dockerfile", Reason: "The report pins no Dockerfile linter."},
 	{Name: "c", Reason: "One helper that the Dispatch end-to-end suite compiles."},
 	{Name: "patch", Reason: "`bun patch` writes it from the patched package."},
 	{Name: "media", Reason: "A binary asset."},
@@ -65,6 +66,18 @@ var table = []Class{
 
 // Table returns every class, in the order the census prints them.
 func Table() []Class { return slices.Clone(table) }
+
+// ClassesOf returns the classes whose changed files select tool, in the table's order. The table
+// is the one place a tool's classes are written.
+func ClassesOf(tool string) []string {
+	var classes []string
+	for _, c := range table {
+		if slices.Contains(c.Tools, tool) {
+			classes = append(classes, c.Name)
+		}
+	}
+	return classes
+}
 
 // Lookup returns the class named name, and whether the table holds it.
 func Lookup(name string) (Class, bool) {

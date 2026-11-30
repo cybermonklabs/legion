@@ -3,13 +3,17 @@ package replay
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
@@ -49,7 +53,36 @@ func replayIn(t *testing.T, repo string, stops []string, sc ShellCheck) (Result,
 	return res, out.String(), err
 }
 
-func noShellCheck(context.Context, string, []string) ([]Finding, error) {
+// TestInBatchesRunsEachBatchAndKeepsEveryAnswer: the stop reads every copy of a window, more than
+// one ShellCheck process should hold, so each process reads a batch, and no batch's findings or
+// error is lost.
+func TestInBatchesRunsEachBatchAndKeepsEveryAnswer(t *testing.T) {
+	var files []string
+	for i := range 70 {
+		files = append(files, fmt.Sprintf("%d.sh", i))
+	}
+	var mu sync.Mutex
+	var sizes []int
+	check := func(_ context.Context, _ string, batch []string) ([]diag.Finding, error) {
+		mu.Lock()
+		sizes = append(sizes, len(batch))
+		mu.Unlock()
+		if slices.Contains(batch, "69.sh") {
+			return nil, errors.New("planted: shellcheck exited 137")
+		}
+		return []diag.Finding{{Path: batch[0]}}, nil
+	}
+	found, err := inBatches(context.Background(), check, t.TempDir(), files)
+	slices.Sort(sizes)
+	if !slices.Equal(sizes, []int{6, 32, 32}) {
+		t.Fatalf("batch sizes %v, want 6, 32 and 32", sizes)
+	}
+	if len(found) != 2 || err == nil || !strings.Contains(err.Error(), "planted: shellcheck exited 137") {
+		t.Fatalf("found %+v, err %v; want the two clean batches' findings and the third batch's error", found, err)
+	}
+}
+
+func noShellCheck(context.Context, string, []string) ([]diag.Finding, error) {
 	panic("the census stop alone runs no ShellCheck")
 }
 
@@ -117,8 +150,8 @@ func TestReplaySplitsNewAndPresentShellCheckErrors(t *testing.T) {
 		map[string]string{"README": "no shell file\n"},
 	)
 	// A stand-in ShellCheck: one SC1087 for each line that reads OLD or NEW, on the copy it reads.
-	fake := func(_ context.Context, dir string, files []string) ([]Finding, error) {
-		var found []Finding
+	fake := func(_ context.Context, dir string, files []string) ([]diag.Finding, error) {
+		var found []diag.Finding
 		for _, f := range files {
 			data, err := os.ReadFile(filepath.Join(dir, f))
 			if err != nil {
@@ -126,7 +159,7 @@ func TestReplaySplitsNewAndPresentShellCheckErrors(t *testing.T) {
 			}
 			for i, line := range strings.Split(string(data), "\n") {
 				if line == "OLD" || line == "NEW" {
-					found = append(found, Finding{File: f, Line: i + 1, Code: 1087, Message: "braces"})
+					found = append(found, diag.Finding{Tool: "shellcheck", Rule: "SC1087", Path: f, Line: i + 1, Message: "braces"})
 				}
 			}
 		}

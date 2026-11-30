@@ -79,7 +79,7 @@ func TestMarkdownlintCopiesOnlyTheLintedFiles(t *testing.T) {
 	if err := os.WriteFile(config, []byte(`{"default":false,"MD001":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	env := run.Env{Temp: t.TempDir(), Config: func(string) string { return config }}
+	env := run.Env{Temp: t.TempDir(), ConfigSource: configAt(config)}
 	dir, _, err := markdownlintTree(env, run.Side{Name: "head", Root: root, Files: []string{"docs/a.md"}}, "/npm")
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func markdownlintFixture(t *testing.T, path string) (run.Env, run.Side, run.Side
 	baseRoot := filepath.Join(t.TempDir(), "base")
 	testgit.Git(t, root, "worktree", "add", "--detach", baseRoot, base)
 	head := testgit.Commit(t, root, map[string]string{path: "# A\n\n### B\n"}, nil, "plant a heading increment")
-	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: integrationCache(t), Config: func(name string) string { return filepath.Join(baseRoot, name) }}
+	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: integrationCache(t), ConfigSource: configIn(baseRoot)}
 	return env, run.Side{Name: "base", Root: baseRoot, Files: []string{path}}, run.Side{Name: "head", Root: root, Files: []string{path}}
 }
 
@@ -172,7 +172,7 @@ func markdownlintAssertChange(t *testing.T, env run.Env, base, head run.Side) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.Version != tool.Pin() || after.Version != tool.Pin() || before.Inputs != 1 || after.Inputs != 1 || len(before.Findings) != 0 || len(after.Findings) != 1 {
+	if before.Version != plan.Pin || after.Version != plan.Pin || before.Inputs != 1 || after.Inputs != 1 || len(before.Findings) != 0 || len(after.Findings) != 1 {
 		t.Fatalf("base = %+v; head = %+v; want pinned versions, one input each, zero base and one head finding", before, after)
 	}
 	got := after.Findings[0]

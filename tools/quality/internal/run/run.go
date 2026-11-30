@@ -13,29 +13,36 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
 // Env is what every tool of one report reads.
 type Env struct {
-	Repo, BaseRoot, HeadRoot string                         // HeadRoot == Repo; BaseRoot is the base worktree, "" when the report made none
-	Base, Head               string                         // commit SHAs
-	Temp, Cache              string                         // a per-run directory; QUALITY_CACHE, else $RUNNER_TEMP/quality-cache, else $XDG_CACHE_HOME/legion-quality
-	Config                   func(name string) string       // the path of the base's copy of a configuration file, else the head's
-	ClassOf                  func(side, path string) string // census class at that side ("base" or "head")
-	Deadline                 time.Duration                  // 6 * time.Minute, per tool and side
+	Repo       string        // the repository the report reads its commits from
+	HeadRoot   string        // the head's tree: Repo when the head is checked out there, else the report's own worktree of the head
+	BaseRoot   string        // the base worktree; "" when the report made none
+	Base, Head string        // commit SHAs
+	Temp       string        // a per-run directory
+	Cache      string        // the directory tools install into (DefaultCache)
+	Deadline   time.Duration // per tool and side; 0 is DefaultDeadline
 
-	// ConfigSource is Config with where it found name: headCopy is true when the base holds no
-	// copy, so both sides read the head's, and err names a file neither side holds. Execute asks
-	// it for each of a tool's Configs before Plan, to fill Row.ConfigNew. nil in an Env a test
-	// builds by hand, where Execute takes each configuration as the base's.
-	ConfigSource func(name string) (path string, headCopy bool, err error)
-	// Classes is ClassOf for many paths of one side in one git process, after which ClassOf
-	// answers each of them from memory. Select and Execute ask it rather than ClassOf, so a change
-	// of n files costs a process per side, not n. nil in an Env a test builds by hand, where they
-	// ask ClassOf for each path.
+	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
+	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
+	// class asks it for a batch, so a change of n files costs a process per side, not n.
 	Classes func(side string, paths []string) (map[string]string, error)
+	// ConfigSource is the path of a copy of the configuration file name: the base's, else the
+	// head's, with headCopy true; err names a file neither side holds. Execute asks it for each
+	// of a tool's Configs before Plan, to fill Row.ConfigNew and to fail the row on err.
+	ConfigSource func(name string) (path string, headCopy bool, err error)
+}
+
+// Config is the path ConfigSource gives name. A tool asks it only for its own Configs, whose
+// error Execute has already turned into a FAILED row before the tool's Plan.
+func (e Env) Config(name string) (string, error) {
+	p, _, err := e.ConfigSource(name)
+	return p, err
 }
 
 // Side is one side of the change as a tool reads it.
@@ -47,6 +54,7 @@ type Side struct {
 
 // Plan is what both sides of a tool read.
 type Plan struct {
+	Pin    string   // the version each side's Result.Version must equal
 	Units  []string // what both sides read: package directories, tsconfig paths; nil for a per-file tool
 	Whole  bool     // a trigger file changed
 	Unread []string // changed files no unit holds, so the tool reads them on neither side
@@ -65,11 +73,10 @@ type Unreadable struct{ Reason string }
 
 func (u *Unreadable) Error() string { return u.Reason }
 
-// Tool is one linter of the report.
+// Tool is one linter of the report. Its Name is one of census.ToolNames, and
+// census.ClassesOf(Name()) are the classes whose changed files select it.
 type Tool interface {
 	Name() string
-	Pin() string       // the version Result.Version must equal; Execute asks it only after Plan
-	Classes() []string // census classes whose changed files select the tool
 	// Triggers lists base names (path.Match patterns) whose change selects the tool and sets Plan.Whole.
 	Triggers() []string
 	Configs() []string // repository-relative configuration files read from the base
@@ -107,14 +114,14 @@ var abandonAfter = 10 * time.Second
 
 // Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
 // is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
-// the tool's Configs through env.ConfigSource, then Plan under env.Deadline, then Pin. (3) Run on
-// each side that holds input (files, plan units or a whole-tree plan) under env.Deadline: the head
-// in env.HeadRoot, the base in env.BaseRoot or, where that is "" and the tool reads only its
-// files, in <env.Temp>/<tool>-base holding the base's copy of each. (4) Drop each finding on a
-// path whose class at its side is not one of the tool's, and count it. (5) Fill each empty anchor
-// from the side's file. (6) Compare the sides through the change's renames. Each failure is a
-// FAILED row with its reason, and Execute stops at the first. env.Deadline of 0 is
-// DefaultDeadline; a side the deadline ends is FAILED "did not end within <deadline>", and one
+// the tool's Configs through env.ConfigSource, then Plan under env.Deadline, which names the pin.
+// (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
+// env.Deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and the
+// tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4) Drop
+// each finding on a path whose class at its side is not one of the tool's, and count it. (5) Fill
+// each empty anchor from the side's file. (6) Compare the sides through the change's renames.
+// Each failure is a FAILED row with its reason, and Execute stops at the first. env.Deadline of 0
+// is DefaultDeadline; a side the deadline ends is FAILED "did not end within <deadline>", and one
 // that ctx ends is FAILED with ctx's cause (context.WithTimeoutCause names the report's deadline).
 func Execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	start := time.Now()
@@ -138,15 +145,13 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		return row
 	}
 	row.Deleted = deleted(changes, baseFiles)
-	if env.ConfigSource != nil {
-		for _, name := range t.Configs() {
-			_, headCopy, err := env.ConfigSource(name)
-			if err != nil {
-				return failed(err.Error())
-			}
-			if headCopy {
-				row.ConfigNew = append(row.ConfigNew, name)
-			}
+	for _, name := range t.Configs() {
+		_, headCopy, err := env.ConfigSource(name)
+		if err != nil {
+			return failed(err.Error())
+		}
+		if headCopy {
+			row.ConfigNew = append(row.ConfigNew, name)
 		}
 	}
 	deadline := env.Deadline
@@ -159,7 +164,10 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	if err != nil {
 		return failed("plan: " + reason(err))
 	}
-	pin := t.Pin()
+	if plan.Pin == "" {
+		return failed("plan: no pin")
+	}
+	pin := plan.Pin
 	row.Version = pin
 	var found [2][]diag.Finding
 	unread := slices.Clone(plan.Unread)
@@ -167,7 +175,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		if len(side.Files) == 0 && len(plan.Units) == 0 && !plan.Whole && !whole {
 			continue
 		}
-		if side.Root, err = root(env, t.Name(), side, plan, whole); err != nil {
+		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
 			return failed(side.Name + ": " + err.Error())
 		}
 		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
@@ -193,7 +201,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			return failed(reason)
 		}
 		row.Inputs[i] = res.Inputs
-		kept, err := keep(env, t, side.Name, res.Findings)
+		kept, err := keep(env, t.Name(), side.Name, res.Findings)
 		if err != nil {
 			return failed(side.Name + ": " + err.Error())
 		}
@@ -258,7 +266,7 @@ func reason(err error) string {
 // root is the directory a side reads: the head's work tree; the base worktree; or, with no base
 // worktree, for a tool that reads only its files, a directory of env.Temp holding the base's copy
 // of each.
-func root(env Env, tool string, side Side, plan Plan, whole bool) (string, error) {
+func root(ctx context.Context, env Env, tool string, side Side, plan Plan, whole bool) (string, error) {
 	switch {
 	case side.Name == "head":
 		return env.HeadRoot, nil
@@ -279,7 +287,7 @@ func root(env Env, tool string, side Side, plan Plan, whole bool) (string, error
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
 	}
-	blobs, err := gitx.Blobs(env.Repo, env.Base, side.Files)
+	blobs, err := gitx.Blobs(ctx, env.Repo, env.Base, side.Files)
 	if err != nil {
 		return "", err
 	}
@@ -300,20 +308,21 @@ func root(env Env, tool string, side Side, plan Plan, whole bool) (string, error
 }
 
 // keep is the findings whose path is a repository path whose class at side is one of the tool's.
-func keep(env Env, t Tool, side string, findings []diag.Finding) ([]diag.Finding, error) {
+func keep(env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, error) {
 	var paths []string
 	for _, f := range findings {
 		if inRepo(f.Path) {
 			paths = append(paths, f.Path)
 		}
 	}
-	classes, err := classesAt(env, side, paths)
+	classes, err := env.Classes(side, paths)
 	if err != nil {
 		return nil, err
 	}
+	ofTool := census.ClassesOf(tool)
 	kept := make([]diag.Finding, 0, len(findings))
 	for _, f := range findings {
-		if inRepo(f.Path) && slices.Contains(t.Classes(), classes[f.Path]) {
+		if inRepo(f.Path) && slices.Contains(ofTool, classes[f.Path]) {
 			kept = append(kept, f)
 		}
 	}
@@ -376,7 +385,7 @@ func deleted(changes []gitx.Change, baseFiles []string) []string {
 // notSelected is the reason of a "not applicable" row: the classes, and the triggers, that would
 // have selected the tool.
 func notSelected(t Tool) string {
-	classes := t.Classes()
+	classes := census.ClassesOf(t.Name())
 	noun := "classes"
 	if len(classes) == 1 {
 		noun = "class"

@@ -165,7 +165,7 @@ func (f *fixture) run(since time.Time) (string, string, error) {
 	return out.String(), string(asked), err
 }
 
-func report(pr int, rows string) string {
+func reportOf(pr int, rows string) string {
 	return fmt.Sprintf(`{"Schema":"legion-quality-report/v1","PullRequest":%d,"Rows":[%s]}`, pr, rows)
 }
 
@@ -178,8 +178,8 @@ const partialRow = `{"Tool":"tsc","Status":"PARTIAL","Unread":["scripts/loose.ts
 func TestRunsCountsAPartialRowAsRunAndListsIt(t *testing.T) {
 	f := newFixture(t)
 	f.list("9000", art(2, 200, "2026-11-30T02:00:00Z"), art(1, 100, "2026-11-30T01:00:00Z"))
-	f.zipOf(2, report(11, partialRow))
-	f.zipOf(1, report(10, `{"Tool":"tsc","Status":"ran","Delta":{"New":[{"Rule":"TS2322"}],"Fixed":null,"Unchanged":null},"Elapsed":20000000000}`))
+	f.zipOf(2, reportOf(11, partialRow))
+	f.zipOf(1, reportOf(10, `{"Tool":"tsc","Status":"ran","Delta":{"New":[{"Rule":"TS2322"}],"Fixed":null,"Unchanged":null},"Elapsed":20000000000}`))
 	out, _, err := f.run(day)
 	if err != nil {
 		t.Fatal(err)
@@ -195,9 +195,9 @@ var day = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 func TestRunsKeepsTheNewestReportPerPullRequest(t *testing.T) {
 	f := newFixture(t)
 	f.list("9000", art(3, 300, "2026-11-30T03:00:00Z"), art(2, 200, "2026-11-30T02:00:00Z"), art(1, 100, "2026-11-30T01:00:00Z"))
-	f.zipOf(3, report(11, ranRow))
-	f.zipOf(2, report(10, ranRow))
-	f.zipOf(1, report(10, failedRow))
+	f.zipOf(3, reportOf(11, ranRow))
+	f.zipOf(2, reportOf(10, ranRow))
+	f.zipOf(1, reportOf(10, failedRow))
 	out, _, err := f.run(day)
 	if err != nil {
 		t.Fatal(err)
@@ -217,12 +217,12 @@ func TestRunsKeepsTheNewestReportPerPullRequest(t *testing.T) {
 func TestRunsReadsTheStoreBeforeFetching(t *testing.T) {
 	f := newFixture(t)
 	f.list("9000", art(2, 200, "2026-11-30T02:00:00Z"), art(1, 100, "2026-11-30T01:00:00Z"))
-	f.zipOf(2, report(11, ranRow))
+	f.zipOf(2, reportOf(11, ranRow))
 	store := filepath.Join(f.dir, "store")
 	if err := os.MkdirAll(store, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(store, "100.json"), []byte(report(10, ranRow)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(store, "100.json"), []byte(reportOf(10, ranRow)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, asked, err := f.run(day)
@@ -240,12 +240,12 @@ func TestRunsReadsTheStoreBeforeFetching(t *testing.T) {
 func TestRunsStopsAboveTheAPIBudgetFloor(t *testing.T) {
 	f := newFixture(t)
 	f.list("5000", art(2, 200, "2026-11-30T02:00:00Z"), art(1, 100, "2026-11-30T01:00:00Z"))
-	f.zipOf(2, report(11, ranRow))
+	f.zipOf(2, reportOf(11, ranRow))
 	store := filepath.Join(f.dir, "store")
 	if err := os.MkdirAll(store, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(store, "100.json"), []byte(report(10, ranRow)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(store, "100.json"), []byte(reportOf(10, ranRow)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, asked, err := f.run(day)
@@ -278,5 +278,20 @@ func TestRunsWithNoArtifactIsUnknown(t *testing.T) {
 	_, _, err := f.run(day)
 	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
 		t.Fatalf("err = %v, want UNKNOWN for a window with no artifact", err)
+	}
+}
+
+// TestRunsRefusesAReportOfAnotherSchema: report.json's layout is the report package's, so a
+// stored report of another schema is not counted as if its fields meant the same.
+func TestRunsRefusesAReportOfAnotherSchema(t *testing.T) {
+	f := newFixture(t)
+	f.list("9000", art(1, 100, "2026-11-30T01:00:00Z"))
+	f.zipOf(1, `{"Schema":"legion-quality-report/v0","PullRequest":10,"Rows":[`+ranRow+`]}`)
+	out, _, err := f.run(day)
+	if err == nil || !strings.Contains(err.Error(), "legion-quality-report/v0") {
+		t.Fatalf("err = %v, want a refusal naming the schema legion-quality-report/v0", err)
+	}
+	if strings.Contains(out, "selected in") {
+		t.Fatalf("output %q counts a report of another schema", out)
 	}
 }

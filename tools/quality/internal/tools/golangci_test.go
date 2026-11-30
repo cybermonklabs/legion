@@ -33,17 +33,13 @@ func golangciTestEnv(t *testing.T, repo, base, head string) run.Env {
 	return run.Env{
 		Repo: repo, HeadRoot: repo, Base: base, Head: head,
 		Temp: t.TempDir(), Cache: t.TempDir(),
-		Config: func(name string) string { return filepath.Join(repo, name) },
-		ClassOf: func(side, p string) string {
+		ConfigSource: configIn(repo),
+		Classes: func(side string, paths []string) (map[string]string, error) {
 			source := ""
 			if side == "base" {
 				source = base
 			}
-			classes, err := census.ClassifyAt(repo, source, []string{p})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return classes[p]
+			return census.ClassifyAt(context.Background(), repo, source, paths)
 		},
 		Deadline: 6 * time.Minute,
 	}
@@ -381,7 +377,7 @@ func TestIntegrationGolangci(t *testing.T) {
 	testgit.Git(t, repo, "worktree", "add", "--detach", baseRoot, base)
 	env := golangciTestEnv(t, repo, base, head)
 	env.BaseRoot = baseRoot
-	env.Config = func(name string) string { return filepath.Join(baseRoot, name) }
+	env.ConfigSource = configIn(baseRoot)
 	if cache := os.Getenv("QUALITY_CACHE"); cache != "" {
 		env.Cache = cache
 	}
@@ -398,8 +394,8 @@ func TestIntegrationGolangci(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if result.Version != tool.Pin() || result.Inputs != 2 {
-			t.Fatalf("%s: version %q, inputs %d; want %q, 2", name, result.Version, result.Inputs, tool.Pin())
+		if result.Version != plan.Pin || result.Inputs != 2 {
+			t.Fatalf("%s: version %q, inputs %d; want %q, 2", name, result.Version, result.Inputs, plan.Pin)
 		}
 		results[name] = result
 	}

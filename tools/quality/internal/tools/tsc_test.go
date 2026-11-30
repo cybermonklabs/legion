@@ -208,11 +208,8 @@ func TestTscPinIsTheRootLockfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := tool.Pin(); got != "5.8.2" {
-		t.Fatalf("Pin = %q after Plan, want 5.8.2, the root bun.lock's typescript", got)
-	}
-	if want := (run.Plan{Units: []string{"packages/a/tsconfig.json"}, Whole: true}); !reflect.DeepEqual(plan, want) {
-		t.Fatalf("Plan = %#v, want %#v", plan, want)
+	if want := (run.Plan{Pin: "5.8.2", Units: []string{"packages/a/tsconfig.json"}, Whole: true}); !reflect.DeepEqual(plan, want) {
+		t.Fatalf("Plan = %#v, want %#v: the pin is the root bun.lock's typescript", plan, want)
 	}
 }
 
@@ -288,8 +285,8 @@ func TestIntegrationTsc(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []run.Result{before, after} {
-		if r.Version != tool.Pin() || r.Version != "5.9.3" || r.Inputs != 1 {
-			t.Fatalf("result version %q (pin %q), inputs %d; want 5.9.3 and 1 program", r.Version, tool.Pin(), r.Inputs)
+		if r.Version != plan.Pin || r.Version != "5.9.3" || r.Inputs != 1 {
+			t.Fatalf("result version %q (pin %q), inputs %d; want 5.9.3 and 1 program", r.Version, plan.Pin, r.Inputs)
 		}
 	}
 	added := prepareJSNew(before.Findings, after.Findings)

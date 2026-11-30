@@ -1,6 +1,7 @@
 package plant
 
 import (
+	"context"
 	"go/format"
 	"os"
 	"path/filepath"
@@ -113,7 +114,7 @@ func TestPlantedFilesAreGofmtClean(t *testing.T) {
 
 func TestPlantWritesEveryFileAndRefusesADirtyTree(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"README.md": "# r\n"})
-	if err := Write(repo); err != nil {
+	if err := Write(context.Background(), repo); err != nil {
 		t.Fatal(err)
 	}
 	files, err := Files()
@@ -137,7 +138,7 @@ func TestPlantWritesEveryFileAndRefusesADirtyTree(t *testing.T) {
 		t.Errorf("planted/shellcheck-error.sh is not executable: %v", shellError.Mode())
 	}
 	// The tree now holds the planted files, uncommitted: a second plant refuses it.
-	err = Write(repo)
+	err = Write(context.Background(), repo)
 	if err == nil || !strings.Contains(err.Error(), "planted/") {
 		t.Fatalf("Write into a dirty tree: err = %v, want a refusal naming a dirty path", err)
 	}

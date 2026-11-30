@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,18 +17,18 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// fakeTool is a Tool whose Plan and Run do what each test sets, and which records each call.
+// fakeTool is a Tool whose Plan and Run do what each test sets, and which records each call. Its
+// name is one of census.ToolNames, whose classes select it.
 type fakeTool struct {
 	name     string
 	pin      string
-	classes  []string
 	triggers []string
 	configs  []string
 	plan     func(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error)
 	run      func(ctx context.Context, env Env, side Side, plan Plan) (Result, error)
 
 	mu    sync.Mutex
-	calls []string // "plan", "pin" and "run <side>", in order
+	calls []string // "plan" and "run <side>", in order
 	sides []Side
 }
 
@@ -38,21 +39,23 @@ func (f *fakeTool) record(call string) {
 }
 
 func (f *fakeTool) Name() string       { return f.name }
-func (f *fakeTool) Classes() []string  { return f.classes }
 func (f *fakeTool) Triggers() []string { return f.triggers }
 func (f *fakeTool) Configs() []string  { return f.configs }
 
-func (f *fakeTool) Pin() string {
-	f.record("pin")
-	return f.pin
-}
-
+// Plan is the test's plan, with the tool's pin where it names none.
 func (f *fakeTool) Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error) {
 	f.record("plan")
+	plan := Plan{Whole: whole}
 	if f.plan != nil {
-		return f.plan(ctx, env, base, head, whole)
+		var err error
+		if plan, err = f.plan(ctx, env, base, head, whole); err != nil {
+			return Plan{}, err
+		}
 	}
-	return Plan{Whole: whole}, nil
+	if plan.Pin == "" {
+		plan.Pin = f.pin
+	}
+	return plan, nil
 }
 
 func (f *fakeTool) Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error) {
@@ -78,18 +81,35 @@ func (f *fakeTool) ran(side string) bool {
 }
 
 func shellTool() *fakeTool {
-	return &fakeTool{name: "shellcheck", pin: "0.11.0", classes: []string{"shell"}}
+	return &fakeTool{name: "shellcheck", pin: "0.11.0"}
 }
 
-// fakeEnv is an Env with no repository: ClassOf reads classes, the same at both sides.
+// classesBy is an Env.Classes that answers each path of a batch with of.
+func classesBy(of func(side, path string) string) func(string, []string) (map[string]string, error) {
+	return func(side string, paths []string) (map[string]string, error) {
+		out := make(map[string]string, len(paths))
+		for _, p := range paths {
+			out[p] = of(side, p)
+		}
+		return out, nil
+	}
+}
+
+// noConfig is the ConfigSource of an Env that holds no configuration file.
+func noConfig(name string) (string, bool, error) {
+	return "", false, fmt.Errorf("the fake Env holds no configuration file %s", name)
+}
+
+// fakeEnv is an Env with no repository: Classes reads classes, the same at both sides.
 func fakeEnv(t *testing.T, classes map[string]string) Env {
 	t.Helper()
 	return Env{
-		BaseRoot: t.TempDir(),
-		HeadRoot: t.TempDir(),
-		Temp:     t.TempDir(),
-		ClassOf:  func(side, path string) string { return classes[path] },
-		Deadline: time.Minute,
+		BaseRoot:     t.TempDir(),
+		HeadRoot:     t.TempDir(),
+		Temp:         t.TempDir(),
+		Classes:      classesBy(func(_, path string) string { return classes[path] }),
+		ConfigSource: noConfig,
+		Deadline:     time.Minute,
 	}
 }
 
@@ -152,7 +172,7 @@ func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
 // not read (no tsc program holds any of them), the FAILED reason names those files.
 func TestZeroInputsReasonNamesTheUnreadFiles(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"scripts/a.ts": "typescript", "scripts/b.ts": "typescript"})
-	tool := &fakeTool{name: "tsc", pin: "5.9.3", classes: []string{"typescript"}}
+	tool := &fakeTool{name: "tsc", pin: "5.9.3"}
 	tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
 		return Plan{Unread: []string{"scripts/a.ts", "scripts/b.ts"}}, nil
 	}
@@ -166,7 +186,7 @@ func TestZeroInputsReasonNamesTheUnreadFiles(t *testing.T) {
 }
 
 func TestNotSelectedToolSaysWhy(t *testing.T) {
-	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0", classes: []string{"go", "go-module"}}
+	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	env := fakeEnv(t, map[string]string{"README.md": "markdown"})
 	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "README.md"}})
 	requireStatus(t, row, StatusNotApplicable)
@@ -175,7 +195,7 @@ func TestNotSelectedToolSaysWhy(t *testing.T) {
 		t.Fatalf("a tool the change does not select was called: %v", tool.calls)
 	}
 
-	tsc := &fakeTool{name: "tsc", pin: "5.9.3", classes: []string{"typescript", "javascript"}, triggers: []string{"package.json", "tsconfig*.json"}}
+	tsc := &fakeTool{name: "tsc", pin: "5.9.3", triggers: []string{"package.json", "tsconfig*.json"}}
 	row = Execute(context.Background(), tsc, env, []gitx.Change{{Status: 'M', Path: "README.md"}})
 	requireStatus(t, row, StatusNotApplicable)
 	requireReason(t, row, "typescript, javascript")
@@ -218,12 +238,12 @@ func TestSelectNoClassChangeSelectsNothing(t *testing.T) {
 func TestSelectReadsEachSidesClass(t *testing.T) {
 	env := fakeEnv(t, nil)
 	// The change reclassifies x: shell at the base, sql at the head.
-	env.ClassOf = func(side, path string) string {
+	env.Classes = classesBy(func(side, _ string) string {
 		if side == "base" {
 			return "shell"
 		}
 		return "sql"
-	}
+	})
 	base, head, _, err := Select(shellTool(), env, []gitx.Change{{Status: 'M', Path: "x"}})
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +254,7 @@ func TestSelectReadsEachSidesClass(t *testing.T) {
 }
 
 func TestTriggerSetsWhole(t *testing.T) {
-	tool := &fakeTool{name: "tsc", pin: "5.9.3", classes: []string{"typescript"}, triggers: []string{"package.json", "tsconfig*.json"}}
+	tool := &fakeTool{name: "tsc", pin: "5.9.3", triggers: []string{"package.json", "tsconfig*.json"}}
 	env := fakeEnv(t, map[string]string{"packages/x/tsconfig.build.json": "json"})
 	changes := []gitx.Change{{Status: 'M', Path: "packages/x/tsconfig.build.json"}}
 	base, head, whole, err := Select(tool, env, changes)
@@ -288,7 +308,7 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 	}
 
 	// A whole-tree tool whose units do not exist on the base side (a new module) reads 0 there.
-	module := &fakeTool{name: "golangci-lint", pin: "2.15.0", classes: []string{"go"}}
+	module := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	module.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
 		return Plan{Units: []string{"newmod/..."}}, nil
 	}
@@ -394,16 +414,16 @@ func TestVersionOtherThanThePinIsFailed(t *testing.T) {
 	requireReason(t, row, "0.11.0")
 }
 
-func TestPinIsAskedOnlyAfterPlan(t *testing.T) {
-	tool := shellTool()
+// TestPlanWithNoPinIsFailed: the plan names the version each side must be at, so a plan that
+// names none can hold no side to anything.
+func TestPlanWithNoPinIsFailed(t *testing.T) {
+	tool := &fakeTool{name: "shellcheck"}
 	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
 	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusRan)
-	if want := []string{"plan", "pin", "run base", "run head"}; !reflect.DeepEqual(tool.calls, want) {
-		t.Fatalf("calls = %v, want %v", tool.calls, want)
-	}
-	if row.Version != "0.11.0" {
-		t.Fatalf("Version = %q, want the pin", row.Version)
+	requireStatus(t, row, StatusFailed)
+	requireReason(t, row, "plan: no pin")
+	if tool.ran("base") || tool.ran("head") {
+		t.Fatalf("a side ran with no pin: %v", tool.calls)
 	}
 }
 
@@ -473,7 +493,7 @@ func TestDeletedFileIsListedInTheRow(t *testing.T) {
 }
 
 func TestWholeTreeToolWithoutABaseWorktreeIsFailed(t *testing.T) {
-	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0", classes: []string{"go"}}
+	tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
 		return Plan{Units: []string{"./pkg"}}, nil
 	}
@@ -496,9 +516,13 @@ const (
 
 func fakeRyl(t *testing.T) *fakeTool {
 	return &fakeTool{
-		name: "ryl", pin: "0.30.0", classes: []string{"yaml"}, configs: []string{".ryl.toml"},
+		name: "ryl", pin: "0.30.0", configs: []string{".ryl.toml"},
 		run: func(_ context.Context, env Env, side Side, _ Plan) (Result, error) {
-			config, err := os.ReadFile(env.Config(".ryl.toml"))
+			path, err := env.Config(".ryl.toml")
+			if err != nil {
+				return Result{}, &Unreadable{Reason: err.Error()}
+			}
+			config, err := os.ReadFile(path)
 			if err != nil {
 				return Result{}, &Unreadable{Reason: err.Error()}
 			}
@@ -526,11 +550,11 @@ func gitEnv(t *testing.T, base, head map[string]string, remove []string) (Env, [
 	repo := testgit.Init(t, base)
 	baseSHA := testgit.Git(t, repo, "rev-parse", "HEAD")
 	headSHA := testgit.Commit(t, repo, head, remove, "head")
-	env, err := NewEnv(repo, baseSHA, headSHA, t.TempDir(), t.TempDir())
+	env, err := NewEnv(context.Background(), repo, baseSHA, headSHA, t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	changes, err := gitx.Changes(repo, baseSHA, headSHA)
+	changes, err := gitx.Changes(context.Background(), repo, baseSHA, headSHA)
 	if err != nil {
 		t.Fatal(err)
 	}

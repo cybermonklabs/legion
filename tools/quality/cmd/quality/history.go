@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/replay"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/runs"
@@ -84,7 +86,7 @@ func newReplay(stdout io.Writer) *cobra.Command {
 				}
 				chosen = append(chosen, s)
 			}
-			dir, err := repoDir(repo)
+			dir, err := repoDir(cmd.Context(), repo)
 			if err != nil {
 				return err
 			}
@@ -103,7 +105,10 @@ func newReplay(stdout io.Writer) *cobra.Command {
 			}()
 			_, err = replay.Run(cmd.Context(), replay.Options{
 				Repo: dir, Ref: "origin/main", Since: from, Until: to, Stops: chosen, Census: censusFile,
-				ShellCheck: replay.DockerShellCheck(tools.ShellCheckImage), Temp: temp, Out: stdout,
+				ShellCheck: func(ctx context.Context, dir string, files []string) ([]diag.Finding, error) {
+					return tools.ShellCheck(ctx, dir, files, "error")
+				},
+				Temp: temp, Out: stdout,
 			})
 			return err
 		},

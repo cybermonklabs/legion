@@ -42,7 +42,7 @@ func TestNewEnvResolvesTheRevisionsAndSetsTheDeadline(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"a.sh": "echo\n"})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	head := testgit.Commit(t, repo, map[string]string{"a.sh": "echo 2\n"}, nil, "head")
-	env, err := NewEnv(repo, "HEAD~1", "HEAD", t.TempDir(), t.TempDir())
+	env, err := NewEnv(context.Background(), repo, "HEAD~1", "HEAD", t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,27 +52,40 @@ func TestNewEnvResolvesTheRevisionsAndSetsTheDeadline(t *testing.T) {
 	if env.Repo != repo || env.HeadRoot != repo || env.BaseRoot != "" || env.Deadline != 6*time.Minute {
 		t.Fatalf("Repo %q, HeadRoot %q, BaseRoot %q, Deadline %v; want %q twice, \"\" and 6m0s", env.Repo, env.HeadRoot, env.BaseRoot, env.Deadline, repo)
 	}
-	if _, err := NewEnv(repo, "no-such-branch", "HEAD", t.TempDir(), t.TempDir()); err == nil {
+	if _, err := NewEnv(context.Background(), repo, "no-such-branch", "HEAD", t.TempDir(), t.TempDir()); err == nil {
 		t.Fatal("NewEnv of an unknown base returned no error")
 	}
-	if _, err := NewEnv(repo, "HEAD~1", "HEAD", t.TempDir(), ""); err == nil {
+	if _, err := NewEnv(context.Background(), repo, "HEAD~1", "HEAD", t.TempDir(), ""); err == nil {
 		t.Fatal("NewEnv with no cache directory returned no error")
 	}
 }
 
-func TestClassOfReadsEachSidesAttributes(t *testing.T) {
-	repo := testgit.Init(t, map[string]string{".gitattributes": "x quality-class=shell\n", "x": "echo\n"})
-	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	head := testgit.Commit(t, repo, map[string]string{".gitattributes": "x quality-class=sql\n"}, nil, "reclassify")
-	env, err := NewEnv(repo, base, head, t.TempDir(), t.TempDir())
+// classOf is env.Classes for one path.
+func classOf(t *testing.T, env Env, side, path string) string {
+	t.Helper()
+	got, err := env.Classes(side, []string{path})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := env.ClassOf("base", "x"); got != "shell" {
-		t.Errorf("ClassOf(base, x) = %q, want shell", got)
+	return got[path]
+}
+
+func TestClassesReadEachSidesAttributes(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{".gitattributes": "x quality-class=shell\n", "x": "echo\n"})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	head := testgit.Commit(t, repo, map[string]string{".gitattributes": "x quality-class=sql\n"}, nil, "reclassify")
+	env, err := NewEnv(context.Background(), repo, base, head, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := env.ClassOf("head", "x"); got != "sql" {
-		t.Errorf("ClassOf(head, x) = %q, want sql", got)
+	if got := classOf(t, env, "base", "x"); got != "shell" {
+		t.Errorf("the base's class of x = %q, want shell", got)
+	}
+	if got := classOf(t, env, "head", "x"); got != "sql" {
+		t.Errorf("the head's class of x = %q, want sql", got)
+	}
+	if _, err := env.Classes("middle", []string{"x"}); err == nil {
+		t.Error("Classes of a side that is neither base nor head returned no error")
 	}
 }
 
@@ -84,12 +97,12 @@ func TestHeadSideReadsTheHeadCommitNotTheWorkTree(t *testing.T) {
 	head := testgit.Commit(t, repo, map[string]string{".gitattributes": "x quality-class=sql\n", ".tool.json": "{\"head\": true}\n"}, nil, "reclassify")
 	// The work tree is moved off the head: other attributes and another configuration copy.
 	testgit.Write(t, repo, map[string]string{".gitattributes": "x quality-class=markdown\n", ".tool.json": "{\"worktree\": true}\n"})
-	env, err := NewEnv(repo, base, head, t.TempDir(), t.TempDir())
+	env, err := NewEnv(context.Background(), repo, base, head, t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := env.ClassOf("head", "x"); got != "sql" {
-		t.Errorf("ClassOf(head, x) = %q, want the head commit's sql, not the work tree's", got)
+	if got := classOf(t, env, "head", "x"); got != "sql" {
+		t.Errorf("the head's class of x = %q, want the head commit's sql, not the work tree's", got)
 	}
 	path, headCopy, err := env.ConfigSource(".tool.json")
 	if err != nil {
@@ -121,17 +134,17 @@ func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var batches []batch
-	classify := func(repo, source string, paths []string) (map[string]string, error) {
+	classify := func(ctx context.Context, repo, source string, paths []string) (map[string]string, error) {
 		mu.Lock()
 		batches = append(batches, batch{source, len(paths)})
 		mu.Unlock()
-		return census.ClassifyAt(repo, source, paths)
+		return census.ClassifyAt(ctx, repo, source, paths)
 	}
-	env, err := newEnv(repo, baseSHA, headSHA, t.TempDir(), t.TempDir(), classify)
+	env, err := newEnv(context.Background(), repo, baseSHA, headSHA, t.TempDir(), t.TempDir(), classify)
 	if err != nil {
 		t.Fatal(err)
 	}
-	changes, err := gitx.Changes(repo, baseSHA, headSHA)
+	changes, err := gitx.Changes(context.Background(), repo, baseSHA, headSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +167,7 @@ func TestClassesAreReadInOneGitProcessPerBatch(t *testing.T) {
 	// A second tool over the same change asks git nothing more.
 	before := len(batches)
 	Execute(context.Background(), shellTool(), env, changes)
-	if env.ClassOf("head", "a.sh") != "shell" || len(batches) != before {
+	if classOf(t, env, "head", "a.sh") != "shell" || len(batches) != before {
 		t.Fatalf("a second pass ran classify %d more times, want 0", len(batches)-before)
 	}
 }

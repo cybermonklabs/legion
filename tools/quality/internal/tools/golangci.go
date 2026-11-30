@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -36,8 +37,6 @@ type golangciTool struct{}
 func NewGolangci() run.Tool { return golangciTool{} }
 
 func (golangciTool) Name() string       { return census.Golangci }
-func (golangciTool) Pin() string        { return strings.TrimPrefix(GolangciVersion, "v") }
-func (golangciTool) Classes() []string  { return []string{"go", "go-module"} }
 func (golangciTool) Triggers() []string { return nil }
 func (golangciTool) Configs() []string  { return []string{golangciConfig} }
 
@@ -59,36 +58,48 @@ func (golangciTool) Plan(ctx context.Context, env run.Env, base, head []string, 
 		if err != nil {
 			return run.Plan{}, err
 		}
+		classes, err := env.Classes(side.name, side.files)
+		if err != nil {
+			return run.Plan{}, err
+		}
 		for _, file := range side.files {
-			if err := golangciPlanFile(ctx, env, side.name, side.rev, modules, file, units); err != nil {
+			if err := golangciPlanFile(ctx, env, side.name, side.rev, modules, file, classes[file], units); err != nil {
 				return run.Plan{}, err
 			}
 		}
 	}
-	return run.Plan{Units: slices.Sorted(maps.Keys(units))}, nil
+	return run.Plan{Pin: strings.TrimPrefix(GolangciVersion, "v"), Units: slices.Sorted(maps.Keys(units))}, nil
 }
 
 // golangciModules lists the module directories of the commit rev: the directory of each go.mod
-// whose class at side is go-module.
+// whose class at side is go-module, every go.mod classed in one batch.
 func golangciModules(ctx context.Context, env run.Env, side, rev string) (map[string]bool, error) {
-	out, err := command(ctx, env.Repo, nil, "git", "ls-tree", "-r", "-z", "--name-only", rev)
+	out, err := gitx.Run(ctx, env.Repo, nil, "ls-tree", "-r", "-z", "--name-only", rev)
 	if err != nil {
 		return nil, err
 	}
-	if out.Exit != 0 {
-		return nil, fmt.Errorf("git ls-tree %s exited %d: %s", rev, out.Exit, lastLines(out.Stderr, 20))
+	var goMods []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if path.Base(p) == "go.mod" {
+			goMods = append(goMods, p)
+		}
+	}
+	classes, err := env.Classes(side, goMods)
+	if err != nil {
+		return nil, err
 	}
 	modules := map[string]bool{}
-	for _, p := range strings.Split(string(out.Stdout), "\x00") {
-		if path.Base(p) == "go.mod" && env.ClassOf(side, p) == "go-module" {
+	for _, p := range goMods {
+		if classes[p] == "go-module" {
 			modules[path.Dir(p)] = true
 		}
 	}
 	return modules, nil
 }
 
-// golangciPlanFile adds to units what golangci-lint reads for one changed file of side.
-func golangciPlanFile(ctx context.Context, env run.Env, side, rev string, modules map[string]bool, file string, units map[string]bool) error {
+// golangciPlanFile adds to units what golangci-lint reads for one changed file of side, whose
+// class there is class.
+func golangciPlanFile(ctx context.Context, env run.Env, side, rev string, modules map[string]bool, file, class string, units map[string]bool) error {
 	switch path.Base(file) {
 	case "go.work", "go.work.sum":
 		work := path.Join(path.Dir(file), "go.work")
@@ -112,7 +123,7 @@ func golangciPlanFile(ctx context.Context, env run.Env, side, rev string, module
 	if !ok {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is in no Go module on the %s side, and golangci-lint reads Go by package inside a module", file, side)}
 	}
-	if env.ClassOf(side, file) == "go-module" {
+	if class == "go-module" {
 		units[golangciWhole(module)] = true
 	} else {
 		units[path.Dir(file)] = true
@@ -138,12 +149,13 @@ func golangciModuleOf(dir string, isModule func(dir string) bool) (string, bool)
 
 // golangciWorkUsesAt returns the use paths of the go.work work at the commit rev, as written.
 func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]string, error) {
-	out, err := command(ctx, env.Repo, nil, "git", "cat-file", "blob", rev+":"+work)
+	blobs, err := gitx.Blobs(ctx, env.Repo, rev, []string{work})
 	if err != nil {
 		return nil, err
 	}
-	if out.Exit != 0 {
-		return nil, fmt.Errorf("git cat-file blob %s:%s exited %d: %s", rev, work, out.Exit, lastLines(out.Stderr, 20))
+	content, ok := blobs[work]
+	if !ok {
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("the commit %s holds no file %s", rev, work)}
 	}
 	copied, err := os.CreateTemp(env.Temp, "golangci-go.work-")
 	if err != nil {
@@ -154,7 +166,7 @@ func golangciWorkUsesAt(ctx context.Context, env run.Env, rev, work string) ([]s
 			log.Printf("quality: remove temporary workspace %s: %v", copied.Name(), err)
 		}
 	}()
-	_, err = copied.Write(out.Stdout)
+	_, err = copied.Write(content)
 	if closeErr := copied.Close(); err == nil {
 		err = closeErr
 	}
@@ -210,10 +222,9 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 	if err != nil {
 		return nil, err
 	}
-	isModule := func(dir string) bool {
-		goMod := path.Join(dir, "go.mod")
-		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(goMod)))
-		return err == nil && info.Mode().IsRegular() && env.ClassOf(side.Name, goMod) == "go-module"
+	isModule, err := golangciModulesOn(env, side, root, units)
+	if err != nil {
+		return nil, err
 	}
 	patterns := map[string]map[string]bool{}
 	add := func(module, pattern string) {
@@ -255,6 +266,41 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork})
 	}
 	return calls, nil
+}
+
+// golangciModulesOn returns whether a directory is a module on side: its go.mod is a regular file
+// under root and of class go-module at side. It classes in one batch every go.mod that the units
+// can need: each whole module's own, and each package directory's and its parents'.
+func golangciModulesOn(env run.Env, side run.Side, root string, units []string) (func(dir string) bool, error) {
+	var goMods []string
+	seen := map[string]bool{}
+	consider := func(dir string) {
+		goMod := path.Join(dir, "go.mod")
+		if seen[goMod] {
+			return
+		}
+		seen[goMod] = true
+		if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(goMod))); err == nil && info.Mode().IsRegular() {
+			goMods = append(goMods, goMod)
+		}
+	}
+	for _, unit := range units {
+		if module, ok := strings.CutSuffix(unit, "/..."); ok {
+			consider(module)
+			continue
+		}
+		for dir := unit; ; dir = path.Dir(dir) {
+			consider(dir)
+			if dir == "." {
+				break
+			}
+		}
+	}
+	classes, err := env.Classes(side.Name, goMods)
+	if err != nil {
+		return nil, err
+	}
+	return func(dir string) bool { return classes[path.Join(dir, "go.mod")] == "go-module" }, nil
 }
 
 // golangciHoldsGo reports whether the directory dir holds a Go file.
@@ -335,7 +381,11 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	if err != nil {
 		return run.Result{}, err
 	}
-	config, err := filepath.Abs(env.Config(golangciConfig))
+	configPath, err := env.Config(golangciConfig)
+	if err != nil {
+		return run.Result{}, err
+	}
+	config, err := filepath.Abs(configPath)
 	if err != nil {
 		return run.Result{}, err
 	}

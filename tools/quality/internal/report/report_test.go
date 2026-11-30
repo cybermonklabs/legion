@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -33,6 +35,33 @@ func ranRow(tool string, newN, fixedN, unchangedN int) run.Row {
 	return run.Row{
 		Tool: tool, Version: "1.0.0", Status: run.StatusRan, Inputs: [2]int{1, 1},
 		Delta: diag.Delta{New: findings(tool, "N", newN), Fixed: findings(tool, "F", fixedN), Unchanged: findings(tool, "U", unchangedN)},
+	}
+}
+
+// TestUnreadClassifiesEachSideInOneBatch: a change against the empty tree adds every tracked
+// path, so classing them one git process each took minutes; each side is one batch.
+func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
+	var batches []string
+	env := run.Env{
+		Classes: func(side string, paths []string) (map[string]string, error) {
+			batches = append(batches, side)
+			out := map[string]string{}
+			for _, p := range paths {
+				out[p] = "text"
+			}
+			return out, nil
+		},
+	}
+	changes := []gitx.Change{{Status: 'A', Path: "a.txt"}, {Status: 'M', Path: "b.txt"}, {Status: 'D', Path: "c.txt"}, {Status: 'A', Path: "d.txt"}}
+	got, err := Unread(env, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"text: Plain text that tests or people read. No linter applies."}) {
+		t.Fatalf("Unread = %q", got)
+	}
+	if !slices.Equal(batches, []string{"base", "head"}) {
+		t.Fatalf("Unread asked the batches %v, want one per side: [base head]", batches)
 	}
 }
 
@@ -159,13 +188,16 @@ func TestSummaryNamesTheUnreadClasses(t *testing.T) {
 // edit's effect is in the counts, unlike a tool configuration file's, which both sides read from
 // the base.
 func TestSummarySaysWhatACensusEditDoes(t *testing.T) {
-	summary := Markdown(Report{Census: cleanCensus(), ChangedConfigs: []string{".gitattributes", ".ryl.toml"}}, SummaryLimit)
+	summary := Markdown(Report{Census: cleanCensus(), CensusChanged: true, ChangedConfigs: []string{".ryl.toml"}}, SummaryLimit)
 	census := lineHolding(summary, "`.gitattributes`")
 	if census == "" || strings.Contains(census, "do not include its effect") || !strings.Contains(census, "Fixed") {
 		t.Errorf("the census line is %q; want it to say a file moved out of a tool's class shows its base findings as Fixed", census)
 	}
 	if line := lineHolding(summary, "`.ryl.toml`"); !strings.Contains(line, "do not include its effect") {
 		t.Errorf("the configuration line is %q; want it to say the counts do not include its effect", line)
+	}
+	if lineHolding(Markdown(Report{Census: cleanCensus()}, SummaryLimit), "`.gitattributes`") != "" {
+		t.Error("the summary of a change that leaves the census names it")
 	}
 }
 
@@ -184,12 +216,35 @@ func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 	if lineHolding(summary, "`scripts/loose.ts`") == "" {
 		t.Error("the summary does not name the file tsc did not read")
 	}
-	if Failed(r) || !Partial(r) {
-		t.Errorf("Failed = %v, Partial = %v; want a PARTIAL row neutral: not failed, partial", Failed(r), Partial(r))
+	if Failed(r) || Conclusion(r) != ConclusionNeutral {
+		t.Errorf("Failed = %v, Conclusion = %q; want a PARTIAL row not failed and neutral", Failed(r), Conclusion(r))
 	}
 	r.Rows = append(r.Rows, run.Row{Tool: census.Ryl, Status: run.StatusFailed, Reason: "x"})
 	if !Failed(r) {
-		t.Error("a FAILED row beside a PARTIAL one does not fail the check")
+		t.Error("a FAILED row beside a PARTIAL one does not fail the report")
+	}
+}
+
+// TestConclusionFailsOnTheCensusAlone: the check run fails only where the change is at fault (a
+// path with no class or an unknown one). A tool that could not read its input is neutral, so no
+// failed check wakes a role for what no finding of the change caused; the report still exits 1.
+func TestConclusionFailsOnTheCensusAlone(t *testing.T) {
+	clean := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
+	if got := Conclusion(clean); got != ConclusionSuccess {
+		t.Errorf("Conclusion of a clean report with new findings = %q, want success", got)
+	}
+	failedRow := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Sqruff, Status: run.StatusFailed, Reason: "sqruff could not read: a.sql:1 Unparsable section"}}}
+	if got := Conclusion(failedRow); got != ConclusionNeutral || !Failed(failedRow) {
+		t.Errorf("a FAILED row: Conclusion %q, Failed %v; want neutral, and failed", got, Failed(failedRow))
+	}
+	for name, c := range map[string]census.Census{
+		"an unclassified path":       {Tracked: 1, Unclassified: []string{"a.qrk"}},
+		"an unknown class value":     {Tracked: 1, Unknown: map[string][]string{"qrk": {"a.qrk"}}},
+		"a census that read no path": {},
+	} {
+		if got := Conclusion(Report{Census: c, Rows: failedRow.Rows}); got != ConclusionFailure {
+			t.Errorf("%s: Conclusion = %q, want failure", name, got)
+		}
 	}
 }
 
@@ -229,7 +284,7 @@ func TestSummaryCapsTheCensusNamesSoTheTableStays(t *testing.T) {
 	if !strings.Contains(summary, "`dir/unclassified-00019.txt`") || strings.Contains(summary, "`dir/unclassified-00020.txt`") {
 		t.Fatal("the summary does not name exactly the first 20 paths with no class")
 	}
-	if lineHolding(summary, "29980 more paths have no quality-class") == "" {
+	if line := lineHolding(summary, "`dir/unclassified-00000.txt`"); !strings.Contains(line, "and 29980 more") {
 		t.Fatal("the summary does not say how many more paths have no class")
 	}
 	if line := lineHolding(summary, "`shel`"); !strings.Contains(line, "`s019.sh`") || strings.Contains(line, "`s020.sh`") || !strings.Contains(line, "and 480 more") {
@@ -274,9 +329,9 @@ func TestJSONRoundTrips(t *testing.T) {
 	row.Elapsed = 2*time.Minute + 27*time.Second
 	r := Report{
 		Schema: Schema, Base: "0123456789abcdef0123456789abcdef01234567", Head: "fedcba9876543210fedcba9876543210fedcba98",
-		PullRequest: 4978,
-		Census:      census.Census{Tracked: 3, Counts: map[string]int{"shell": 1}, Unclassified: []string{"a.qrk"}, Unknown: map[string][]string{"qrk": {"b.qrk"}}},
-		ChangedPins: []string{"tools/quality/npm/bun.lock"}, ChangedConfigs: []string{".ryl.toml"},
+		PullRequest:   4978,
+		Census:        census.Census{Tracked: 3, Counts: map[string]int{"shell": 1}, Unclassified: []string{"a.qrk"}, Unknown: map[string][]string{"qrk": {"b.qrk"}}},
+		CensusChanged: true, ChangedPins: []string{"tools/quality/npm/bun.lock"}, ChangedConfigs: []string{".ryl.toml"},
 		Unread: []string{"json: Biome checks it in the lint job, at zero findings."},
 		Rows:   []run.Row{row, {Tool: census.Golangci, Status: run.StatusNotApplicable, Reason: "no changed file of the classes go, go-module"}},
 	}
@@ -284,7 +339,11 @@ func TestJSONRoundTrips(t *testing.T) {
 	if err := WriteJSON(path, r); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadJSON(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseJSON(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +354,7 @@ func TestJSONRoundTrips(t *testing.T) {
 
 func TestJSONReadsAVersionOneDocument(t *testing.T) {
 	// A report.json as `quality report` writes it: `quality runs` reads thirty days of these.
-	path := filepath.Join(t.TempDir(), "report.json")
-	write(t, path, `{
+	got, err := ParseJSON([]byte(`{
   "Schema": "legion-quality-report/v1",
   "Base": "b", "Head": "h", "PullRequest": 12,
   "Census": {"Tracked": 2, "Counts": {"shell": 2}, "Unclassified": null, "Unknown": {}},
@@ -304,8 +362,7 @@ func TestJSONReadsAVersionOneDocument(t *testing.T) {
   "Rows": [{"Tool": "sqruff", "Version": "0.44.0", "Status": "ran", "Reason": "", "Inputs": [1, 2],
     "Delta": {"New": [{"Tool": "sqruff", "Rule": "AM09", "Path": "a.sql", "Line": 1, "Message": "m", "Anchor": "select 1"}], "Fixed": null, "Unchanged": null},
     "Dropped": 0, "ConfigNew": null, "Deleted": null, "Elapsed": 1500000000}]
-}`)
-	got, err := ReadJSON(path)
+}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,9 +370,8 @@ func TestJSONReadsAVersionOneDocument(t *testing.T) {
 	if got.PullRequest != 12 || got.ChangedConfigs[0] != ".sqruff" || row.Inputs != [2]int{1, 2} || row.Delta.New[0].Anchor != "select 1" || row.Elapsed != 1500*time.Millisecond {
 		t.Fatalf("read %+v", got)
 	}
-	write(t, path, `{"Schema": "legion-quality-report/v2"}`)
-	if _, err := ReadJSON(path); err == nil {
-		t.Fatal("ReadJSON read a document of another schema")
+	if _, err := ParseJSON([]byte(`{"Schema": "legion-quality-report/v2"}`)); err == nil {
+		t.Fatal("ParseJSON read a document of another schema")
 	}
 }
 
@@ -326,11 +382,4 @@ func lineHolding(text, part string) string {
 		}
 	}
 	return ""
-}
-
-func write(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
 }

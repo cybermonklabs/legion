@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +117,61 @@ func TestFromEnvNeedsEveryValue(t *testing.T) {
 	delete(env, "GITHUB_API_URL")
 	if q, ok := FromEnv(func(k string) string { return env[k] }); !ok || q.API != "https://api.github.com" {
 		t.Fatalf("FromEnv without GITHUB_API_URL = %+v, %v; want api.github.com", q, ok)
+	}
+}
+
+// fakeProcess is one process of a fake /proc: its comm, its parent and its start in clock ticks
+// since boot.
+type fakeProcess struct {
+	comm  string
+	ppid  int
+	start int64
+}
+
+// fakeProc writes a /proc tree: the boot time in stat, and each process's stat line, whose start
+// is the 20th field after the comm, as Linux writes it.
+func fakeProc(t *testing.T, btime int64, procs map[int]fakeProcess) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "stat"), []byte(fmt.Sprintf("cpu  1 2 3\nbtime %d\nprocesses 9\n", btime)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for pid, p := range procs {
+		dir := filepath.Join(root, strconv.Itoa(pid))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		line := fmt.Sprintf("%d (%s) S %d 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n", pid, p.comm, p.ppid, p.start)
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// TestWorkerStartIsTheRunnerWorkersStartAmongTheParents: the job started when its Runner.Worker
+// did, read as gh-read.sh's _gh_read_deadline reads it, past a comm that holds spaces and a ")".
+func TestWorkerStartIsTheRunnerWorkersStartAmongTheParents(t *testing.T) {
+	root := fakeProc(t, 1_764_400_000, map[int]fakeProcess{
+		10: {comm: "quality", ppid: 9, start: 50_000},
+		9:  {comm: "bash) a (b", ppid: 8, start: 40_000},
+		8:  {comm: "Runner.Worker", ppid: 1, start: 30_000},
+	})
+	got, err := WorkerStart(root, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Unix(1_764_400_000+300, 0); !got.Equal(want) {
+		t.Fatalf("WorkerStart = %v, want %v: boot time plus 30,000 ticks of 1/100 s", got, want)
+	}
+}
+
+func TestWorkerStartWithNoRunnerWorkerIsAnError(t *testing.T) {
+	root := fakeProc(t, 1_764_400_000, map[int]fakeProcess{
+		10: {comm: "quality", ppid: 9, start: 50_000},
+		9:  {comm: "bash", ppid: 1, start: 40_000},
+	})
+	if _, err := WorkerStart(root, 10); err == nil || !strings.Contains(err.Error(), "Runner.Worker") {
+		t.Fatalf("err = %v, want one naming Runner.Worker", err)
 	}
 }

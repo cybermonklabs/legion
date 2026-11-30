@@ -117,7 +117,7 @@ func rylIntegration(t *testing.T, path string) {
 	baseRoot := filepath.Join(t.TempDir(), "base")
 	testgit.Git(t, root, "worktree", "add", "--detach", baseRoot, base)
 	head := testgit.Commit(t, root, map[string]string{path: "on:\n  enabled: yes\n"}, nil, "plant a truthy value")
-	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: integrationCache(t), Config: func(name string) string { return filepath.Join(baseRoot, name) }}
+	env := run.Env{Repo: root, BaseRoot: baseRoot, HeadRoot: root, Base: base, Head: head, Temp: t.TempDir(), Cache: integrationCache(t), ConfigSource: configIn(baseRoot)}
 	tool := NewRyl()
 	plan, err := tool.Plan(context.Background(), env, []string{path}, []string{path}, false)
 	if err != nil {
@@ -131,7 +131,7 @@ func rylIntegration(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.Version != tool.Pin() || after.Version != tool.Pin() || before.Inputs != 1 || after.Inputs != 1 || len(before.Findings) != 0 || len(after.Findings) != 1 {
+	if before.Version != plan.Pin || after.Version != plan.Pin || before.Inputs != 1 || after.Inputs != 1 || len(before.Findings) != 0 || len(after.Findings) != 1 {
 		t.Fatalf("base = %+v; head = %+v; want pinned versions, one input each, zero base and one head finding", before, after)
 	}
 	got := after.Findings[0]

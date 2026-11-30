@@ -18,12 +18,12 @@ func newPlant(stdout io.Writer) *cobra.Command {
 		Long: "plant writes the files of a planted pull request into a clean work tree: commit them on a scratch branch and open a " +
 			"pull request, and its lint job shows every row of the quality report and each of the two stops. Close it without a merge.",
 		Args: usageArgs(cobra.NoArgs),
-		RunE: func(_ *cobra.Command, _ []string) error {
-			dir, err := repoDir(repo)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dir, err := repoDir(cmd.Context(), repo)
 			if err != nil {
 				return err
 			}
-			if err := plant.Write(dir); err != nil {
+			if err := plant.Write(cmd.Context(), dir); err != nil {
 				return err
 			}
 			files, err := plant.Files()

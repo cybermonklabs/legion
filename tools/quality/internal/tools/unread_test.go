@@ -53,8 +53,7 @@ func emptySide(t *testing.T) run.Side {
 
 func TestTscOnASideWithNoProgramInstallsNothing(t *testing.T) {
 	side := emptySide(t)
-	tool := &tsc{pin: "5.9.3"}
-	res, err := tool.Run(context.Background(), run.Env{HeadRoot: t.TempDir(), Temp: t.TempDir(), Cache: t.TempDir()}, side, run.Plan{Units: []string{"packages/a/tsconfig.json"}, Whole: true})
+	res, err := NewTsc().Run(context.Background(), run.Env{HeadRoot: t.TempDir(), Temp: t.TempDir(), Cache: t.TempDir()}, side, run.Plan{Pin: "5.9.3", Units: []string{"packages/a/tsconfig.json"}, Whole: true})
 	if err != nil {
 		t.Fatalf("Run on a side with no program: %v", err)
 	}
@@ -66,12 +65,16 @@ func TestTscOnASideWithNoProgramInstallsNothing(t *testing.T) {
 func TestDepcruiseAndKnipOnASideWithNoPackageInstallNothing(t *testing.T) {
 	side := emptySide(t)
 	for _, tool := range []run.Tool{NewDepcruise(), NewKnip()} {
-		res, err := tool.Run(context.Background(), run.Env{HeadRoot: t.TempDir(), Temp: t.TempDir(), Cache: t.TempDir()}, side, run.Plan{Whole: true})
+		plan, err := tool.Plan(context.Background(), run.Env{}, nil, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := tool.Run(context.Background(), run.Env{HeadRoot: t.TempDir(), Temp: t.TempDir(), Cache: t.TempDir()}, side, plan)
 		if err != nil {
 			t.Fatalf("%s on a side with no package.json: %v", tool.Name(), err)
 		}
-		if res.Inputs != 0 || res.Version != tool.Pin() || len(res.Findings) != 0 {
-			t.Fatalf("%s = %+v, want 0 inputs at the pin and no finding", tool.Name(), res)
+		if res.Inputs != 0 || res.Version != plan.Pin || plan.Pin == "" || len(res.Findings) != 0 {
+			t.Fatalf("%s = %+v, want 0 inputs at the pin %q and no finding", tool.Name(), res, plan.Pin)
 		}
 	}
 }

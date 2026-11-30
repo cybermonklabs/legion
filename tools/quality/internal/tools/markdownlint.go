@@ -16,16 +16,20 @@ import (
 
 type markdownlintTool struct{}
 
+// markdownlintVersion is the markdownlint-cli2 of tools/quality/npm/package.json.
+const markdownlintVersion = "0.24.2"
+
+// markdownlintConfig is markdownlint's configuration, which the report reads from the base.
+const markdownlintConfig = ".markdownlint.jsonc"
+
 // NewMarkdownlint reports the changed Markdown files using the base's rules in an isolated tree.
 func NewMarkdownlint() run.Tool { return markdownlintTool{} }
 
 func (markdownlintTool) Name() string       { return census.Markdownlint }
-func (markdownlintTool) Pin() string        { return "0.24.2" }
-func (markdownlintTool) Classes() []string  { return []string{"markdown"} }
 func (markdownlintTool) Triggers() []string { return nil }
-func (markdownlintTool) Configs() []string  { return []string{".markdownlint.jsonc"} }
+func (markdownlintTool) Configs() []string  { return []string{markdownlintConfig} }
 func (markdownlintTool) Plan(_ context.Context, _ run.Env, _, _ []string, whole bool) (run.Plan, error) {
-	return run.Plan{Whole: whole}, nil
+	return run.Plan{Pin: markdownlintVersion, Whole: whole}, nil
 }
 
 func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
@@ -78,11 +82,15 @@ func markdownlintTree(env run.Env, side run.Side, npm string) (string, string, e
 			return "", "", err
 		}
 	}
-	config, err := os.ReadFile(env.Config(".markdownlint.jsonc"))
+	configPath, err := env.Config(markdownlintConfig)
+	if err != nil {
+		return "", "", err
+	}
+	config, err := os.ReadFile(configPath)
 	if err != nil {
 		return "", "", &run.Unreadable{Reason: fmt.Sprintf("markdownlint configuration: %v", err)}
 	}
-	if err := os.WriteFile(filepath.Join(root, ".markdownlint.jsonc"), config, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, markdownlintConfig), config, 0o644); err != nil {
 		return "", "", err
 	}
 	report := filepath.Join(env.Temp, "markdownlint-"+side.Name+".json")

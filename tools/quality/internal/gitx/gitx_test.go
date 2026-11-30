@@ -19,7 +19,7 @@ func TestChangesReportsARenameWithItsOldPath(t *testing.T) {
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	// The head moves the file and edits it: git's rename detection still pairs the two.
 	head := testgit.Commit(t, repo, map[string]string{"b/new.sh": script + "echo an edit\n"}, []string{"a/old.sh"}, "rename")
-	got, err := Changes(repo, base, head)
+	got, err := Changes(context.Background(), repo, base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestChangesReportsDeleteWithTheBasePath(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"gone.sh": script, "kept.sh": "echo kept\n"})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	head := testgit.Commit(t, repo, nil, []string{"gone.sh"}, "delete")
-	got, err := Changes(repo, base, head)
+	got, err := Changes(context.Background(), repo, base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestChangesReportsAddsAndModificationsByTheirLiteralPaths(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"docs/a[1] b.md": "# A\n"})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	head := testgit.Commit(t, repo, map[string]string{"docs/a[1] b.md": "# B\n", "scripts/ä.sh": "echo\n"}, nil, "edit")
-	got, err := Changes(repo, base, head)
+	got, err := Changes(context.Background(), repo, base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestChangesReportsAddsAndModificationsByTheirLiteralPaths(t *testing.T) {
 
 func TestChangesOfAnUnknownRevisionIsAnError(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"a.sh": "echo\n"})
-	if _, err := Changes(repo, "HEAD", "0000000000000000000000000000000000000001"); err == nil {
+	if _, err := Changes(context.Background(), repo, "HEAD", "0000000000000000000000000000000000000001"); err == nil {
 		t.Fatal("Changes against an unknown revision returned no error")
 	}
 }
@@ -69,7 +69,7 @@ func TestBlobsReadsEachPathAndLeavesOutOneTheRevisionLacks(t *testing.T) {
 	repo := testgit.Init(t, files)
 	rev := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{"a.sh": "echo changed\n"}, nil, "later")
-	got, err := Blobs(repo, rev, []string{"a.sh", "dir/b c.sql", "new\nline.txt", "empty.txt", "absent.sh", "dir"})
+	got, err := Blobs(context.Background(), repo, rev, []string{"a.sh", "dir/b c.sql", "new\nline.txt", "empty.txt", "absent.sh", "dir"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,12 +115,24 @@ func TestCommitResolvesARevisionToItsSHA(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{"a.sh": "echo\n"})
 	first := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{"a.sh": "echo 2\n"}, nil, "second")
-	got, err := Commit(repo, "HEAD~1")
+	got, err := Commit(context.Background(), repo, "HEAD~1")
 	if err != nil || got != first {
 		t.Fatalf("Commit(HEAD~1) = %q, %v; want %q", got, err, first)
 	}
-	if _, err := Commit(repo, "no-such-branch"); err == nil {
+	if _, err := Commit(context.Background(), repo, "no-such-branch"); err == nil {
 		t.Fatal("Commit of an unknown revision returned no error")
+	}
+}
+
+func TestRunPassesStdinAndNamesAFailure(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{"a.sh": "echo\n"})
+	out, err := Run(context.Background(), repo, strings.NewReader("echo\n"), "hash-object", "--stdin")
+	if err != nil || strings.TrimSpace(string(out)) != testgit.Git(t, repo, "rev-parse", "HEAD:a.sh") {
+		t.Fatalf("Run(hash-object --stdin) = %q, %v; want the blob id of a.sh's content", out, err)
+	}
+	_, err = Run(context.Background(), repo, nil, "cat-file", "-e", "no-such-object")
+	if err == nil || !strings.Contains(err.Error(), "git cat-file -e no-such-object") {
+		t.Fatalf("err = %v, want one naming the git command", err)
 	}
 }
 

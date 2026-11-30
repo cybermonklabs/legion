@@ -35,19 +35,21 @@ type sqruff struct {
 func NewSqruff() run.Tool { return sqruff{image: SqruffImage} }
 
 func (sqruff) Name() string       { return census.Sqruff }
-func (sqruff) Pin() string        { return SqruffVersion }
-func (sqruff) Classes() []string  { return []string{"sql"} }
 func (sqruff) Triggers() []string { return nil }
 func (sqruff) Configs() []string  { return []string{sqruffConfig} }
 
 // Plan has no units: sqruff reads each changed file alone, so a side reads only its own files.
 func (sqruff) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
-	return run.Plan{}, nil
+	return run.Plan{Pin: SqruffVersion}, nil
 }
 
 // Run lints the side's files under its root with the base's .sqruff.
 func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-	config, err := filepath.Abs(env.Config(sqruffConfig))
+	configPath, err := env.Config(sqruffConfig)
+	if err != nil {
+		return run.Result{}, err
+	}
+	config, err := filepath.Abs(configPath)
 	if err != nil {
 		return run.Result{}, err
 	}

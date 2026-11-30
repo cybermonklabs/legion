@@ -11,17 +11,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
-	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
 type failingOutput struct{ err error }
@@ -44,22 +43,20 @@ func TestCensusCommandExitsOneWhenStdoutFails(t *testing.T) {
 	}
 }
 
-// fakeTool is a tool of the report whose Run a test decides. With no run set, it finds one
-// finding on each file of the side.
+// fakeTool is a tool of the report whose Run a test decides. Its name is one of
+// census.ToolNames, whose classes select it. With no run set, it finds one finding on each file
+// of the side.
 type fakeTool struct {
-	name    string
-	classes []string
-	units   []string
-	run     func(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error)
+	name  string
+	units []string
+	run   func(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error)
 }
 
 func (f *fakeTool) Name() string       { return f.name }
-func (f *fakeTool) Pin() string        { return "1.0.0" }
-func (f *fakeTool) Classes() []string  { return f.classes }
 func (f *fakeTool) Triggers() []string { return nil }
 func (f *fakeTool) Configs() []string  { return nil }
 func (f *fakeTool) Plan(_ context.Context, _ run.Env, _, _ []string, whole bool) (run.Plan, error) {
-	return run.Plan{Units: f.units, Whole: whole}, nil
+	return run.Plan{Pin: "1.0.0", Units: f.units, Whole: whole}, nil
 }
 func (f *fakeTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	if f.run != nil {
@@ -140,7 +137,7 @@ func TestReportWithNoToolSelectedInstallsNothing(t *testing.T) {
 		t.Error("a tool ran although the change selects none")
 		return run.Result{}, nil
 	}
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: refuse})
+	useTools(t, &fakeTool{name: census.ShellCheck, run: refuse})
 	repo, _ := mergeRepo(t, map[string]string{"notes.txt": "a\n"})
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
 	if err != nil || failedRow {
@@ -156,7 +153,7 @@ func TestReportWithNoToolSelectedInstallsNothing(t *testing.T) {
 }
 
 func TestReportReadsTheBaseFromTheMergeCommit(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, base := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	_, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
 	if err != nil {
@@ -171,7 +168,7 @@ func TestReportReadsTheBaseFromTheMergeCommit(t *testing.T) {
 }
 
 func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo := testgit.Init(t, map[string]string{".gitattributes": testCensus, "a.sh": "echo\n"})
 	_, _, _, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
 	if err == nil || !strings.Contains(err.Error(), "--base") {
@@ -183,7 +180,7 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
 		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
 	}
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: unreadable})
+	useTools(t, &fakeTool{name: census.ShellCheck, run: unreadable})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", t.TempDir())
 	if code != 1 {
@@ -194,8 +191,9 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 	}
 }
 
-// TestReportWritesTheChecksConclusion: the post step reads conclusion beside summary.md: success,
-// neutral for a PARTIAL row (not clean, not failed, exit 0), failure for a FAILED one.
+// TestReportWritesTheChecksConclusion: the post step reads conclusion beside summary.md. A
+// PARTIAL row is neutral and exits 0; a FAILED row, a tool that could not read its input, is
+// neutral too, so no failed check wakes a role, and exits 1; a path with no class is failure.
 func TestReportWritesTheChecksConclusion(t *testing.T) {
 	partial := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 		return run.Result{Version: "1.0.0", Inputs: len(side.Files), Unread: []string{"b.sh"}}, nil
@@ -204,14 +202,20 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
 	}
 	for _, c := range []struct {
-		name string
-		run  func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error)
-		code int
-		want string
-	}{{"clean", nil, 0, "success"}, {"partial", partial, 0, "neutral"}, {"failed", unreadable, 1, "failure"}} {
+		name   string
+		run    func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error)
+		change map[string]string
+		code   int
+		want   string
+	}{
+		{"clean", nil, map[string]string{"a.sh": "echo\n"}, 0, "success"},
+		{"partial", partial, map[string]string{"a.sh": "echo\n"}, 0, "neutral"},
+		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "neutral"},
+		{"unclassified path", nil, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
+	} {
 		t.Run(c.name, func(t *testing.T) {
-			useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: c.run})
-			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+			useTools(t, &fakeTool{name: census.ShellCheck, run: c.run})
+			repo, _ := mergeRepo(t, c.change)
 			out := t.TempDir()
 			code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", out)
 			if code != c.code {
@@ -226,7 +230,7 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 }
 
 func TestReportWritesJSONAndSummary(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}}, &fakeTool{name: census.Ryl, classes: []string{"yaml"}})
+	useTools(t, &fakeTool{name: census.ShellCheck}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	out := t.TempDir()
 	summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
@@ -261,7 +265,7 @@ func TestReportWritesThePlaceholderSummaryFirst(t *testing.T) {
 		seen = string(data)
 		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
 	}
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: look})
+	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	if _, _, _, err := reportIn(t, repo, reportFlags{out: out}, noEnv, nil); err != nil {
 		t.Fatal(err)
@@ -276,7 +280,7 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 		<-ctx.Done()
 		return run.Result{}, ctx.Err()
 	}
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}, run: block}, &fakeTool{name: census.Ryl, classes: []string{"yaml"}})
+	useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
 	// The deadline covers the report's own git reads too, so it leaves them room on a loaded box.
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, noEnv, nil)
@@ -296,7 +300,7 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 }
 
 func TestReportRemovesTheBaseWorktree(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, classes: []string{"go"}, units: []string{"."}})
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
 	if _, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil); err != nil {
 		t.Fatal(err)
@@ -312,7 +316,7 @@ func TestReportRemovesTheBaseWorktree(t *testing.T) {
 // report spends none of its step's limit removing its worktrees there.
 func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	useTools(t, &fakeTool{name: census.Golangci, classes: []string{"go"}, units: []string{"."}})
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
 	onRunner := func(k string) string {
 		if k == "GITHUB_ACTIONS" {
@@ -331,7 +335,7 @@ func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 // TestReportDeadlineCoversTheQueueRead: the deadline starts when the report does, so a queue read
 // that never answers ends at it, with the wait named unknown and the selected tool FAILED.
 func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	done := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -373,16 +377,24 @@ func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
 	}
 }
 
+// jobStarted is when the jobs of waitAPI and workerProc started: created 10:00, a 1m wait.
+var jobStarted = time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC)
+
+// atJobMinute sets the report's clock to minutes after jobStarted.
+func atJobMinute(t *testing.T, minutes int) {
+	t.Helper()
+	saved := nowFunc
+	t.Cleanup(func() { nowFunc = saved })
+	nowFunc = func() time.Time { return jobStarted.Add(time.Duration(minutes) * time.Minute) }
+}
+
 // TestReportDeadlineIsTheJobsTimeLeft: with --job-timeout, the report ends where the job's limit
 // leaves the steps after it their margin, and names that deadline.
 func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
-	started := time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC) // waitAPI: created 10:00, a 1m wait
-	saved := nowFunc
-	t.Cleanup(func() { nowFunc = saved })
 
-	nowFunc = func() time.Time { return started.Add(20 * time.Minute) }
+	atJobMinute(t, 20)
 	getenv, client := waitAPI(t, time.Minute, http.StatusOK)
 	_, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
 	if err != nil {
@@ -395,7 +407,7 @@ func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
 		t.Errorf("summary %q does not name the deadline the job's limit sets", out)
 	}
 
-	nowFunc = func() time.Time { return started.Add(28 * time.Minute) }
+	atJobMinute(t, 28)
 	getenv, client = waitAPI(t, time.Minute, http.StatusOK)
 	_, _, r, err = reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
 	if err != nil {
@@ -406,53 +418,131 @@ func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
 	}
 }
 
-// TestReportNamesAGitattributesChangeAsAConfiguration: a census edit can move a changed file out
-// of a tool's class and turn its base findings Fixed, so the summary names it beside the tools'
+// workerProc points the report at a /proc tree whose process chain runs from this test process
+// to a Runner.Worker that started at jobStarted, or to no Runner.Worker when worker is false.
+func workerProc(t *testing.T, worker bool) {
+	t.Helper()
+	root := t.TempDir()
+	start := jobStarted.Unix()
+	write := func(p, content string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Boot 1,000 s before the start, and the Runner.Worker 100,000 ticks (1,000 s) after boot.
+	write(filepath.Join(root, "stat"), fmt.Sprintf("btime %d\n", start-1000))
+	parent, comm := 4242, "Runner.Worker"
+	if !worker {
+		parent, comm = 1, "bash"
+	}
+	stat := func(pid, ppid int, comm string, ticks int64) string {
+		return fmt.Sprintf("%d (%s) S %d 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n", pid, comm, ppid, ticks)
+	}
+	write(filepath.Join(root, strconv.Itoa(os.Getpid()), "stat"), stat(os.Getpid(), parent, "quality.test", 200_000))
+	write(filepath.Join(root, "4242", "stat"), stat(4242, 1, comm, 100_000))
+	saved := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = saved })
+}
+
+// TestReportDeadlineFallsBackToTheWorkersStart: with the job's record unread, the job's start is
+// its Runner.Worker's, so a late job still ends inside its limit.
+func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	workerProc(t, true)
+	atJobMinute(t, 28)
+	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
+	_, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "queue wait unknown") {
+		t.Errorf("summary %q does not say the queue wait is unknown", out)
+	}
+	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
+		t.Fatalf("row %+v, want FAILED naming the job's 30m limit: the Runner.Worker started 28m ago", row)
+	}
+}
+
+// TestReportWithNoJobStartSkipsTheWholeTreeTools: with neither the job's record nor its
+// Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools are
+// skipped and the others run.
+func TestReportWithNoJobStartSkipsTheWholeTreeTools(t *testing.T) {
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
+	workerProc(t, false)
+	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
+	failedRow, _, r, err := reportIn(t, repo, reportFlags{jobTimeout: 30 * time.Minute}, getenv, client)
+	if err != nil || failedRow {
+		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
+	}
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || !strings.Contains(row.Reason, "start is unknown") {
+		t.Fatalf("golangci-lint row %+v, want skipped naming the unknown start", row)
+	}
+	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
+		t.Fatalf("ryl row %+v, want ran", row)
+	}
+}
+
+// TestReportStartsNoProcessWithTheToken: the queue read alone needs GH_TOKEN, so the report takes
+// it out of its environment before it starts a tool, git or docker, and still reads the queue
+// with it.
+func TestReportStartsNoProcessWithTheToken(t *testing.T) {
+	seen := "unread"
+	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		seen = os.Getenv("GH_TOKEN")
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		if _, err := fmt.Fprintf(w, `{"jobs":[{"runner_name":"runner-9","created_at":%q,"started_at":%q}]}`,
+			jobStarted.Format(time.RFC3339), jobStarted.Format(time.RFC3339)); err != nil {
+			t.Errorf("write jobs response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	for k, v := range map[string]string{
+		"GITHUB_API_URL": srv.URL, "GH_TOKEN": "secret", "GITHUB_REPOSITORY": "acme/repo",
+		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
+	} {
+		t.Setenv(k, v)
+	}
+	code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", t.TempDir())
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stdout %q stderr %q", code, stdout, stderr)
+	}
+	if seen != "" {
+		t.Fatalf("a tool ran with GH_TOKEN=%q in its environment, want none", seen)
+	}
+	if auth != "Bearer secret" {
+		t.Fatalf("the queue read sent Authorization %q, want the token", auth)
+	}
+}
+
+// TestReportMarksACensusEdit: a census edit can move a changed file out of a tool's class and
+// turn its base findings Fixed, so the report marks it on its own, apart from the tools'
 // configuration files.
-func TestReportNamesAGitattributesChangeAsAConfiguration(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck, classes: []string{"shell"}})
+func TestReportMarksACensusEdit(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{".gitattributes": testCensus + "notes/** quality-class=text\n", "a.sh": "echo\n"})
 	_, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(r.ChangedConfigs, ".gitattributes") {
-		t.Fatalf("ChangedConfigs = %v, want .gitattributes named", r.ChangedConfigs)
+	if !r.CensusChanged || slices.Contains(r.ChangedConfigs, ".gitattributes") {
+		t.Fatalf("CensusChanged %v, ChangedConfigs %v; want the census edit marked, and no configuration named for it", r.CensusChanged, r.ChangedConfigs)
 	}
 }
 
-// TestUnreadClassifiesEachSideInOneBatch: a change against the empty tree adds every tracked
-// path, so classing them one git process each took minutes; each side is one batch.
-func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
-	batches, single := 0, 0
-	env := run.Env{
-		Classes: func(side string, paths []string) (map[string]string, error) {
-			batches++
-			out := map[string]string{}
-			for _, p := range paths {
-				out[p] = "text"
-			}
-			return out, nil
-		},
-		ClassOf: func(side, path string) string {
-			single++
-			return "text"
-		},
-	}
-	changes := []gitx.Change{{Status: 'A', Path: "a.txt"}, {Status: 'M', Path: "b.txt"}, {Status: 'D', Path: "c.txt"}, {Status: 'A', Path: "d.txt"}}
-	got, err := unread(env, changes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, []string{"text: Plain text that tests or people read. No linter applies."}) {
-		t.Fatalf("unread = %q", got)
-	}
-	if batches > 2 || single != 0 {
-		t.Fatalf("unread asked %d batches and %d single paths, want at most 2 batches and no single path", batches, single)
-	}
-}
-
-// waitAPI answers the jobs route with one job on runner "runner-9" that waited wait.
+// waitAPI answers the jobs route with one job on runner "runner-9" that was created at 10:00 and
+// waited wait.
 func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string, *http.Client) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -475,7 +565,7 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 }
 
 func TestBusyLimitSkipsTheWholeTreeToolsOnly(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, classes: []string{"go"}, units: []string{"."}}, &fakeTool{name: census.Ryl, classes: []string{"yaml"}})
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
 	getenv, client := waitAPI(t, 7*time.Minute+12*time.Second, http.StatusOK)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, getenv, client)
@@ -494,7 +584,7 @@ func TestBusyLimitSkipsTheWholeTreeToolsOnly(t *testing.T) {
 }
 
 func TestBusyReadFailureSkipsNothing(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, classes: []string{"go"}, units: []string{"."}})
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
 	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
 	_, stdout, r, err := reportIn(t, repo, reportFlags{}, getenv, client)
@@ -506,34 +596,5 @@ func TestBusyReadFailureSkipsNothing(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "queue wait unknown") {
 		t.Fatalf("summary %q does not say the queue wait is unknown", stdout)
-	}
-}
-
-func TestAllToolsSelectByTheirClasses(t *testing.T) {
-	all := tools.All()
-	var names []string
-	for _, tool := range all {
-		names = append(names, tool.Name())
-	}
-	if !slices.Equal(names, census.ToolNames) {
-		t.Fatalf("tools.All() = %v, want %v in the summary's order", names, census.ToolNames)
-	}
-	for _, class := range census.Table() {
-		env := run.Env{ClassOf: func(string, string) string { return class.Name }}
-		// A path whose base name matches no tool's trigger.
-		changes := []gitx.Change{{Status: 'M', Path: "dir/changed.data"}}
-		var got []string
-		for _, tool := range all {
-			b, h, whole, err := run.Select(tool, env, changes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(b) > 0 || len(h) > 0 || whole {
-				got = append(got, tool.Name())
-			}
-		}
-		if !slices.Equal(got, class.Tools) {
-			t.Errorf("a change of a %s file runs %v, and the census table names %v", class.Name, got, class.Tools)
-		}
 	}
 }

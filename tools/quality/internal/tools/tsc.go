@@ -14,15 +14,13 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// tscClasses and tscTriggers select tsc, dependency-cruiser and Knip: a changed TypeScript or
-// JavaScript file, or a change to what decides how the tree resolves and compiles.
-var (
-	tscClasses  = []string{"typescript", "javascript"}
-	tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
-)
+// tscTriggers select tsc, dependency-cruiser and Knip beside their classes: a change to what
+// decides how the tree resolves and compiles.
+var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 
 // tscExcluded holds each tracked tsconfig*.json that is not a program of the report, with the
 // reason.
@@ -54,29 +52,27 @@ var (
 
 // tsc is the TypeScript compiler of the head's node_modules, run over each program the change
 // reaches with the flags of tscFlags.
-type tsc struct {
-	pin string // the version the head's root bun.lock resolves for typescript, read in Plan
-}
+type tsc struct{}
 
-// NewTsc returns the adapter of tsc. Its Pin is known after Plan.
-func NewTsc() run.Tool { return &tsc{} }
+// NewTsc returns the adapter of tsc.
+func NewTsc() run.Tool { return tsc{} }
 
-func (*tsc) Name() string       { return census.Tsc }
-func (t *tsc) Pin() string      { return t.pin }
-func (*tsc) Classes() []string  { return tscClasses }
-func (*tsc) Triggers() []string { return tscTriggers }
-func (*tsc) Configs() []string  { return nil }
+func (tsc) Name() string       { return census.Tsc }
+func (tsc) Triggers() []string { return tscTriggers }
+func (tsc) Configs() []string  { return nil }
 
-// Plan reads the pin from the head's bun.lock, then picks the programs: with whole, every
-// program of either side; else, on each side, the programs whose file list (tsc --listFilesOnly)
-// holds a changed file of that side. The plan is the union. A changed file that no program's list
-// holds is one tsc never reads: the plan names it in Unread, for a PARTIAL row.
-func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
+// Plan reads the pin, the version the head's root bun.lock resolves for typescript, then picks
+// the programs: with whole, every program of either side; else, on each side, the programs whose
+// file list (tsc --listFilesOnly) holds a changed file of that side. The plan is the union. A
+// changed file that no program's list holds is one tsc never reads: the plan names it in Unread,
+// for a PARTIAL row.
+func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
 	lock, err := os.ReadFile(filepath.Join(env.HeadRoot, "bun.lock"))
 	if err != nil {
 		return run.Plan{}, &run.Unreadable{Reason: fmt.Sprintf("the head's root bun.lock, which pins tsc: %v", err)}
 	}
-	if t.pin, err = tscLockVersion(lock); err != nil {
+	pin, err := tscLockVersion(lock)
+	if err != nil {
 		return run.Plan{}, err
 	}
 	var units, unread []string
@@ -122,13 +118,13 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 		units = tscUnion(units, tscSelect(lists, real, side.files))
 	}
 	slices.Sort(unread)
-	return run.Plan{Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
+	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
 }
 
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
 // head's tsc. A side that holds none of them, such as an empty base, reads nothing and installs
 // nothing.
-func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	var programs []string
 	for _, p := range plan.Units {
 		if _, err := os.Stat(filepath.Join(side.Root, filepath.FromSlash(p))); err == nil {
@@ -136,7 +132,7 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 		}
 	}
 	if len(programs) == 0 {
-		return run.Result{Version: t.pin}, nil
+		return run.Result{Version: plan.Pin}, nil
 	}
 	if err := PrepareJS(ctx, env.HeadRoot); err != nil {
 		return run.Result{}, err
@@ -211,15 +207,12 @@ func tscLockVersion(lock []byte) (string, error) {
 // tscPrograms lists the programs of the tree at root: every tracked tsconfig*.json but those of
 // tscExcluded, sorted.
 func tscPrograms(ctx context.Context, root string) ([]string, error) {
-	out, err := command(ctx, root, nil, "git", "ls-files", "-z", "--", ":(glob)**/tsconfig*.json")
+	out, err := gitx.Run(ctx, root, nil, "ls-files", "-z", "--", ":(glob)**/tsconfig*.json")
 	if err != nil {
 		return nil, err
 	}
-	if out.Exit != 0 {
-		return nil, fmt.Errorf("git ls-files of the tsconfig files in %s exited %d: %s", root, out.Exit, lastLines(out.Stderr, 20))
-	}
 	var programs []string
-	for _, p := range strings.Split(string(out.Stdout), "\x00") {
+	for _, p := range strings.Split(string(out), "\x00") {
 		if _, excluded := tscExcluded[p]; p != "" && !excluded {
 			programs = append(programs, p)
 		}

@@ -1,6 +1,5 @@
 # ryl's configuration for the quality report (tools/quality): yamllint's rules, in Rust, from
-# ryl's `default` preset. Each change from that preset says why. Over the yaml class when this
-# file landed: 26,688 findings with the preset, 1 with this file.
+# ryl's `default` preset. Each change from that preset says why.
 [files]
 yaml = ["*.yaml", "*.yml"]
 
@@ -20,7 +19,7 @@ indentation = "enable"
 key-duplicates = "enable"
 key-ordering = "disable"
 # Workflow expressions, changelog bodies and pinned data rows do not wrap, and no rule here sets a
-# YAML width (23,923 of the preset's 26,688 findings).
+# YAML width: line-length was most of the preset's findings.
 line-length = "disable"
 new-line-at-end-of-file = "enable"
 new-lines = "enable"

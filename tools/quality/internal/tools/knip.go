@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -28,37 +28,27 @@ type knip struct{}
 func NewKnip() run.Tool { return knip{} }
 
 func (knip) Name() string       { return census.Knip }
-func (knip) Pin() string        { return knipPin }
-func (knip) Classes() []string  { return tscClasses }
 func (knip) Triggers() []string { return tscTriggers }
 func (knip) Configs() []string  { return []string{knipConfig} }
 
 // Plan reads the whole tree on both sides, since a change anywhere can leave a file or an export
 // unused.
 func (knip) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
-	return run.Plan{Whole: true}, nil
+	return run.Plan{Pin: knipPin, Whole: true}, nil
 }
 
 // Run runs Knip in the side's root with the base's configuration. Its inputs are the side's
-// tracked typescript and javascript files. A side with no package.json, such as an empty base,
-// has no project for Knip and installs nothing.
-func (k knip) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-	if !jsPackageAt(side.Root) {
-		return run.Result{Version: k.Pin()}, nil
-	}
-	if err := PrepareJS(ctx, side.Root); err != nil {
-		return run.Result{}, err
-	}
-	npm, err := NpmTools(ctx, env)
+// tracked files of Knip's classes. A side with no package.json, such as an empty base, has no
+// project for Knip and installs nothing.
+func (knip) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+	args, version, ok, err := npmWholeTree(ctx, env, side, "knip/bin/knip.js", knipConfig)
 	if err != nil {
 		return run.Result{}, err
 	}
-	bin := filepath.Join(npm, "node_modules", "knip", "bin", "knip.js")
-	version, err := prepareJSToolVersion(ctx, side.Root, bin)
-	if err != nil {
-		return run.Result{}, err
+	if !ok {
+		return run.Result{Version: plan.Pin}, nil
 	}
-	out, err := command(ctx, side.Root, nil, "bun", bin, "--config", env.Config(knipConfig), "--reporter", "json", "--no-progress")
+	out, err := command(ctx, side.Root, nil, "bun", append(args, "--reporter", "json", "--no-progress")...)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -156,14 +146,15 @@ func knipName(raw json.RawMessage) (string, int, error) {
 	return strings.Join(names, ", "), group[0].Line, nil
 }
 
-// knipInputs counts the tracked typescript and javascript files of the tree at root.
+// knipInputs counts the tracked files of the tree at root whose class is one of Knip's.
 func knipInputs(ctx context.Context, root string) (int, error) {
-	out, err := command(ctx, root, nil, "git", "ls-files", "-z", "--", ":(attr:quality-class=typescript)", ":(attr:quality-class=javascript)")
+	args := []string{"ls-files", "-z", "--"}
+	for _, class := range census.ClassesOf(census.Knip) {
+		args = append(args, ":(attr:"+census.Attribute+"="+class+")")
+	}
+	out, err := gitx.Run(ctx, root, nil, args...)
 	if err != nil {
 		return 0, err
 	}
-	if out.Exit != 0 {
-		return 0, fmt.Errorf("git ls-files of the typescript and javascript classes in %s exited %d: %s", root, out.Exit, lastLines(out.Stderr, 20))
-	}
-	return bytes.Count(out.Stdout, []byte{0}), nil
+	return bytes.Count(out, []byte{0}), nil
 }

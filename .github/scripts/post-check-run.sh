@@ -26,7 +26,8 @@
 #   HEAD_SHA           the commit the check is for: a pull request's head (not the merge commit a
 #                      pull_request run checks out, which no ruleset reads) or the pushed commit.
 #   CHECK_NAME         the check's name, exactly as the ruleset requires it.
-#   CONCLUSION         success, neutral or failure (neutral: the quality report's PARTIAL rows).
+#   CONCLUSION         success, neutral or failure (neutral: a quality report whose tools did not
+#                      read all of the change).
 #   TITLE              one line, shown beside the check.
 #   SUMMARY_FILE       a file whose text is the check's summary (markdown), cut to GitHub's limit.
 #   DETAILS_URL        where the check links: the job that decided it.

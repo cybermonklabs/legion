@@ -203,7 +203,7 @@ func TestSqruffVersionIsItsVersionLine(t *testing.T) {
 
 func TestSqruffMissingConfigurationIsUnreadable(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "config", "base", ".sqruff")
-	env := run.Env{Config: func(string) string { return missing }}
+	env := run.Env{ConfigSource: configAt(missing)}
 	_, err := NewSqruff().Run(context.Background(), env, run.Side{Name: "head", Root: t.TempDir(), Files: []string{"a.sql"}}, run.Plan{})
 	sqruffUnreadable(t, err, ".sqruff")
 	if _, statErr := os.Stat(filepath.Dir(missing)); !errors.Is(statErr, os.ErrNotExist) {
@@ -211,17 +211,14 @@ func TestSqruffMissingConfigurationIsUnreadable(t *testing.T) {
 	}
 }
 
-func TestSqruffReadsTheSQLClassAndItsConfiguration(t *testing.T) {
+func TestSqruffReadsItsConfigurationAndIsPinnedByItsPlan(t *testing.T) {
 	tool := NewSqruff()
-	if tool.Name() != "sqruff" || tool.Pin() != SqruffVersion || SqruffVersion != "0.44.0" {
-		t.Errorf("Name %q, Pin %q, want sqruff and 0.44.0", tool.Name(), tool.Pin())
-	}
-	if !reflect.DeepEqual(tool.Classes(), []string{"sql"}) || len(tool.Triggers()) != 0 || !reflect.DeepEqual(tool.Configs(), []string{".sqruff"}) {
-		t.Errorf("Classes %q, Triggers %q, Configs %q; want [sql], none, [.sqruff]", tool.Classes(), tool.Triggers(), tool.Configs())
+	if tool.Name() != "sqruff" || len(tool.Triggers()) != 0 || !reflect.DeepEqual(tool.Configs(), []string{".sqruff"}) {
+		t.Errorf("Name %q, Triggers %q, Configs %q; want sqruff, none, [.sqruff]", tool.Name(), tool.Triggers(), tool.Configs())
 	}
 	plan, err := tool.Plan(context.Background(), run.Env{}, []string{"a.sql"}, []string{"a.sql"}, false)
-	if err != nil || plan.Units != nil || plan.Whole {
-		t.Errorf("Plan = %+v, %v; want no units, a per-file tool", plan, err)
+	if err != nil || plan.Pin != "0.44.0" || plan.Units != nil || plan.Whole {
+		t.Errorf("Plan = %+v, %v; want the pin 0.44.0, no units, a per-file tool", plan, err)
 	}
 }
 
@@ -274,9 +271,9 @@ func TestIntegrationSqruff(t *testing.T) {
 	env := run.Env{
 		Repo: repo, BaseRoot: baseRoot, HeadRoot: repo, Base: base, Head: head,
 		Temp: temp, Cache: t.TempDir(),
-		Config:   func(string) string { return config },
-		ClassOf:  func(string, string) string { return "sql" },
-		Deadline: 6 * time.Minute,
+		ConfigSource: configAt(config),
+		Classes:      classesAs("sql"),
+		Deadline:     6 * time.Minute,
 	}
 	tool := NewSqruff()
 	plan, err := tool.Plan(ctx, env, files, files, false)

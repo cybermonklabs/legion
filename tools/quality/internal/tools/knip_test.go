@@ -117,8 +117,8 @@ func TestIntegrationKnip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []run.Result{before, after} {
-		if r.Version != tool.Pin() || r.Inputs != 2 {
-			t.Fatalf("result version %q (pin %q), inputs %d; want the pin and the 2 tracked TypeScript files", r.Version, tool.Pin(), r.Inputs)
+		if r.Version != plan.Pin || r.Inputs != 2 {
+			t.Fatalf("result version %q (pin %q), inputs %d; want the pin and the 2 tracked TypeScript files", r.Version, plan.Pin, r.Inputs)
 		}
 	}
 	added := prepareJSNew(before.Findings, after.Findings)

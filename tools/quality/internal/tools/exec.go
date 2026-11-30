@@ -23,9 +23,8 @@ type output struct {
 // error (the context's own error when the context ended).
 //
 // The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
-// has not flushed to a pipe when a script exits, so a pipe returned an exact prefix of tsc's file
-// list or diagnostics with exit 0 (3 of 12 captures of one program's list at four at once,
-// measured on 2026-11-29). A write to a regular file completes before it returns.
+// has not flushed to a pipe when a script exits, so a pipe can return an exact prefix of tsc's
+// file list or diagnostics with exit 0. A write to a regular file completes before it returns.
 func command(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
 	stdout, err := os.CreateTemp("", "quality-stdout-*")
 	if err != nil {

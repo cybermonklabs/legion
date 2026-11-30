@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
@@ -26,35 +25,25 @@ type depcruise struct{}
 func NewDepcruise() run.Tool { return depcruise{} }
 
 func (depcruise) Name() string       { return census.Depcruise }
-func (depcruise) Pin() string        { return depcruisePin }
-func (depcruise) Classes() []string  { return tscClasses }
 func (depcruise) Triggers() []string { return tscTriggers }
 func (depcruise) Configs() []string  { return []string{depcruiseConfig} }
 
 // Plan reads the whole graph on both sides, since a change anywhere can close a cycle.
 func (depcruise) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
-	return run.Plan{Whole: true}, nil
+	return run.Plan{Pin: depcruisePin, Whole: true}, nil
 }
 
 // Run cruises packages and scripts in the side's root with the base's configuration. A side with
 // no package.json, such as an empty base, has nothing to cruise and installs nothing.
-func (d depcruise) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-	if !jsPackageAt(side.Root) {
-		return run.Result{Version: d.Pin()}, nil
-	}
-	if err := PrepareJS(ctx, side.Root); err != nil {
-		return run.Result{}, err
-	}
-	npm, err := NpmTools(ctx, env)
+func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
+	args, version, ok, err := npmWholeTree(ctx, env, side, "dependency-cruiser/bin/dependency-cruiser.mjs", depcruiseConfig)
 	if err != nil {
 		return run.Result{}, err
 	}
-	bin := filepath.Join(npm, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs")
-	version, err := prepareJSToolVersion(ctx, side.Root, bin)
-	if err != nil {
-		return run.Result{}, err
+	if !ok {
+		return run.Result{Version: plan.Pin}, nil
 	}
-	out, err := command(ctx, side.Root, nil, "bun", bin, "--config", env.Config(depcruiseConfig), "--output-type", "json", "packages", "scripts")
+	out, err := command(ctx, side.Root, nil, "bun", append(args, "--output-type", "json", "packages", "scripts")...)
 	if err != nil {
 		return run.Result{}, err
 	}

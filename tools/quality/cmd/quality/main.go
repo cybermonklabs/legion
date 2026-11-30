@@ -4,18 +4,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
@@ -90,12 +91,12 @@ func newCensus(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "census",
 		Short: "Print each class's count of tracked paths, and refuse a path with no class or an unknown one",
 		Args:  usageArgs(cobra.NoArgs),
-		RunE: func(_ *cobra.Command, _ []string) error {
-			dir, err := repoDir(repo)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dir, err := repoDir(cmd.Context(), repo)
 			if err != nil {
 				return err
 			}
-			c, err := census.Check(dir)
+			c, err := census.Check(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -136,13 +137,13 @@ func newCensus(stdout, stderr io.Writer) *cobra.Command {
 }
 
 // repoDir returns dir, or the root of the repository that holds the working directory.
-func repoDir(dir string) (string, error) {
+func repoDir(ctx context.Context, dir string) (string, error) {
 	if dir != "" {
 		return dir, nil
 	}
-	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	out, err := gitx.Run(ctx, ".", nil, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse --show-toplevel: %v", err)
+		return "", err
 	}
 	return string(bytes.TrimSpace(out)), nil
 }

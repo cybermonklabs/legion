@@ -982,19 +982,22 @@ def own_workspace_modules(files: list) -> list:
                   and not any(other == "" or d.startswith(other + "/") for other in modules - {d}))
 
 
-def modules_left_out(files: list, workdir: str, text: str) -> frozenset:
-    """The modules with a workspace of their own (own_workspace_modules) that a go command this
-    check does not reduce cannot read: each that is not `workdir`, the directory its Run declares,
-    nor a directory above it, whose last path element (which its path holds too) `text` does not
-    hold, and whose last path element no go.work outside it holds, so that no other workspace uses
-    it. `text` is the command and all that can move it: its step's directory, the env and defaults
-    around it, the steps up to it and its script, or a script's whole text and the steps of each job
-    that may run it. A module named anywhere in it is kept, so a move into one by name widens what
-    the command reads, never narrows it."""
+def modules_left_out(files: list, own_modules: list, workdir: str, text: str) -> frozenset:
+    """The modules of own_modules (own_workspace_modules: each module with a workspace of its own)
+    that a go command this check does not reduce cannot read: each that is not `workdir`, the
+    directory its Run declares, nor a directory above it, whose last path element (which its path
+    holds too) `text` does not hold, and whose last path element no go.work outside it holds, so
+    that no other workspace uses it. `text` is the command and all that can move it: its step's
+    directory, the env and defaults around it, the steps up to it and its script, or a script's
+    whole text and the steps of each job that may run it. A module named anywhere in it is kept, so
+    a move into one by name widens what the command reads. A move that reaches one without its name
+    (a glob such as `cd ../t*`, or a path the command builds as it runs) is the one move that reads
+    files this check counts as unread: the exception trades that for not counting every go command
+    of the repository as reading the module, which only its own Runs read."""
     here = clean_dir(os.path.normpath(workdir))
     works = [f for f in files if os.path.basename(f) == "go.work"]
     out = set()
-    for module in own_workspace_modules(files):
+    for module in own_modules:
         name = os.path.basename(module)
         if here == module or here.startswith(module + "/") or name in text:
             continue
@@ -1004,16 +1007,16 @@ def modules_left_out(files: list, workdir: str, text: str) -> frozenset:
     return frozenset(out)
 
 
-def module_trees_and_go_files(files: list, workdir: str, text: str) -> list:
+def module_trees_and_go_files(files: list, left_out: frozenset) -> list:
     """What a claimed command this check does not reduce counts as reading: every file under the
     directory of every Go module (each directory holding a go.mod, nested ones included: testdata,
     embedded files and all), every .go file anywhere, and every go.mod, go.sum, go.work and
-    go.work.sum, the root's included, less every file under each module modules_left_out gives for
-    its Run's directory `workdir` and its `text`: a module with a workspace of its own that the
-    command neither runs in nor names, and that no other go.work uses. A cd, `go -C` or any other
-    move of the command can then only widen what it reads, never narrow it."""
+    go.work.sum, the root's included, less every file under each module of left_out, the modules
+    with a workspace of their own that modules_left_out gives for the command. A cd, `go -C` or
+    any other move of the command then widens what it reads, but for a move into a module of
+    left_out that does not name it (modules_left_out)."""
     modules = {os.path.dirname(f) for f in files if os.path.basename(f) == "go.mod"}
-    left_out = tuple(module + "/" for module in modules_left_out(files, workdir, text))
+    prefixes = tuple(module + "/" for module in left_out)
 
     def in_module(path: str) -> bool:
         parent = os.path.dirname(path)
@@ -1023,7 +1026,7 @@ def module_trees_and_go_files(files: list, workdir: str, text: str) -> list:
             parent = os.path.dirname(parent)
         return True
 
-    return [f for f in files if not f.startswith(left_out)
+    return [f for f in files if not f.startswith(prefixes)
             and (f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f))]
 
 
@@ -2041,15 +2044,12 @@ ENV_ALLOWED = frozenset({
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
     # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
-    # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
-    # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
-    # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run, with the
-    # CONCLUSION and TITLE its step sets. around_job reads the env of every step of the job that
-    # runs go-release-notices.sh, as for CI_FILTERS_FILE above, so without these names every go
-    # command of that script would count as unreduced, and go_notices would match every Go file
-    # again. go reads none of them.
-    "BASE", "CHECK", "CHECK_NAME", "CONCLUSION", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
-    "SUMMARY_FILE", "TITLE",
+    # with, and the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
+    # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run. around_job
+    # reads the env of every step of the job that runs go-release-notices.sh, as for
+    # CI_FILTERS_FILE above, so without these names every go command of that script would count
+    # as unreduced, and go_notices would match every Go file again. go reads none of them.
+    "BASE", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "SUMMARY_FILE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
@@ -3839,7 +3839,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
                   f"{jobs} at a time")
-    fallback: dict = {}  # (the Run's directory, the modules left out) -> what the command counts as reading
+    fallback: dict = {}  # the modules left out -> what a command that leaves them out counts as reading
     own_modules = own_workspace_modules(files)
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
@@ -3853,10 +3853,10 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         widened = []
         for r, command, why_not, moves in unreduced.get(g.filter, []):
             text = f"{command}\n{moves}"
-            left_out = modules_left_out(files, r.workdir, text)
-            if (r.workdir, left_out) not in fallback:
-                fallback[(r.workdir, left_out)] = module_trees_and_go_files(files, r.workdir, text)
-            reads.update(fallback[(r.workdir, left_out)])
+            left_out = modules_left_out(files, own_modules, r.workdir, text)
+            if left_out not in fallback:
+                fallback[left_out] = module_trees_and_go_files(files, left_out)
+            reads.update(fallback[left_out])
             less = ""
             if left_out:
                 kind = "a module with its own go.work" if len(left_out) == 1 else "modules with their own go.work"
