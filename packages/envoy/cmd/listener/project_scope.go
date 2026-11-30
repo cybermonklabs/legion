@@ -276,12 +276,11 @@ func (s *edgeScope) topics(sessionID string, topics []string) []string {
 // (listenerwire.SessionInfo.Projects), that are the scope's, in their order, so the edge names a
 // caller no project its token does not list: projects itself for a nil scope, and nil for a
 // session that records no list, which the edge shows no caller (shows).
-func (s *edgeScope) shownProjects(projects *[]string) *[]string {
+func (s *edgeScope) shownProjects(projects []string) []string {
 	if s == nil || projects == nil {
 		return projects
 	}
-	shown := slices.DeleteFunc(slices.Clone(*projects), func(project string) bool { return !slices.Contains(s.projects, project) })
-	return &shown
+	return slices.DeleteFunc(slices.Clone(projects), func(project string) bool { return !slices.Contains(s.projects, project) })
 }
 
 // showsIssue reports whether the scope shows what a read says of issue: an issue of one of its

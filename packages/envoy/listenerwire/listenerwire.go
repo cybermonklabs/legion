@@ -485,12 +485,12 @@ type SessionInfo struct {
 	// (the listener's session.SessionEntry.Projects), which Dispatch reads to bound what the
 	// session may be shown and serves to no caller: [] for a registration whose token lists none
 	// or that presented no broker token. An edge listener answers only the projects of the
-	// caller's own token. Nil, and so absent, for a session whose entry records no list (one an
-	// earlier build wrote) and from a listener that predates the field. It is a pointer so that
-	// the two stay apart on the wire: a list the listener did not send is one Dispatch does not
-	// know, which it must not read as a credential that names no project
-	// (access.SessionClause), and an empty []string under omitempty would send [] as no key.
-	Projects *[]string `json:"projects,omitempty"`
+	// caller's own token. Nil, and so absent under omitzero, for a session whose entry records
+	// no list (one an earlier build wrote) and from a listener that predates the field. Under
+	// omitzero nil drops the key and [] keeps it, so the two stay apart on the wire: a list the
+	// listener did not send is one Dispatch does not know, which it must not read as a
+	// credential that names no project (access.SessionClause).
+	Projects []string `json:"projects,omitzero"`
 	// The plugin the session registered through and its build; absent for a session whose plugin
 	// predates the fields.
 	Plugin        string `json:"plugin,omitempty"`

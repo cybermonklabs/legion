@@ -783,9 +783,12 @@ func (s *server) completeMessageDelivery(
 		// The session this attempt reached, in the transaction that records that it did and
 		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached): an
 		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
-		// session is a node from this moment, a pending or failed one reached nobody and writes
-		// nothing.
+		// session is a node from this moment; a pending or failed one, or one naming no session,
+		// reached nobody and returns nil so appendSettleReceipt appends the receipt alone.
 		func(settled model.MessageDelivery) func(b *store.WriteBatch, cause int64) error {
+			if !model.DeliveryTaken(settled.State) || strings.TrimSpace(settled.SessionID) == "" {
+				return nil
+			}
 			return func(b *store.WriteBatch, cause int64) error {
 				return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, cause)
 			}
@@ -815,10 +818,13 @@ func (s *server) deliverMessage(
 // another attempt - a second attempt here is a second frame on the wire.
 var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 
-// deliverMessageWith is deliverMessage bound to one attempt. resumeAttempt > 0 sends that
-// attempt and nothing else: it never opens a second attempt beside it and never supersedes it,
-// answering errAttemptNotPending instead. Every sender whose attempt exists before it starts sends
-// that way: a direct message's own request (createStoredMessage opens attempt 1 in the
+// deliverMessageWith delivers one attempt of a targeted message to its resolved session - listener
+// resolution first with nothing held, the attempt claimed as pending, the send, then the settle -
+// opening a new attempt when resumeAttempt == 0 (deliverMessage) or binding to that existing
+// attempt when resumeAttempt > 0. With resumeAttempt > 0 it sends that attempt and nothing else:
+// it never opens a second attempt beside it and never supersedes it, answering
+// errAttemptNotPending instead. Every sender whose attempt exists before it starts sends that way:
+// a direct message's own request (createStoredMessage opens attempt 1 in the
 // transaction that stores the message), a broadcast's workers, and the delivery sweep
 // (delivery_sweep.go). A human who changes the mode from the agent card in the meantime settles
 // the attempt and sends their own, and a bound sender that then opened an attempt of its own

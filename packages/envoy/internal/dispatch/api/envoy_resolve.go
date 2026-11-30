@@ -484,7 +484,8 @@ func receiptError(failure *string) string {
 // under the receipt (graphstore.QueueReached), as a comment's node is caused by the event that
 // stored it. It is read only where settle itself wrote the row; an owed receipt the answered
 // branch appends states nothing, the reply that answered the attempt having written its own
-// facts. A settle that states nothing passes nil.
+// facts. A settle that states nothing passes nil, and a closure returns nil for an attempt that
+// reached nobody so appendSettleReceipt appends the receipt alone.
 func settleDeliveryAttempt[T any](
 	ctx context.Context,
 	s *server,
@@ -541,11 +542,13 @@ func settleDeliveryAttempt[T any](
 // appendSettleReceipt appends a delivery settle's receipt and, under it, what reached queues: the
 // node of the session the attempt reached, which graphstore.QueueReached writes only for an
 // attempt the listener took, sent or queued (model.DeliveryTaken), that named a session. A nil
-// reached appends the receipt alone. Where the request's viewer may not see every project
-// (model.Viewer.SeesEveryProject), graph_nodes' policy may hide or refuse that session, so the
-// node is written as the owner, caused by the receipt's id: the bookkeeping of the caller's own
-// send. Otherwise - no viewer, or one that sees every project - the receipt and the node are one
-// statement batch, so the store costs the settle no statement of its own (appendEventStating).
+// reached appends the receipt alone, so a pending or failed settle (or one naming no session)
+// takes no owner switch under a viewer that does not see every project. Where the request's viewer
+// may not see every project (model.Viewer.SeesEveryProject), graph_nodes' policy may hide or refuse
+// that session, so the node is written as the owner, caused by the receipt's id: the bookkeeping
+// of the caller's own send. Otherwise - no viewer, or one that sees every project - the receipt
+// and the node are one statement batch, so the store costs the settle no statement of its own
+// (appendEventStating).
 func (s *server) appendSettleReceipt(ctx context.Context, tx pgx.Tx, receipt model.Event, reached func(b *store.WriteBatch, cause int64) error) (model.Event, error) {
 	if reached == nil {
 		return s.appendEvent(ctx, tx, receipt)

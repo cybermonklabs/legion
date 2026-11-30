@@ -4949,11 +4949,11 @@ func TestSessionEntryRouteForASessionWithNoInterestRecordMatchesTheFixture(t *te
 // pane, its registration named no plugin, no plugin build and no client instance, and the
 // listener records no project list for it, so its row lacks exactly those keys. The keys are read
 // from listenerwire.SessionInfo's own fields and json tags, never from a value of it: a field
-// added to listenerwire.SessionInfo later fails this test, omitempty or not, as does a field that
-// gains or loses omitempty, so neither the fixture nor the list of keys a fixture row may lack can
-// fall behind the struct unnoticed. A value with every field set cannot hold that, since a field
-// added after the value was written is left empty in it, and an omitempty one is then absent from
-// its keys.
+// added to listenerwire.SessionInfo later fails this test, omitempty/omitzero or not, as does a
+// field that gains or loses omitempty or omitzero, so neither the fixture nor the list of keys a
+// fixture row may lack can fall behind the struct unnoticed. A value with every field set cannot
+// hold that, since a field added after the value was written is left empty in it, and an omitempty
+// or omitzero one is then absent from its keys.
 func TestSessionInfoKeysForASessionWithNoInterestRecordAreTheFixtureRowsKeys(t *testing.T) {
 	t.Parallel()
 	fixture := readNoInterestRecordFixture(t)
@@ -4971,7 +4971,8 @@ func TestSessionInfoKeysForASessionWithNoInterestRecordAreTheFixtureRowsKeys(t *
 		if name == "" {
 			name = field.Name
 		}
-		if slices.Contains(strings.Split(options, ","), "omitempty") {
+		opts := strings.Split(options, ",")
+		if slices.Contains(opts, "omitempty") || slices.Contains(opts, "omitzero") {
 			leftOutWhenEmpty[name] = true
 		} else {
 			alwaysWritten[name] = true

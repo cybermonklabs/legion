@@ -1667,7 +1667,7 @@ func sessionInfoFor(ctx context.Context, registry *store.Registry, entry session
 // the topics of the interest record its route may read. The entry's state is what its last
 // registration says about the session, which every row carries so that a caller reading a list,
 // or one session's answer, can tell a session that is answering from one that has stopped without
-// comparing timestamps itself. Its projects are the list the entry records (recordedProjects).
+// comparing timestamps itself. Its projects are the list the entry records (session.SessionEntry.Projects).
 func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.SessionInfo {
 	return listenerwire.SessionInfo{
 		SessionID:        entry.SessionID,
@@ -1688,20 +1688,8 @@ func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.Sessio
 		PluginVersion:    entry.PluginVersion,
 		Delivery:         entry.Delivery,
 		ClientInstanceID: entry.ClientInstanceID,
-		Projects:         recordedProjects(entry.Projects),
+		Projects:         entry.Projects,
 	}
-}
-
-// recordedProjects is a session entry's recorded projects (session.SessionEntry.Projects) as a row
-// answers them (listenerwire.SessionInfo.Projects): the list, [] included, for an entry that
-// records one, which Dispatch reads as the most the session's credential may be shown, and nil, so
-// no projects key, for an entry that records none, one an earlier build wrote, which Dispatch reads
-// as a list it does not know. The list is the entry's own, which no reader changes.
-func recordedProjects(projects []string) *[]string {
-	if projects == nil {
-		return nil
-	}
-	return &projects
 }
 
 // interestReadAnswered reports whether err, from a read of an interest record other than the

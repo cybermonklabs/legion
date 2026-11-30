@@ -558,16 +558,19 @@ func (s *server) completeCommentDelivery(
 		// The session this attempt reached, in the transaction that records that it did and
 		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached): an
 		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
-		// session is a node from this moment, a pending or failed one reached nobody and writes
-		// nothing. A row whose resolution named no session carries a null, which records nothing
-		// either. The rest of what the delivery states - its delivered_to tuple, the session's page
-		// and that page's part_of - is the publisher's, recorded under the receipt this
-		// settle appends (outbox.deliveredGraph), so it is stated whether the attempt
-		// settles before its comment's event is published or after.
+		// session is a node from this moment; a pending or failed one, or one whose resolution
+		// named no session, reached nobody and returns nil so appendSettleReceipt appends the
+		// receipt alone. The rest of what the delivery states - its delivered_to tuple, the
+		// session's page and that page's part_of - is the publisher's, recorded under the receipt
+		// this settle appends (outbox.deliveredGraph), so it is stated whether the attempt settles
+		// before its comment's event is published or after.
 		func(settled model.CommentDelivery) func(b *store.WriteBatch, cause int64) error {
-			session := ""
-			if settled.SessionID != nil {
-				session = *settled.SessionID
+			if !model.DeliveryTaken(settled.State) || settled.SessionID == nil {
+				return nil
+			}
+			session := strings.TrimSpace(*settled.SessionID)
+			if session == "" {
+				return nil
 			}
 			return func(b *store.WriteBatch, cause int64) error {
 				return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, cause)

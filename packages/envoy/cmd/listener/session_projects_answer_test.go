@@ -96,7 +96,7 @@ func storeEntryWithNoList(t *testing.T, conn *natsgo.Conn, sessionID string) {
 // no projects key (S3).
 //
 // Controls: leave Projects out of sessionInfoWith, and S1 and S2 fail, since neither route answers
-// a projects key; answer [] for an entry that records no list (recordedProjects), and S3 fails.
+// a projects key; answer [] for an entry that records no list, and S3 fails.
 func TestTheSessionListAnswersEachSessionsRecordedProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, nil)

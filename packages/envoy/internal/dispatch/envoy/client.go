@@ -241,24 +241,12 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		TmuxPlace:    info.TmuxPlace,
 		Roles:        info.Roles,
 		Capabilities: info.Capabilities,
-		Projects:     projectsOf(info.Projects),
+		Projects:     info.Projects,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
 	}
 	session.normalize(sessionID)
 	return session
-}
-
-// projectsOf is a session's projects as the listener sent them: nil for no list, and a list, never
-// nil, for one it sent, [] included.
-func projectsOf(sent *[]string) []string {
-	if sent == nil {
-		return nil
-	}
-	if *sent == nil {
-		return []string{}
-	}
-	return *sent
 }
 
 // SendInput is a targeted Dispatch delivery through the listener.
