@@ -87,11 +87,8 @@ func mintedToken(n int) map[string]any {
 // approves the code before the rig asks for the token, so the rig redeems the approved code with
 // one token request, the device-code grant DeviceFlow.Wait's poll sends, and reads the answer as
 // Wait does (DeviceFlow.signIn). Wait sends its first poll only once the issuer's interval has
-// passed, LeastDeviceInterval at least, which here would only wait on a code already approved. The
-// tests whose subject is DeviceFlow.Wait keep it: TestDeviceSignInAsksForWhoTheyAreAndNothingElse,
-// TestASignInHoldsTheIssuersIntervalAndLifetime,
-// TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut and
-// TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass.
+// passed, LeastDeviceInterval at least, which here would only wait on a code already approved. A
+// test whose subject is DeviceFlow.Wait calls Wait itself.
 func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -108,7 +105,7 @@ func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 		t.Fatalf("read the issuer of %s's sign-in: %v", person, err)
 	}
 	token, err := config.Exchange(r.flow.context(ctx), "",
-		oauth2.SetAuthURLParam("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+		oauth2.SetAuthURLParam("grant_type", deviceCodeGrantType),
 		oauth2.SetAuthURLParam("device_code", authorization.DeviceCode))
 	if err != nil {
 		t.Fatalf("redeem %s's approved code: %v", person, err)

@@ -504,8 +504,7 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 				return tc.status, tc.body
 			})
 			logged := &logtest.Recorder{}
-			transport := ownTransport(t)
-			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Minute, Log: slog.New(logged), HTTP: &http.Client{Transport: transport}})
+			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Minute, Log: slog.New(logged), HTTP: broker.server.Client()})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -514,11 +513,9 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 				t.Fatalf("the first trade: %v", err)
 			}
 			if tc.down {
+				// Close also closes the idle connections of the server's own client, so every later
+				// trade dials the closed port and is refused.
 				broker.server.Close()
-				// The server's Close closes the idle connections of http.DefaultTransport alone, so
-				// the client's own transport closes its too, and every later trade dials the closed
-				// port and is refused, as on the default transport.
-				transport.CloseIdleConnections()
 			}
 
 			inHand := client.held.Load()

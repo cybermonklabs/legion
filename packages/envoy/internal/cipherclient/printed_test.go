@@ -36,15 +36,15 @@ const printedSecret = "hunter2pwPRINTED"
 // exampleFlow is a device-flow client of a made-up client at issuer, sending on a transport of
 // t's own (ownTransport).
 func exampleFlow(t testing.TB, issuer string) *DeviceFlow {
-	flow := clientlessFlow(issuer)
+	flow := exampleFlowWithNoHTTP(issuer)
 	flow.HTTP = &http.Client{Transport: ownTransport(t)}
 	return flow
 }
 
-// clientlessFlow is exampleFlow with no client of its own, so it sends on the client the context
+// exampleFlowWithNoHTTP is exampleFlow with a nil HTTP, so it sends on the client the context
 // carries (oauth2.HTTPClient), else http.DefaultClient. Its made-up client value is built rather
 // than written as a literal beside a credential's field name.
-func clientlessFlow(issuer string) *DeviceFlow {
+func exampleFlowWithNoHTTP(issuer string) *DeviceFlow {
 	client := "example-device-client"
 	return &DeviceFlow{Issuer: issuer, ClientID: client, ClientSecret: client + "-value"}
 }
@@ -402,7 +402,7 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked int
-			config, err := clientlessFlow(issuer).discover(ctx(t, answering(&asked)))
+			config, err := exampleFlowWithNoHTTP(issuer).discover(ctx(t, answering(&asked)))
 			if err != nil {
 				t.Fatalf("discover = %v, want the document %s answered", err, name)
 			}

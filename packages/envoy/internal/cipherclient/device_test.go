@@ -322,6 +322,9 @@ func TestTheDeviceGrantsBoundsHoldTheIntervalAndTheLifetime(t *testing.T) {
 	}
 }
 
+// deviceCodeGrantType is RFC 8628's grant type for a device code, which x/oauth2 keeps unexported.
+const deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
 // deadlineTransport carries every request to the issuer on base and keeps, for each device code
 // poll, the deadline of its context (the zero time for none): x/oauth2 polls under the code's
 // lifetime. The client it is set on has no Timeout, which would be each request's deadline.
@@ -336,7 +339,7 @@ func (d *deadlineTransport) RoundTrip(request *http.Request) (*http.Response, er
 			buffer := make([]byte, 1<<16)
 			n, _ := body.Read(buffer)
 			body.Close()
-			if form, err := url.ParseQuery(string(buffer[:n])); err == nil && form.Get("grant_type") == "urn:ietf:params:oauth:grant-type:device_code" {
+			if form, err := url.ParseQuery(string(buffer[:n])); err == nil && form.Get("grant_type") == deviceCodeGrantType {
 				deadline, _ := request.Context().Deadline()
 				d.deadlines = append(d.deadlines, deadline)
 			}
