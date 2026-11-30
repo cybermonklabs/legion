@@ -28,11 +28,10 @@ import (
 // notifies (the merge_window_notify triggers), which the window's evaluator listens on.
 const MergeWindowChannel = "dispatch_merge_window"
 
-// MergeWindowRefreshChannel is the channel an event that asks for a read of GitHub between passes
-// notifies, with the repository as its payload: a queue move (recordWindowPullRequestEvent), which
-// asks for a read of the merge queue, and a submitted approval (recordWindowReview), which asks for
-// a writers-only read of the pull request's reviews. It wakes those reads (WindowReconcile.Run),
-// apart from MergeWindowChannel, which wakes the evaluator.
+// MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
+// requests queue membership. A submitted approval, or an interrupted read with a pending
+// approval, requests a writers-only review read. The payload names the repository.
+// MergeWindowChannel instead wakes the evaluator when stored facts change.
 const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
 // PullRequestReview is one reviewer's latest opinion of a pull request (pull_request_reviews):

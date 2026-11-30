@@ -240,6 +240,12 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		ctx := t.Context()
 		fake.mu.Lock()
 		fake.pulls = nil
+		pull := windowTestPull(7, "main")
+		pull["latestOpinionatedReviews"] = map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false},
+			"nodes":    []any{},
+		}
+		fake.direct[7] = pull
 		fake.queue = []any{map[string]any{"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}, "headCommit": map[string]any{"oid": "group-7"}}}
 		fake.mu.Unlock()
 		record(t, r, move("enqueued"))

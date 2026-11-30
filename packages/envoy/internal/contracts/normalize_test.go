@@ -4383,8 +4383,8 @@ func TestFirstSkipsLeadingBlankLines(t *testing.T) {
 
 // The merge window's fields: a pull request's payload carries its draft
 // flag and stack_read, and its stack where GitHub put one in the event; with none, stack_read
-// alone, which says the listener read no stack. A merge group asked checks of, and one destroyed, is one envelope on the
-// repository's merge_group topic; any other action of it is published nowhere.
+// alone, which says the listener read no stack. A merge group asked checks of, and one
+// destroyed, is one envelope on the repository's merge_group topic; other actions publish nothing.
 func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 	t.Parallel()
 	repo := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}

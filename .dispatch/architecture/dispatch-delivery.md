@@ -8,4 +8,21 @@ The Delivery page's record of pull requests, workflow runs and deploys, kept fro
 
 The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
 
-`Intake` also records the merge window's facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, checks settlements, queue moves, draft flags, stack membership and merge groups, in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`, each of which notifies `dispatch_merge_window` for a statement that changes a row; its subjects of other repositories are not decoded. A head's checks settlements and the listener's CI record (`cistore.Reader`) reduce into one fact per head by one rule (`window_checks.go`), never from GitHub's check rollup. An approval counts only once a writers-only read of GitHub returns it: a review event proves no write access, so its approval counts for nothing until then. A queue move asserts nothing of the queue: it and a submitted approval each notify `dispatch_merge_window_refresh`, which wakes a refresh that reads the merge queue of each repository with a queue move due and directly each pull request with an approval no writers-only read has returned. `WindowReconcile` (`window_reconcile.go`, its queue read in `window_queue.go`) reads the same facts from GitHub every five minutes, and refreshes on those wakes, as one woken loop on one goroutine under the lease `merge-window-reconcile`, so a lost event is repaired; a read that fails marks the facts it would have read unread. `ReadWindow` answers what the window's evaluator reads, each pull request's facts at its current head and the one layer each head branch is; it reads `pull_request_heads` and writes none. `mergewindow` holds the window's model and its readiness rule (`Ready`), which imports no Dispatch package.
+`Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
+It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
+Each table notifies `dispatch_merge_window` only when a statement changes a row.
+`Intake` does not decode these events for other repositories.
+The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
+An approval counts only once a writers-only GitHub read returns it. A review event is not proof of write access.
+
+A queue move does not establish queue membership.
+A queue move, a submitted approval or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
+The refresh reads repositories with a queue move due and pull requests with reviews that need confirmation.
+The same loop attempts a complete read every five minutes to recover missed events.
+A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.
+A failed queue read marks queue membership unread.
+A failed direct or paginated writers-only read marks the affected reviews unread.
+A failed or absent read of the CI record marks the head's checks unread.
+A failed search or rules read does not advance the repository's last complete read time.
+`ReadWindow` returns facts for each selected current head and the layer on each head branch.
+It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
