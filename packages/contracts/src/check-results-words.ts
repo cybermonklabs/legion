@@ -9,22 +9,23 @@ import type {
 
 // check-results-words.ts holds the words of the state at each head of a check, which
 // `dispatch results` prints on the line of each head and the Verification tab shows in the row of
-// each head, so the two say one thing in one way; and the one rule that picks, among the results
-// of a check CI proves, the one its CI run derived, by which `dispatch results`, the Verification
-// tab and the issue page each decide whether that run derived a result.
+// each head, so the two say one thing in one way (R9 to R11 of the spec of several open pull
+// requests); and the one rule that picks, among the results of a check CI proves, the one its CI
+// run derived, by which `dispatch results`, the Verification tab and the issue page each decide
+// whether that run derived a result.
 
 /** What the id of a result Dispatch derives from a check's CI run begins with, before that check
  *  run's own id (`ciResultIDPrefix` in packages/envoy/internal/dispatch/api/results_ci.go). The
- *  id of a result a role recorded against the check never begins with it. */
+ *  id of a result recorded against the check, by its CI job or by a role, never begins with it. */
 export const CI_RESULT_ID_PREFIX = "ci-run:";
 
 /**
  * The result the read `ci` derived, among a check's results, or undefined where that read derived
  * none. Dispatch names the head `ci` read (`commit`, and `repo`) and the result that read derived
  * (`result`, absent where the run decided nothing), so the result is the one of that id: a result
- * derived at another head and a role's are never it, however alike their words are. A server
- * that names no head of `ci` read one head alone, the newest, so the result derived from a run is
- * that read's, wherever the API serves it.
+ * derived at another head, one the check's CI job recorded and a role's are never it, however
+ * alike their words are. A server that names no head of `ci` read one head alone, the newest, so
+ * the result derived from a run is that read's, wherever the API serves it.
  */
 export function derivedResult(
   ci: CheckCI,
@@ -37,12 +38,14 @@ export function derivedResult(
 }
 
 /**
- * A head's place, as its line names it: `#<number>` for an open pull request's head, and
- * `#<number> (merged)` for a merged one's final head. A pull request in another repository than
- * the issue's, whose basis names that repository, is `<owner>/<repo>#<number>`, since a number
- * alone does not say which repository holds it.
+ * A head's place, as its line names it: `#<number>` for an open pull request's head,
+ * `#<number> (merged)` for a merged one's final head, and `branch <name>` for a branch head. A
+ * pull request in another repository than the issue's, whose basis names that repository, is
+ * `<owner>/<repo>#<number>`, since a number alone does not say which repository holds it (R18 of
+ * the spec of several open pull requests).
  */
 export function subjectPlace(basis: CheckBasis): string {
+  if (basis.kind === "branch_head") return `branch ${basis.branch ?? "unnamed"}`;
   const number =
     basis.pull_request === undefined
       ? "a pull request"
@@ -72,7 +75,9 @@ export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">):
  * `<place> at <commit>: `. A pass of a session that held no role of its recording issue is named
  * in words where the server says one counts there (`no_role`), never as a blank role, as
  * `dispatch results` names it on the check's own line. A pass and a fail at the head name both,
- * and what ends that state; a head whose CI run Dispatch could not read names the run.
+ * and what ends that state; a head whose CI run Dispatch could not read names the run, and a head
+ * where Dispatch could not read the repository its issue resolves to, which says whether the CI
+ * job's result there takes the run's place (the case read_failed of its `ci`), says so.
  */
 export function subjectStateWords(subject: PassStandsSubject): string {
   const ids = subject.results ?? [];
@@ -99,7 +104,9 @@ export function subjectStateWords(subject: PassStandsSubject): string {
     return `not known, as ${both} at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`;
   }
   if (subject.reason === "read_failed") {
-    return `not known, as Dispatch could not read CI run ${subject.ci?.run ?? "of the check"} there.`;
+    return subject.ci?.case === "read_failed"
+      ? `not known, as Dispatch could not read the repository of its issue, which says whether the CI job's result there takes the place of CI run ${subject.ci.run}.`
+      : `not known, as Dispatch could not read CI run ${subject.ci?.run ?? "of the check"} there.`;
   }
   return "not known.";
 }

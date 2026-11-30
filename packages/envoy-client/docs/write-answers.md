@@ -7,7 +7,7 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 `DispatchClient` (`dispatch-http.ts`) reads each answer of Dispatch as one of the outcomes below, and the `dispatch` command prints each outcome as the last section says.
 The package's [README](../README.md) ("Dispatch") says how a write carries its `Idempotency-Key` and when the client asks again under it.
-[`ci-results.md`](ci-results.md) says what `dispatch result --project`, a CI job's write, prints for each outcome.
+[`ci-results.md`](ci-results.md) says what a CI job's write, `dispatch result --project` or `dispatch result --issue` under `agent-secrets result-grant`, prints for each outcome.
 
 ## A refusal
 

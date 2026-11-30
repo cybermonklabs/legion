@@ -131,14 +131,17 @@ function Screenshot({ reference }: { reference: string }): ReactNode {
 }
 
 /** What one basis is, in words: the commit a reader named in the request, the head of a pull
- *  request, or a branch. The commit itself is drawn beside this, whole. A basis in a repository
- *  the issue links a pull request in and does not resolve to names that repository (`repo`), so
- *  it reads apart from a pull request or a branch of the issue's own repository: `owner/repo#7`
- *  is GitHub's own name for that pull request. */
+ *  request, a branch, or the head of a branch a CI job pushed. The commit itself is drawn beside
+ *  this, whole. A basis in a repository the issue links a pull request in and does not resolve
+ *  to names that repository (`repo`), so it reads apart from a pull request or a branch of the
+ *  issue's own repository: `owner/repo#7` is GitHub's own name for that pull request. */
 function basisWords(basis: CheckBasis): string {
   if (basis.kind === "branch") {
     const branch = `branch ${basis.branch ?? ""}`;
     return basis.repo === undefined ? branch : `${branch} of ${basis.repo}`;
+  }
+  if (basis.kind === "branch_head") {
+    return `the head of branch ${basis.branch ?? ""}`;
   }
   if (basis.kind === "pull_request") {
     if (basis.pull_request === undefined) return "the head of the pull request";
@@ -235,6 +238,9 @@ function Result({
           </span>
         )}
         <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
+        {result.branch === undefined || result.branch === "" ? null : (
+          <span data-testid="verification-result-branch">on branch {result.branch}</span>
+        )}
         <span aria-hidden="true">·</span>
         <Timestamp at={result.created_at} />
       </div>
@@ -319,11 +325,11 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
   ));
 }
 
-/** One row for each head a pass of the check must stand at, under the pill: the pull request, its
- *  whole head, its state and its roles, in the words `dispatch results` prints on the line of that
- *  head (`subjectPlace`, `subjectStateWords`), so a pull request of another repository than the
- *  issue's names that repository beside its number; then the line that counts the merged pull
- *  requests, which decide nothing while one is open. The pill keeps the answer of the whole
+/** R13: one row for each head a pass of the check must stand at, under the pill: the pull request,
+ *  its whole head, its state and its roles, in the words `dispatch results` prints on the line of
+ *  that head (`subjectPlace`, `subjectStateWords`), so a pull request of another repository than
+ *  the issue's names that repository beside its number (R18); then the line that counts the merged
+ *  pull requests, which decide nothing while one is open. The pill keeps the answer of the whole
  *  check. */
 function Heads({ check }: { check: CheckBlock }): ReactNode {
   const subjects = check.pass_stands.subjects ?? [];
@@ -423,13 +429,13 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
 }
 
 /** A check's results, newest first. A check CI proves holds each result the server derives from
- *  the CI run it names, one at each head where that run passed or failed, drawn as a recorded one
- *  is. Its `ci` is the read of one head, and the result that read derived is the one `ci.result`
- *  names (`derivedResult`). Where that read derived none, the server's sentence saying why comes
- *  first, above every result the check holds, one derived at another head among them, as
- *  `dispatch results --issue` heads the check with it. A result the server says counts for
- *  nothing ends with the server's reason (`not_counted`). The tab reads that run as of its own
- *  load and asks GitHub nothing more. */
+ *  the CI run it names, one at each head where that run passed or failed, and each one its CI job
+ *  recorded, and a role's result of it counts for nothing, drawn as a recorded one is with the
+ *  server's reason (`not_counted`). Its `ci` is the read of one head, and the result that read
+ *  derived is the one `ci.result` names (`derivedResult`). Where that read derived none, the
+ *  server's sentence saying why comes first, above every result the check holds, one derived at
+ *  another head or recorded by its CI job among them, as `dispatch results --issue` heads the
+ *  check with it. The tab reads that run as of its own load and asks GitHub nothing more. */
 function CheckResults({
   check,
   results,

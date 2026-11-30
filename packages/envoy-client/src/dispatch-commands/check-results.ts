@@ -9,6 +9,8 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import {
+  CI_RESULT_ID_PREFIX,
+  checkWithNewerFields,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -70,8 +72,8 @@ function learnedText(learned: BasisLearnedAt): string {
 }
 
 /** A pull request as a reader tells it apart: `owner/repo#7`, GitHub's own name for it, for one
- *  of a repository the issue links a pull request in and does not resolve to, which the server
- *  names in `repo`, and `pull request #7` for one of the issue's own repository. */
+ *  of another repository than the one the issue resolves to, which the server names in `repo`,
+ *  and `pull request #7` for one of the issue's own repository. */
 function pullRequestName(basis: CheckBasis, number: number): string {
   return basis.repo === undefined ? `pull request #${number}` : `${basis.repo}#${number}`;
 }
@@ -100,6 +102,9 @@ function basisText(basis: CheckBasis): string {
     const repository = basis.repo === undefined ? "" : `in ${basis.repo} `;
     return `${repository}branch ${basis.branch ?? "unnamed"}, merged at ${basis.merge_commit}${learned}`;
   }
+  if (basis.kind === "branch_head") {
+    return `the head of branch ${basis.branch ?? "unnamed"} at ${basis.commit ?? "an unnamed commit"}`;
+  }
   return `the commit you named, ${basis.commit ?? ""}${learned}`;
 }
 
@@ -112,6 +117,7 @@ function basisPlace(basis: CheckBasis): string {
       : `the head of ${pullRequestName(basis, basis.pull_request)}`;
   }
   if (basis.kind === "branch") return `on branch ${branchName(basis)}`;
+  if (basis.kind === "branch_head") return `at the head of branch ${basis.branch ?? "unnamed"}`;
   return "the commit you named";
 }
 
@@ -162,11 +168,11 @@ function checkWordsText(check: CheckBlock, result: CheckResult, asOf: string | u
 }
 
 /** `<k> of <n> heads read yes` for the subjects of a check. A head is a commit of one repository,
- *  and its state belongs to that commit, so pull requests whose heads are one commit are one head
- *  however many of them there are, and one commit in two repositories is two heads: the basis
- *  names its repository where it is another than the issue's. A head reads yes where each subject
- *  at it does. A subject that names no commit is a head of its own, since nothing else can be said
- *  to be at it. */
+ *  and its state belongs to that commit (R3), so pull requests whose heads are one commit are one
+ *  head however many of them there are, and one commit in two repositories is two heads (R18): the
+ *  basis names its repository where it is another than the issue's. A head reads yes where each
+ *  subject at it does. A subject that names no commit is a head of its own, since nothing else can
+ *  be said to be at it. */
 function headsReadYes(subjects: readonly PassStandsSubject[]): string {
   const heads = new Map<string, boolean>();
   subjects.forEach((subject, index) => {
@@ -187,14 +193,13 @@ function comparedWithBranch(check: CheckBlock): boolean {
   );
 }
 
-/** Whether a pass stands for a check compared with a branch, by the reason Dispatch gives: the
- *  newest result that counts at a commit holding the work's merge decides, and the words name it
- *  and its commit, or the pass and the fail that both count there, the result Dispatch could not
- *  place, or, for a check of a running program, the deploy it reads. A failed read names no
- *  result, and `passStandsText` words it as it words any check's. `repository` is the check
- *  owner's repository, which a basis omits. Undefined where the answer gives no reason this build
- *  words, or names no result the reason needs, so `passStandsText` words it as it words any other
- *  check. */
+/** R5 for a check compared with a branch, by the reason Dispatch gives: the newest result that
+ *  counts at a commit holding the work's merge decides, and the words name it and its commit, or
+ *  the pass and the fail that both count there, the result Dispatch could not place, or, for a
+ *  check of a running program, the deploy it reads. A failed read names no result, and
+ *  `passStandsText` words it as it words any check's. `repository` is the check owner's
+ *  repository, which a basis omits. Undefined where the answer gives no reason this build words,
+ *  or names no result the reason needs, so `passStandsText` words it as it words any other check. */
 function branchPassStandsText(
   check: CheckBlock,
   pass: CheckPassStands,
@@ -248,7 +253,7 @@ function branchPassStandsText(
   }
 }
 
-/** Whether a pass of one check stands, and from which roles. A check with
+/** R5 and R12 for one check: whether a pass of it stands, and from which roles. A check with
  *  subjects, the heads a pass must stand at, says how many of the heads read yes where the answer
  *  is not yes (`headsReadYes`); each subject's own line follows (`subjectLines`). A check compared
  *  with a branch names the fact that decides it (`branchPassStandsText`). Any other answer that
@@ -295,7 +300,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   }
 }
 
-/** Under a check's head line: the line of each head a pass of the check must stand at,
+/** R9 to R11 under a check's head line: the line of each head a pass of the check must stand at,
  *  `  - <place> at <commit>: <state>` in the words the Verification tab shows too
  *  (`subjectStateWords`), each followed, on a check CI proves, by the pull-request body line of
  *  that head; then, where an open pull request's head is one, the line that counts the merged pull
@@ -312,10 +317,10 @@ function subjectLines(check: CheckBlock): string[] {
 
 /** The line of the reading one role recorded, under the line of its result at `indent`. The
  *  reading is one line however many it holds: its line breaks are written as `\n`, as every string
- *  of the answer is (`formatCheckResults`), so no line of a reading, such as a test's output,
- *  reads as a line of this command's own. `brief` cuts a reading whose result stands at none of
- *  the compared commits, and leaves every other reading whole: the reading is the record, and a
- *  reader who asked for the gate alone still reads the whole of what stands. */
+ *  of the answer is (`formatCheckResults`), so no line of a CI job's log reads as a line of this
+ *  command's own. `brief` cuts a reading whose result stands at none of the compared commits, and
+ *  leaves every other reading whole: the reading is the record, and a reader who asked for the
+ *  gate alone still reads the whole of what stands. */
 function readingLine(result: CheckResult, brief: boolean, indent = "    "): string {
   const observed = result.observed;
   if (observed === "") return `${indent}The role recorded no reading.`;
@@ -340,20 +345,22 @@ export function recorderPhrase(result: CheckResult): string {
 }
 
 /** One result, in the order the API served it: the verdict, who recorded it (`recorderPhrase`),
- *  the whole commit, R4's two facts, the time, the id, the retraction that stands against it, and
- *  the reading; then, for a result that counts for nothing, the reason Dispatch served in
- *  `not_counted`. At a cut (`asOf`) R4's two facts are left out. */
+ *  the branch a CI job's result was pushed on, the whole commit, R4's two facts, the time, the id,
+ *  the retraction that stands against it, and the reading; then, for a result that counts for
+ *  nothing, the reason Dispatch served in `not_counted`. At a cut (`asOf`) R4's two facts are left
+ *  out. */
 function resultLines(
   check: CheckBlock,
   result: CheckResult,
   brief: boolean,
   asOf: string | undefined
 ): string[] {
+  const branch = result.branch === undefined ? "" : ` on branch ${result.branch}`;
   // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
   // from the issue.
   const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
   const lines = [
-    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder}${branch} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
@@ -377,9 +384,9 @@ function resultLines(
  *  pull-request body line Dispatch wrote for that head, which the implementer copies into that
  *  pull request's body. A server that names no read at each head gets the one body line of `ci`
  *  under the pass line instead, and so does no issue with no pull request head (`no_head`), which
- *  has no body to write it in. Then the run's reading: its conclusion, output and URL. The
- *  results derived at the other heads follow, in the order the API serves them, as a recorded
- *  result prints (`resultLines`). */
+ *  has no body to write it in. Then the run's reading: its conclusion, output and URL. Each other
+ *  result follows, the derived results at the other heads and each the CI job recorded, in the
+ *  order the API serves them, as a recorded result prints (`resultLines`). */
 function ciCheckLines(
   check: CheckBlock,
   ci: CheckCI,
@@ -397,8 +404,21 @@ function ciCheckLines(
     perHead || ci.case === "no_head" ? [] : [`  Pull request line: ${ci.line}`];
   const heads = subjectLines(check);
   if (derived === undefined) {
+    // A pass the CI job recorded may stand where the run derives nothing, so the head line says
+    // so rather than "no result" above a line that says a pass stands. A result derived at
+    // another head is no result of the job, nor is a role's result or one that counts for
+    // nothing: its own line says what it decides.
+    const jobResults = others.some(
+      (result) =>
+        result.role === "ci" &&
+        !result.id.startsWith(CI_RESULT_ID_PREFIX) &&
+        (result.not_counted ?? "") === ""
+    );
+    const head = jobResults
+      ? `its CI job's results below, and CI run ${ci.run} derives none`
+      : "no result";
     return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      `- ${check.block_id} (${check.when}): ${head}: ${ci.detail} ${check.text}`,
       passStandsLine,
       ...heads,
       ...pullRequestLine,
@@ -428,10 +448,11 @@ function ciCheckLines(
  *  nothing of it either: no state on the head line, no line for each head, and no line of a CI
  *  read, which the server leaves out with it. The head line ends at what the check compared with,
  *  counting the open pull requests among its bases, and the words and every result follow, so a
- *  reader judges the results themselves. A server that predates the answer answers so. A read at
- *  a cut (`asOf`) reads nothing from GitHub, so it leaves out what each check is compared with and
- *  whether a pass of it stands, and the head line says both are left out; a check CI proves reads
- *  as any other, its derived result left out. */
+ *  reader judges the results themselves. A run's Dispatch server answers so while its state is
+ *  hidden (`DISPATCH_TEST_HIDE_STATE_FILE`), and so does a server that predates the answer. A read
+ *  at a cut (`asOf`) reads nothing from GitHub, so it leaves out what each check is compared with
+ *  and whether a pass of it stands, and the head line says both are left out; a check CI proves
+ *  reads as any other, its derived result left out. */
 function checkLines(
   check: CheckBlock,
   brief: boolean,
@@ -483,16 +504,15 @@ function checkLines(
 /** What `dispatch results` prints: each check of the issue's Verification document, what Dispatch
  *  compared its results with, whether a pass of it stands, its own words once, and every result
  *  recorded against it in the order the API serves them. A check CI proves prints its derived
- *  result, or why it has none, as one line, then whether a pass of it stands, then the line of
- *  each head and the results derived at the other heads (`ciCheckLines`). A check with no result
- *  says so, and an issue with no Verification document says that instead of printing an empty
- *  list: Dispatch answers `verification_artifact_id` "" for such an issue, never null, so that is
- *  what is compared.
+ *  result, or why it has none, as one line, then whether a pass of it stands, then each result
+ *  its CI job recorded (`ciCheckLines`). A check with no result says so, and an issue with no
+ *  Verification document says that instead of printing an empty list: Dispatch answers
+ *  `verification_artifact_id` "" for such an issue, never null, so that is what is compared.
  *  `repositories` names each check owner's repository, by issue key, where a check's answer names
  *  it and its bases do not (`resultsCommand`, issues.ts). At a cut (`asOf`) what GitHub and the
  *  deploys say now is left out.
  *
- *  Every string of the answer is text this command did not write: a CI run's output, a role's
+ *  Every string of the answer is text this command did not write: a CI job's log, a role's
  *  reading, a check's words, a reason. Each is read as runnerlog.Printable writes it
  *  (`printableStrings`, runner-log.ts), so it prints inside a line of this command's own, its
  *  line breaks as `\n`, and no line it prints holds a "##[": no text from outside starts a line,
@@ -519,7 +539,7 @@ export function formatCheckResults(
     return `${results.issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, repositories?.[check.issue_key]).join("\n")
+    checkLines(checkWithNewerFields(check), brief, asOf, repositories?.[check.issue_key]).join("\n")
   );
   return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
 }

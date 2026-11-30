@@ -38,9 +38,10 @@ import {
  *  it after its own `run` where the server reads one. The check's `ci` is the read of that run at
  *  one head, and the result that read derived is the one `ci.result` names (`derivedResult`),
  *  drawn as a recorded one is, under the check. Where that read derived none, the body says why in
- *  the server's own words (`ci.detail`), whatever other result the check holds, such as one
- *  derived at another head. A block that carries `ci_check` and holds a recorded result is no
- *  check CI proves, and the server gives it no `ci`: it reads as the ordinary check it is. */
+ *  the server's own words (`ci.detail`), whatever other result the check holds: one derived at
+ *  another head, one its CI job recorded, or a role's, which counts for nothing. A block that
+ *  carries `ci_check` and breaks one of its rules is no check CI proves, and the server gives it
+ *  no `ci`: it reads as the ordinary check it is. */
 export function checkFacts(check: CheckBlock): NodeFact[] {
   const when: Readonly<Record<string, string>> = CHECK_WHEN_WORDS;
   const facts: NodeFact[] = [
@@ -80,9 +81,9 @@ export function resultFacts(result: CheckResult): NodeFact[] {
     { draw: "word", name: "verdict", value: verdicts[result.verdict] ?? result.verdict },
   ];
   if (stands !== undefined) facts.push({ draw: "word", name: "stands", value: stands });
-  // The server's own reason, as the Verification tab ends a result's entry with it: a reading
-  // recorded before the current deploy of the program its check reads, or at a commit that deploy
-  // does not run, which no reading of the page counts (`statement-rules.ts`'s `standingResults`).
+  // The server's own reason, as the Verification tab ends a result's entry with it: a role's
+  // result of a check CI proves, or a reading from before the deploy its check reads, which no
+  // reading of the page counts (`statement-rules.ts`'s `standingResults`).
   const notCounted = result.not_counted ?? "";
   if (notCounted !== "") facts.push({ draw: "text", name: "not_counted", value: notCounted });
   facts.push({ draw: "text", name: "role", value: resultRoleWords(result) });

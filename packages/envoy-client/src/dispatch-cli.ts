@@ -91,8 +91,9 @@ export interface DispatchCliIo {
   readonly fetchImpl?: typeof fetch;
   /** The `User-Agent` a Dispatch request of the call sends (`dispatchCommandUserAgent`). */
   readonly userAgent?: string;
-  /** The one bound of a CI job's `dispatch result --project` (`ResultBound`, its default in
-   *  dispatch-commands/job-result.ts), which a test shortens to run it on the real clock. */
+  /** The one bound of a CI job's `dispatch result`, `--project` or `--issue` (`ResultBound`, its
+   *  default in dispatch-commands/job-result.ts), which a test shortens to run it on the real
+   *  clock. */
   readonly resultBound?: ResultBound;
   /** How long a dry run waits on Dispatch for its step's answer (`DRY_RUN_DEADLINE_MS` unless
    *  set); a test sets a shorter one. */
@@ -289,8 +290,9 @@ export function fitOutput(
  * an outer session left there. Memory a long-lived host kept across calls lives in the session's
  * state directory.
  *
- * The one call that runs as no session is a CI job's `dispatch result --project`
- * (`jobResultCommand`, dispatch-commands/job-result.ts), which reads none of the above.
+ * The one call that runs as no session is a CI job's `dispatch result`, `--project`, or any
+ * `result` call under `agent-secrets result-grant` (`jobResultCommand`,
+ * dispatch-commands/job-result.ts), which reads none of the above.
  */
 /**
  * The host this command runs under. `DISPATCH_HOST` names it, else Claude Code's
@@ -494,7 +496,7 @@ export async function runDispatchCli(
   // A CI job's call prints into its runner's log, a refusal of its argv included: a problem can
   // repeat a word of the argv, such as an unknown flag or a file it could not read, so each is
   // printed as `printable` text (`jobResultCommand`).
-  const job = isJobResult(argv);
+  const job = isJobResult(argv, env);
   let parsed: ParsedCommand;
   try {
     parsed = parseCommand(argv, io);

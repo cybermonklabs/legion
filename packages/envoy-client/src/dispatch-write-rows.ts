@@ -322,6 +322,12 @@ export const WRITE_ROWS = {
       commit_sha: z.string(),
     }),
   }),
+  /** `ciJobResultCommand` prints the answer whole and reads the line and the result's id, check
+   *  and verdict. */
+  recordCIJobResult: z.looseObject({
+    line: z.string(),
+    result: z.looseObject({ id: z.string(), verdict: z.string(), check_block_id: z.string() }),
+  }),
   dryRunResult: storesNothing(z.looseObject({ line: z.string(), result: z.unknown() })),
   retractResult: z.looseObject({
     result_id: z.string(),

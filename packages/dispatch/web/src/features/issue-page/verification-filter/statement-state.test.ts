@@ -340,9 +340,9 @@ test("the latest result a check draws is the newest that stands", () => {
 });
 
 // A result that counts for nothing stands for nothing, as the server's pass_stands reads it
-// (results_pass_stands.go): here a reading recorded before the current deploy of the program its
-// check reads. Catches: the body drawing such a newer pass as the latest result of a check whose
-// fail at the commit the page names is what decides it.
+// (results_pass_stands.go): here a role's result of a check CI proves. Catches: the body drawing
+// a role's newer pass as the latest result of a check whose CI job's fail at the commit the page
+// names is what decides it.
 test("the latest result a check draws is never one that counts for nothing", () => {
   const proved = check({
     block_id: "c-one",
@@ -350,19 +350,22 @@ test("the latest result a check draws is never one that counts for nothing", () 
     results: [
       result({
         created_at: "2026-11-15T09:00:00Z",
-        id: "result-stale",
-        not_counted: "it was recorded before the current deploy of the program this check reads",
+        id: "result-role",
+        not_counted:
+          "a role recorded it, and only a run of the CI job its ci_check names records the result of a check CI proves",
       }),
       result({
+        branch: "legion/CORE-1",
         created_at: "2026-11-14T00:58:00Z",
-        id: "result-fail",
+        id: "result-job",
+        role: "ci",
         verdict: "fail",
       }),
     ],
   });
   const read = reading([statementNode("r1", "The page draws it.", [checkNode(proved)])], [proved]);
 
-  expect(read.statements[0]?.checks[0]?.latest?.id).toBe("result-fail");
+  expect(read.statements[0]?.checks[0]?.latest?.id).toBe("result-job");
   expect(read.statements[0]?.checks[0]?.state).toBe("failed");
   expect(read.statements.map((held) => held.state)).toEqual(["not_met"]);
 });

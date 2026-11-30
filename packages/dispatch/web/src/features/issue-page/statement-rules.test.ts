@@ -183,46 +183,47 @@ test("with no named commit each check reads as it stands on its own", () => {
   expect(statementState([])).toBe("unknown");
 });
 
-/** Why a reading recorded before the current deploy of its program counts for nothing, as the
- *  server says it. */
-const BEFORE_THE_DEPLOY =
-  "it was recorded before the current deploy of the program this check reads";
+/** Why a role's result of a check CI proves counts for nothing, as the server says it. */
+const ROLE_ON_CI_CHECK =
+  "a role recorded it, and only a run of the CI job its ci_check names records the result of a check CI proves";
 
 // A result that counts for nothing is no evidence, as the server's pass_stands reads it
-// (results_pass_stands.go skips it as it skips a withdrawn one): a reading recorded before the
-// current deploy of the program its check reads. Catches: such a newer pass turning a check
-// whose fail stands at its basis into Passed; a check whose only result counts for nothing
-// reading Passed, or Retracted where nobody withdrew anything; and such a result naming the
-// page's commit.
+// (results_pass_stands.go skips it as it skips a withdrawn one): a role's result of a check CI
+// proves, or a reading recorded before the current deploy of the program its check reads.
+// Catches: a role's newer pass at the basis turning a check whose CI job's fail stands there into
+// Passed; a check whose only result counts for nothing reading Passed, or Retracted where nobody
+// withdrew anything; and such a result naming the page's commit.
 test("a result that counts for nothing decides no state of its check and names no commit", () => {
-  const stalePass = result({
-    check_block_id: "c-live",
+  const rolePass = result({
+    check_block_id: "c-ci",
     commit_sha: OTHER_COMMIT,
     created_at: "2026-11-15T09:00:00Z",
-    id: "stale-pass",
-    not_counted: BEFORE_THE_DEPLOY,
+    id: "role-pass",
+    not_counted: ROLE_ON_CI_CHECK,
   });
-  const fail = result({
-    check_block_id: "c-live",
+  const jobFail = result({
+    branch: "legion/CORE-1",
+    check_block_id: "c-ci",
     created_at: "2026-11-14T09:00:00Z",
-    id: "fail",
+    id: "job-fail",
+    role: "ci",
     verdict: "fail",
   });
   const failed = twoHeads({
-    block_id: "c-live",
+    block_id: "c-ci",
     pass_stands: { answer: "no", reason: "fail" },
-    results: [stalePass, fail],
+    results: [rolePass, jobFail],
   });
-  const staleOnly = twoHeads({
-    block_id: "c-live",
+  const roleOnly = twoHeads({
+    block_id: "c-ci",
     pass_stands: { answer: "no", reason: "no_result" },
-    results: [stalePass],
+    results: [rolePass],
   });
 
-  expect(checkStanding(failed)).toEqual({ stands: fail, state: "failed" });
-  expect(checkStanding(staleOnly)).toEqual({ state: "no-result" });
+  expect(checkStanding(failed)).toEqual({ stands: jobFail, state: "failed" });
+  expect(checkStanding(roleOnly)).toEqual({ state: "no-result" });
   expect(namedCommit([failed])).toBe(COMMIT);
-  expect(namedCommit([staleOnly])).toBeUndefined();
+  expect(namedCommit([roleOnly])).toBeUndefined();
 });
 
 // The page's one reading of "this result counts" and of "this result stands as evidence", which
@@ -233,7 +234,7 @@ test("a result that counts for nothing decides no state of its check and names n
 test("a result counts unless the server says why it does not, and stands only where it counts and nobody withdrew it", () => {
   const absent = result({ id: "absent" });
   const empty = result({ id: "empty", not_counted: "" });
-  const reasoned = result({ id: "reasoned", not_counted: BEFORE_THE_DEPLOY });
+  const reasoned = result({ id: "reasoned", not_counted: ROLE_ON_CI_CHECK });
   const withdrawn = result({
     id: "withdrawn",
     retracted: {

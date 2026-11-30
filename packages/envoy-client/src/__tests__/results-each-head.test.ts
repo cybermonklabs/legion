@@ -2,16 +2,16 @@ import { describe, expect, test } from "bun:test";
 import type { IssueCheckResults } from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
-// results-each-head.test.ts holds `dispatch results` to the line of each open head under a
-// `before_merge` check, with its state, its roles and the ids of the results that decide it, and
-// the repository of a pull request of another repository than the issue's beside its number; how
-// many of the heads read yes, each head counted once however many pull requests it is the head
-// of; one line that counts the merged pull requests; the pass and the fail at one head, and what
-// ends that state; the newest result that decides a check compared with a branch; and the result
-// a check CI proves derived from the read the server names. It holds an answer that names no
-// state to no state line at all. Each answer is in the wire shape of the server, typed as
-// unknown, so the file builds against a client that predates these fields and fails there on its
-// own assertion.
+// results-each-head.test.ts holds `dispatch results` to R9 to R12 and R18 of the spec of several
+// open pull requests: one line for each open head under a `before_merge` check, with its state, its
+// roles and the ids of the results that decide it, and the repository of a pull request of another
+// repository than the issue's beside its number; how many of the heads read yes, each head counted
+// once however many pull requests it is the head of (R3); one line that counts the merged pull
+// requests; the pass and the fail at one head, and what ends that state; the newest result that
+// decides a check compared with a branch; and the result a check CI proves derived from the read
+// the server names. It holds an answer that names no state to no state line at all. Each answer is
+// in the wire shape of the server, typed as unknown, so the file builds against a client that
+// predates these fields and fails there on its own assertion.
 
 /** The lines `dispatch results` prints for answer. */
 function printed(answer: unknown): string[] {
@@ -301,8 +301,9 @@ describe("dispatch results: the state at each head", () => {
 
   // A check CI proves, read at two open heads: CI's run passed at #702 and is absent at #703, the
   // open pull request of the highest number, whose read is the check's own `ci`. The head line says
-  // that read derives no result, and #702's own line says the result derived there decides that
-  // head. Each read names its head and the result it derived, as the server answers them.
+  // that read derives no result, and no CI job's result: the result derived at #702 is no result of
+  // the job, and #702's own line says it decides that head. Each read names its head and the result
+  // it derived, as the server answers them.
   test("names the head CI's run passed at, under a check whose newest head has no run", () => {
     const [h702, h703] = [hex("2"), hex("3")];
     const ciAt = (head: string, number: number) => ({
@@ -363,40 +364,49 @@ describe("dispatch results: the state at each head", () => {
     ]);
   });
 
-  // A head reads not known for read_failed where GitHub could not be read for its CI run (case
-  // github_unreadable): its line names the run Dispatch could not read there.
-  test("names the run Dispatch could not read at a head that reads not known for read_failed", () => {
-    const h703 = hex("3");
-    const github = {
+  // A head reads not known for read_failed in two ways: GitHub could not be read for its CI run
+  // (case github_unreadable), and Dispatch could not read the repository its issue resolves to,
+  // which says whether the CI job's result at that head takes the run's place (case read_failed).
+  // Each line says which read did not answer.
+  test("says which read did not answer at a head that reads not known for read_failed", () => {
+    const [h702, h703] = [hex("2"), hex("3")];
+    const unread = (head: string, ciCase: string, detail: string) => ({
       run: "docs",
       state: "unread",
-      case: "github_unreadable",
-      detail: "GitHub could not be read.",
-      line: "- Check c1 (before_merge): CI run docs has no result (github_unreadable)",
-      commit: h703,
+      case: ciCase,
+      detail,
+      line: `- Check c1 (before_merge): CI run docs has no result (${ciCase})`,
+      commit: head,
       repo: "example/widgets",
-    };
+    });
+    const github = unread(h703, "github_unreadable", "GitHub could not be read.");
+    const own = unread(h702, "read_failed", "Dispatch could not read the repository.");
     const lines = printed(
       answer(
         check("c1", "before_merge", {
           ci_check: "docs",
           ci: github,
-          compared_with: [openHead(703, h703)],
+          compared_with: [openHead(703, h703), openHead(702, h702)],
           pass_stands: {
             answer: "unknown",
             subjects: [
               { basis: openHead(703, h703), answer: "unknown", reason: "read_failed", ci: github },
+              { basis: openHead(702, h702), answer: "unknown", reason: "read_failed", ci: own },
             ],
           },
         })
       )
     );
-    expect(checkBlock(lines, "c1")).toContain(
+    const block = checkBlock(lines, "c1");
+    expect(block).toContain(
       `  - #703 at ${h703}: not known, as Dispatch could not read CI run docs there.`
+    );
+    expect(block).toContain(
+      `  - #702 at ${h702}: not known, as Dispatch could not read the repository of its issue, which says whether the CI job's result there takes the place of CI run docs.`
     );
   });
 
-  // ACME-1's repository is acme/app. #70 is its own open pull request, and #9 is an open pull
+  // R18: ACME-1's repository is acme/app. #70 is its own open pull request, and #9 is an open pull
   // request of acme/infra that ACME-1 links, whose basis names its repository. Each head has a line
   // of its own; the line of #9 names acme/infra#9, and the line of #70 names #70.
   test("names the repository of a pull request in another repository", () => {
@@ -435,7 +445,7 @@ describe("dispatch results: the state at each head", () => {
   });
 });
 
-// The state belongs to the commit, so two open pull requests at one commit are one head, and
+// R3: the state belongs to the commit, so two open pull requests at one commit are one head, and
 // "<k> of <n> heads read yes" counts it once. #70 and #71 are both at H1, which holds the tester's
 // pass, and #72 is at H2, which holds nothing: 2 heads, 1 of them yes, under 3 open pull requests.
 describe("dispatch results: how many heads read yes", () => {
@@ -475,7 +485,7 @@ describe("dispatch results: how many heads read yes", () => {
     ]);
   });
 
-  // One commit in two repositories is two heads, each with a state of its own, so a count
+  // R18: one commit in two repositories is two heads, each with a state of its own, so a count
   // keyed by the commit alone would read one head here.
   test("counts one commit in two repositories as two heads", () => {
     const h = hex("4");
@@ -587,11 +597,12 @@ describe("dispatch results: the result a check CI proves derived from its read",
   });
 
   // A read that names a commit (`--at`), answered with the read of another head than the named
-  // one's: the check's `ci` is the read of #71 at H2, which holds no run of docs, and its results
-  // hold ci-run:701, which #70's run derived at H1, the named commit. The head line takes no
-  // verdict from a result the `ci` read did not derive (model.CheckCI: a reader picks the derived
-  // result by `ci.result`): it says the read derived no result, in its own words, where a reader
-  // of the newest result of any head printed "pass at H1 by ci (CI run docs, absent)".
+  // one's, as a server before R8's --at clause answers it: the check's `ci` is the read of #71 at
+  // H2, which holds no run of docs, and its results hold ci-run:701, which #70's run derived at H1,
+  // the named commit. The head line takes no verdict from a result the `ci` read did not derive
+  // (model.CheckCI: a reader picks the derived result by `ci.result`): it says the read derived no
+  // result, in its own words. Main's renderer took the newest result of any head and printed
+  // "pass at H1 by ci (CI run docs, absent)".
   test("takes no verdict from a result the `ci` read did not derive, at a named commit", () => {
     const [h1, h2] = [hex("1"), hex("2")];
     const named = { kind: "named", commit: h1 };
@@ -628,10 +639,11 @@ describe("dispatch results: the result a check CI proves derived from its read",
     );
   });
 
-  // A read that names a commit (`--at`) that heads acme/app#70 and acme/infra#9 has no subjects.
-  // Here the check's `ci` is the read that did not answer, GitHub's for acme/infra, and
-  // `pass_stands` is unknown for read_failed. The head line names that read and why, and the pass
-  // line says a read did not answer, so no pass stands unexplained beside a pass at the commit.
+  // A read that names a commit (`--at`) that heads acme/app#70 and acme/infra#9, where docs passed
+  // in acme/app and GitHub could not be read for acme/infra. Such a read has no subjects, so the
+  // server answers the check's `ci` with the read that did not answer, and `pass_stands` unknown
+  // for read_failed. The head line names that read and why, and the pass line says a read did not
+  // answer, so no pass stands unexplained beside a pass at the commit.
   test("names the read that did not answer, at a named commit of two repositories", () => {
     const h = hex("4");
     const named = { kind: "named", commit: h };
@@ -671,10 +683,10 @@ describe("dispatch results: the result a check CI proves derived from its read",
   });
 });
 
-// An answer that names no state, as a server that predates the answer sends it: each check's
-// `pass_stands` and `ci` and each result's `currency` are left out. The command then prints no
-// state line, for the check or for a head: the head line ends at what the check compared with,
-// and the check's words and every result follow it.
+// An answer that names no state: the run's Dispatch server leaves out each check's `pass_stands`
+// and `ci` while its state is hidden (DISPATCH_TEST_HIDE_STATE_FILE), and each result's
+// `currency`. The command then prints no state line, for the check or for a head: the head line
+// ends at what the check compared with, and the check's words and every result follow it.
 describe("dispatch results: an answer that names no state", () => {
   /** Whether line says something of a state: the check's answer, or the line of a head. */
   const statesSomething = (line: string) =>

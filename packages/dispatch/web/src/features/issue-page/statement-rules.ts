@@ -224,8 +224,8 @@ export function standsAtBasis(result: CheckResult): boolean {
 }
 
 /** Whether `result` counts for something: the server gives no reason why it counts for nothing
- *  (`not_counted` is absent or empty). A reading recorded before the current deploy of the
- *  program its check reads, or at a commit that deploy does not run, counts for nothing. It is
+ *  (`not_counted` is absent or empty). A role's result of a check CI proves counts for nothing,
+ *  and so does a reading recorded before the current deploy of the program its check reads. It is
  *  the page's one reading of "this result counts": a check none of whose results counts reads No
  *  result (`checkState`), and only a result that counts stands as evidence (`standsAsEvidence`). */
 export function countsForSomething(result: CheckResult): boolean {

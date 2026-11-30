@@ -680,7 +680,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
-    // With issue, json prints the route's answer whole.
+    // With issue, json prints the route's answer whole, each CI job's result with its statement.
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     const owner =
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit.";
