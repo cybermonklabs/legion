@@ -9,6 +9,8 @@ package asof
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
+//   - retired_at: the row's where the retirement was at or before the cut, else null: a document
+//     retired since stands at the cut, and every list at the cut holds it.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -36,7 +38,8 @@ func artifactsShadow(cut string) string {
 		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
-		a.role as role
+		a.role as role,
+		case when a.retired_at <= ` + cut + ` then a.retired_at end as retired_at
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }
