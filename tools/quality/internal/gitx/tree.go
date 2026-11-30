@@ -2,6 +2,8 @@ package gitx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -13,10 +15,12 @@ import (
 )
 
 // Tree is the command-owned execution tree of one caller checkout and its lock. Dir is a
-// repository of its own, at <CommonDir>/quality-prepush/<Registration>/tree, whose object store
-// borrows the caller's through objects/info/alternates and whose origin is the caller's origin
-// URL: nothing run in it (a check's own fetch, or a CI step's `git fetch --depth=1 origin <sha>`)
-// can write a ref, the shallow file or the configuration of the caller's clone.
+// repository of its own, at ${XDG_CACHE_HOME:-$HOME/.cache}/legion/quality-prepush/<the first 16
+// hex digits of the SHA-256 of CommonDir>/<Registration>/tree, outside the git directory (Biome,
+// run in a tree under one, checks its files with its defaults and skips others), whose object
+// store borrows the caller's through objects/info/alternates and whose origin is the caller's
+// origin URL: nothing run in it (a check's own fetch, or a CI step's `git fetch --depth=1 origin
+// <sha>`) can write a ref, the shallow file or the configuration of the caller's clone.
 type Tree struct {
 	// Caller is the checkout the tree checks: a clone or one of its worktrees.
 	Caller string
@@ -104,7 +108,16 @@ func OpenTree(ctx context.Context, caller string) (*Tree, error) {
 		}
 		registration = rel
 	}
-	home := filepath.Join(commonDir, "quality-prepush", registration)
+	cache := os.Getenv("XDG_CACHE_HOME")
+	if cache == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("no user cache holds the execution tree: XDG_CACHE_HOME is unset and %w", err)
+		}
+		cache = filepath.Join(home, ".cache")
+	}
+	sum := sha256.Sum256([]byte(commonDir))
+	home := filepath.Join(cache, "legion", "quality-prepush", hex.EncodeToString(sum[:])[:16], registration)
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return nil, fmt.Errorf("make the execution tree's directory: %w", err)
 	}

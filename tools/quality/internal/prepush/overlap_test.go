@@ -65,3 +65,48 @@ jobs:
 		t.Fatalf("the job gated on a filter started at %v, before the router ended at %v", gated.Started, generate.Finished)
 	}
 }
+
+// A job that starts beside the router waits for the jobs it needs before it downloads an
+// artifact, as it would wait to read their outputs: on CI the artifact is uploaded before the
+// job starts at all.
+func TestEarlyJobDownloadWaitsForItsNeeds(t *testing.T) {
+	workflow := strings.Replace(routerWorkflow, "    steps:\n", `    steps:
+      # prepush: prepare
+      - name: Generate the filters
+        run: sleep 1 && echo computed > "$RUNNER_TEMP/filters.yaml"
+      # prepush: prepare
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ci-filters
+          path: ${{ runner.temp }}/filters.yaml
+          if-no-files-found: error
+`, 1) + `  lint:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: x
+    steps:
+      # prepush: prepare
+      - name: Fetch the filters
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ci-filters
+          path: ${{ runner.temp }}/ci-filters
+      # prepush: check
+      - name: Reads the filters
+        run: grep -q computed "$RUNNER_TEMP/ci-filters/filters.yaml"
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, _ *run.Contexts) {
+		for name, act := range LocalActions(failingTools{}, root, &Artifacts{Dir: t.TempDir()}) {
+			if _, ok := o.Actions[name]; !ok {
+				o.Actions[name] = act
+			}
+		}
+	})
+	if r := result(t, res, "Reads the filters"); r.Status != run.StepPassed {
+		t.Fatalf("the early job's check is %+v, want passed on the artifact the router uploaded", r)
+	}
+	if res.Verdict != run.StepPassed {
+		t.Fatalf("verdict %s: %v", res.Verdict, res.Reasons)
+	}
+}

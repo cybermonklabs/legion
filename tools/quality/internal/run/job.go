@@ -208,7 +208,9 @@ func verdictStep(s *Step) bool {
 	return holdsVerdict([]*Step{s})
 }
 
-// stepText is every field of a step an expression can stand in.
+// stepText is every field of a step, and of the steps of the local action it calls, that reads
+// what the jobs it needs decided: each expression, and a download of an artifact, which another
+// job of the run uploads, read as `needs.` (CI starts no job before the jobs it needs end).
 func stepText(s *Step) string {
 	text := s.If + "\n" + s.Run
 	for _, v := range s.Env {
@@ -216,6 +218,14 @@ func stepText(s *Step) string {
 	}
 	for _, v := range s.With {
 		text += "\n" + v
+	}
+	if name, ok := remoteName(s.Uses); ok && name == "actions/download-artifact" {
+		text += "\nneeds.*"
+	}
+	if s.Action != nil {
+		for _, c := range s.Action.Steps {
+			text += "\n" + stepText(c)
+		}
 	}
 	return text
 }

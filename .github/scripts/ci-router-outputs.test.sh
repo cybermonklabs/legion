@@ -784,6 +784,7 @@ echo "case: a generation step that starts before the base step is handed no merg
 # hand it the merge base here as in ci.yaml's own order; this case fails that reader.
 base_step=$(cat <<'YAML'
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # prepush: prepare
       - name: Find the commit this run's change is measured against
         id: base
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}

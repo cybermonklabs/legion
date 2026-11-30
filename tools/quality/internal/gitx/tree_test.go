@@ -2,6 +2,8 @@ package gitx
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +16,20 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
+
+// TestMain gives the package's execution trees a user cache of their own, so no test run leaves
+// a tree in the real one.
+func TestMain(m *testing.M) {
+	cache, err := os.MkdirTemp("", "gitx-cache-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("XDG_CACHE_HOME", cache)
+	code := m.Run()
+	os.RemoveAll(cache)
+	os.Exit(code)
+}
 
 // fixture is a bare origin, the seed clone whose pushes move origin's main (the target), and the
 // caller: a clone of origin, the checkout a developer pushes from.
@@ -110,12 +126,28 @@ func commonDir(t *testing.T, checkout string) string {
 	return testgit.Git(t, checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
+// treeHome is where a checkout's execution trees are: the user's cache, under the first 16 hex
+// digits of the SHA-256 of the checkout's absolute common directory.
+func treeHome(t *testing.T, cache, checkout string) string {
+	t.Helper()
+	sum := sha256.Sum256([]byte(commonDir(t, checkout)))
+	return filepath.Join(cache, "legion", "quality-prepush", hex.EncodeToString(sum[:])[:16])
+}
+
 func TestFixedTreeIsStableAcrossHeads(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "base\n"})
+	cache := os.Getenv("XDG_CACHE_HOME")
 	tree := openTree(t, f.caller)
-	wantDir := filepath.Join(commonDir(t, f.caller), "quality-prepush", "main", "tree")
+	wantDir := filepath.Join(treeHome(t, cache, f.caller), "main", "tree")
 	if tree.Dir != wantDir || tree.Registration != "main" {
 		t.Fatalf("Dir = %q, Registration = %q; want %q, main", tree.Dir, tree.Registration, wantDir)
+	}
+	// Outside the git directory: Biome reads no file of a tree under one as the repository's.
+	if rel, err := filepath.Rel(commonDir(t, f.caller), tree.Dir); err == nil && !strings.HasPrefix(rel, "..") {
+		t.Fatalf("the execution tree %s is inside the git directory", tree.Dir)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(tree.Dir), "lock")); err != nil {
+		t.Fatalf("no lock beside the tree: %v", err)
 	}
 	first := check(t, tree, "main")
 	testgit.Commit(t, f.caller, map[string]string{"b.txt": "second head\n"}, nil, "second head")
@@ -142,7 +174,7 @@ func TestFixedTreeIsStableAcrossHeads(t *testing.T) {
 	}
 
 	other := openTree(t, f.worktree(t, "other"))
-	wantOther := filepath.Join(commonDir(t, f.caller), "quality-prepush", "worktrees", "other", "tree")
+	wantOther := filepath.Join(treeHome(t, cache, f.caller), "worktrees", "other", "tree")
 	if other.Dir != wantOther || other.Registration != filepath.Join("worktrees", "other") {
 		t.Fatalf("the second worktree's Dir = %q, Registration = %q; want %q, worktrees/other", other.Dir, other.Registration, wantOther)
 	}
