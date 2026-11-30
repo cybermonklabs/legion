@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -590,15 +589,15 @@ func (r replayRepositories) ResolveRepository(resolved string) (workflow.Resolut
 
 // apply applies fact as source's eventID through the chain, on the simulated clock, reads what the
 // daemon's lines say it did, and then computes the project's deadline again (recomputeDeadline),
-// which the pass arms once the daemon process now running has served one. Its writer is the pass
-// the fact ran, of the kind the pass observer saw (observePass), or a writer that runs no pass
-// where the fact ran none, as a sweep, a linger's deadline and a fact that wrote nothing run none
-// (signals.StartsBelowP0; admit's commitDeadline states the rule). The deadline's own item takes
-// the deadline down before its fact.
+// which the pass arms once the daemon process now running has served one. Its writer may start an
+// issue below P0 where the pass observer saw the fact's pass may (observePass), and is a writer
+// that runs no pass where the fact ran none, as a sweep, a linger's deadline and a fact that wrote
+// nothing run none (admit's commitDeadline states the rule). The deadline's own item takes the
+// deadline down before its fact.
 func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result, error) {
 	began := time.Now()
 	d.released = false
-	d.sig.ranPass = false
+	d.sig.startsBelowP0 = false
 	result, err := intake.ApplyFactWith(d.ctx, d.pool, d.records, source, eventID, fact, d.handlers...)
 	d.facts++
 	d.passTime += time.Since(began)
@@ -614,7 +613,7 @@ func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result,
 		}
 	}
 	d.sig.armed = true
-	return result, d.recomputeDeadline(d.sig.ranPass && signals.StartsBelowP0(d.sig.mode, d.sig.ran))
+	return result, d.recomputeDeadline(d.sig.startsBelowP0)
 }
 
 // factID names one of the replay's own facts uniquely in its run.

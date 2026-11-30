@@ -44,6 +44,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   A crossing's firing runs its pass even where a tick, or a report or a turn's start or end that runs no pass, comes between the crossing's moment and the firing: none of them can start an issue below P0, so none of them sets the timer again once its moment has come.
   A pass that can start an issue below P0 at or after that moment, such as an event's, takes the firing's place: it starts those issues itself and sets the timer for the next crossing, and the firing it replaced runs no pass.
   A pass judges at the moment it read the signals, not when it ends: a pass that read them before the crossing's moment leaves the timer to its firing, and it reads the next crossing at that same moment, from what it left.
+  The firing's own pass reads the signals at the firing's moment or later, so a wall clock that steps back after the firing comes still lets that pass start what the crossing lets start.
   The daemon sets the timer again at each boot from the moment it stored, and for the same moment where a firing comes before it.
   The timer never fires on a period.
   While the project is paused, no pass, report or turn sets the timer, a firing starts nothing, and the resume's own pass sets the timer again.

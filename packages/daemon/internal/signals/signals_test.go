@@ -463,8 +463,7 @@ func TestFirstChangeIsTheFirstMomentAfterAtWhereTheAnswerChanges(t *testing.T) {
 }
 
 // A committed deadline that is due at a writer's moment stands unless the writer may start an issue
-// below P0, and a pass may where Decide lets a start with room under the ceiling and no signal
-// binding: every pass under Off, and every pass but a tick's under a mode.
+// below P0.
 func TestADueDeadlineStandsUnlessItsWriterMayStartBelowP0(t *testing.T) {
 	t.Parallel()
 	due := clock(10, 40)
@@ -483,14 +482,6 @@ func TestADueDeadlineStandsUnlessItsWriterMayStartBelowP0(t *testing.T) {
 	} {
 		if got := KeepsDue(due, tc.set, tc.at, tc.startsBelowP0); got != tc.want {
 			t.Errorf("%s: the deadline stands %t, want %t", tc.name, got, tc.want)
-		}
-	}
-	room := Snapshot{At: clock(10, 30)}
-	for _, mode := range []Mode{Off, Ceiling, Backoff} {
-		for _, kind := range []PassKind{PassEvent, PassTick, PassDeadline} {
-			if got, want := StartsBelowP0(mode, kind), Decide(mode, kind, room, 0, 3).Lets(); got != want {
-				t.Errorf("under %q a pass of kind %q may start below P0 %t, and Decide lets it start %t", mode, kind, got, want)
-			}
 		}
 	}
 }

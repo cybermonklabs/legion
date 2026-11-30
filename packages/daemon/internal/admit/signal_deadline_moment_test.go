@@ -1,10 +1,15 @@
 package admit
 
 import (
+	"context"
+	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/signals"
@@ -55,6 +60,69 @@ func TestSignalDeadlineAPassJudgesAtTheMomentItsGateRead(t *testing.T) {
 	}
 	if got := openedWord(t, pool, gateQueued); got != started {
 		t.Errorf("after the firing: %s, want the root started by the deadline's pass", got)
+	}
+}
+
+// S5: the firing's own pass judges no earlier than the deadline's moment. The firing of the
+// deadline T, where the kill committed at 11:25 leaves its hour, is found due at T
+// (deadlineRuns), and the wall clock then steps back a second across T before the pass's gate
+// reads the signals. Judged at the clock, the gate would find the kills at their limit and hold
+// the root, and the pass would compute T again, which arms nothing, so the root would wait for the
+// next event. Judged at T, the pass starts the root. The admission's clock answers T up to and at
+// the firing's check, and T-1s after it.
+func TestSignalDeadlineAFiringsPassJudgesAtItsMomentThoughTheClockStepsBack(t *testing.T) {
+	pool := migratedPool(t)
+	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
+	lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
+	acmeQueuedRoot(t, pool, gateQueued, "b")
+	lt.kill(t, pool, 1, clockAt(11, 25, 0))
+	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
+		t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
+	}
+	committed := committedDeadline(t, pool)
+	if !committed.Set || !committed.Due.Equal(clockAt(12, 25, 0)) {
+		t.Fatalf("the committed deadline is %+v, want 12:25:00, where the kill leaves its hour", committed)
+	}
+	var stepped atomic.Bool
+	lt.admission.now = func() time.Time {
+		if stepped.Load() {
+			return committed.Due.Add(-time.Second)
+		}
+		stepped.Store(calledFrom("deadlineRuns"))
+		return committed.Due
+	}
+	var gateAt []time.Time
+	read := lt.admission.signalRead
+	lt.admission.signalRead = func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error) {
+		gateAt = append(gateAt, at)
+		return read(ctx, tx, at)
+	}
+	applyThrough(t, pool, lt.admission, "signals", "fire-as-the-clock-steps-back", intake.SignalDeadline{At: committed.Due, Fence: committed.Fence})
+	if !stepped.Load() {
+		t.Fatal("the firing's check (deadlineRuns) read no clock, so the clock never stepped back across 12:25:00")
+	}
+	if !slices.EqualFunc(gateAt, []time.Time{committed.Due}, time.Time.Equal) {
+		t.Errorf("the firing's pass read its gate at %v, want once at 12:25:00, the deadline's moment, though the clock stepped back to 12:24:59", gateAt)
+	}
+	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are [ACME-301]" {
+		t.Errorf("after the firing of the deadline committed at 12:25:00 (fence %d), the clock stepped back to 12:24:59 before its gate: %s, want the root started by the deadline's pass",
+			committed.Fence, got)
+	}
+}
+
+// calledFrom says whether the admission's method name is among the callers of the function that
+// calls it, so a test's clock can step at one reader's read.
+func calledFrom(name string) bool {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*Admission)."+name) {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
 }
 

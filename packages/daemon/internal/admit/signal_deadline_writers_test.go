@@ -71,7 +71,7 @@ func (lt *liveTest) passesFrom(from int) []signals.PassKind {
 // deadlineWriters is one row for each writer of the signal deadline (commitDeadline): each pass
 // promoteHolds runs, by the function that calls it and the kind it names, and each fact that
 // runs signalFactMoved, by the input it names. Only a pass that may start an issue below P0
-// replaces a deadline that is due (passGate.startsBelowP0).
+// replaces a deadline that is due (commitDeadline's startsBelowP0).
 func deadlineWriters() []deadlineWriter {
 	tick := func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 		t.Helper()
@@ -306,7 +306,7 @@ func moduleWritesOfTheDeadline(t *testing.T) {
 // S5: each writer of the project's one signal deadline either leaves a committed deadline that is
 // due as it stands, at its moment and under its fence, so its firing still runs its pass, or runs
 // the crossing's start itself: only a pass that may start an issue below P0 replaces it
-// (commitDeadline, passGate.startsBelowP0). Each row commits the deadline T of a kill that holds
+// (commitDeadline's startsBelowP0). Each row commits the deadline T of a kill that holds
 // a root below P0 with a slot free, sets the clock at or past T, applies its writer and then T's
 // firing, and the root has started. A row that keeps finds T committed after its writer, and T's
 // firing runs its pass, which starts the root; a row that replaces finds the root started by its

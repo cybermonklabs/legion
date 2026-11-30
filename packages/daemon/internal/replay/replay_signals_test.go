@@ -313,6 +313,44 @@ func TestADeadlineThatFallsWhileTheDaemonIsDownDoesNotFire(t *testing.T) {
 	}
 }
 
+// pausedKillsWindow is a window from 09:00 to 12:00 under a cap of 1, with no issue, the daemon
+// booting at 09:00, kills of a pod of no issue at 09:50, 10:00, 10:55 and 11:05, recorded over the
+// whole span, and the operator's pause of the project from 09:45 to 11:10.
+func pausedKillsWindow(t *testing.T) Window {
+	b := newWindowBuilder(t, clock(9, 0), clock(12, 0))
+	b.capped(1)
+	b.boot(clock(9, 0))
+	pod := "legion-acme-acme-1"
+	for i, at := range []time.Time{clock(9, 50), clock(10, 0), clock(10, 55), clock(11, 5)} {
+		b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: at, Pod: pod, Text: guardKillText(100+i, "architect")})
+	}
+	b.window.Signals = map[string][]Span{SignalKills: {{From: clock(9, 0), To: clock(12, 0)}}}
+	b.info(clock(9, 45), pauseBeganLine, "pause", 1, "by", "operator", "by_session", "",
+		"reason", "the operator moves the database to a larger disk", "stops", 0, "claims", []string{}, "told_controller", true)
+	b.info(clock(11, 10), pauseEndedLine, "pause", 1, "by", "operator", "by_session", "",
+		"paused_by", "operator", "paused_by_session", "", "held", 0, "told_controller", true)
+	return b.build()
+}
+
+// No writer of a paused project writes its deadline, and the resume's own pass computes it again
+// (spec R11; admit's commitDeadline states the rule). On pausedKillsWindow under signals with a
+// limit of 2 kills, the pause spans two crossings: unpaused, 10:00's kill would set the deadline
+// for 10:50, when 09:50's leaves the hour, which would fire, and 10:55's would set it for 11:00,
+// when 10:00's leaves it. Paused, nothing sets, moves or fires a deadline. The resume's pass at
+// 11:10 reads 2 kills, 10:55's and 11:05's, and sets it for 11:55, when 10:55's leaves the hour,
+// and there it fires.
+func TestAPausedProjectKeepsNoDeadlineAndItsResumeSetsIt(t *testing.T) {
+	t.Parallel()
+	result := signalRun(t, pausedKillsWindow(t), "signals", map[string]float64{SignalKills: 2}, 0)
+	want := []DeadlineEntry{
+		{Action: deadlineSet, At: clock(11, 10), Due: clock(11, 55), Signal: SignalKills},
+		{Action: deadlineFired, At: clock(11, 55), Due: clock(11, 55), Signal: SignalKills},
+	}
+	if !reflect.DeepEqual(result.Deadlines, want) {
+		t.Errorf("the deadlines are %+v, want %+v", result.Deadlines, want)
+	}
+}
+
 // The replay's ticks are tick passes (spec R11): on signal-crosses-with-no-event, the tick at
 // 10:31 takes back ACME-1's slot and gives ACME-2, a P0 issue, its slot under main and under signals
 // alike, each as a pass of the tick. Under main it gives ACME-3, below P0, its slot at the tick too.

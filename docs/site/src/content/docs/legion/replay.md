@@ -2251,6 +2251,7 @@ After every pass, the run computes the project's deadline: the earliest crossing
 It does so again at each moment that a modelled input changes with no pass: a kill, and a pull request entering or leaving the merge queue.
 It also does so at each turn that starts or ends with no pass, where the idle share has a limit.
 A kill runs no pass: the replay leaves the kill's fact out (assumption 31), and only computes the deadline again.
+While the project is paused, none of these computes the deadline, and the resume's own pass computes it again, as the daemon's does ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).
 The run keeps one deadline, as the daemon keeps one timer.
 A new moment replaces the deadline that stands (`moved`), and a deadline no longer due is `dropped`.
 A deadline whose moment has come is kept or replaced by the daemon's rule ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does), `signals.KeepsDue`), with each kill, change of the merge queue and turn of the stub as a writer that runs no pass.

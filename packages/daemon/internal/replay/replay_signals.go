@@ -21,12 +21,12 @@ import (
 // and the merge queue come from the load models, read at the replay's own work in flight, segment
 // starts and queue entries as the run goes (ModelReader). After every pass, at each moment a
 // modelled signal's input changes with no pass, and at each turn's start and end that moves the
-// idle share, the run computes the project's one deadline (recomputeDeadline), by the daemon's
-// rule (signals.KeepsDue; admit's commitDeadline states it): the earliest crossing of the signals
-// with a limit, and under the back-off the allowance's next rise. It keeps one
-// intake.SignalDeadline item at that moment, and each fire runs a deadline's pass. The daemon's
-// timer lives in its memory. So no deadline fires while the daemon is down, a boot drops the one
-// that stands, and the boot's first pass computes it again.
+// idle share, the run computes the project's one deadline while the project is not paused
+// (recomputeDeadline), by the daemon's rule (signals.KeepsDue; admit's commitDeadline states it):
+// the earliest crossing of the signals with a limit, and under the back-off the allowance's next
+// rise. It keeps one intake.SignalDeadline item at that moment, and each fire runs a deadline's
+// pass. The daemon's timer lives in its memory. So no deadline fires while the daemon is down, a
+// boot drops the one that stands, and the boot's first pass computes it again.
 
 // SlotPass is one slot a pass gave out or took back, as run.json's slotPasses gives it: the
 // issue, the pass's moment, take or give, and the kind of the fact whose pass it is.
@@ -119,8 +119,9 @@ func givesSuppliedLimit(model LoadModel) bool {
 //     Dispatch last moved them;
 //   - the moments the run writes each limited signal's value at (probes, probed so far, values);
 //   - the deadline that stands and the item of the next moment a modelled signal's input changes;
-//     armed says a pass of the daemon process now running has set the timer, and ran is the kind
-//     of the pass the fact being applied ran, where ranPass says it ran one (apply);
+//     armed says a pass of the daemon process now running has set the timer, and startsBelowP0
+//     whether the pass the fact being applied ran may start an issue below P0, false where it ran
+//     none (apply, observePass);
 //   - each change of the deadline, and each slot each pass gave out or took back.
 type runSignals struct {
 	mode        signals.Mode
@@ -145,13 +146,12 @@ type runSignals struct {
 	tallies  map[string]*signalTally
 	values   map[string]map[string]*float64
 
-	deadline  *standingDeadline
-	input     *item
-	armed     bool
-	ran       signals.PassKind
-	ranPass   bool
-	deadlines []DeadlineEntry
-	passes    []SlotPass
+	deadline      *standingDeadline
+	input         *item
+	armed         bool
+	startsBelowP0 bool
+	deadlines     []DeadlineEntry
+	passes        []SlotPass
 }
 
 // standingDeadline is the deadline that stands: its item, its moment and its signal.
@@ -350,18 +350,19 @@ func (d *driver) waitingApprovals(at time.Time) int {
 }
 
 // recomputeDeadline computes the project's deadline at the clock's instant, under a rule that
-// admits by signals, once a pass of the daemon process now running has armed its timer: the
+// admits by signals, once a pass of the daemon process now running has armed its timer, and while
+// the project is not paused: no writer of a paused project writes the deadline, and the resume's
+// own pass computes it again (driver.resume; admit's commitDeadline states the rule). It is the
 // earliest crossing (signals.Earliest) of each signal with a limit in force, and under the
 // back-off the allowance's next rise (signals.NextRise). startsBelowP0 says whether its writer may
-// start an issue below P0: signals.StartsBelowP0 of the kind of the pass a fact ran (apply), and
-// false for a writer that runs no pass (a fact that ran none, scheduleInput's item, idleMoved). It
-// leaves the deadline that stands where signals.KeepsDue says so (admit's commitDeadline states
-// the rule), and otherwise sets, moves or drops it, the run recording each change. Either way it
-// then keeps the item of the next moment a modelled signal's input changes with no pass
-// (scheduleInput).
+// start an issue below P0: what the pass observer saw of the pass a fact ran (apply, observePass),
+// and false for a writer that runs no pass (a fact that ran none, scheduleInput's item,
+// idleMoved). It leaves the deadline that stands where signals.KeepsDue says so, and otherwise
+// sets, moves or drops it, the run recording each change. Either way it then keeps the item of the
+// next moment a modelled signal's input changes with no pass (scheduleInput).
 func (d *driver) recomputeDeadline(startsBelowP0 bool) error {
 	s := d.sig
-	if s.mode == signals.Off || !s.armed {
+	if s.mode == signals.Off || !s.armed || d.paused {
 		return nil
 	}
 	at := d.clock.Instant()
@@ -478,11 +479,13 @@ func (d *driver) bootDropsTimer() {
 	}
 }
 
-// observePass is the pass observer of the run (admit.Admission.UsePassObserver): the snapshot
-// timeline's view, and each slot the pass took back and then each it gave out, at the clock's
-// instant, with the pass's kind (run.json's slotPasses).
+// observePass is the pass observer of the run (admit.Admission.UsePassObserver): whether the pass
+// may start an issue below P0 (signals.StartsBelowP0 of its kind in the run's mode), which the
+// deadline the fact's apply computes reads (apply), the snapshot timeline's view, and each slot the
+// pass took back and then each it gave out, at the clock's instant, with the pass's kind
+// (run.json's slotPasses).
 func (d *driver) observePass(view admit.PassView) {
-	d.sig.ran, d.sig.ranPass = view.Kind, true
+	d.sig.startsBelowP0 = signals.StartsBelowP0(d.sig.mode, view.Kind)
 	d.snap.pass(view)
 	at := d.clock.Instant()
 	for _, taken := range view.Taken {

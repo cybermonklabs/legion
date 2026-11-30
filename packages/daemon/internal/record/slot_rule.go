@@ -732,15 +732,22 @@ func signalsBackoffRule() SlotRule {
 	})
 }
 
+// SignalsMode is the mode r decides an entry below P0 that takes one of the cap's slots in, at a
+// pass whose caller supplied a snapshot in mode supplied: the rule's own mode, or supplied where
+// the rule names none (Signals), so the daemon's own rule admits by signals once its caller
+// supplies a snapshot that says so, and every other rule keeps the cap where its caller supplies
+// none.
+func (r SlotRule) SignalsMode(supplied signals.Mode) signals.Mode {
+	return r.OrMain().Signals.Or(supplied)
+}
+
 // SignalsLet is what r decides for an entry below P0 that takes one of the cap's slots at a pass of
 // kind, from the snapshot s the pass's caller supplied, the holders that the cap counts (capped,
-// CapCounted) and the cap as a ceiling: signals.Decide in the rule's own mode, or in the snapshot's
-// where the rule names none (Signals), so the daemon's own rule admits by signals once its caller
-// supplies a snapshot that says so, and every other rule keeps the cap where its caller supplies
-// none. It is a pure function of its arguments and decides nothing for an entry that starts outside
-// the cap (StartsOutsideCap), which only the P0 bound decides.
+// CapCounted) and the cap as a ceiling: signals.Decide in the rule's mode for s (SignalsMode). It
+// is a pure function of its arguments and decides nothing for an entry that starts outside the cap
+// (StartsOutsideCap), which only the P0 bound decides.
 func (r SlotRule) SignalsLet(kind signals.PassKind, s signals.Snapshot, capped, ceiling int) signals.Verdict {
-	return signals.Decide(r.OrMain().Signals.Or(s.Mode), kind, s, capped, ceiling)
+	return signals.Decide(r.SignalsMode(s.Mode), kind, s, capped, ceiling)
 }
 
 // KeepsOwnersDirection says whether r admits as the owner directed on 2026-11-24, the one kind of

@@ -604,7 +604,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if _, ok := fact.(intake.ControllerTick); ok {
 		// The tick promotes, as a tick's pass (signals.PassTick), and its wake is the end of its
 		// pass (endPass, tickWake), which reads the pass's final judgement after this promotion.
-		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
+		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick, time.Time{})
 		return returned, nil, err
 	}
 	if handover, ok := fact.(intake.Handover); ok {
@@ -630,9 +630,9 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits below P0
 		// once a signal crosses back under its limit: it runs its pass whatever it wrote, as a
 		// deadline's pass (signals.PassDeadline), which the pass rule's promote would run as an
-		// event's.
-		if _, deadline := fact.(intake.SignalDeadline); deadline {
-			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
+		// event's, its gate read no earlier than the deadline's moment (gateFor).
+		if deadline, ok := fact.(intake.SignalDeadline); ok {
+			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline, deadline.At)
 			return returned, nil, err
 		}
 		promote := a.promoteWritten
@@ -2791,7 +2791,7 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, error) {
 	// The pass of an event: every fact but the controller's tick and a signal's deadline, which
 	// run their own (applyFact).
-	return a.promoteHolds(ctx, tx, true, signals.PassEvent)
+	return a.promoteHolds(ctx, tx, true, signals.PassEvent, time.Time{})
 }
 
 // promoteHolds is promote; respectHolds false is release's own call, once every held key's own
@@ -2800,7 +2800,9 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // pending set itself only clears after that whole call's transaction commits (see release), so
 // without this, the pass's own membership check would hold every one of them back in the very
 // call that released them. A queued root a live tree took in (adoptQueuedRoots) leaves the line
-// before anything else reads it.
+// before anything else reads it. kind is the kind of the pass, and firing, zero for every pass but
+// a deadline's, the moment of the deadline whose firing runs it: its gate reads the signals no
+// earlier than that (gateFor).
 //
 // It makes one read of each kind for the whole pass and shares it: one read of the project's
 // pause, which also gives the floor the pass's stall readings count from (readStallFloor), one
@@ -2823,7 +2825,7 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // (logPassMoves), whichever return ends the pass. A pass that ends with no error hands what it
 // read, judged and moved to the admission's observer once its fact commits (observePass), which
 // only a replay registers.
-func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (int, []string, error) {
+func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind, firing time.Time) (int, []string, error) {
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
 	// A paused project promotes nothing (decision 11 of dispatch://INFRA-3759): no slot, no owed
@@ -2842,7 +2844,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// stall measure and the promotion below judge under them (capHold). The reading of the signals
 	// is kept for the pass's record of changes at its end (withPassReading, afterSignalPass).
 	ctx = withPassReading(ctx)
-	gate, err := a.gateFor(ctx, tx, kind)
+	gate, err := a.gateFor(ctx, tx, kind, firing)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -3031,11 +3033,20 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
+	// Whether the pass may start an issue below P0 that takes a slot (signals.StartsBelowP0), in
+	// the mode capHold decides such a start in: the rule's (record.SlotRule.SignalsMode) where the
+	// gate decides by signals, and the cap alone (signals.Off) where it does not. afterSignalPass
+	// hands it to commitDeadline, which states the rule it serves.
+	mode := signals.Off
+	if gate.bySignals {
+		mode = facts.Rule.SignalsMode(gate.snapshot.Mode)
+	}
+	startsBelowP0 := signals.StartsBelowP0(mode, kind)
 	if a.cap <= 0 {
 		// A cap that admits nothing starts nothing, and the pass still keeps what it read of each
 		// series and hands its reading to commitDeadline (afterSignalPass), as the pass below does
 		// (S6).
-		if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
+		if err := a.afterSignalPass(ctx, tx, gate, startsBelowP0, &moves); err != nil {
 			return 0, released, err
 		}
 		a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, nil, kind)
@@ -3412,7 +3423,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
 	// What the pass held for a signal is logged, what it recorded of each series is kept, and the
 	// inputs as it leaves them are handed to commitDeadline in its transaction (afterSignalPass).
-	if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
+	if err := a.afterSignalPass(ctx, tx, gate, startsBelowP0, &moves); err != nil {
 		return admitted, released, err
 	}
 	a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, promoted, kind)
@@ -3917,7 +3928,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
 	}
-	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)
+	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent, time.Time{})
 	if err != nil {
 		return nil, err
 	}

@@ -21,11 +21,10 @@ import (
 // Where it answers false, or no function is registered, which is the daemon's own until a person
 // turns admission by signals on, the pass admits below P0 under the cap as it always did, whatever
 // rule it judges by. Where it answers true, the pass decides each entry below P0 that takes a slot
-// of the cap by the rule's own half (record.SlotRule.SignalsLet): the rule's mode, or the
-// snapshot's where the rule names none, so the daemon's own rule admits by signals once a caller
-// supplies a snapshot that says so. R10's start of a P0 issue outside the cap is decided by the
-// P0 bound alone, and no pass takes a slot from a holder because a signal is over its limit. It is
-// a setter rather than a parameter of New for the reason UseExperiments is.
+// of the cap by the rule's own half (record.SlotRule.SignalsLet), in the mode the rule gives for
+// the snapshot (record.SlotRule.SignalsMode). R10's start of a P0 issue outside the cap is decided
+// by the P0 bound alone, and no pass takes a slot from a holder because a signal is over its
+// limit. It is a setter rather than a parameter of New for the reason UseExperiments is.
 func (a *Admission) UseSignals(read func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)) {
 	a.signalRead = read
 }
@@ -40,9 +39,11 @@ type passGate struct {
 	snapshot  signals.Snapshot
 }
 
-// gateFor reads the pass's gate for a pass of kind, at the admission's clock: the P0 bound and the
-// signals, each through the pass's transaction tx.
-func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKind) (passGate, error) {
+// gateFor reads the pass's gate for a pass of kind, each part through the pass's transaction tx:
+// the P0 bound, and the signals at the admission's clock, or at firing where that is later, firing
+// being the moment of the deadline whose firing runs the pass and zero for every other pass
+// (commitDeadline says why).
+func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKind, firing time.Time) (passGate, error) {
 	bound, err := a.p0BoundAt(ctx, tx)
 	if err != nil {
 		return passGate{}, err
@@ -52,6 +53,9 @@ func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKin
 		return gate, nil
 	}
 	at := a.now()
+	if at.Before(firing) {
+		at = firing
+	}
 	snapshot, bySignals, err := a.signalRead(ctx, tx, at)
 	if err != nil {
 		return passGate{}, fmt.Errorf("read the signals of the %s pass at %s: %w", kind, at.Format(time.RFC3339), err)
@@ -67,26 +71,4 @@ func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKin
 func (g passGate) asEvent() passGate {
 	g.kind = signals.PassEvent
 	return g
-}
-
-// startsBelowP0 says whether the pass that read g may start an issue below P0 that takes one of
-// the cap's slots, by signals.StartsBelowP0 in the mode the pass decides such a start in, g being
-// nil for a writer that runs no pass (signalFactMoved), which starts nothing. A pass that does not
-// decide by signals (bySignals false) starts such an entry under the cap alone, as under
-// signals.Off. One that does decides it by the rule's half of admission by signals
-// (record.SlotRule.SignalsLet, from capHold) in the rule's mode, or the snapshot's where the rule
-// names none, so it hands signals.StartsBelowP0 the snapshot's mode: commitDeadline, its one
-// caller, is handed a gate only by afterSignalPass, which reaches it only where admission keeps the
-// live signals (UseLiveSignals), whose reader answers signals.Ceiling whenever it answers
-// bySignals (LiveReading.Snapshot), and a rule's own mode differs from it only as one mode other
-// than signals.Off from another. commitDeadline states the rule it serves.
-func (g *passGate) startsBelowP0() bool {
-	if g == nil {
-		return false
-	}
-	mode := signals.Off
-	if g.bySignals {
-		mode = g.snapshot.Mode
-	}
-	return signals.StartsBelowP0(mode, g.kind)
 }
