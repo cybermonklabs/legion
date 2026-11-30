@@ -44,6 +44,7 @@ import {
   listMyReplies,
   mintAgentToken,
   patchIssue,
+  putAgentState,
   putArchitectureSource,
   putProjectDefaultRepository,
   putStep,
