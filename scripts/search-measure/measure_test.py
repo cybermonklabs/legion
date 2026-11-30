@@ -34,6 +34,8 @@ class StandInDispatch(BaseHTTPRequestHandler):
                                      self.headers.get("User-Agent"), started))
         if self.headers.get("Authorization") != "Bearer stand-in-token":
             status, answer = 401, {"error": "missing bearer"}
+        elif url.path == SEARCH_PATH and self.server.search_answers:
+            status, answer = self.server.search_answers.pop(0)
         else:
             status, answer = self.server.routes.get(url.path, (404, {"error": "not found"}))
         body = json.dumps(answer).encode()
@@ -69,6 +71,7 @@ class MeasureTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
         self.addCleanup(self.server.server_close)
         self.server.requests = []
+        self.server.search_answers = []
         self.server.routes = {
             DOCUMENT_PATH: (200, {"markdown": MARKDOWN}),
             ASK_PATH: (200, {"ask": {"question": QUESTION}}),
@@ -165,6 +168,7 @@ class MeasureTest(unittest.TestCase):
         self.assertIn("429", row["error"])
         self.assertEqual(row["mode"], "full")
         self.assertNotIn("rank", row)
+        self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), 1)
 
     def test_pace_spaces_search_starts_across_workers_and_warmup(self):
         rows = self.measure([case("document"), case("ask", question=True)],
@@ -175,6 +179,18 @@ class MeasureTest(unittest.TestCase):
         for before, after in zip(starts, starts[1:]):
             # Allow 10 ms for jitter between the client starting and the handler seeing the GET.
             self.assertGreaterEqual(after - before + 0.01, 0.3)
+
+    def test_pace_spaces_retry_and_next_search(self):
+        self.server.search_answers = [(500, {"error": "try again"})]
+        rows = self.measure([case("document"), case("ask", question=True)], "--workers", "1", "--pace", "0.3")
+        self.assertEqual([rows[key]["rank"] for key in ("document", "ask")], [1, 2])
+        searches = [(query["q"][0], start) for path, query, _, start in self.server.requests if path == SEARCH_PATH]
+        self.assertEqual([query for query, _ in searches], [DOCUMENT_QUERY, DOCUMENT_QUERY, ASK_QUERY])
+        first, retry, next_search = (start for _, start in searches)
+        # The server sees the GET after the client starts it. Allow 10 ms for that jitter.
+        self.assertGreaterEqual(retry - first + 0.01, 0.3)
+        self.assertGreaterEqual(next_search - retry + 0.01, 0.3)
+        self.assertGreaterEqual(rows["document"]["wall_ms"], 290)
 
 
 class AnalyzeTest(unittest.TestCase):

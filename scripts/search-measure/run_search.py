@@ -233,7 +233,11 @@ def measure(dispatch, case, query, limit, mode, start_search):
         parameters["keywords_only"] = "true"
     path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
     started = start_search()
-    answer = dispatch.get(path, tries=2)
+    try:
+        answer = dispatch.get(path, tries=1)
+    except RuntimeError:
+        start_search()
+        answer = dispatch.get(path, tries=1)
     wall = (time.monotonic() - started) * 1000
     results = answer.get("results") or []
     row = {

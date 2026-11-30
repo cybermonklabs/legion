@@ -13,6 +13,7 @@ from quality_set import CLASSES, item_key
 TOP = 10
 GAINS = (0, 1, 3, 7)
 MEASURES = ("success@1", "success@3", "success@10", "MRR@10", "nDCG@10", "nDCG@10 (stored)")
+HALVES = (("held-out", True), ("tuning", False), ("whole", None))
 
 
 class ScoreRefused(ValueError):
@@ -81,6 +82,13 @@ def _ndcg(ranked, pool):
     return _dcg(ranked) / ideal if ideal > 0 else None
 
 
+def merge_candidate(pairs, pair, hit):
+    """Keep the first hit with a block ID, or a hit without one over a pool-only pair."""
+    previous = pairs.get(pair)
+    if previous is None or (hit is not None and not previous.get("block_id")):
+        pairs[pair] = hit
+
+
 @dataclass
 class PreparedRankings:
     lines: dict
@@ -94,9 +102,7 @@ class PreparedRankings:
         for rows in self.ranked.values():
             for qid, results in rows.items():
                 for key, result in results:
-                    pair = qid, key
-                    if pairs.get(pair) is None or not pairs[pair].get("block_id"):
-                        pairs[pair] = result
+                    merge_candidate(pairs, (qid, key), result)
         return pairs
 
 
@@ -214,7 +220,7 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
     return scored
 
 
-def paired_differences(query_set, a, b, *, seed=None):
+def paired_differences(query_set, a, b, *, seed=None, measures=MEASURES, halves=HALVES):
     """Summarize b minus a on queries with both measures defined."""
     if a.judge_id != b.judge_id:
         raise ScoreRefused(f"cannot compare judges {a.judge_id} and {b.judge_id}")
@@ -228,11 +234,11 @@ def paired_differences(query_set, a, b, *, seed=None):
             continue
         right = b.per_query[qid]
         differences[qid] = {name: right[name] - left[name]
-                            if None not in (left[name], right[name]) else None for name in MEASURES}
-    return _summarize(query_set, differences, seed)
+                            if None not in (left[name], right[name]) else None for name in measures}
+    return _summarize(query_set, differences, seed, measures=measures, halves=halves)
 
 
-def _summarize(query_set, per_query, seed):
+def _summarize(query_set, per_query, seed, *, measures=MEASURES, halves=HALVES):
     groups = {}
     for part in ("a", "b", "c"):
         rows = [query for query in query_set.queries if query.part == part]
@@ -242,11 +248,11 @@ def _summarize(query_set, per_query, seed):
             selected = [query for query in rows if query_class is None or query.query_class == query_class]
             if not selected:
                 continue
-            for half, held_out in (("held-out", True), ("tuning", False), ("whole", None)):
+            for half, held_out in halves:
                 ids = [query.id for query in selected if query.id in per_query
                        and (held_out is None or query.held_out == held_out)]
                 estimates = {}
-                for name in MEASURES:
+                for name in measures:
                     values = [per_query[qid][name] for qid in ids if per_query[qid][name] is not None]
                     estimates[name] = Estimate(len(values), *boot_ci(values, seed=seed))
                 groups[part, query_class, half] = estimates

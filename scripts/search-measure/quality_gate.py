@@ -17,7 +17,7 @@ METRIC = "nDCG@10"
 NO_ESTIMATE = Estimate(0, None, None, None)
 
 
-def _classes(classes, required=True):
+def aimed_classes(classes, *, required=True):
     classes = list(dict.fromkeys(classes))
     if required and not classes:
         raise ScoreRefused("name at least one aimed class with --aim")
@@ -47,7 +47,7 @@ def gate_history(client, issue):
     first = json.loads(client.get_bytes(f"{path}/versions/{versions[0]['number']}"))
     if not isinstance(first, dict) or first.get("kind") != "gate" or not isinstance(first.get("aimed_classes"), list):
         raise ScoreRefused(f"{issue}: invalid first {GATE_RECORD}")
-    return _classes(first["aimed_classes"]), len(versions), versions[-1].get("token")
+    return aimed_classes(first["aimed_classes"]), len(versions), versions[-1].get("token")
 
 
 def print_aims(classes, count):
@@ -57,7 +57,7 @@ def print_aims(classes, count):
 
 def start_check(issue, classes):
     """Read the kept classes and count before a build starts, without scoring or writing."""
-    classes = _classes(classes)
+    classes = aimed_classes(classes)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     first, count, _ = gate_history(client, issue)
     kept = first or classes
@@ -104,7 +104,8 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs."""
     sides = score_runs(query_set, runs, judge_id, grades, **options)
     main, change = sides["main"], sides["change"]
-    numbers = mode_numbers(paired_differences(query_set, main, change), aimed)
+    paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),))
+    numbers = mode_numbers(paired, aimed)
     tuning, held_out = [], 0
     for query in query_set.queries:
         before = main.first_relevant_rank[query.id]

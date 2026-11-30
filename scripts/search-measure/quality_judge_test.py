@@ -22,7 +22,7 @@ from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import write_saved_run
 from quality_score_test import STAMP, FixtureReads, answer
 from quality_score import ScoreRefused
-from quality_set import REFERENCE_SET_ISSUE, read_set
+from quality_set import REFERENCE_SET_ISSUE, SetRefused, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, json_lines, person
 
 SET_MODEL = "claude-opus-5-5"
@@ -345,6 +345,52 @@ class JudgeTest(unittest.TestCase):
         [record] = map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines())
         self.assertEqual(record["item"], EXTRA_B)
 
+    def local_score(self, *args, **kwargs):
+        local_set = self.directory / "local-set.gz"
+        local_set.write_bytes(self.set_bytes())
+        return self.score("--set-file", str(local_set), "--no-judge", *args, **kwargs)
+
+    def write_local_judgments(self, *rows):
+        path = self.directory / "local-judgments.jsonl"
+        path.write_bytes(json_lines(*({"query": "A001", "model": SET_MODEL, "prompt": "0123456789ab", "at": STAMP,
+                                      **row} for row in rows)))
+        return str(path)
+
+    def test_offline_local_judgments_cannot_override_pool_grades(self):
+        for judgment in ({"grade": 0}, {"grade": None, "unjudged": "not available"}):
+            with self.subTest(judgment=judgment):
+                path = self.write_local_judgments({"item": ITEM, **judgment})
+                out, _ = self.local_score("--judgments", path, line=answer("A001", ITEM))
+                self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+                self.assertIn("0 unjudged pairs", out)
+
+    def test_offline_null_judgment_requires_a_reason(self):
+        path = self.write_local_judgments({"item": EXTRA_A, "grade": None})
+        _, err = self.local_score("--judgments", path, expected=1, line=answer("A001", EXTRA_A, ITEM))
+        self.assertIn("judgments line 1: invalid judgment", err)
+
+    def test_offline_null_judgment_is_reported(self):
+        path = self.write_local_judgments({"item": EXTRA_A, "grade": None, "unjudged": "item unavailable"})
+        out, _ = self.local_score("--judgments", path, line=answer("A001", EXTRA_A, ITEM))
+        self.assertIn("0 judge calls; 1 unjudged pairs", out)
+        self.assertIn(f"{SET_MODEL} A001 {EXTRA_A}: item unavailable", out)
+
+    def test_local_set_can_name_its_own_judge_without_artifacts(self):
+        out, _ = self.local_score("--judge-model", SET_MODEL, line=answer("A001", ITEM))
+        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts", self.reads)
+
+    def test_local_set_can_use_another_judges_stored_grades(self):
+        judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))
+        self.put(judge.filename, json_lines(*(
+            {"query": query.id, "item": key, "grade": 1, "model": judge.model, "prompt": judge.prompt.hash, "at": STAMP}
+            for query in read_set(self.set_bytes(), ISSUE).queries for key in query.pool
+        )))
+        out, _ = self.local_score("--judge-model", OTHER_MODEL, line=answer("A001", ITEM))
+        self.assertIn(f"Judge {judge.id}: 0 judge calls; 0 unjudged pairs", out)
+        self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
+        self.assertEqual(self.calls, [])
+
     def test_grades_rank_eleven_after_owner_exclusion(self):
         removed = f"issue:{REFERENCE_SET_ISSUE}"
         top = [f"issue:ACME-{index}" for index in range(1, 12)]
@@ -353,6 +399,27 @@ class JudgeTest(unittest.TestCase):
         self.score(line=answer("A001", removed, *top))
         self.assertEqual(len(self.calls), 1)
         self.assertIn("Issue ACME-10 ", self.calls[0]["messages"][1]["content"])
+
+    def test_judging_uses_first_matched_document_block_across_score_groups(self):
+        doc = f"/api/v1/artifacts/{DOC.split(':')[1]}"
+        first = "First parcel block."
+        filler = "x" * 2000
+        last = "Later parcel block."
+        self.routes.update({
+            doc: {"name": "parcel.md", "project": "ACME"},
+            doc + "/text": {"markdown": first + filler + last},
+            doc + "/blocks": [{"id": "first", "from": 0, "to": len(first)},
+                              {"id": "later", "from": len(first + filler), "to": len(first + filler + last)}],
+        })
+        line, other = answer("A001", DOC), answer("A001", DOC)
+        line["results"][0]["block_id"] = "first"
+        other["results"][0]["block_id"] = "later"
+        other_path = self.directory / "other.gz"
+        write_saved_run(other_path, {"mode": "full", "set_version": 1}, [other])
+        self.score("--run", f"other={other_path}", line=line)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn(first, self.calls[0]["messages"][1]["content"])
+        self.assertNotIn(last, self.calls[0]["messages"][1]["content"])
 
     def test_retries_transient_http_without_printing_response_body(self):
         self.script.extend([(429, self.key), (200, '{"score": 3}')])
@@ -369,7 +436,7 @@ class ItemTextTest(unittest.TestCase):
         text = front + hit + back
         start, end = len(front.encode()), len((front + hit).encode())
         item = "00000000-0000-0000-0000-000000000007"
-        record = {"issue_key": "ACME-1", "author": {"kind": "user"}, "body": "a" * 1500 + "b"}
+        record = {"id": item, "issue_key": "ACME-1", "author": {"kind": "user"}, "body": "a" * 1500 + "b"}
         routes = {
             "/api/v1/issues/ACME-1": {"status": "done", "title": "Deliver a parcel", "primary_artifact_id": "primary"},
             "/api/v1/artifacts/primary/text": {"markdown": "p" * 2000 + "q"},
@@ -402,6 +469,43 @@ class ItemTextTest(unittest.TestCase):
         self.assertEqual(again.text(DOC, block_id="hit", snippet="second snippet").splitlines()[-1], excerpt)
         self.assertEqual(closed.paths, [])
 
+    def test_document_with_null_blocks_uses_the_start_of_the_document(self):
+        doc = f"/api/v1/artifacts/{DOC.split(':')[1]}"
+        front = "📦" * 1500
+        client = FixtureReads({
+            doc: {"name": "parcel.md", "project": "ACME"},
+            doc + "/text": {"markdown": front + "later text"},
+            doc + "/blocks": None,
+        })
+        reads = ItemReads(client, self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(reads.text(DOC, block_id="hit").splitlines()[-1], front)
+
+    def test_message_hit_reads_the_matching_reply(self):
+        root_id = "00000000-0000-0000-0000-000000000006"
+        reply_id = "00000000-0000-0000-0000-000000000007"
+        missing_id = "00000000-0000-0000-0000-000000000008"
+        root = {"id": root_id, "created_at": STAMP, "author": {"kind": "user"}, "body": "Root parcel message"}
+        reply_stamp = "2026-01-02T00:00:00Z"
+        reply = {"id": reply_id, "created_at": reply_stamp, "author": {"kind": "session"}, "body": "Reply about the parcel"}
+        thread = {"message": root, "replies": [reply]}
+        client = FixtureReads({f"/api/v1/messages/{item}": thread for item in (root_id, reply_id, missing_id)})
+        reads = ItemReads(client, self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(reads.created_at(f"message:{reply_id}").isoformat(), "2026-01-02T00:00:00+00:00")
+        self.assertEqual(reads.text(f"message:{reply_id}"), "Message\nAuthor kind: session\nReply about the parcel")
+        with self.assertRaisesRegex(SetRefused, f"message:{missing_id}"):
+            reads.metadata(f"message:{missing_id}")
+
+    def test_ask_option_without_id_keeps_its_label_and_description(self):
+        item = "00000000-0000-0000-0000-000000000007"
+        client = FixtureReads({f"/api/v1/asks/{item}": {
+            "ask": {"state": "open", "question": "When?", "options": [
+                {"label": "Noon", "description": "Plan A"}, {"id": "evening", "label": "Evening"},
+            ]},
+        }})
+        reads = ItemReads(client, self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(reads.text(f"ask:{item}"), "Ask\nState: open\nQuestion: When?\n"
+                         "Options:\nNoon Plan A\nevening: Evening\nLatest answer:")
+
     def test_unreachable_item_uses_the_seeded_text(self):
         cache = self.enterContext(tempfile.TemporaryDirectory())
         reads = ItemReads(FixtureReads({}), cache, {DOC: {"owner": "ACME-1", "text": "Seeded parcel notes."}})
@@ -414,6 +518,7 @@ class GatewayDownTest(unittest.TestCase):
 
     def setUp(self):
         self.down = True
+        self.truncate_once = False
         self.users = []
         test = self
 
@@ -421,6 +526,14 @@ class GatewayDownTest(unittest.TestCase):
             def do_POST(self):
                 user = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][1]["content"]
                 test.users.append(user)
+                if test.truncate_once:
+                    test.truncate_once = False
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b'{"choices": [')
+                    self.close_connection = True
+                    return
                 up = not test.down or EXTRA_A in user
                 body = json.dumps({"choices": [{"message": {"content": '{"score": 2}'}}]}) if up else "{}"
                 self.send_response(200 if up else 503)
@@ -479,6 +592,16 @@ class GatewayDownTest(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual([EXTRA_B in user for user in self.users], [True])
         self.assertEqual((grades["A001", EXTRA_A], grades["A001", EXTRA_B], unjudged), (2, 2, {}))
+
+    def test_truncated_gateway_answer_is_waited_out_and_graded(self):
+        self.down, self.truncate_once = False, True
+        with unittest.mock.patch.object(quality_judge, "_GATEWAY_WAITS", (0.125,)), \
+                unittest.mock.patch.object(quality_judge.time, "sleep") as wait:
+            grades, calls, unjudged = self.grade()
+        wait.assert_called_once_with(0.125)
+        self.assertEqual(calls, 3)
+        self.assertEqual(grades, {("A001", EXTRA_A): 2, ("A001", EXTRA_B): 2})
+        self.assertEqual(unjudged, {})
 
 
 

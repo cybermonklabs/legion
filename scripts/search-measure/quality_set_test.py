@@ -247,6 +247,7 @@ class DispatchSetTest(unittest.TestCase):
             self.assertEqual(artifacts.read(1).version, 1)
             self.assertEqual(get.call_count, 5)
             self.assertEqual(artifacts.read_context().version, 2)
+            self.assertEqual(get.call_count, 5)
             index.append(artifact("judge2-sample-v2-jsonl", 1))
             own = json_lines({"model": "another-judge"})
             routes[f"{path}/judge2-sample-v2-jsonl/versions/1"] = own

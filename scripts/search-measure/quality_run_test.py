@@ -38,6 +38,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             # Close the connection without an HTTP response.
             return
         self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "/unexpected")
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
 
@@ -69,9 +71,9 @@ class RunnerTest(unittest.TestCase):
         self.server.answers = [
             (500, {"error": "find a parcel", "results": [{"id": "ACME-9", "kind": "issue"}]}),
             (200, {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
-                                "score": 2.25, "snippet": "private result text"},
+                                "rank": 2.25, "snippet": "private result text"},
                                {"id": DOC, "kind": "document", "owner": {"project": "ACME"},
-                                "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors"}),
+                                "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors"}),
             (200, {"results": [], "took_ms": 9}),
         ]
         live = run_set(self.set_path, self.url, self.bearer, "full", 0.04, "trial", self.out,
@@ -92,7 +94,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(set(first), {"id", "results", "requests"})
         self.assertEqual(first["results"], [
             {"kind": "issue", "id": "ACME-1", "owner": "ACME-1", "rank": 1, "score": 2.25, "block_id": None},
-            {"kind": "document", "id": DOC, "owner": "ACME", "rank": 2, "score": None, "block_id": "b-parcel"},
+            {"kind": "document", "id": DOC, "owner": "ACME", "rank": 2, "score": 0.75, "block_id": "b-parcel"},
         ])
         for request, status, took, degraded, error in zip(
             first["requests"] + second["requests"], (500, 200, 200), (None, 15, 9),
@@ -131,6 +133,13 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after, before)
         # One relevant item first against an ideal order of that one item gives 3 / 3.
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
+
+    def test_a_redirect_is_recorded_and_not_followed(self):
+        write_rows(self.set_path, self.meta, self.a)
+        self.server.answers = [(302, {}), (200, {"results": []})]
+        run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v1/search/results"] * 2)
+        self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
 
     def assert_utc(self, text):
         self.assertTrue(text.endswith("Z"), text)

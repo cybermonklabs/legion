@@ -93,6 +93,13 @@ class ScoreTest(unittest.TestCase):
                         self.assert_estimate(groups[part, "long", "whole"][name], 1, t, t, t)
                         self.assertEqual(groups[part, "short", "tuning"][name], Estimate(0, None, None, None))
 
+        held_out_ndcg = paired_differences(query_set, sides["a"], sides["b"], measures=("nDCG@10",),
+                                           halves=(("held-out", True),))
+        self.assertEqual(held_out_ndcg, {
+            group: {"nDCG@10": values["nDCG@10"]}
+            for group, values in measured[2].items() if group[2] == "held-out"
+        })
+
     def assert_estimate(self, estimate, n, mean, lo, hi):
         self.assertEqual(estimate.n, n)
         self.assertAlmostEqual(estimate.mean, mean, places=8)
@@ -222,7 +229,7 @@ class DispatchTest(unittest.TestCase):
         routes = {"/api/v1/issues/ACME-1": {"key": "ACME-1", "created_at": STAMP},
                   f"/api/v1/artifacts/{DOC}": {**row, "issue_key": None, "project": "ACME"},
                   f"/api/v1/comments/{DOC}": {"comment": row},
-                  f"/api/v1/messages/{DOC}": {"message": row},
+                  f"/api/v1/messages/{DOC}": {"message": {**row, "id": DOC}, "replies": None},
                   f"/api/v1/asks/{DOC}": {"ask": row}}
         client = FixtureReads(routes)
         reads = ItemReads(client, self.directory)

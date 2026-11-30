@@ -20,6 +20,12 @@ SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # A redirect is not a 200 answer, and must not send the bearer to another route.
+        return None
+
+
 class ReadOnlyDispatch:
     """GET-only client of one Dispatch server."""
 

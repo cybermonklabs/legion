@@ -17,14 +17,15 @@ from itertools import pairwise
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import ItemReads, SetArtifacts, jsonl_objects, read_seeded_items, reference_tree, write_artifact
+from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, write_artifact
 from quality_gate import compare as compare_gate
-from quality_gate import gate_history, print_aims, print_comparison, save_record, start_check
-from quality_judge import (JudgingResult, add_judge_arguments, grade_runs, kappa_text, load_prompt, model_family,
-                           pool_grades, read_known_grades, sample_grades)
+from quality_gate import aimed_classes, gate_history, print_aims, print_comparison, save_record, start_check
+from quality_judge import (add_judge_arguments, check_judge_family, grade_runs, kappa_text, load_prompt, pool_grades,
+                           read_known_grades, sample_grades)
 from quality_outcome import baseline_label, date_exclusions, later_label, report_outcome
 from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set, standing_request
-from quality_score import TOP, ScoreRefused, UngradedItems, paired_differences, prepare_rankings, score_runs
+from quality_score import (TOP, ScoreRefused, UngradedItems, merge_candidate, paired_differences, prepare_rankings,
+                           score_runs)
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, item_key, read_set
 
 
@@ -93,52 +94,28 @@ def _read_set(args):
         print(f"Context attached: {found} of {len(query_set.queries)} queries")
 
 
-def _judgments(query_set, path):
-    """Read an explicitly supplied set-judge file for offline scoring."""
-    model = query_set.meta["judge_model"]
-    grades = pool_grades(query_set)
-    prompt = None
-    supplied = set()
-    if path:
-        for number, row in jsonl_objects(path, "judgments"):
-            qid, key = row.get("query"), row.get("item")
-            grade, current_prompt = row.get("grade"), row.get("prompt")
-            if (not isinstance(qid, str) or not qid or not isinstance(key, str) or not key
-                    or "grade" not in row or (grade is not None and (type(grade) is not int or not 0 <= grade <= 3))
-                    or not isinstance(row.get("at"), str)):
-                raise ScoreRefused(f"judgments line {number}: expected query, item, grade and timestamp")
-            if (row.get("model") != model or not isinstance(current_prompt, str)
-                    or not re.fullmatch(r"[a-f0-9]{12}", current_prompt) or prompt not in (None, current_prompt)):
-                raise ScoreRefused(f"judgments line {number}: expected the set's judge model and one prompt hash")
-            if (qid, key) in supplied:
-                raise ScoreRefused(f"judgments line {number}: duplicate {qid} {key}")
-            prompt = current_prompt
-            supplied.add((qid, key))
-            grades[qid, key] = grade
-    return f"{model}@{prompt or query_set.meta['judge_prompt']}", grades
+def _item_reads(client, args):
+    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+    return ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
 
 
 def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), remove_items=(), groups=None):
     path = getattr(args, "judgments", None)
     if args.no_judge:
-        model = args.judge_model or query_set.meta["judge_model"]
-        if args.model_under_test or args.judge_model:
-            family = model_family(model)
-            if family in {model_family(tested) for tested in args.model_under_test}:
-                raise ScoreRefused(f"judge {model} shares the {family} family with a model under test")
-        if artifacts is not None:
-            return read_known_grades(query_set, artifacts, model, path.read_bytes() if path else b"")
-        if args.judge_model:
+        set_model = query_set.meta["judge_model"]
+        model = args.judge_model or set_model
+        if args.model_under_test or (args.judge_model and (artifacts is not None or model != set_model)):
+            check_judge_family(model, args.model_under_test)
+        if artifacts is None and model != set_model:
             raise ScoreRefused("--no-judge with a local set requires the set's judge")
-        judge_id, grades = _judgments(query_set, path)
-        return JudgingResult(judge_id, grades, 0, {})
+        return read_known_grades(query_set, artifacts, model, path.read_bytes() if path else b"")
     _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     candidates = {}
     for group in groups if groups is not None else (runs,):
         prepared = prepare_rankings(query_set, group, removed_owners=removed_owners,
                                     remove_items=remove_items, owner_of=items.owner)
-        candidates.update({pair: hit for pair, hit in prepared.candidates().items()
-                           if candidates.get(pair) is None or (hit and hit.get("block_id"))})
+        for pair, hit in prepared.candidates().items():
+            merge_candidate(candidates, pair, hit)
     if args.judge_model and args.judge_model != query_set.meta["judge_model"]:
         # A different judge also grades the raw baseline top tens. For date-filtered
         # later runs, only the results that make it into the scored ranks are needed.
@@ -146,11 +123,11 @@ def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), r
             if isinstance(remove_items, Mapping) and label in remove_items:
                 continue
             for line in run.lines:
-                if standing_request(line) is not None:
-                    for hit in line["results"][:TOP]:
-                        pair = line["id"], item_key(hit["kind"], hit["id"])
-                        if candidates.get(pair) is None or not candidates[pair].get("block_id"):
-                            candidates[pair] = hit
+                if standing_request(line) is None:
+                    continue
+                for hit in line["results"][:TOP]:
+                    pair = line["id"], item_key(hit["kind"], hit["id"])
+                    merge_candidate(candidates, pair, hit)
     return grade_runs(query_set, artifacts, items, candidates, model=args.judge_model,
                       models_under_test=args.model_under_test, gateway_url=args.gateway_url,
                       gateway_key_env=args.gateway_key_env, workers=args.judge_workers,
@@ -189,17 +166,17 @@ def _score(args):
     if args.compare and (args.compare[0] == args.compare[1] or any(label not in runs for label in args.compare)):
         raise ScoreRefused("--compare requires two distinct run labels")
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-    artifacts = None if args.set_file and args.no_judge else SetArtifacts(args.set_issue, client=client)
-    if args.set_file:
-        query_set = read_set(args.set_file.read_bytes(), args.set_issue)
-    else:
+    query_set = read_set(args.set_file.read_bytes(), args.set_issue) if args.set_file else None
+    offline = (query_set is not None and args.no_judge
+               and (args.judge_model or query_set.meta["judge_model"]) == query_set.meta["judge_model"])
+    artifacts = None if offline else SetArtifacts(args.set_issue, client=client)
+    if query_set is None:
         query_set = artifacts.read(args.set_version)
     for label in paths:
         version = runs[label].header["set_version"]
         if version != query_set.version:
             raise ScoreRefused(f"{label}: set version {version} does not match {query_set.version}")
-    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
-    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    items = _item_reads(client, args)
     options = {"removed_owners": reference_tree(client), "owner_of": items.owner, "seed": args.seed}
     selected = {label: runs[label] for label in args.compare or ()}
     groups = [selected] if selected else []
@@ -269,8 +246,7 @@ def _report_outcome(args, query_set, later, artifacts, client, scratch):
             replace(query, pool=original.get(query.id, {}) | query.pool) for query in query_set.queries
         ])
 
-    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
-    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    items = _item_reads(client, args)
     removed_owners = reference_tree(client)
     late, unknown = date_exclusions(later, items, removed_owners)
     groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
@@ -376,8 +352,7 @@ def _gate_groups(args):
 
 
 def _gate(args):
-    if not args.aim and not args.dry_run:
-        raise ScoreRefused("name at least one aimed class with --aim")
+    named = aimed_classes(args.aim, required=not args.dry_run)
     if args.dry_run and not args.record_issue:
         raise ScoreRefused("a dry run requires --record-issue")
     if not args.dry_run and args.record_issue:
@@ -385,7 +360,6 @@ def _gate(args):
     whole, steps = _gate_groups(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     first, count, token = gate_history(client, args.issue)
-    named = list(dict.fromkeys(args.aim))
     first = first or named
     aimed = named if args.dry_run else first
     artifacts = SetArtifacts(args.set_issue, client=client)
@@ -412,8 +386,7 @@ def _gate(args):
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole.items()}
     steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
              for name, modes in steps.items()}
-    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
-    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    items = _item_reads(client, args)
     removed_owners = reference_tree(client)
     # A scratch set can score with its stored grades without a prompt or gateway.
     grading_artifacts = artifacts

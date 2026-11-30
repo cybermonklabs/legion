@@ -6,7 +6,6 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime
 from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch

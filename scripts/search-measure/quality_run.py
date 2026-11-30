@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dispatch_read import ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 
 MODES = ("full", "keywords_only")
 
@@ -147,18 +147,12 @@ def _now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # A redirect is not a 200 answer, and must not send the bearer to another route.
-        return None
-
-
 class _SearchDispatch(ReadOnlyDispatch):
     """One GET per call: the runner owns retries so it can record every attempt."""
 
     def __init__(self, base, token):
         super().__init__(base=base, token=token, user_agent=SEARCH_USER_AGENT)
-        self.opener = urllib.request.build_opener(_NoRedirect())
+        self.opener = urllib.request.build_opener(NoRedirect())
 
     def search(self, parameters):
         path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
@@ -193,7 +187,7 @@ def _result(row, rank):
     owner = row.get("owner") or {}
     return {"id": str(row["id"]), "kind": row["kind"],
             "owner": owner.get("key") or (owner.get("project") if row["kind"] == "document" else None),
-            "rank": rank, "score": row.get("score"), "block_id": row.get("block_id")}
+            "rank": rank, "score": row.get("rank"), "block_id": row.get("block_id")}
 
 
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,

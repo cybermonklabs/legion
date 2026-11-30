@@ -1,6 +1,7 @@
 """Fill the relevance prompt, obtain grades, and keep them with the set."""
 
 import hashlib
+import http.client
 import json
 import os
 import random
@@ -12,11 +13,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
-from quality_dispatch import write_artifact
+from dispatch_read import NoRedirect
+from quality_dispatch import jsonl_object_lines, write_artifact
 from quality_score import ScoreRefused, weighted_kappa
 
 DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
@@ -52,6 +54,16 @@ def model_family(model):
             if name.startswith(prefixes):
                 return family
     raise ScoreRefused(f"unknown model name: {model}")
+
+
+def check_judge_family(model, models_under_test, *, workers=None):
+    family = model_family(model)
+    tested_families = {model_family(tested) for tested in models_under_test}
+    if workers is not None and workers < 1:
+        raise ScoreRefused("--judge-workers must be positive")
+    if family in tested_families:
+        raise ScoreRefused(f"judge {model} shares the {family} family with a model under test")
+    return family, tested_families
 
 
 def add_judge_arguments(parser):
@@ -115,14 +127,7 @@ def pool_grades(query_set):
 
 
 def _jsonl(data, label):
-    for number, line in enumerate(data.splitlines(), 1):
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            raise ScoreRefused(f"{label} line {number}: invalid JSON") from None
-        if not isinstance(row, dict):
-            raise ScoreRefused(f"{label} line {number}: expected an object")
-        yield number, row
+    return jsonl_object_lines(data.splitlines(), label, ScoreRefused)
 
 
 def sample_grades(data):
@@ -151,26 +156,28 @@ def kappa_text(first, second):
     return f"linear weighted kappa {value} over {len(pairs)} pairs"
 
 
-def _read_judgments(data, judge):
+def _read_judgments(data, model, prompt_hash=None, *, label="judgments"):
     judgments = {}
-    for number, row in _jsonl(data, judge.filename):
+    agreed_hash = prompt_hash
+    for number, row in _jsonl(data, label):
         qid, key, grade = row.get("query"), row.get("item"), row.get("grade")
         if (not isinstance(qid, str) or not qid or not isinstance(key, str) or not key
                 or not isinstance(row.get("at"), str) or "grade" not in row
                 or (grade is None and not isinstance(row.get("unjudged"), str))
                 or (grade is not None and (type(grade) is not int or not 0 <= grade <= 3))):
-            raise ScoreRefused(f"{judge.filename} line {number}: invalid judgment")
-        if row.get("model") != judge.model or row.get("prompt") != judge.prompt.hash:
-            raise ScoreRefused(f"{judge.filename} line {number}: expected judge {judge.id}")
+            raise ScoreRefused(f"{label} line {number}: invalid judgment")
+        current_hash = row.get("prompt")
+        if prompt_hash is None:
+            if (row.get("model") != model or not isinstance(current_hash, str)
+                    or not re.fullmatch(r"[a-f0-9]{12}", current_hash) or agreed_hash not in (None, current_hash)):
+                raise ScoreRefused(f"{label} line {number}: expected the set's judge model and one prompt hash")
+            agreed_hash = current_hash
+        elif row.get("model") != model or current_hash != prompt_hash:
+            raise ScoreRefused(f"{label} line {number}: expected judge {model}@{prompt_hash}")
         if (qid, key) in judgments:
-            raise ScoreRefused(f"{judge.filename} line {number}: duplicate {qid} {key}")
+            raise ScoreRefused(f"{label} line {number}: duplicate {qid} {key}")
         judgments[qid, key] = row
     return judgments
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def _score_answer(response):
@@ -208,7 +215,7 @@ def _gateway_grade(judge, user, gateway_url, key_env):
     ]}).encode()
     request = Request(url.rstrip("/") + "/v1/chat/completions", data=payload, method="POST",
                       headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    opener = build_opener(_NoRedirect())
+    opener = build_opener(NoRedirect())
     calls = 0
     retried_malformed = False
     waits = iter(_GATEWAY_WAITS)
@@ -223,7 +230,7 @@ def _gateway_grade(judge, user, gateway_url, key_env):
             if not (status == 429 or 500 <= status <= 599):
                 raise ScoreRefused(f"judge gateway HTTP {status}") from None
             failure = f"judge gateway HTTP {status}"
-        except (OSError, URLError) as error:
+        except (OSError, http.client.HTTPException) as error:
             failure = f"could not reach the judge gateway ({type(error).__name__})"
         except (ValueError, TypeError, IndexError, KeyError, RecursionError):
             # The prompt's own rule: a malformed answer is retried once, then recorded unjudged.
@@ -259,8 +266,8 @@ class JudgingResult:
 
 def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, key_env, workers, extra=b""):
     data, token = artifacts.read_judgments(judge.filename)
-    judgments = _read_judgments(data, judge)
-    local = _read_judgments(extra, judge)
+    judgments = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename)
+    local = _read_judgments(extra, judge.model, judge.prompt.hash, label=judge.filename)
     missing = [pair for pair in candidates if pair not in stored and pair not in judgments and pair not in local]
 
     def grade(pair):
@@ -316,18 +323,23 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
 
 def read_known_grades(query_set, artifacts, model, extra):
     """Load grades without contacting the gateway or writing judgments."""
-    judge = Judge(model, load_prompt(query_set, artifacts))
-    data, _ = artifacts.read_judgments(judge.filename)
-    rows = _read_judgments(extra, judge) | _read_judgments(data, judge)
-    grades = {pair: row["grade"] for pair, row in rows.items()}
-    unjudged = {(model, *pair): row["unjudged"] for pair, row in rows.items() if row["grade"] is None}
-    if model == query_set.meta["judge_model"]:
-        original = pool_grades(query_set)
-        grades.update(original)
-        unjudged = {key: reason for key, reason in unjudged.items() if key[1:] not in original}
+    if artifacts is None:
+        rows = _read_judgments(extra, model)
+        prompt = next(iter(rows.values()))["prompt"] if rows else query_set.meta["judge_prompt"]
+        judge_id = f"{model}@{prompt}"
+    else:
+        judge = Judge(model, load_prompt(query_set, artifacts))
+        data, _ = artifacts.read_judgments(judge.filename)
+        rows = (_read_judgments(extra, model, judge.prompt.hash, label=judge.filename)
+                | _read_judgments(data, model, judge.prompt.hash, label=judge.filename))
+        judge_id = judge.id
+    original = pool_grades(query_set) if model == query_set.meta["judge_model"] else {}
+    grades = {pair: row["grade"] for pair, row in rows.items()} | original
+    unjudged = {(model, *pair): row["unjudged"] for pair, row in rows.items() if grades[pair] is None}
+    if artifacts is not None and model == query_set.meta["judge_model"]:
         second_model, sample = sample_grades(artifacts.read_sample(query_set))
-        return JudgingResult(judge.id, grades, 0, unjudged, second_model, kappa_text(original, sample))
-    return JudgingResult(judge.id, grades, 0, unjudged)
+        return JudgingResult(judge_id, grades, 0, unjudged, second_model, kappa_text(original, sample))
+    return JudgingResult(judge_id, grades, 0, unjudged)
 
 
 def grade_runs(query_set, artifacts, items, candidates, *, model=None, models_under_test=(),
@@ -335,12 +347,7 @@ def grade_runs(query_set, artifacts, items, candidates, *, model=None, models_un
     """Grade missing candidates and measure the judge's agreement with another family."""
     set_model = query_set.meta["judge_model"]
     model = model or set_model
-    family = model_family(model)
-    tested_families = {model_family(tested) for tested in models_under_test}
-    if workers < 1:
-        raise ScoreRefused("--judge-workers must be positive")
-    if family in tested_families:
-        raise ScoreRefused(f"judge {model} shares the {family} family with a model under test")
+    family, tested_families = check_judge_family(model, models_under_test, workers=workers)
 
     use_stored = model == set_model
     original = pool_grades(query_set)

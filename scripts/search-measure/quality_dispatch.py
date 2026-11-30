@@ -29,9 +29,13 @@ class SetArtifacts:
             row["slug"]: max(row["versions"], key=lambda version: version["number"])
             for row in artifacts if row["kind"] == "file" and row.get("versions")
         }
+        self._downloads = {}
 
     def _download(self, slug):
-        return self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{self.versions[slug]['number']}")
+        if slug not in self._downloads:
+            version = self.versions[slug]["number"]
+            self._downloads[slug] = self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{version}")
+        return self._downloads[slug]
 
     def read_file(self, slug):
         """Read the newest listed version of a required file."""
@@ -120,14 +124,18 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
 
 def jsonl_objects(path, label):
     with open(path, encoding="utf-8") as stream:
-        for number, line in enumerate(stream, 1):
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                raise SetRefused(f"{label} line {number}: invalid JSON") from None
-            if not isinstance(row, dict):
-                raise SetRefused(f"{label} line {number}: expected an object")
-            yield number, row
+        yield from jsonl_object_lines(stream, label, SetRefused)
+
+
+def jsonl_object_lines(lines, label, refused):
+    for number, line in enumerate(lines, 1):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            raise refused(f"{label} line {number}: invalid JSON") from None
+        if not isinstance(row, dict):
+            raise refused(f"{label} line {number}: expected an object")
+        yield number, row
 
 
 def read_seeded_items(path):
@@ -212,7 +220,8 @@ class ItemReads:
     def _load(self, key):
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
-        target = self._cache_path(key)
+        # Older caches for messages may contain their thread root's metadata.
+        target = self._cache_path("message-metadata-v2", key) if kind == "message" else self._cache_path(key)
         try:
             cached = json.loads(target.read_text(encoding="utf-8"))
             return ItemMetadata(cached["owner"], cached["created_at"])
@@ -227,7 +236,7 @@ class ItemReads:
             seed = self.seeded.get(key)
             return ItemMetadata(seed["owner"] if seed else None, None)
         if kind in ("comment", "message", "ask"):
-            row = row[kind]
+            row = self._record(row, kind, identifier)
         if kind == "issue":
             owner = identifier
         else:
@@ -255,7 +264,8 @@ class ItemReads:
         """Return rubric text, or None when neither Dispatch nor a seed has it."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
-        target = self._cache_path("judge-text-v1", key, (block_id or "") if kind == "doc" else "")
+        text_version = "judge-text-v2" if kind == "message" else "judge-text-v1"
+        target = self._cache_path(text_version, key, (block_id or "") if kind == "doc" else "")
         try:
             text = json.loads(target.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -277,6 +287,18 @@ class ItemReads:
         row = self._row(self._item_path(f"issue:{key}"))
         return f"{key} [{row['status']}]: {row['title']}"
 
+    @staticmethod
+    def _record(row, kind, identifier):
+        if kind != "message":
+            return row[kind]
+        root = row.get("message")
+        if root is not None and root.get("id") == identifier:
+            return root
+        for reply in row.get("replies") or ():
+            if reply.get("id") == identifier:
+                return reply
+        raise SetRefused(f"message:{identifier}: message not found in its thread")
+
     def _build_text(self, kind, identifier, path, block_id):
         row = self._row(path)
         if kind == "issue":
@@ -294,7 +316,7 @@ class ItemReads:
             text = self._row(path + "/text")["markdown"]
             excerpt = _block_excerpt(text, self._row(path + "/blocks"), block_id) if block_id else text[:1500]
             return title, excerpt
-        record = row[kind]
+        record = self._record(row, kind, identifier)
         owner, project = record.get("issue_key"), None
         if not owner and record.get("artifact_id"):
             artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
@@ -306,8 +328,11 @@ class ItemReads:
             title += f" on project {project}"
         if kind in ("comment", "message"):
             return f"{title}\nAuthor kind: {record['author']['kind']}\n{record['body'][:1500]}"
-        options = "\n".join(f"{option['id']}: {option['label']} {option.get('description') or ''}".rstrip()
-                            for option in record.get("options") or ())
+        option_lines = []
+        for option in record.get("options") or ():
+            prefix = f"{option['id']}: " if option.get("id") else ""
+            option_lines.append(f"{prefix}{option['label']} {option.get('description') or ''}".rstrip())
+        options = "\n".join(option_lines)
         answer = record.get("answer") or {}
         selected = ", ".join(answer.get("selected") or ())
         return (f"{title}\nState: {record['state']}\nQuestion: {record['question']}\n"
@@ -315,7 +340,7 @@ class ItemReads:
 
 
 def _block_excerpt(text, blocks, block_id):
-    block = next((row for row in blocks if row["id"] == block_id), None)
+    block = next((row for row in (blocks or ()) if row["id"] == block_id), None)
     if block is None:
         return text[:1500]
     # Document block offsets count UTF-8 bytes; the excerpt limit counts characters.
