@@ -5,9 +5,10 @@ body: |-
     guard's `git show` wrote UTF-16, so every pushed commit's author, committer and message reached
     the rules as single letters, and a merge or a root commit was read as a commit of one parent and
     none of its files was read. The guard's git now writes UTF-8 whatever output encoding the push
-    sets. A commit made while `i18n.commitEncoding` named an encoding other than UTF-8 carries an
-    `encoding` header that `git show` decodes its bytes by, and where that decode succeeds its
-    author, committer and message still reach the rules empty, as at main.
+    sets. A commit made while `i18n.commitEncoding` named an encoding that does not write ASCII
+    text as ASCII, such as UTF-16 or IBM037, carries an `encoding` header that `git show` decodes
+    its bytes by, and where that decode succeeds its author, committer and message still reach the
+    rules empty, as at main.
 
     The guard no longer trusts a kept public visibility through a symlink to a directory. Under
     gVisor, which a pod runs under, the guard's open of its cache directory followed such a link;
