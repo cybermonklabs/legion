@@ -857,13 +857,20 @@ test("an approval whose Verification changed since its request is approved from 
         if (mark === null || title === null || previous === null || more === null) {
           throw new Error("the strip lost its mark, its title or one of its controls");
         }
-        const shown = mark.firstElementChild;
-        if (shown === null) {
-          throw new Error("the strip's mark has no visible label span");
+        // The visible text can be in its own span or directly in the pill, beside the sr-only text.
+        const shown = mark.querySelector(":scope > :not(.sr-only)") ?? mark;
+        let shownText = shown.firstChild;
+        while (
+          shownText !== null &&
+          (shownText.nodeType !== Node.TEXT_NODE || !shownText.textContent?.trim())
+        ) {
+          shownText = shownText.nextSibling;
         }
-        // The label has only the visible words, not the words the mark reads out alone.
+        if (shownText === null) {
+          throw new Error("the strip's mark has no visible label text");
+        }
         const words = document.createRange();
-        words.selectNodeContents(shown);
+        words.selectNodeContents(shownText);
         // The item's key, the title's first text: drawn whole before the mark.
         const key = document.createRange();
         key.selectNodeContents(
