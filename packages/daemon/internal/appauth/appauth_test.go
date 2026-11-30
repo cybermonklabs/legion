@@ -305,6 +305,30 @@ func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
 	}
 }
 
+// A walk's memo holds a role of the deployment under the App its setting names (NewBundles over
+// the deployment's roles), so the checker, set to implement, takes the bundle the implementer's
+// build made for the same repository and costs no build of its own, and a role nothing defines is
+// refused before anything is built.
+func TestAWalkBuildsADeploymentRolesBundleOnceWithItsAppsRoles(t *testing.T) {
+	var minted []string
+	deployed := DeploymentApps{"checker": Implement}
+	repo := ghrepo.MustParse("sjawhar/legion")
+	credential := GitHubCredential(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")),
+		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, deployed, quietBundleLog())
+	bundles := NewBundles(credential, deployed)
+	for _, role := range []claim.Role{claim.RoleImplementer, "checker"} {
+		if _, err := bundles.Bundle(context.Background(), role, repo); err != nil {
+			t.Fatalf("the %s's bundle: %v", role, err)
+		}
+	}
+	if _, err := bundles.Bundle(context.Background(), "ghost", repo); !errors.Is(err, ErrRoleNotDefined) {
+		t.Errorf("the ghost's bundle = %v, want an error that is ErrRoleNotDefined", err)
+	}
+	if !slices.Equal(minted, []string{"sjawhar"}) {
+		t.Errorf("the walk minted %q, want sjawhar's lease once: the implementer's build, which the checker shares", minted)
+	}
+}
+
 func TestTokensMintsRefreshesAndCachesIdentity(t *testing.T) {
 	key, privatePEM := testAppKey(t)
 	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)

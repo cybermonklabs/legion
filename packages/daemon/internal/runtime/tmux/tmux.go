@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -93,6 +94,11 @@ type Options struct {
 	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
 	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
 	GitHubCredential runtime.GitHubCredential
+	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the GitHub
+	// App it acts as: the map GitHubCredential is built over (appauth.GitHubCredential's deployed),
+	// which the refresher's memo holds a pane's bundle under the same App by (appauth.NewBundles).
+	// Nil is a deployment that defines no role.
+	DeploymentApps appauth.DeploymentApps
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
 	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
@@ -196,6 +202,8 @@ type Runtime struct {
 	dispatchURL      string
 	dispatchToken    string
 	gitHubCredential runtime.GitHubCredential
+	// deploymentApps is Options.DeploymentApps, which the refresher's memo reads.
+	deploymentApps appauth.DeploymentApps
 	// controllerCredential is the controller pane's bundle by default owner
 	// (Options.ControllerCredential), set with gitHubCredential and nil without it.
 	controllerCredential runtime.ControllerCredential
@@ -364,6 +372,7 @@ func New(opts Options) (*Runtime, error) {
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
 		gitHubCredential:        opts.GitHubCredential,
+		deploymentApps:          opts.DeploymentApps,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,

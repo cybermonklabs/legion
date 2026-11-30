@@ -176,6 +176,33 @@ func TestEveryLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	}
 }
 
+// A launch of a role the deployment defines carries the identity of each of Legion's roles, its
+// own App read over the deployment's roles the daemon hands its specs (specs.deployed, the plan's
+// one map): the checker, set to implement, takes its own identity for the implementer and the
+// merger, and asks the review App's once for the other four.
+func TestADeploymentRolesLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
+	t.Parallel()
+	var asked []claim.Role
+	s := specs{deployed: appauth.DeploymentApps{"checker": appauth.Implement},
+		identity: func(_ context.Context, role claim.Role, _ ghrepo.Repository) (runtime.GitIdentity, error) {
+			asked = append(asked, role)
+			return appIdentities[appOf(role)], nil
+		}}
+	token, err := claim.NewToken("s1", "S1-2", "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.roleIdentities(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-2", Role: "checker"},
+		ghrepo.MustParse("zeta/tools"), appIdentities[appauth.Implement])
+	want := map[claim.Role]runtime.GitIdentity{}
+	for _, role := range claim.Roles {
+		want[role] = appIdentities[appOf(role)]
+	}
+	if err != nil || !maps.Equal(got, want) || len(asked) != 1 || appOf(asked[0]) != appauth.Review {
+		t.Errorf("the checker's role identities = %v, %v, asking %q; want each role's own App's identity, %v, asking the review App once", got, err, asked, want)
+	}
+}
+
 // A launch whose other App's identity cannot be minted still happens: a claim of either App
 // commits as its own App's identity, and its table holds its own App's roles alone. The other
 // App's roles are left out, which the push step reads as roles with no identity, so a commit

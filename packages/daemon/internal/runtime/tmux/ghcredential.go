@@ -64,13 +64,11 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubCredential nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
-// A pane whose role names no App — a role the deployment no longer defines, of a claim whose pane
-// still runs — is passed over without a word too, and its lease expires without another mint, as
-// the sandbox runtime leaves such a slot's (its refreshGitHubCredential). The credential function
-// is the one role-to-App decision, over the deployment's roles (appauth.GitHubCredential's
-// deployed, the map this runtime is given no copy of), and it refuses that role
-// (appauth.ErrRoleNotDefined) before it asks GitHub for anything; logged, the refusal would recur
-// at every tick for the pane's life.
+// A pane whose role names no App — a role nothing defines (appauth.ErrRoleNotDefined), of a claim
+// whose pane still runs — is passed over without a word too, and its lease expires without another
+// mint. The walk's memo reads the role's App from the deployment's roles the credential function
+// is built over (Options.DeploymentApps) and refuses such a role before anything asks GitHub;
+// logged, the refusal would recur at every tick for the pane's life.
 //
 // The walk builds each bundle once (appauth.Bundles): the daemon's function answers from the App
 // role the pane's claim role runs as (appauth.AppRoleFor) and the pane's repository alone, and
@@ -82,7 +80,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.gitHubCredential == nil {
 		return
 	}
-	bundles := appauth.NewBundles(r.gitHubCredential)
+	bundles := appauth.NewBundles(r.gitHubCredential, r.deploymentApps)
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim
 		role, ok := token.Role()

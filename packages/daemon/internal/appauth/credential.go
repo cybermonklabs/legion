@@ -133,12 +133,13 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 // refreshGitHubCredentials and gitHubBundles, tmux's refreshGitHubCredentials).
 //
 // It is worth having because a bundle is a function of two things and no more: the App role the
-// claim role runs as (AppRoleFor) and the repository it is built for. The roles of an issue pod,
-// Legion's six and each role of the deployment, are therefore two bundles, where each build opens
-// with a live read of every page of its App's installations under a fresh JWT (GitHubCredential) —
-// the walk of a twenty-pod project made 120 of those reads a minute where 40 answer every bundle
-// it needs, and a pod's launch made six serial round trips to GitHub before its first role could
-// start.
+// claim role runs as (AppRoleFor, over the deployment's roles the memo is handed, the map its
+// credential is built over) and the repository it is built for. The six roles of an issue pod are
+// therefore two bundles, and a role of the deployment shares the bundle of its App's roles, where
+// each build opens with a live read of every page of its App's installations under a fresh JWT
+// (GitHubCredential) — the walk of a twenty-pod project made 120 of those reads a minute where 40
+// answer every bundle it needs, and a pod's launch made six serial round trips to GitHub before
+// its first role could start.
 //
 // It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, as
 // INFRA-2543 R2 asks, and what stops is one walk asking the same question four times. A build
@@ -149,36 +150,35 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 // all: a controller pod and a controller pane hold the one role.
 type Bundles struct {
 	credential runtime.GitHubCredential
+	deployed   DeploymentApps
 	built      map[bundleKey]ghconfig.Bundle
 }
 
-// bundleKey is what one bundle of a walk is held under: the App role it is minted as, or, for a
-// role that is none of Legion's, that role itself, and the repository it is built for, lowercased
-// as GitHub compares a repository's two halves.
+// bundleKey is what one bundle of a walk is held under: the App role it is minted as and the
+// repository it is built for, lowercased as GitHub compares a repository's two halves.
 type bundleKey struct {
 	app  AppRole
-	role claim.Role
 	repo string
 }
 
 // NewBundles is one walk's memo over credential, the runtime's own bundle function
-// (sandbox.Options.GitHubCredential, tmux.Options.GitHubCredential).
-func NewBundles(credential runtime.GitHubCredential) *Bundles {
-	return &Bundles{credential: credential, built: map[bundleKey]ghconfig.Bundle{}}
+// (sandbox.Options.GitHubCredential, tmux.Options.GitHubCredential), and deployed, the
+// deployment's roles that function is built over (GitHubCredential's deployed:
+// sandbox.Options.DeploymentApps, tmux.Options.DeploymentApps).
+func NewBundles(credential runtime.GitHubCredential, deployed DeploymentApps) *Bundles {
+	return &Bundles{credential: credential, deployed: deployed, built: map[bundleKey]ghconfig.Bundle{}}
 }
 
-// Bundle is role's gh bundle for repo, built once per App role and repository of the walk. A role
-// that is none of Legion's is held under its own name: the App it acts as is the deployment's
-// setting, which credential reads (GitHubCredential's deployed) and the memo is not handed, so it
-// shares no build with another role, and a role the deployment does not define fails at
-// credential, naming itself. A walk is one goroutine, so the memo needs no lock of its own.
+// Bundle is role's gh bundle for repo, built once per App role and repository of the walk: a role
+// of the deployment is held under the App its setting names, beside Legion's roles of that App,
+// and a role nothing defines is AppRoleFor's error before credential is asked. A walk is one
+// goroutine, so the memo needs no lock of its own.
 func (b *Bundles) Bundle(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	key := bundleKey{repo: strings.ToLower(repo.String())}
-	if app, err := AppRoleFor(role, nil); err == nil {
-		key.app = app
-	} else {
-		key.role = role
+	app, err := AppRoleFor(role, b.deployed)
+	if err != nil {
+		return ghconfig.Bundle{}, err
 	}
+	key := bundleKey{app: app, repo: strings.ToLower(repo.String())}
 	if built, held := b.built[key]; held {
 		return built, nil
 	}

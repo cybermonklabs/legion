@@ -92,6 +92,10 @@ type specs struct {
 	// before it asks identity; nil for a daemon with no workflow and in a test whose specs literal
 	// leaves it out, whose launches read every identity through identity.
 	knownIdentity func(role claim.Role) (runtime.GitIdentity, bool)
+	// deployed is each role the deployment defines with the App it acts as, the plan's one map
+	// (plan.deploymentApps), which a launch's role identities read the claim's own App over
+	// (roleIdentities), as identity reads it (workflowRuntime.deployed).
+	deployed appauth.DeploymentApps
 	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
 	// to slog.Default, as a test's specs literal does.
 	log *slog.Logger
@@ -332,8 +336,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // failed once ctx had ended is the launch's own end rather than the other App's failure: it is
 // the error, and nothing is logged.
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
-	var deployed appauth.DeploymentApps
-	app, err := appauth.AppRoleFor(c.Role, deployed)
+	app, err := appauth.AppRoleFor(c.Role, s.deployed)
 	if err != nil {
 		return nil, err
 	}
@@ -344,13 +347,11 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 		otherApp = appauth.Review
 	}
 	for _, role := range claim.Roles {
-		roleApp, err := appauth.AppRoleFor(role, deployed)
-		switch {
-		case err != nil:
-			continue
-		case roleApp == app:
+		// claim.Roles are Legion's, each of which AppRoleFor answers whatever the deployment
+		// defines.
+		if roleApp, _ := appauth.AppRoleFor(role, s.deployed); roleApp == app {
 			identities[role] = own
-		default:
+		} else {
 			others = append(others, role)
 		}
 	}

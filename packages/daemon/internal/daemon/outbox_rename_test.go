@@ -208,8 +208,8 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 
 // A role the deployment defines commits as the bot of the App its github_app setting names: the
 // checker, set to implement, commits as the implement App's bot and the critic, which names
-// review, as the review App's. A role nothing defines gets no identity: the mint is refused before
-// any lease is asked for.
+// review, as the review App's. A role nothing defines gets no identity: its identity is
+// appauth.ErrRoleNotDefined.
 func TestTheGitIdentityOfADeploymentRoleIsItsAppsBot(t *testing.T) {
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")

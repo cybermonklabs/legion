@@ -1,10 +1,9 @@
 kind: Fixed
 body: |-
-  The tmux runtime's refresh of a pane's GitHub credential passes over a pane whose role names no
-  App, where it logged `github credential refresh failed` at every tick for the life of the pane.
   A role that is none of Legion's and that the deployment does not define is refused with an
-  error, `the deployment defines no such role`, wherever its App is read, where the daemon
-  panicked; a pod that holds such a role has drifted (`gh_apps`) and is replaced.
+  error, `the deployment defines no such role`, wherever its GitHub App is read, where the daemon
+  panicked. The tmux runtime's refresh of a pane's GitHub credential passes over a pane of such a
+  role without logging a failure, and the pane keeps the gh files its launch wrote.
 time: 2026-11-30T16:05:00Z
 custom:
     Issue: pr6516
