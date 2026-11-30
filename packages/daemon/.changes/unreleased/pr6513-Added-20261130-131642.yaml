@@ -5,9 +5,16 @@ body: |-
   digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits,
   so a name such as `checker2025` or `codereviewer2` is refused. `role_types` adds types to
   Legion's five.
-  `worker_backends` takes such a role, and `legion config check` prints one line for each.
+  `worker_backends` takes such a role, and `legion config check` prints one line for each, which
+  shows the role's `model` by its key where the model holds a token's run, as the state's
+  `settings` do. Boot, `legion config check` and `legion probe-boot` refuse a role whose
+  `prompt_file` is missing, unreadable or empty, as they refuse a hook's. The loader refuses a
+  `model` that begins with `-` or holds white space or a control character, by its key alone, since
+  a model is one argument of the agent's command line.
   `worker_stall_backstop_hours` takes a role of `roles` as `worker_backends` does, and the loader
-  refuses that role's bound below its own stall ladder as it refuses one of Legion's roles.
+  refuses that role's bound below its own stall ladder as it refuses one of Legion's roles. The
+  refusal of a role Claude Code does not run names each role of the deployment beside the phase
+  workers it runs.
 time: 2026-11-30T13:16:42Z
 custom:
     Issue: pr6513

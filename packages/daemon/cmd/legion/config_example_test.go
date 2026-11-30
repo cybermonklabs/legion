@@ -574,7 +574,7 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 }
 
 // A role the deployment defines in `roles` gets one line of `legion config check` after
-// the projects' lines: its type, its model, the GitHub App it works as (the review App, since the
+// the projects' lines: its type, its model, the GitHub App it names (the review App, since the
 // file names none) and its prompt file as the loader resolved it beside the file.
 func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
@@ -597,9 +597,9 @@ func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// A role whose prompt file the daemon cannot read refuses its start (config.Load), so the check
-// of the file refuses it too, naming the key and the path, rather than pass a file the start then
-// refuses.
+// A role whose prompt file boot cannot read refuses boot (daemon.CheckStart's readBoot, which
+// reads it as it reads a hook's), so the check of the file refuses it too, naming the key and the
+// path, rather than pass a file the start then refuses.
 func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
@@ -610,8 +610,39 @@ func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "legion config check: roles.checker.prompt_file " + prompt + " cannot be read: "
-	if code != 1 || out.String() != "" || !strings.HasPrefix(errb.String(), want) {
-		t.Fatalf("legion config check with no prompt file = %d, stdout %q, stderr %q; want 1 and a refusal starting %q", code, out.String(), errb.String(), want)
+	want := "legion config check: roles.checker.prompt_file " + prompt + " could not be read: open " + prompt + ": no such file or directory\n"
+	if code != 1 || out.String() != "" || errb.String() != want {
+		t.Fatalf("legion config check with no prompt file = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
+	}
+}
+
+// A role's model is any string to the loader, so the check's line shows it as written only where
+// it holds no token's run, and names the key `roles.<name>.model` in its place otherwise
+// (config.Role.ModelShown): neither stream holds an 8-character piece of a token pasted there. The
+// token is made up, and joined so that no scanner of this file reads one.
+func TestCheckConfigNamesATokenShapedRoleModelByItsKey(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
+	pasted := "sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0"
+	config := stageShippedExample(t, func(example string) string {
+		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: " + pasted + "}}\n"
+	})
+	prompt := filepath.Join(filepath.Dir(config), "checker.md")
+	if err := os.WriteFile(prompt, []byte("You check the change.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
+	roleLine := "roles.checker: type testing, model roles.checker.model, App review, prompt " + prompt + "\n"
+	want := strings.Replace(shippedExampleCheckOK, projectLines, projectLines+roleLine, 1)
+	if code != 0 || out.String() != want {
+		t.Fatalf("legion config check with a token as a role's model = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+	for i := 0; i+8 <= len(pasted); i++ {
+		if strings.Contains(out.String()+errb.String(), pasted[i:i+8]) {
+			t.Fatalf("legion config check printed %q of the model pasted from a token", pasted[i:i+8])
+		}
 	}
 }
