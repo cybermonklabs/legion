@@ -35,8 +35,8 @@ import (
 // value the two programs read apart. Any other value of DISPATCH_VERDICT_APP_ID refuses startup
 // naming it. Any other value of DISPATCH_REVIEWER_APP_ID is named at WARN and kept as it was set,
 // which matches no App: the Dispatch compose file fills that name from the listener's
-// ENVOY_REVIEWER_APP_ID, a running deployment may hold a value there that is no App id, and
-// refusing it would stop Dispatch at the upgrade.
+// ENVOY_REVIEWER_APP_ID, a running deployment may hold a value there that is not a positive
+// decimal number, and refusing it would stop Dispatch at the upgrade.
 func verdictAppID(env settingValues) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	raw := strings.TrimSpace(env.get(name))

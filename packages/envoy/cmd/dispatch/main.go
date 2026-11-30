@@ -131,8 +131,8 @@ type bootConfig struct {
 	// `architect` check run only from that App and no `legion-verdict` run from any App, and leaves
 	// that App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
 	// means the pass records no verdict check run and every App's completed suite. A
-	// DISPATCH_REVIEWER_APP_ID that is no App id is kept as it was set, which matches no App, so the
-	// pass records as with the setting unset.
+	// DISPATCH_REVIEWER_APP_ID that is not a positive decimal number is kept as it was set, which
+	// matches no App, so the pass records as with the setting unset.
 	VerdictAppID   string
 	IdentityHeader string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience

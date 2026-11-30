@@ -1363,7 +1363,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 				refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 			}
-			// A value of the new name that is no App id is refused also beside a good former one.
+			// A value of the new name that is not a positive decimal number is refused also beside a
+			// good former one.
 			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 			// Its reader: the pass main starts, which records a verdict check only from that App
 			// and leaves that App's own suites out of the record.
