@@ -11,8 +11,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -201,7 +205,9 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 // a fake clock (gcp.Options.Clock): a read that fails lets the sign-in return with the clock
 // unmoved, and a read that hangs ends at the one bound the code arms for it, which the row moves
 // the clock to only once the stub's `gcloud config list` runs, the bound is armed and the sign-in
-// has not returned. Nothing is left armed once the sign-in has returned.
+// has not returned. In `hang` mode the row, which runs gcloud through a runner that keeps how each
+// run ended, requires that the bound killed `config list` and that the run did not end by itself.
+// Nothing is left armed once the sign-in has returned.
 func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv).
 	// settingsDeadline is the bound of the settings read, written here and never read from the code
@@ -217,11 +223,27 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			opts.GcloudSettingsDeadline = settingsDeadline
 			clk := clocktest.New(start)
 			opts.Clock = clk
+			// runs holds, for each gcloud run, its arguments and how it ended: a nil State where it
+			// never started. Its fields are exported so that %+v prints State through its String
+			// method.
+			var mu sync.Mutex
+			type run struct {
+				Args  string
+				State *os.ProcessState
+			}
+			var runs []run
+			runner := func(cmd *exec.Cmd) error {
+				err := gcptest.Run(cmd)
+				mu.Lock()
+				runs = append(runs, run{Args: strings.Join(cmd.Args[1:], " "), State: cmd.ProcessState})
+				mu.Unlock()
+				return err
+			}
 			var w secretstore.Writer
 			var err error
 			done := make(chan struct{})
 			go func() {
-				w, err = openWriter(t, opts)
+				w, err = gcp.Backend{}.OpenWriter(context.Background(), gcptest.Settings(), secretstore.WriterOptions{Run: runner, Stores: []secretstore.StoreOptions{opts}})
 				close(done)
 			}()
 			// A row that ends before the sign-in returned moves the clock to every bound armed on
@@ -235,6 +257,9 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 					return armed[len(armed)-1], true
 				})
 				testwait.Receive(t, "the sign-in to return once its clock passed every bound armed on it", done)
+				if w != nil {
+					_ = w.Close()
+				}
 			})
 			if mode == "hang" {
 				testwait.Until(t, "the stub's `gcloud config list` to run", func() ([]string, bool) {
@@ -253,6 +278,23 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 				clk.Advance(settingsDeadline)
 			}
 			testwait.Receive(t, "the sign-in whose gcloud settings read "+mode+"s to return", done)
+			if mode == "hang" {
+				// The bound killed `gcloud config list`: a run that ended by itself outlived the
+				// bound, and one with no process state never started.
+				const configList = "config list --format=json"
+				mu.Lock()
+				recorded := slices.Clone(runs)
+				mu.Unlock()
+				i := slices.IndexFunc(recorded, func(r run) bool { return r.Args == configList })
+				switch {
+				case i < 0:
+					t.Fatalf("no `gcloud %s` run ended through the writer's runner after the row moved the clock to the read's %s bound; runs: %+v", configList, settingsDeadline, recorded)
+				case recorded[i].State == nil:
+					t.Fatalf("`gcloud %s` has no process state after the row moved the clock to the read's %s bound: it never started; want it started and killed by that bound (every run: %+v)", configList, settingsDeadline, recorded)
+				case recorded[i].State.Exited():
+					t.Fatalf("`gcloud %s` ended by itself (%s) after the row moved the clock to the read's %s bound; want it killed by that bound (every run: %+v)", configList, recorded[i].State, settingsDeadline, recorded)
+				}
+			}
 			if armed := clk.Armed(); len(armed) != 0 {
 				t.Fatalf("the settings read left %v armed on its clock after the sign-in returned, want none", armed)
 			}
