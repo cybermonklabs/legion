@@ -57,6 +57,9 @@ func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 						continue
 					}
 					conflicts++
+					if _, hasError := line["error"]; hasError || line["conflict"] == nil || line["conflict"] == "" {
+						t.Errorf("a conflict must have conflict text and no error field: %v", line)
+					}
 					if line["counter"] != resource || line[resource+"_used"] != float64(5477) || line[resource+"_limit"] != float64(15000) || line[resource+"_reset"] != answerReset.UTC().Format(time.RFC3339) {
 						t.Errorf("the conflict must carry the raw answer, not the held counter: %v", line)
 					}

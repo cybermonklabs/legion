@@ -61,6 +61,9 @@ type rateInstallation struct {
 	// without resources.graphql.
 	rateLimit int
 	noGraphQL bool
+	// graphQLUsed and graphQLAhead override nonzero values on the rate-limit answer.
+	graphQLUsed  int
+	graphQLAhead time.Duration
 	// permissions is what the list names the installation granted (listedPermissions), and
 	// suspended lists it as suspended.
 	permissions map[string]string
@@ -305,8 +308,15 @@ func (g *rateGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request
 			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 			return
 		}
+		used, graphQLReset := graphQLUsed(installation.id), g.graphQLReset
+		if installation.graphQLUsed != 0 {
+			used = installation.graphQLUsed
+		}
+		if installation.graphQLAhead != 0 {
+			graphQLReset = g.start.Add(installation.graphQLAhead)
+		}
 		graphQL := fmt.Sprintf(`,"graphql":{"limit":%d,"used":%d,"remaining":%d,"reset":%d}`,
-			readingLimit, graphQLUsed(installation.id), readingLimit-graphQLUsed(installation.id), g.graphQLReset.Unix())
+			readingLimit, used, readingLimit-used, graphQLReset.Unix())
 		if installation.noGraphQL {
 			graphQL = ""
 		}
@@ -1522,55 +1532,81 @@ func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.
 
 func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
-	installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
-	github := rateStandIn(t, installation)
-	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
-	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
-	dues, passes := rig.passes(t, 3, func(next int) {
-		changed := installation
-		if next == 2 {
-			changed.coreAhead = 70 * time.Minute
-			changed.workflowsUsed = 5477
-		}
-		github.list("1", changed)
-	})
-	if len(passes) != 3 || len(passes[0]) != 1 || len(passes[1]) != 1 || len(passes[2]) != 1 {
-		t.Fatalf("want one installation in each of three passes: %+v", passes)
-	}
-	checkReadLine(t, github, passes[1][0], installation)
-	conflicts := 0
-	var normal map[string]any
-	for _, text := range strings.Split(strings.TrimSpace(rig.logs.String()), "\n") {
-		var line map[string]any
-		if err := json.Unmarshal([]byte(text), &line); err != nil {
-			t.Fatal(err)
-		}
-		if line["msg"] == githubrate.Msg {
-			normal = line
-		}
-		if line["msg"] != githubrate.ConflictMsg {
-			continue
-		}
-		conflicts++
-		if line["core_used"] != float64(5477) || line["core_limit"] != float64(readingLimit) || line["core_reset"] != github.start.Add(70*time.Minute).UTC().Format(time.RFC3339) {
-			t.Errorf("the conflict must carry the raw counter: %v", line)
-		}
-		for _, field := range []string{"program", "process", "app_id", "owner", "installation_id"} {
-			if normal == nil || line[field] == nil || line[field] == "" || line[field] != normal[field] {
-				t.Errorf("the conflict identity differs from the reading's at %s: conflict %v, reading %v", field, line, normal)
+	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
+		t.Run(resource, func(t *testing.T) {
+			installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
+			rawUsed, rawAhead := 5477, 70*time.Minute
+			passCount, addedCoreCalls := 3, 1
+			if resource == githubrate.GraphQL {
+				installation.coreAhead = 2 * time.Hour
+				rawUsed, rawAhead = 3477, 3*time.Hour
+				passCount, addedCoreCalls = 4, 3
 			}
-		}
-	}
-	if conflicts != 1 {
-		t.Fatalf("got %d conflict diagnostics, want 1: %s", conflicts, rig.logs.String())
-	}
-	checkDueAt(t, "after the conflict", dues[1], github.start.Add(15*time.Minute-githubrate.BeforeReset))
-	last := passes[2][0]
-	checkReadLine(t, github, last, installation)
-	if !last.BeforeReset {
-		t.Errorf("the recovered reading missed the established window's last minute: %+v", last)
-	}
-	if last.CoreOwn["rate_reading"] != passes[0][0].CoreOwn["rate_reading"]+1 {
-		t.Errorf("the conflicting response changed the own counts: first %v, last %v", passes[0][0].CoreOwn, last.CoreOwn)
+			github := rateStandIn(t, installation)
+			heldReset := github.coreReset(installation)
+			if resource == githubrate.GraphQL {
+				heldReset = github.graphQLReset
+			}
+			app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+			rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+			dues, passes := rig.passes(t, passCount, func(next int) {
+				changed := installation
+				if next == 2 {
+					if resource == githubrate.Core {
+						changed.coreAhead, changed.workflowsUsed = rawAhead, rawUsed
+					} else {
+						changed.graphQLAhead, changed.graphQLUsed = rawAhead, rawUsed
+					}
+				}
+				github.list("1", changed)
+			})
+			if len(passes) != passCount {
+				t.Fatalf("got %d passes, want %d: %+v", len(passes), passCount, passes)
+			}
+			for _, pass := range passes {
+				if len(pass) != 1 {
+					t.Fatalf("want one installation in each pass: %+v", passes)
+				}
+			}
+			checkReadLine(t, github, passes[1][0], installation)
+			conflicts := 0
+			var normal map[string]any
+			for _, text := range strings.Split(strings.TrimSpace(rig.logs.String()), "\n") {
+				var line map[string]any
+				if err := json.Unmarshal([]byte(text), &line); err != nil {
+					t.Fatal(err)
+				}
+				if line["msg"] == githubrate.Msg {
+					normal = line
+				}
+				if line["msg"] != githubrate.ConflictMsg {
+					continue
+				}
+				conflicts++
+				if _, hasError := line["error"]; hasError || line["conflict"] == nil || line["conflict"] == "" {
+					t.Errorf("a conflict must have conflict text and no error field: %v", line)
+				}
+				if line["counter"] != resource || line[resource+"_used"] != float64(rawUsed) || line[resource+"_limit"] != float64(readingLimit) || line[resource+"_reset"] != github.start.Add(rawAhead).UTC().Format(time.RFC3339) {
+					t.Errorf("the conflict must carry the raw counter: %v", line)
+				}
+				for _, field := range []string{"program", "process", "app_id", "owner", "installation_id"} {
+					if normal == nil || line[field] == nil || line[field] == "" || line[field] != normal[field] {
+						t.Errorf("the conflict identity differs from the reading's at %s: conflict %v, reading %v", field, line, normal)
+					}
+				}
+			}
+			if conflicts != 1 {
+				t.Fatalf("got %d conflict diagnostics, want 1: %s", conflicts, rig.logs.String())
+			}
+			checkDueAt(t, "the last pass", dues[passCount-2], heldReset.Add(-githubrate.BeforeReset))
+			last := passes[passCount-1][0]
+			checkReadLine(t, github, last, installation)
+			if !last.BeforeReset {
+				t.Errorf("the recovered reading missed the established window's last minute: %+v", last)
+			}
+			if last.CoreOwn["rate_reading"] != passes[0][0].CoreOwn["rate_reading"]+addedCoreCalls {
+				t.Errorf("the conflicting response changed the own counts: first %v, last %v", passes[0][0].CoreOwn, last.CoreOwn)
+			}
+		})
 	}
 }

@@ -3,7 +3,7 @@ body: |-
   Keep idle GitHub rate answers from starting or moving installation windows. Bound reset drift
   to five minutes from the window's first reset, preserve the largest used count and own calls,
   and log non-idle conflicts with their raw counters and installation identity while keeping the
-  normal reading.
+  normal reading. Conflict diagnostics carry their reason in `conflict`, not `error`.
 time: 2026-11-30T17:08:10.000000000Z
 custom:
   Issue: github-rate-window

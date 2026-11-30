@@ -272,9 +272,10 @@ accepts non-idle resets within five minutes of its first reset, so its stored ex
 beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
 non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
 It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
-and the reading's `program`, `process`, `app_id`, `owner` and `installation_id`. Include those raw
-used counts in an owner's hourly peak, even when the normal reading keeps lower held counters
-without an error. A new window starts only after the stored reset passes.
+and the reading's `program`, `process`, `app_id`, `owner` and `installation_id`. The reason is
+in `conflict`, not an `error` field. Include those raw used counts in an owner's hourly peak,
+even when the normal reading keeps lower held counters without an error. A new window starts
+only after the stored reset passes.
 The own counts include idle answers in the live window but exclude conflicting non-idle answers.
 They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
 nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a

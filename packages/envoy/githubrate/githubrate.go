@@ -398,7 +398,7 @@ func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *
 		slog.Int(resource+"_used", answer.Used),
 		slog.Int(resource+"_limit", answer.Limit),
 		slog.String(resource+"_reset", answer.Reset.UTC().Format(time.RFC3339)),
-		slog.String("error", conflict.Error()))
+		slog.String("conflict", conflict.Error()))
 }
 
 // bearer is the token an Authorization header carries under the two schemes GitHub reads an
