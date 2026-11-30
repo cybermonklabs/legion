@@ -868,45 +868,66 @@ func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	}
 }
 
+// ghUpdateNotice is the line gh prints on standard error when a newer gh is out: a line of gh's
+// own, which is no answer of GitHub's.
+const ghUpdateNotice = "A new release of gh is available: 2.98.0 → 2.99.0"
+
 // A bound the caller's deadline shortened that stops a gh after GitHub's status line reached it
 // sends the read on to curl; where curl's TLS handshake then times out and ls-remote cannot
 // resolve github.com, the call is refused within the caller's deadline. The refusal says that the
 // bound stopped gh's read after GitHub answered, with GitHub's status line, and then what curl and
-// ls-remote said; it never says that gh could not reach GitHub, which gh did. The guard's whole
-// bound (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of
-// 9 s stops gh, 3 s in, and curl and git each run once.
+// ls-remote said; it never says that gh could not reach GitHub, which gh did. The status line is
+// GitHub's whether gh printed it first or printed a line of its own before it, here
+// ghUpdateNotice on standard error, which the guard reads in one stream with gh's standard output:
+// that line is never quoted as GitHub's answer. The guard's whole bound (ghReadBound) is a minute
+// here, so only the caller's deadline of 12 s less a reserve of 9 s stops gh, 3 s in, and curl and
+// git each run once.
 func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
-	shorten(t, &ghReadBound, time.Minute)
-	shorten(t, &curlReserve, 9*time.Second)
-	caller := 12 * time.Second
-	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n",
-		noGraphQL, curlTimesOut, cannotConnect)
-	ctx, cancel := context.WithTimeout(context.Background(), caller)
-	t.Cleanup(cancel)
-	began := time.Now()
-	visibility, err := rig.guard.Visibility(ctx, theRepo)
-	if took := time.Since(began); took >= caller {
-		t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), caller)
-	}
-	if err == nil {
-		t.Fatalf("read %q, want the call refused", visibility)
-	}
-	t.Logf("the refusal: %s", err)
-	for _, want := range []string{
-		"gh's read was stopped by its bound after GitHub answered (HTTP/2.0 200 OK): gh ran ",
-		"curl could not reach GitHub: exit 28: curl: (28) SSL connection timeout",
-		"git ls-remote could not answer",
-		"Could not resolve host",
+	answers := "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n"
+	for _, tc := range []struct {
+		name string
+		// rest is what the stand-in gh's REST read does.
+		rest string
+	}{
+		{name: "gh printed GitHub's status line first", rest: answers},
+		{name: "gh printed a line of its own before GitHub's status line", rest: printsToStderr(ghUpdateNotice) + answers},
 	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the failure %q does not say %q", err, want)
-		}
-	}
-	if unreached := "gh could not reach GitHub"; strings.Contains(err.Error(), unreached) {
-		t.Errorf("the failure %q says %q, but GitHub answered gh", err, unreached)
-	}
-	if _, _, curl, git := rig.runs(t); curl != 1 || git != 1 {
-		t.Errorf("curl ran %d times and git %d, want each once", curl, git)
+		t.Run(tc.name, func(t *testing.T) {
+			shorten(t, &ghReadBound, time.Minute)
+			shorten(t, &curlReserve, 9*time.Second)
+			caller := 12 * time.Second
+			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, cannotConnect)
+			ctx, cancel := context.WithTimeout(context.Background(), caller)
+			t.Cleanup(cancel)
+			began := time.Now()
+			visibility, err := rig.guard.Visibility(ctx, theRepo)
+			if took := time.Since(began); took >= caller {
+				t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), caller)
+			}
+			if err == nil {
+				t.Fatalf("read %q, want the call refused", visibility)
+			}
+			t.Logf("the refusal: %s", err)
+			for _, want := range []string{
+				"gh's read was stopped by its bound after GitHub answered (HTTP/2.0 200 OK): gh ran ",
+				"curl could not reach GitHub: exit 28: curl: (28) SSL connection timeout",
+				"git ls-remote could not answer",
+				"Could not resolve host",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the failure %q does not say %q", err, want)
+				}
+			}
+			if unreached := "gh could not reach GitHub"; strings.Contains(err.Error(), unreached) {
+				t.Errorf("the failure %q says %q, but GitHub answered gh", err, unreached)
+			}
+			if notice := "answered (A new release"; strings.Contains(err.Error(), notice) {
+				t.Errorf("the failure %q quotes gh's own line as GitHub's answer (%q)", err, notice)
+			}
+			if _, _, curl, git := rig.runs(t); curl != 1 || git != 1 {
+				t.Errorf("curl ran %d times and git %d, want each once", curl, git)
+			}
+		})
 	}
 }
 

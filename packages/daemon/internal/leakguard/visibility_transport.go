@@ -46,7 +46,7 @@ func (e *transportError) Error() string {
 // (ghStoppedByItsBound). GitHub answered, so it is no transportError, but that bound leaves
 // curlReserve of the caller's bound, so the read goes on to curl as it does after a
 // *transportError (Guard.readWithoutGh). stop is the stop's own words (stoppedError), and status
-// is the first line gh printed, which is GitHub's status line where gh printed nothing before it.
+// is GitHub's status line (statusLine), whatever gh printed before it.
 type stoppedAfterAnswerError struct {
 	stop, status string
 }
@@ -188,22 +188,23 @@ func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) 
 // words and, where gh printed anything, the first line of it. Where gh printed GitHub's status
 // line, it is nil at the whole bound, so a gh that heard GitHub and then ran until ghReadBound
 // itself stopped it stays the error it is too; at a bound the caller's deadline shortened it is a
-// *stoppedAfterAnswerError, which carries the stop's own words and the first line gh printed: for
-// a gh that printed nothing before GitHub's status line, that line and none of the headers after
-// it. Each text is one line.
+// *stoppedAfterAnswerError, which carries the stop's own words and GitHub's status line
+// (statusLine): that line alone, with none of the headers after it and nothing gh printed before
+// it, such as a warning on standard error. Each text is one line.
 func ghStoppedByItsBound(ctx context.Context, err error, printed string, whole bool) error {
 	stopped, own := stoppedByItsOwnBound(ctx, err)
 	if !own {
 		return nil
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(printed), "\n")
-	line = strings.TrimSpace(line)
 	if httpStatus, _ := responseHeaders(printed); httpStatus != 0 {
 		if whole {
 			return nil
 		}
-		return &stoppedAfterAnswerError{stop: stopped.Error(), status: line}
+		status, _, _ := statusLine(printed)
+		return &stoppedAfterAnswerError{stop: stopped.Error(), status: status}
 	}
+	line, _, _ := strings.Cut(strings.TrimSpace(printed), "\n")
+	line = strings.TrimSpace(line)
 	message := stopped.Error()
 	if line != "" {
 		message += ": " + line

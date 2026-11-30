@@ -1086,47 +1086,54 @@ func rateLimitFrom(printed string) *rateLimitError {
 	return &rateLimitError{}
 }
 
-func responseHeaders(printed string) (int, map[string]string) {
+// statusLine is GitHub's status line in printed, what a read with --include printed, and the
+// lines after it, each CRLF read as one line break: the first line that begins `HTTP/`, with the
+// space around it trimmed, a carriage return included, wherever it comes in printed. So no line
+// printed before it, such as a warning gh printed on standard error, is read as GitHub's. ok is
+// false where no line begins so.
+func statusLine(printed string) (line string, rest []string, ok bool) {
 	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "HTTP/") {
-			continue
+	for i := range lines {
+		if strings.HasPrefix(lines[i], "HTTP/") {
+			return strings.TrimSpace(lines[i]), lines[i+1:], true
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0, nil
-		}
-		status, err := strconv.Atoi(fields[1])
-		if err != nil {
-			return 0, nil
-		}
-		headers := map[string]string{}
-		for _, line := range lines[i+1:] {
-			if line == "" {
-				break
-			}
-			name, value, found := strings.Cut(line, ":")
-			if found {
-				headers[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
-			}
-		}
-		return status, headers
 	}
-	return 0, map[string]string{}
+	return "", nil, false
+}
+
+func responseHeaders(printed string) (int, map[string]string) {
+	line, rest, ok := statusLine(printed)
+	if !ok {
+		return 0, map[string]string{}
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return 0, nil
+	}
+	status, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, nil
+	}
+	headers := map[string]string{}
+	for _, line := range rest {
+		if line == "" {
+			break
+		}
+		name, value, found := strings.Cut(line, ":")
+		if found {
+			headers[strings.ToLower(strings.TrimSpace(name))] = strings.TrimSpace(value)
+		}
+	}
+	return status, headers
 }
 
 func visibilityBody(printed string) string {
-	lines := strings.Split(strings.ReplaceAll(printed, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "HTTP/") {
-			continue
-		}
-		for j := i + 1; j < len(lines); j++ {
-			if lines[j] == "" {
-				return strings.Join(lines[j+1:], "\n")
+	if _, rest, ok := statusLine(printed); ok {
+		for i, line := range rest {
+			if line == "" {
+				return strings.Join(rest[i+1:], "\n")
 			}
 		}
-		break
 	}
 	return printed
 }
