@@ -56,7 +56,7 @@ For outside-daemon PRs, use opening-a-pr before you push and open the PR, and la
   Opening non-draft or first marking ready starts the watch, not permission to enable auto-merge.
 
 - From GitHub, read the full published SHA (the head), required review rule and target-branch `CODEOWNERS`.
-  Missing local `CODEOWNERS` does not remove a required review.
+  Missing local `CODEOWNERS` removes no required review; a rule, review list or `CODEOWNERS` you could not read from GitHub leaves the head unqualified.
   A head qualifies under approval rules when every approval that rule or the repository's reviewer-ownership policy (who must review) counts, including code-owner approval, is `APPROVED` at this head from a login other than the author.
   Under a required head-bound verdict check, require that check's success at this head and any separately required ownership approval there.
   Neither case qualifies with a standing `CHANGES_REQUESTED` at this head.
@@ -64,7 +64,7 @@ For outside-daemon PRs, use opening-a-pr before you push and open the PR, and la
 
 - Do not enable auto-merge while proof is missing, findings are unresolved or an expected review is absent when rules could allow merging without it.
   Require a running owner able to disable/dequeue and a background job that alerts it when the published head changes.
-  In the same turn (response containing your tool calls) that you receive or read the last result needed to qualify this head, run `gh pr merge NUMBER --repo OWNER/REPO --auto --squash --match-head-commit FULL_COMMIT_SHA`, even with other required checks pending.
+  In the same turn (response containing your tool calls) that you receive or read the last result needed to qualify this head, run `gh pr merge NUMBER --repo OWNER/REPO --auto --squash --match-head-commit FULL_COMMIT_SHA`, even with other required checks pending, but not with one failed.
   Do not auto-merge database migrations without a merge-time migration check.
 
 - Before every push to the open PR by you or your delegate, run `gh pr merge NUMBER --repo OWNER/REPO --disable-auto` in that push's turn.
