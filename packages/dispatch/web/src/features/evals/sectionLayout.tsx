@@ -8,6 +8,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { BoxLayout, Controls } from "./sectionSizes";
 import {
   layoutUnit,
@@ -139,11 +140,6 @@ function readControls(column: HTMLElement): Controls {
   }
 }
 
-/** The viewport widths at which the page's style sheet sets its floor on every control
- *  (`styles.css`, `@media (max-width: 1279px)`): the viewport crossing it is what can change the
- *  controls' sizes (`readControls`), besides the root's font size and the fonts. */
-export const CONTROL_FLOOR_QUERY = "(max-width: 1279px)";
-
 /** What the page's style gives the boxes of a column: the root's font size, its parts' faces
  *  (`measuredIn`) and its controls' sizes (`readControls`). */
 interface ColumnStyle {
@@ -166,14 +162,15 @@ function rootRem(): number {
  * at the first reading, and again only where one of them can have changed: when the document's
  * fonts finish loading (`loadingdone`: a face that arrives draws the same family's words at
  * other widths, and a family the page then names is read anew), when the viewport crosses the
- * sheet's floor on its controls (`CONTROL_FLOOR_QUERY`), or when a new width comes with a new
- * root font size. A notice at the width already read reads nothing and draws nothing: the
- * observer reports the column's every change of size, its height too, which grows as each of
- * the tab's views lands. Each reading of the style makes a new text layout, whose measures are
- * remembered for every box at that width, and draws the boxes again; a new width alone keeps the
- * style's layout. A reading after the first draws the boxes again in the same task (`flushSync`),
- * so the frame that lays the column out at its new width or in its new face paints them at their
- * new heights.
+ * style sheet's floor on every control (`styles.css`'s `@media (max-width: 1279px)`, the shell's
+ * `COMPACT_VIEWPORT_QUERY`: below Tailwind's `xl`), which can change the controls' sizes, or
+ * when a new width comes with a new root font size. A notice at the width already read reads
+ * nothing and draws nothing: the observer reports the column's every change of size, its height
+ * too, which grows as each of the tab's views lands. Each reading of the style makes a new text
+ * layout, whose measures are remembered for every box at that width, and draws the boxes again; a
+ * new width alone keeps the style's layout. A reading after the first draws the boxes again in
+ * the same task (`flushSync`), so the frame that lays the column out at its new width or in its
+ * new face paints them at their new heights.
  */
 export function SectionColumn({
   children,
@@ -214,7 +211,9 @@ export function SectionColumn({
     const fonts = "fonts" in document ? document.fonts : undefined;
     fonts?.addEventListener("loadingdone", styleChanged);
     const floor =
-      typeof window.matchMedia === "function" ? window.matchMedia(CONTROL_FLOOR_QUERY) : undefined;
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(COMPACT_VIEWPORT_QUERY)
+        : undefined;
     floor?.addEventListener("change", styleChanged);
     const observer =
       typeof ResizeObserver === "undefined"

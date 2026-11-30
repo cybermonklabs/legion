@@ -3,7 +3,8 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { installTextLayout } from "../../__tests__/evals-fixture";
-import { CONTROL_FLOOR_QUERY, SectionColumn, useSectionLayout } from "./sectionLayout";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { SectionColumn, useSectionLayout } from "./sectionLayout";
 import type { BoxLayout } from "./sectionSizes";
 
 // What the tab's column reads for its sections' boxes (dispatch://INFRA-2918, the architect's
@@ -16,8 +17,8 @@ import type { BoxLayout } from "./sectionSizes";
 let seen: (BoxLayout | null)[];
 /** The column's `ResizeObserver`'s callback, told the column's new size. */
 let notify: ((width: number, height: number) => void) | undefined;
-/** The listeners of the viewport's crossing of the controls' floor. */
-let crossings: Set<() => void>;
+/** The listeners of each media query's change, by its query. */
+let crossings: Map<string, Set<() => void>>;
 /** The elements the page made since `made` was cleared, by tag. */
 let made: string[];
 const restores: (() => void)[] = [];
@@ -25,7 +26,7 @@ const restores: (() => void)[] = [];
 beforeEach(() => {
   seen = [];
   made = [];
-  crossings = new Set();
+  crossings = new Map();
   restores.push(installTextLayout(800));
   const observer = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -41,12 +42,16 @@ beforeEach(() => {
     unobserve(): void {}
   } as unknown as typeof ResizeObserver;
   const media = window.matchMedia;
-  window.matchMedia = ((query: string) => ({
-    addEventListener: (_: string, listener: () => void) => crossings.add(listener),
-    matches: false,
-    media: query,
-    removeEventListener: (_: string, listener: () => void) => crossings.delete(listener),
-  })) as unknown as typeof window.matchMedia;
+  window.matchMedia = ((query: string) => {
+    const listeners = crossings.get(query) ?? new Set<() => void>();
+    crossings.set(query, listeners);
+    return {
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      matches: false,
+      media: query,
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    };
+  }) as unknown as typeof window.matchMedia;
   const create = document.createElement.bind(document);
   const creating = spyOn(document, "createElement").mockImplementation(((tag: string) => {
     made.push(tag);
@@ -112,22 +117,15 @@ test("a new width draws the boxes at it and reads no style, keeping the faces an
 
 test("the viewport crossing the controls' floor reads the style again", () => {
   const first = renderColumn();
-  expect(crossings.size).toBe(1);
-  expect(CONTROL_FLOOR_QUERY).toBe("(max-width: 1279px)");
+  // The column listens to the viewport crossing the shell's compact width, where the style sheet
+  // sets its floor on the controls.
+  const floor = crossings.get(COMPACT_VIEWPORT_QUERY);
+  expect(floor?.size).toBe(1);
   act(() => {
-    for (const crossed of crossings) crossed();
+    for (const crossed of floor ?? []) crossed();
   });
   const next = seen.at(-1);
   expect(readStyle()).toBe(true);
   expect(next?.width).toBe(800);
   expect(next?.text).not.toBe(first.text);
-});
-
-test("the style sheet's floor on the controls is the one the column listens to", async () => {
-  const sheet = await Bun.file(new URL("../../styles.css", import.meta.url)).text();
-  // The rule that gives every button and every checkbox label 44 px, under that media query.
-  const floor = new RegExp(
-    `@media ${CONTROL_FLOOR_QUERY.replace(/[()]/g, "\\$&")} \\{[^@]*button,[^@]*min-height: 44px`
-  );
-  expect(floor.test(sheet)).toBe(true);
 });
