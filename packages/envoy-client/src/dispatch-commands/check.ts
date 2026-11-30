@@ -8,6 +8,7 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { LegionInstant } from "@legion/contracts/legion-api";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { z } from "zod";
@@ -180,6 +181,17 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
         normalizeUUID(askIdOf(ask)) === undefined
       ) {
         problems.push(answerAskIdProblem);
+      }
+      const editedAt = optionalString(args, "edited_at");
+      if (
+        tool === "dispatch_answer" &&
+        editedAt !== undefined &&
+        editedAt !== "null" &&
+        !LegionInstant.safeParse(editedAt).success
+      ) {
+        problems.push(
+          "--edited-at must be an RFC 3339 timestamp with seconds, or the literal null."
+        );
       }
       // dispatch_follow and dispatch_unfollow name a comment thread by any comment of it instead
       // of an ask.

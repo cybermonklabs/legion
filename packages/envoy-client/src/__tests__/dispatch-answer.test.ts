@@ -295,6 +295,35 @@ describe("dispatch answer", () => {
     expect(requests).toEqual([]);
   });
 
+  for (const editedAt of ["", "yesterday", "2026-11-28T10:00Z", "2026-11-31T10:00:00Z"]) {
+    for (const operand of ["--edited-at", "--edited-at-file"]) {
+      test(`${operand} ${JSON.stringify(editedAt)} is a usage error before any request`, async () => {
+        const { code, stdout } = await run(
+          [
+            "answer",
+            "--ask",
+            ASK_ID,
+            "--option",
+            "Ship",
+            operand,
+            operand.endsWith("-file") ? "-" : editedAt,
+          ],
+          {},
+          editedAt
+        );
+
+        expect(code, stdout).toBe(2);
+        expect(stdout).toStartWith("dispatch answer was not called:");
+        expect(stdout).toContain("--edited-at");
+        expect(stdout).toContain("RFC 3339");
+        expect(stdout).toContain("literal null");
+        expect(requests).toEqual([]);
+        expect(stored.state).toBe("open");
+        expect(stored.answer).toBeNull();
+      });
+    }
+  }
+
   for (const reviewed of [EDITED_AT, "null"]) {
     test(`--edited-at ${reviewed} refuses an edit before the command reads the ask, keeping it unanswered`, async () => {
       stored = { ...question(), edited_at: "2026-11-29T06:59:00Z" };
@@ -341,7 +370,12 @@ describe("dispatch answer", () => {
     expect(posted()[0]?.body).toMatchObject({ expected_edited_at: EDITED_AT });
   });
 
-  for (const reviewed of [EDITED_AT, "null"]) {
+  for (const reviewed of [
+    EDITED_AT,
+    "null",
+    "2026-11-28T10:00:00.123456789Z",
+    "2026-11-28T12:00:00+02:00",
+  ]) {
     test(`--edited-at ${reviewed} answers an unchanged judged revision`, async () => {
       stored = { ...question(), edited_at: reviewed === "null" ? null : reviewed };
       const result = await run([
@@ -357,7 +391,7 @@ describe("dispatch answer", () => {
       expect(result.code, result.stdout).toBe(0);
       expect(stored.state).toBe("answered");
       expect(posted()[0]?.body).toMatchObject({
-        expected_edited_at: reviewed === "null" ? null : EDITED_AT,
+        expected_edited_at: reviewed === "null" ? null : reviewed,
       });
     });
   }
