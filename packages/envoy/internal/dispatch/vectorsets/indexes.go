@@ -103,6 +103,17 @@ func indexed(ctx context.Context, q querier, indexes []Index) (map[string]bool, 
 	return states, nil
 }
 
+// allStand reports whether states, as indexed reads them, holds every one of indexes valid and
+// ready.
+func allStand(indexes []Index, states map[string]bool) bool {
+	for _, index := range indexes {
+		if !states[index.Name] {
+			return false
+		}
+	}
+	return true
+}
+
 // Indexed reports whether pg_index holds every index of IndexStatements(set) valid and ready. It
 // reads the catalog each time and no stored flag, so a set whose rows came from a restore, whose
 // indexes no build has made yet, is not indexed. The embeddings store's set, whose indexes its
@@ -113,12 +124,29 @@ func Indexed(ctx context.Context, database *store.Store, set Set) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("read whether the indexes of %s stand: %w", set, err)
 	}
-	for _, index := range indexes {
-		if !states[index.Name] {
-			return false, nil
-		}
+	return allStand(indexes, states), nil
+}
+
+// IndexNames is the name of each index of IndexStatements(set), none for the embeddings store's
+// set, as IndexesStand takes them.
+func IndexNames(set Set) []string {
+	indexes := IndexStatements(set)
+	names := make([]string, len(indexes))
+	for i, index := range indexes {
+		names[i] = index.Name
 	}
-	return true, nil
+	return names
+}
+
+// IndexesStand is a condition of a statement that holds where pg_index holds every index names
+// names valid and ready, read as Indexed reads it: names is a text[] expression of the statement,
+// a parameter bound to IndexNames, and an empty array, the embeddings store's set's, holds. The move
+// (Move) and embedqueue's coverage report read it in the statement they read the counts with, so
+// both read the catalog each time, as Indexed does.
+func IndexesStand(names string) string {
+	return `((select count(*) from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid
+		where i.indrelid = pg_catalog.to_regclass('public.embedding_set_rows') and c.relname = any(` + names + `)
+		  and i.indisvalid and i.indisready) = pg_catalog.cardinality(` + names + `))`
 }
 
 // indexBuilderLock is the session advisory lock the index builder holds while it builds

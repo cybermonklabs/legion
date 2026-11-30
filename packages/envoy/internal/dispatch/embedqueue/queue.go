@@ -84,6 +84,12 @@ type Deps struct {
 	// dead_model) the set's compares it with the set's own (setIdentityIs), and a queue whose
 	// embedder is of another identity changes no row of the set.
 	Set vectorsets.Set
+	// Sets is every vector set this process registered (vectorsets.Register), Set among them. The
+	// coverage loop of the queue of the process's current set keeps every set at each recheck
+	// (maintainSets): it builds the indexes a set lacks, marks the owners of a set not yet marked,
+	// and drops each set no process names, this process's own sets being named by it. Nil keeps
+	// nothing, as for a test of one set's queue alone.
+	Sets *vectorsets.Sets
 	// Wake is signalled when a write may have left a row pending: in the server, the shared
 	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
 	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row

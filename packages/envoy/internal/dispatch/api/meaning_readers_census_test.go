@@ -171,6 +171,7 @@ var vectorSetReaders = map[string]map[string]string{
 		"recordIssueSources":           "the embeddings store's set alone: the issue rows whose inputs the coverage pass records in embedding_issue_sources",
 		"repairStaleIssues":            "the embeddings store's set alone: the issue rows whose text is not the issue's text now, which the coverage pass queues again",
 		"repairStaleIssuesStatement":   "the one set of the new store it is rendered for, of embedding_set_rows under its id: the issue rows whose text is not the issue's text now at the set's text version, which the coverage pass of that set queues again",
+		"setCoverageStatement":         "the one set of the new store it is rendered for, of embedding_set_rows under its id: each kind's oldest lacking row of the set, which the coverage route reads beside the set's counts, for the current set or the next one",
 		"settleDeadNothingToEmbed":     "the embeddings store's set alone: the dead rows whose text has nothing to embed, which the coverage pass settles",
 		"settleDeadStatement":          "the one set of the new store it is rendered for, of embedding_set_rows under its id: the dead rows whose text has nothing to embed, which the coverage pass of that set settles",
 	},
@@ -187,6 +188,10 @@ var vectorSetReaders = map[string]map[string]string{
 	},
 	"internal/dispatch/vectorsets/counts.go": {
 		"recountSet": "the one set of the new store it names as $1, of embedding_set_rows: the set's classes, which its recount counts from its rows",
+	},
+	"internal/dispatch/vectorsets/drop.go": {
+		"deleteSetRows":          "the one dropped set of the new store it names as $1, of embedding_set_rows: the next batch of the set's rows, which the drop deletes",
+		"embeddingsStoreToEmpty": "the embeddings store's set alone, of every model: whether the table still holds a row once that set is dropped, which the drop then truncates",
 	},
 	meaningReadersPath + "20261124011834_search_coverage_counts.up.sql": {
 		"search_coverage_issue_refresh":             "the embeddings store's set alone: an issue's row, whose vector, model and dead flag class the issue's coverage state row",

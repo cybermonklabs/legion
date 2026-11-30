@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -25,13 +26,17 @@ import (
 // delta rows not yet folded (coverageRead). This file is what keeps the base: the fold, which moves
 // the delta rows into it every 10 s; the recount, which counts every class from its rows again, so
 // a write that fired no trigger is followed; the fill, which is the recount over counts that hold
-// nothing yet and records that it ended; and the loop that runs them (RunCounts).
+// nothing yet and records that it ended; and the loop that runs them (RunCounts). The counts of each
+// set of the new store (migration 20261130135509_embedding_sets) are kept the same way, by the same
+// fold and the same recount (vectorsets.Fold, vectorsets.RecountIn), and after each fold a process
+// configured with a current and a next set runs the move from the one to the other
+// (vectorsets.Move) in the fold's transaction.
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (countsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a session
-// lock on a pooled connection, so the lock ends with the transaction. So no fold and no recount
-// run at once, in this process or in another one during a roll, and a fold never adds to a base
-// row that a recount is replacing.
+// (vectorsets.CountsLock), as api/issue_rank.go's lockProjectRankAllocation takes its lock, never a
+// session lock on a pooled connection, so the lock ends with the transaction. So no fold and no
+// recount run at once, in this process or in another one during a roll, and a fold never adds to a
+// base row that a recount is replacing.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound
@@ -87,10 +92,6 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 	}
 	return 11*time.Minute - timeout, 0
 }
-
-// countsLock takes the one transaction-scoped advisory lock the fold, the recount and the fill
-// share (pg_advisory_xact_lock), which ends with the transaction that took it.
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
 // sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
@@ -224,9 +225,9 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 
 // countsTransaction runs fn in a transaction of its own whose statements each run under the time
 // left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
-// fill's, the fold's), after taking countsLock when locked. The deadline comes as a value, not
-// from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits when fn
-// answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
+// fill's, the fold's), after taking vectorsets.CountsLock when locked. The deadline comes as a
+// value, not from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits
+// when fn answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
 //
 // The bound and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
@@ -245,7 +246,7 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	}()
 	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
 	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
+		setup, failed = setup+"; "+vectorsets.CountsLock, "bound the statements and take the counts lock"
 	}
 	if _, err := tx.Exec(ctx, setup); err != nil {
 		return fmt.Errorf("%s: %w", failed, err)
@@ -256,18 +257,45 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	return tx.Commit(ctx)
 }
 
-// fold runs one fold (foldDeltas) under the counts lock, within coverageFoldTimeout on d's clock.
+// fold runs one fold under the counts lock, within coverageFoldTimeout on d's clock: the
+// embeddings store's (foldDeltas), then every set of the new store's, which records filled each set
+// that is (vectorsets.Fold), then, for a process configured with a current and a next set (Sets),
+// the move from the one to the other (vectorsets.Move), all in one transaction, so the move reads
+// the counts the fold left. Once that transaction ends it reads the process's sets again
+// (vectorsets.Sets.Reload), a move another process recorded among them: each fold is one tick of
+// that state's reload, beside the notification of a move (vectorsets.Sets.Follow). A failed reload
+// is logged and the next fold reads it again.
 func (d CountsDeps) fold(ctx context.Context) error {
 	c := d.clock()
 	deadline := c.Now().Add(coverageFoldTimeout)
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
-	return countsTransaction(ctx, c, deadline, d.Store, true, func(tx pgx.Tx) error {
+	var moved bool
+	err := countsTransaction(ctx, c, deadline, d.Store, true, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, foldDeltas); err != nil {
 			return fmt.Errorf("fold the coverage counts: %w", err)
 		}
-		return nil
+		if err := vectorsets.Fold(ctx, tx); err != nil {
+			return err
+		}
+		if d.Sets == nil {
+			return nil
+		}
+		var err error
+		moved, err = vectorsets.Move(ctx, tx, d.Sets.State(), d.Sets.CurrentIdentity())
+		return err
 	})
+	if d.Sets == nil {
+		return err
+	}
+	if err == nil && moved {
+		state := d.Sets.State()
+		d.log().Info("dispatch embedqueue: search moved to the next vector set", "from", state.Current.ID, "to", state.Next.ID)
+	}
+	if reloadErr := d.Sets.Reload(ctx); reloadErr != nil && ctx.Err() == nil {
+		d.log().Error("dispatch embedqueue: read the vector sets again after a fold", "error", reloadErr)
+	}
+	return err
 }
 
 // coverageRefreshBatch bounds how many issues one transaction of the refresh refreshes
@@ -364,10 +392,11 @@ func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, datab
 }
 
 // recount counts every class of the coverage counts from its rows again, group by group
-// (recountGroups), beside live writes: a write that commits while it runs keeps its delta row for
-// the next fold, and one that fired no trigger is counted. The whole recount runs under one
-// deadline on d's clock, coverageRecountTimeout (or d.recountBound). It logs when it starts and,
-// with its length on d's clock, when it ends.
+// (recountGroups), and then every live set of the new store's (recountSets), beside live writes: a
+// write that commits while it runs keeps its delta row for the next fold, and one that fired no
+// trigger is counted. The whole recount runs under one deadline on d's clock,
+// coverageRecountTimeout (or d.recountBound). It logs when it starts and, with its length on d's
+// clock, when it ends.
 func (d CountsDeps) recount(ctx context.Context) error {
 	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
 	started := c.Now()
@@ -378,7 +407,31 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	if err := recountGroups(ctx, c, deadline, d.Store, false); err != nil {
 		return err
 	}
+	if err := recountSets(ctx, c, deadline, d.Store); err != nil {
+		return err
+	}
 	d.log().Info("dispatch embedqueue: coverage counts recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
+	return nil
+}
+
+// recountSets counts every class of each live set of the new store from its rows again
+// (vectorsets.RecountIn), each set in a transaction of its own under the counts lock, each
+// statement bound by what is left on c until deadline (countsTransaction), as recountGroups counts
+// each group of the embeddings store's: so a write of a set's rows that fired no trigger is counted
+// on main's schedule too. A set's counts are exact from its creation (migration 20261130135509), so
+// the fill, which fills the embeddings store's counts, counts none.
+func recountSets(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store) error {
+	sets, err := vectorsets.LiveSets(ctx, database)
+	if err != nil {
+		return err
+	}
+	for _, set := range sets {
+		if err := countsTransaction(ctx, c, deadline, database, true, func(tx pgx.Tx) error {
+			return vectorsets.RecountIn(ctx, tx, set)
+		}); err != nil {
+			return fmt.Errorf("recount %s: %w", set, err)
+		}
+	}
 	return nil
 }
 
@@ -421,6 +474,11 @@ type CountsDeps struct {
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). RunCounts takes nothing and writes nothing before.
 	Serving <-chan struct{}
+	// Sets is the vector sets this process registered (vectorsets.Register): after each fold a
+	// process configured with a current and a next set runs the move from the one to the other
+	// (vectorsets.Move), and every fold reads the sets again (vectorsets.Sets.Reload). Nil runs no
+	// move and reads nothing again, as for a test of the embeddings store's counts alone.
+	Sets *vectorsets.Sets
 	// Clock is the time the counts loop reads and waits on: its schedule and its one wait
 	// (CountsDeps.wait), the bounds of the fill, the recount and the fold, and the lengths they
 	// log. clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the

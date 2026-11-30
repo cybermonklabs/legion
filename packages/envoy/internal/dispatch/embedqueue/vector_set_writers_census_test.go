@@ -356,16 +356,18 @@ var vectorSetWriters = map[string]map[string]string{
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatchQuery": "writes the embeddings store's set alone: the boot fill's batch, which labels each row with its owner's project_key",
 	},
+	"internal/dispatch/vectorsets/drop.go": {
+		"deleteSetRows":           "writes one dropped set of the new store alone, under its id: the drop's delete of the set's rows, a batch at a time, once no live process names the set (vectorsets.Drop)",
+		"truncateEmbeddingsStore": "writes the embeddings store's set alone: the drop's truncate of embeddings, once a move from that set is recorded and no live process names it, and once the enqueue functions write nothing to it (vectorsets.Drop)",
+	},
 	writerMigrationsPath + "20261130135509_embedding_sets.up.sql": {
+		"embeddings_enqueue":            "writes the embeddings store's set alone, and nothing once that set is dropped: the enqueue of an issue's whole text, which the two issue triggers call",
 		"embeddings_enqueue_issue":      "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of an issue's insert and of a change to its title, which on a changed title also marks, for every live set of the new store at text version 2, the owners whose context names the title (embedding_windows_owe_issue)",
 		"embeddings_enqueue_issue_spec": "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of a version of an issue's primary document",
+		"embeddings_enqueue_window":     "writes the embeddings store's set alone, and nothing once that set is dropped: the enqueue of one window, which refs' windowsStatement calls",
 		"embedding_set_enqueue":         "writes one set of the new store, the one its caller names: the upsert of one row, which embedding_set_enqueue_issue calls for each live set and embedding_set_enqueue_window for the set its caller names",
 		"embedding_set_enqueue_issue":   "writes every live set of the new store, each at the issue text of its own text version (embedding_issue_text): the issue triggers' send to the new store",
 		"embedding_set_enqueue_window":  "writes the one set of the new store its caller names: the enqueue of one window, which refs' windowsStatement calls for each set owed the owner's windows, at that set's text version",
-	},
-	writerMigrationsPath + "20261109120000_embeddings_project_key.up.sql": {
-		"embeddings_enqueue":        "writes the embeddings store's set alone: the enqueue of an issue's whole text, which the two issue triggers call",
-		"embeddings_enqueue_window": "writes the embeddings store's set alone: the enqueue of one window, which refs' windowsStatement calls",
 	},
 	writerMigrationsPath + "20261110064913_embeddings_project_key_label.up.sql": {
 		"embeddings_label_project_key": "writes the embeddings store's set alone: the function of the before-insert trigger embeddings_project_key_label, which labels each row it inserts with its owner's project_key",

@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -124,6 +125,11 @@ type Deps struct {
 	// embedder, and search answers keyword-only on every request, always setting
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
+	// VectorSets is the vector sets this process registered (vectorsets.Register): the coverage
+	// route counts its current set, its next set and the newest move of search between sets
+	// (embedqueue.SetsCoverage). Nil, for a process or a test that registered none, counts the
+	// embeddings store's set under Embedder's identity, as before any set had a next one.
+	VectorSets *vectorsets.Sets
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
@@ -330,6 +336,8 @@ type DepsInput struct {
 	Docs docs.API
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
+	// VectorSets is the vector sets this process registered; see Deps.VectorSets.
+	VectorSets *vectorsets.Sets
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
@@ -479,6 +487,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		WhoamiOrigins:          input.WhoamiOrigins,
 		Docs:                   input.Docs,
 		Embedder:               input.Embedder,
+		VectorSets:             input.VectorSets,
 		Answerer:               input.Answerer,
 		Envoy:                  envoyClient,
 		Events:                 input.Events,

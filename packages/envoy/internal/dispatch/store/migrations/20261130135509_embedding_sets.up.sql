@@ -21,7 +21,11 @@
 --     text version. dimension is the set's size, 1 to 2,000, the sizes pgvector's HNSW index takes.
 --     marked_at, issues_filled_at and filled_at are the steps of a set's fill and dropped_at its
 --     drop; whether a set's indexes stand is read from pg_index each time (vectorsets.Indexed) and
---     never stored, so a set restored from a night is not read before its indexes exist.
+--     never stored, so a set restored from a night is not read before its indexes exist. named_at
+--     is the last time a process's registration (vectorsets.Register) took the row: a process
+--     records the sets it names (server_processes.vector_set_ids) only when the registry admits
+--     it, later in its boot, and the drop (vectorsets.Drop) keeps a set named so lately, whatever
+--     the registry says yet.
 --   - embedding_set_rows, the rows of every set of the new store: embeddings' queue columns, keyed
 --     by (set_id, kind, id), with no model and no dead_model, since the set fixes the identity, and
 --     an embedding of no fixed size, which each reader and the commit cast to the set's size. The
@@ -29,9 +33,12 @@
 --     embeddings counterpart word for word (embeddings_pending of 0072, embeddings_window_owner of
 --     20261102233630, and the two "since" indexes of 20261124011835 and 20261124011836) and the
 --     counterpart's key led by set_id, less model, which this table has none of. They serve every
---     set. The indexes the meaning arms read are each set's own, built at run time, concurrently,
---     by the index function (vectorsets.IndexStatements), since a set's size is known only when a
---     process names it.
+--     set, as does the coverage route's index of an issue's oldest wait for its vector
+--     (embedding_set_rows_issue_unembedded_since, the window kinds' unembedded_since index's
+--     predicate for the issue), which embeddings has no counterpart of, since the issue's counts
+--     there are search_coverage_issues'. The indexes the meaning arms read are each set's own, built
+--     at run time, concurrently, by the index function (vectorsets.IndexStatements), since a set's
+--     size is known only when a process names it.
 --   - embedding_set_counts and embedding_set_count_deltas, the counts of each set of the new store,
 --     as 20261124011834's search_coverage_counts and search_coverage_deltas are embeddings', of the
 --     classes (set_id, kind, matched, dead): a row is an item when its text has something to embed
@@ -72,7 +79,8 @@
 --     transaction, in the mark order (embedding_windows_owe_owners), so each mark the trigger then
 --     writes is one the transaction holds already and waits for nobody.
 --   - embedding_set_moves, the record of a move of search from one set to the next, at most one for
---     each pair, with the counts it was decided on.
+--     each pair, with the counts it was decided on (vectorsets.Move), which the coverage route
+--     answers as its last_move.
 --   - embedding_rate_limits, one token bucket per embedder identity, beside embeddings_rate_limit
 --     (0078), which keeps serving the identity of the embeddings store, so the build before this
 --     one still draws from it.
@@ -112,6 +120,12 @@
 --     of the new store. A build before this one runs the same triggers, so its issue writes reach
 --     every set while a release rolls. embeddings_enqueue_issue, which 0073's trigger runs on an
 --     update of the title too, then marks a changed title's owners (embedding_windows_owe_issue).
+--   - embeddings_enqueue and embeddings_enqueue_window, 20261109120000's two writers of embeddings,
+--     each its body word for word behind one probe of the catalog: once the embeddings store's set
+--     is dropped (vectorsets.Drop), neither writes a row, so neither the issue triggers, whichever
+--     build's they are, nor refs' window statement put a row in embeddings again, and the table the
+--     drop emptied stays empty. Until then, and with no catalog row of that store, each writes as
+--     20261109120000's does.
 --   - embedding_windows_owe, the trigger on comment_block_state, message_block_state,
 --     ask_block_state and document_block_versions that marks an owner for every live set of the
 --     new store whenever a write sets its windows_owed_at: so every write that owes an owner its
@@ -143,7 +157,9 @@
 --
 -- Every name the new bodies hold is written with its schema, and every function they call with
 -- pg_catalog, as 20261124011834 writes its own: these functions run under the caller's
--- search_path. The two replaced bodies keep 0140's own line, unqualified, for the embeddings store.
+-- search_path. The two replaced trigger bodies keep 0140's own line, unqualified, for the
+-- embeddings store, and the two replaced enqueue bodies keep 20261109120000's statements as they
+-- are.
 --
 -- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
 -- commit, and the alter table takes ACCESS EXCLUSIVE on server_processes: a read of the four state
@@ -180,6 +196,7 @@ create table public.embedding_sets (
   text_version smallint not null check (text_version in (1, 2)),
   dimension integer not null check (dimension between 1 and 2000),
   registered_at timestamptz not null default now(),
+  named_at timestamptz not null default now(),
   marked_at timestamptz,
   issues_filled_at timestamptz,
   filled_at timestamptz,
@@ -219,6 +236,8 @@ create index embedding_set_rows_window_unembedded_since on public.embedding_set_
   where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash);
 create index embedding_set_rows_window_embedded_since on public.embedding_set_rows (set_id, kind, dead, pending_since)
   where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;
+create index embedding_set_rows_issue_unembedded_since on public.embedding_set_rows (set_id, dead, pending_since)
+  where kind = 'issue' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash);
 
 create table public.embedding_set_counts (
   set_id integer not null,
@@ -291,6 +310,67 @@ language sql immutable parallel safe as $$
     when 1 then public.issue_embedding_text(title, spec)
     when 2 then public.embedding_issue_text_at(key, title, spec, public.embedding_issue_spec_runes())
   end
+$$;
+
+-- 20261109120000's embeddings_enqueue, which writes nothing once the embeddings store's set is
+-- dropped: the issue triggers of every build call it.
+create or replace function embeddings_enqueue(p_kind text, p_id text, p_text text) returns void
+language plpgsql as $$
+declare
+  v_hash text := encode(sha256(convert_to(p_text, 'UTF8')), 'hex');
+begin
+  perform 1 from public.embedding_sets s where s.store = 'embeddings' and s.dropped_at is not null;
+  if found then
+    return;
+  end if;
+  insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+  values (p_kind, p_id, p_text, v_hash, embeddings_owner_project_key(p_kind, p_id))
+  on conflict (kind, id) do update
+    set text_snapshot = excluded.text_snapshot,
+        content_hash = excluded.content_hash,
+        project_key = excluded.project_key,
+        attempt_count = 0,
+        confirmed_failures = 0,
+        next_attempt_at = now(),
+        dead = false,
+        dead_model = null,
+        pending_since = now()
+    where embeddings.content_hash is distinct from excluded.content_hash;
+  if found then
+    perform pg_notify('dispatch_embeddings', '');
+  end if;
+end;
+$$;
+
+-- 20261109120000's embeddings_enqueue_window, which writes nothing once the embeddings store's set
+-- is dropped: refs' window statement of every build calls it.
+create or replace function embeddings_enqueue_window(p_kind text, p_id text, p_text text, p_covers text[]) returns void
+language plpgsql as $$
+declare
+  v_hash text := encode(sha256(convert_to(p_text, 'UTF8')), 'hex');
+begin
+  perform 1 from public.embedding_sets s where s.store = 'embeddings' and s.dropped_at is not null;
+  if found then
+    return;
+  end if;
+  insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
+  values (p_kind, p_id, p_text, v_hash, p_covers, embeddings_owner_project_key(p_kind, p_id))
+  on conflict (kind, id) do update
+    set text_snapshot = excluded.text_snapshot,
+        content_hash = excluded.content_hash,
+        covers = excluded.covers,
+        project_key = excluded.project_key,
+        attempt_count = 0,
+        confirmed_failures = 0,
+        next_attempt_at = now(),
+        dead = false,
+        dead_model = null,
+        pending_since = now()
+    where embeddings.content_hash is distinct from excluded.content_hash;
+  if found then
+    perform pg_notify('dispatch_embeddings', '');
+  end if;
+end;
 $$;
 
 -- One row of one set of the new store, written as embeddings_enqueue_window (20261109120000) writes

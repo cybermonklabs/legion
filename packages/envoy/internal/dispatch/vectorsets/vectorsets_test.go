@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
@@ -807,5 +808,309 @@ func TestANextSetAtTextOneAndAnotherSizeIsWindowedForEveryOwnerAndLeavesEmbeddin
 	}
 	if marks := readLines(t, database, `select kind || ' ' || owner_key from embedding_windows_owed`); len(marks) != 0 {
 		t.Errorf("marks %v remain once the window arm has run to the end", marks)
+	}
+}
+
+// relationsScanned is every relation a plan of statement, explained with args, reads.
+func relationsScanned(t *testing.T, database *store.Store, statement string, args ...any) []string {
+	t.Helper()
+	var raw []byte
+	if err := database.Pool.QueryRow(context.Background(), `explain (format json) `+statement, args...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
+	}
+	var relations []string
+	for _, scan := range explaintest.Scans(t, explaintest.OnePlan(t, raw)) {
+		relations = append(relations, scan.Relation)
+	}
+	return relations
+}
+
+// RC4's move reads counts and the catalog alone (dispatch://INFRA-5538's plan, "The move"): the
+// move statement's plan, from the embeddings store's set and from a set of the new store to a next
+// set of the new store, reads no row of embeddings or of embedding_set_rows, whatever their size,
+// so the fold that runs it every 10 s costs what the counts cost. The control is a read of one
+// set's rows, whose plan the same check sees reading embedding_set_rows.
+func TestTheMoveStatementReadsNoRowOfTheSets(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	main := register(t, database, Setup{
+		Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536),
+		Next:    key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024),
+	}).State()
+	moved := register(t, database, Setup{
+		Current: key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024),
+		Next:    key("vertex:us-west1/gemini-embedding-001", itemblocks.TextTwo, 1536),
+	}).State()
+	for _, state := range []*State{main, moved} {
+		statement, args := moveStatement(*state.Current, *state.Next, "azure:example.services.ai.azure.com/embed-v-4-0")
+		relations := relationsScanned(t, database, statement, args...)
+		if len(relations) == 0 {
+			t.Fatalf("the plan of the move from %s reads no relation at all: the check reads nothing", state.Current)
+		}
+		for _, relation := range relations {
+			if relation == "embeddings" || relation == "embedding_set_rows" {
+				t.Errorf("the move from %s to %s reads %s, a store of the sets' rows; it reads %v", state.Current, state.Next, relation, relations)
+			}
+		}
+	}
+	if control := relationsScanned(t, database, `select count(*) from embedding_set_rows where set_id = $1`, moved.Current.ID); !slices.Contains(control, "embedding_set_rows") {
+		t.Fatalf("control: a read of a set's rows reads %v, so the check cannot see a read of embedding_set_rows", control)
+	}
+}
+
+// fold folds the counts of every set of the new store (Fold) in a transaction under CountsLock,
+// as embedqueue's fold does.
+func fold(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(context.Background(), CountsLock); err != nil {
+			return err
+		}
+		return Fold(context.Background(), tx)
+	}); err != nil {
+		t.Fatalf("fold the sets' counts: %v", err)
+	}
+}
+
+// keptClasses is set's counts as a reader sums them, the base rows and the delta rows not yet
+// folded, by "kind matched dead", each class that holds any item.
+func keptClasses(t *testing.T, database *store.Store, set Set) map[string]int64 {
+	t.Helper()
+	return classes(t, database, `
+		select kind || ' ' || matched || ' ' || dead, sum(items)::bigint
+		from (select kind, matched, dead, items from embedding_set_counts where set_id = $1
+		      union all select kind, matched, dead, items from embedding_set_count_deltas where set_id = $1) c
+		group by 1 having sum(items) <> 0`, set.ID)
+}
+
+// countedClasses is set's classes counted from its rows, as the count triggers class a row: an
+// item where its text has something to embed, matched where it holds a vector of its current text.
+func countedClasses(t *testing.T, database *store.Store, set Set) map[string]int64 {
+	t.Helper()
+	return classes(t, database, `
+		select kind || ' ' || coalesce(embedding is not null and embedded_hash = content_hash, false) || ' ' || dead, count(*)
+		from embedding_set_rows where set_id = $1 and text_snapshot ~ '[^[:space:]]'
+		group by 1`, set.ID)
+}
+
+// classes reads statement's rows of (class, items) into a map.
+func classes(t *testing.T, database *store.Store, statement string, args ...any) map[string]int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement, args...)
+	if err != nil {
+		t.Fatalf("read the classes: %v", err)
+	}
+	read := map[string]int64{}
+	var class string
+	var items int64
+	if _, err := pgx.ForEachRow(rows, []any{&class, &items}, func() error { read[class] = items; return nil }); err != nil {
+		t.Fatalf("read the classes: %v", err)
+	}
+	return read
+}
+
+// A set's counts are exact from its creation (migration 20261130135509's statement triggers) and
+// stay exact through every fold (Fold): after 400 writes drawn at random over two sets - new rows,
+// new texts and blank ones, vectors of the current text and of an older one, rows made dead and
+// alive again, and deletes - with a fold after every tenth, each set's counts, the base rows and
+// the delta rows not yet folded, equal its classes counted from its rows. The control is a write
+// with the table's triggers off, as a restore writes: the counts miss it until the set's recount
+// (Recount), after which they equal its rows again.
+func TestTheSetCountsEqualARecountAfterRandomWrites(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	sets := []Set{
+		current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 4)),
+		current(t, database, key("vertex:us-west1/gemini-embedding-001", itemblocks.TextOne, 4)),
+	}
+	kinds := []string{"issue", "document_block", "comment_block", "message_block", "ask_part"}
+	random := rand.New(rand.NewPCG(5538, 4))
+	for write := range 400 {
+		set := sets[random.IntN(len(sets))]
+		kind := kinds[random.IntN(len(kinds))]
+		id := fmt.Sprintf("RND-%d", random.IntN(25))
+		switch random.IntN(6) {
+		case 0, 1:
+			text := fmt.Sprintf("text %d", random.IntN(4))
+			if random.IntN(5) == 0 {
+				text = "  "
+			}
+			mustExec(t, database, `select embedding_set_enqueue($1, $2, $3, $4, null, null)`, set.ID, kind, id, text)
+		case 2:
+			mustExec(t, database, `update embedding_set_rows set embedding = '[1,2,3,4]', embedded_hash = content_hash where set_id = $1 and kind = $2 and id = $3`, set.ID, kind, id)
+		case 3:
+			mustExec(t, database, `update embedding_set_rows set embedded_hash = 'an older text' where set_id = $1 and kind = $2 and id = $3`, set.ID, kind, id)
+		case 4:
+			mustExec(t, database, `update embedding_set_rows set dead = not dead where set_id = $1 and kind = $2 and id = $3`, set.ID, kind, id)
+		case 5:
+			mustExec(t, database, `delete from embedding_set_rows where set_id = $1 and kind = $2 and id = $3`, set.ID, kind, id)
+		}
+		if write%10 == 9 {
+			fold(t, database)
+		}
+	}
+	for _, set := range sets {
+		if kept, counted := keptClasses(t, database, set), countedClasses(t, database, set); !maps.Equal(kept, counted) {
+			t.Errorf("after the random writes the counts of %s are %v, want its rows' %v", set, kept, counted)
+		}
+	}
+
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter table embedding_set_rows disable trigger user`,
+			`insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash) values (` + strconv.FormatInt(sets[0].ID, 10) + `, 'issue', 'UNSEEN-1', 'restored', 'h')`,
+			`alter table embedding_set_rows enable trigger user`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write a row with the triggers off: %v", err)
+	}
+	if kept, counted := keptClasses(t, database, sets[0]), countedClasses(t, database, sets[0]); maps.Equal(kept, counted) {
+		t.Fatalf("control: the counts %v equal the rows' %v after a write no trigger saw, so the comparison cannot fail", kept, counted)
+	}
+	if err := Recount(ctx, database, sets[0]); err != nil {
+		t.Fatalf("recount %s: %v", sets[0], err)
+	}
+	if kept, counted := keptClasses(t, database, sets[0]), countedClasses(t, database, sets[0]); !maps.Equal(kept, counted) {
+		t.Errorf("after the recount the counts of %s are %v, want its rows' %v", sets[0], kept, counted)
+	}
+}
+
+// ageNamed records each of sets named by its last registration longer ago than the drop's grace
+// (namedGrace), as a set its process registered at a boot longer ago than that.
+func ageNamed(t *testing.T, database *store.Store, sets ...Set) {
+	t.Helper()
+	ids := make([]int64, len(sets))
+	for i, set := range sets {
+		ids[i] = set.ID
+	}
+	mustExec(t, database, `update embedding_sets set named_at = now() - make_interval(secs => $2) where id = any($1)`, ids, 2*namedGrace.Seconds())
+}
+
+// drop runs the drop (Drop) with own as this process's own sets.
+func drop(t *testing.T, database *store.Store, own ...int64) {
+	t.Helper()
+	if err := Drop(context.Background(), database, own); err != nil {
+		t.Fatalf("drop the sets no process names: %v", err)
+	}
+}
+
+// isDropped reads whether set's catalog row records its drop, failing the test when the catalog
+// holds no row of it: the drop keeps the row.
+func isDropped(t *testing.T, database *store.Store, set Set) bool {
+	t.Helper()
+	var dropped bool
+	if err := database.Pool.QueryRow(context.Background(), `select dropped_at is not null from embedding_sets where id = $1`, set.ID).Scan(&dropped); err != nil {
+		t.Fatalf("read whether %s is dropped: %v", set, err)
+	}
+	return dropped
+}
+
+// A set of the new store is dropped indexes first: the drop takes them away, concurrently, before
+// its first delete of the set's rows, so no delete maintains them. A test trigger on
+// embedding_set_rows records, at each delete statement, how many of the set's indexes the catalog
+// still holds, and every delete the drop made saw none, where both stood before it. Once the drop
+// ends the set holds no row, no owed mark and no count row, and its catalog row stays, recording
+// the drop.
+func TestANewStoreSetsIndexIsDroppedBeforeItsRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	set := current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024))
+	for i := range 30 {
+		mustExec(t, database, `select embedding_set_enqueue($1, 'issue', $2, 'An issue of the set', null, 'DROP')`, set.ID, fmt.Sprintf("DROP-%d", i+1))
+	}
+	mustExec(t, database, `insert into embedding_windows_owed (set_id, kind, owner_key) values ($1, 'comment_block', 'comment/6b8f0c1e-3a52-4d8e-9a43-2f2d5f8a1c70')`, set.ID)
+	buildIndexes(t, database)
+	if !isIndexed(t, database, set) {
+		t.Fatalf("%s is not indexed before the drop: the test cannot tell its indexes went first", set)
+	}
+	names := "array['" + strings.Join(IndexNames(set), "', '") + "']"
+	mustExec(t, database, `create table test_delete_seen (indexes bigint not null)`)
+	mustExec(t, database, `
+		create function test_delete_seen() returns trigger language plpgsql as $$
+		begin
+		  insert into test_delete_seen select count(*) from pg_class where relname = any(`+names+`);
+		  return null;
+		end $$`)
+	mustExec(t, database, `create trigger test_delete_seen after delete on embedding_set_rows for each statement execute function test_delete_seen()`)
+	ageNamed(t, database, set)
+	drop(t, database)
+
+	if !isDropped(t, database, set) {
+		t.Fatalf("the drop kept %s, which no process names", set)
+	}
+	seen := readLines(t, database, `select indexes::text from test_delete_seen`)
+	if len(seen) == 0 {
+		t.Fatalf("the drop made no delete of the set's rows")
+	}
+	for _, indexes := range seen {
+		if indexes != "0" {
+			t.Errorf("a delete of the set's rows saw %s of its indexes standing (each delete saw %v), want none: the indexes are dropped first", indexes, seen)
+		}
+	}
+	var rows, marks, counts int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from embedding_set_rows where set_id = $1),
+		       (select count(*) from embedding_windows_owed where set_id = $1),
+		       (select count(*) from embedding_set_counts where set_id = $1) + (select count(*) from embedding_set_count_deltas where set_id = $1)`,
+		set.ID).Scan(&rows, &marks, &counts); err != nil {
+		t.Fatalf("read what is left of %s: %v", set, err)
+	}
+	if rows != 0 || marks != 0 || counts != 0 {
+		t.Errorf("the dropped %s keeps %d rows, %d owed marks and %d count rows, want none", set, rows, marks, counts)
+	}
+}
+
+// A process registers its sets early in its boot and names them in server_processes only when the
+// registry admits it, later (dispatch://INFRA-5538, the plan's "Drop"). So the drop keeps a set a
+// registration named within its grace (namedGrace, embedding_sets.named_at), whatever the registry
+// says: a set no live process names is kept while its registration is recent, and dropped once it
+// is not; a registration that takes a set's row again names it anew, and the set is kept through
+// that process's boot; and a live process that names the set keeps it, whenever it was registered.
+func TestASetNamedWithinItsGraceIsKeptByTheDrop(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	unnamed := key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024)
+	set := current(t, database, unnamed)
+	drop(t, database)
+	if isDropped(t, database, set) {
+		t.Fatalf("the drop dropped %s, which a registration named a moment ago", set)
+	}
+
+	ageNamed(t, database, set)
+	if again := current(t, database, unnamed); again.ID != set.ID {
+		t.Fatalf("a second registration of %+v took %s, want %s's own row", *unnamed, again, set)
+	}
+	drop(t, database)
+	if isDropped(t, database, set) {
+		t.Fatalf("the drop dropped %s, whose row a registration took again a moment ago", set)
+	}
+
+	ageNamed(t, database, set)
+	var instance string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, signing_keys, owner_lock_protocol, vector_set_ids)
+		values (gen_random_uuid(), '{fingerprint}', $1, $2) returning instance::text`,
+		store.OwnerLockProtocol, []int64{set.ID}).Scan(&instance); err != nil {
+		t.Fatalf("record a live process naming %s: %v", set, err)
+	}
+	drop(t, database)
+	if isDropped(t, database, set) {
+		t.Fatalf("the drop dropped %s, which a live process names", set)
+	}
+
+	mustExec(t, database, `delete from server_processes where instance = $1::uuid`, instance)
+	drop(t, database)
+	if !isDropped(t, database, set) {
+		t.Errorf("the drop kept %s, which no live process names and no registration named within the grace", set)
+	}
+	if again := current(t, database, unnamed); again.ID == set.ID {
+		t.Errorf("a registration after the drop took the dropped %s again, want a new row", set)
 	}
 }

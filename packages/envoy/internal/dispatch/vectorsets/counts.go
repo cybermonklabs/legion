@@ -11,10 +11,70 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// countsLock is the transaction advisory lock under which the coverage counts are folded and
-// recounted, embedqueue's countsLock word for word: a recount of a set takes it, so no fold adds
-// a delta to a base row the recount is replacing.
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+// CountsLock takes the one transaction-scoped advisory lock (pg_advisory_xact_lock) under which
+// every coverage count is folded and recounted, the embeddings store's (embedqueue's fold, recount
+// and fill) and each set's of the new store (Fold, Recount) alike, which ends with the transaction
+// that took it. So no fold adds a delta to a base row a recount is replacing, and the move (Move),
+// which runs in the fold's transaction, reads the counts no fold or recount is changing.
+const CountsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+
+// foldSetDeltas moves every delta row of a set of the new store that its snapshot sees into the
+// base, as embedqueue's foldDeltas moves the embeddings store's: it deletes them and adds their sums
+// to the base rows of their classes, in one statement, so a reader sees the delta rows or the base
+// they were folded into, never both and never neither. A delta of a transaction that has not
+// committed at its snapshot is not visible to the delete and stays for the next fold.
+const foldSetDeltas = `
+	with moved as (delete from public.embedding_set_count_deltas returning set_id, kind, matched, dead, items)
+	insert into public.embedding_set_counts (set_id, kind, matched, dead, items)
+	select set_id, kind, matched, dead, sum(items)::bigint from moved group by set_id, kind, matched, dead
+	on conflict (set_id, kind, matched, dead) do update set items = embedding_set_counts.items + excluded.items`
+
+// unfilledSets is every live set of the new store not yet filled whose owners are all marked and
+// which holds a row of every issue: the sets Fold may record filled.
+const unfilledSets = selectSets + ` s
+	where s.store = 'embedding_set_rows' and s.dropped_at is null and s.filled_at is null
+	  and s.marked_at is not null and s.issues_filled_at is not null
+	order by s.id`
+
+// recordFilled records set $1 filled (embedding_sets.filled_at) while no owner is owed its windows
+// in it. The first record stands.
+const recordFilled = `
+	update public.embedding_sets s set filled_at = now()
+	where s.id = $1 and s.filled_at is null
+	  and not exists (select 1 from public.embedding_windows_owed o where o.set_id = s.id)`
+
+// Fold folds the delta rows of every set of the new store into its counts (foldSetDeltas), then
+// records filled each live set whose indexes stand in pg_index (indexed), whose owners were all
+// marked (marked_at) and are owed nothing now, and which holds a row of every issue
+// (issues_filled_at): so its counts are folded when it is recorded filled, and it stays filled. tx
+// is embedqueue's fold's transaction, which holds CountsLock.
+func Fold(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, foldSetDeltas); err != nil {
+		return fmt.Errorf("fold the vector sets' counts: %w", err)
+	}
+	rows, err := tx.Query(ctx, unfilledSets)
+	if err != nil {
+		return fmt.Errorf("read the vector sets not filled yet: %w", err)
+	}
+	sets, err := pgx.CollectRows(rows, scanSet)
+	if err != nil {
+		return fmt.Errorf("read the vector sets not filled yet: %w", err)
+	}
+	for _, set := range sets {
+		indexes := IndexStatements(set)
+		states, err := indexed(ctx, tx, indexes)
+		if err != nil {
+			return fmt.Errorf("read whether the indexes of %s stand: %w", set, err)
+		}
+		if !allStand(indexes, states) {
+			continue
+		}
+		if _, err := tx.Exec(ctx, recordFilled, set.ID); err != nil {
+			return fmt.Errorf("record %s filled: %w", set, err)
+		}
+	}
+	return nil
+}
 
 // recountBound bounds one set's recount, as embedqueue's coverageRecountTimeout bounds the
 // recount of the embeddings store's counts.
@@ -48,15 +108,35 @@ func Recount(ctx context.Context, database *store.Store, set Set) error {
 	ctx, cancel := context.WithTimeout(ctx, recountBound)
 	defer cancel()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(recountBound)+"; "+countsLock); err != nil {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(recountBound)+"; "+CountsLock); err != nil {
 			return fmt.Errorf("bound the statements and take the counts lock: %w", err)
 		}
-		_, err := tx.Exec(ctx, recountSet, set.ID)
-		return err
+		return RecountIn(ctx, tx, set)
 	}); err != nil {
 		return fmt.Errorf("recount %s: %w", set, err)
 	}
 	return nil
+}
+
+// RecountIn counts every class of set from its rows again (recountSet) in tx, a transaction that
+// holds CountsLock: Recount's, or one of embedqueue's recount, which recounts every live set of the
+// new store on the schedule it recounts the embeddings store's counts on (LiveSets).
+func RecountIn(ctx context.Context, tx pgx.Tx, set Set) error {
+	_, err := tx.Exec(ctx, recountSet, set.ID)
+	return err
+}
+
+// LiveSets is every live set of the new store, in the order of their ids.
+func LiveSets(ctx context.Context, database *store.Store) ([]Set, error) {
+	rows, err := database.Pool.Query(ctx, liveSetsOfTheNewStore)
+	if err != nil {
+		return nil, fmt.Errorf("read the live vector sets: %w", err)
+	}
+	sets, err := pgx.CollectRows(rows, scanSet)
+	if err != nil {
+		return nil, fmt.Errorf("read the live vector sets: %w", err)
+	}
+	return sets, nil
 }
 
 // uncountedSets is every live set of the new store that holds no row of embedding_set_counts.

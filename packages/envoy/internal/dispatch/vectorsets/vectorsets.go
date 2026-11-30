@@ -125,11 +125,18 @@ func (s *State) Read() *Set {
 type Sets struct {
 	database          *store.Store
 	currentID, nextID int64
-	state             atomic.Pointer[State]
+	// identity is the current embedder's identity: the identity of the current set's vectors, which
+	// the embeddings store's catalog row does not name.
+	identity string
+	state    atomic.Pointer[State]
 }
 
 // State is the state the last Register or Reload read.
 func (s *Sets) State() *State { return s.state.Load() }
+
+// CurrentIdentity is the identity of the current embedder the process registered, "" with none:
+// the identity its current set's vectors are of, the embeddings store's set's among them.
+func (s *Sets) CurrentIdentity() string { return s.identity }
 
 // IDs is the ids of the sets the process names, the current set's first, as
 // server_processes.vector_set_ids records them (processes.Instance.VectorSetIDs): empty, never
@@ -175,7 +182,9 @@ func RecordIssuesFilled(ctx context.Context, database *store.Store, set Set) err
 const registrationLock int64 = 0x4456534554524547
 
 // Register turns each embedder of setup into a catalog row, under registrationLock, in one
-// transaction, and answers the sets it registered.
+// transaction, and answers the sets it registered. Each row it takes or makes records the moment
+// (embedding_sets.named_at), which the drop reads (Drop): the process names its sets in
+// server_processes only when the registry admits it, later in its boot.
 //
 // A key (identity, text version, size) whose identity and text version a live row of the new
 // store holds takes that row; a row of another size is refused, naming both sizes, since a set's
@@ -210,6 +219,7 @@ func Register(ctx context.Context, database *store.Store, setup Setup) (*Sets, e
 		}
 		var err error
 		if setup.Current != nil {
+			sets.identity = setup.Current.Identity
 			if sets.currentID, err = registerKey(ctx, tx, "current", *setup.Current, true); err != nil {
 				return err
 			}
@@ -221,6 +231,9 @@ func Register(ctx context.Context, database *store.Store, setup Setup) (*Sets, e
 			if sets.nextID == sets.currentID {
 				return fmt.Errorf("register the next embedder %s at text version %d: it names vector set %d, the current embedder's own", setup.Next.Identity, setup.Next.TextVersion.Number(), sets.nextID)
 			}
+		}
+		if _, err := tx.Exec(ctx, `update public.embedding_sets set named_at = now() where id = any($1)`, sets.IDs()); err != nil {
+			return fmt.Errorf("record the moment the process named its vector sets: %w", err)
 		}
 		state, err := loadState(ctx, tx, sets.currentID, sets.nextID)
 		if err != nil {

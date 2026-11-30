@@ -718,10 +718,12 @@ func main() {
 	// One embedding queue for each vector set this process registered, each filled by the embedder
 	// configured for that set, at that embedder's limits (embedqueue.Run, below): the current
 	// embedder's set alone, the one set a process registers while no next embedder is configured
-	// beside it, and none with no embedder.
+	// beside it, and none with no embedder. Each holds the process's sets, so the coverage loop of
+	// the current set's queue keeps every set at each recheck: the indexes a set lacks, the owners a
+	// set has not marked, and the drop of each set no live process names.
 	var embeddingQueues []embedqueue.Deps
 	if current := vectorSets.State().Current; current != nil {
-		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *current})
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *current, Sets: vectorSets})
 	}
 	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
 		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
@@ -773,6 +775,7 @@ func main() {
 		Docs:           documentService,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
+		VectorSets:     vectorSets,
 		Events:         broker,
 		Renames:        renames,
 		App:            appCfg,
@@ -1131,6 +1134,10 @@ func main() {
 	for i := range embeddingQueues {
 		embeddingQueues[i].Wake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
+	// The vector sets' wake: a move of search from the current set to the next one, which a fold of
+	// any process records (vectorsets.Move), notifies it, and this process then reads its sets again
+	// (vectorsets.Sets.Follow, below), as each fold of its own counts loop does too.
+	vectorSetsWake := listenerHub.Wake(vectorsets.MovedChannel)
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
@@ -1174,6 +1181,7 @@ func main() {
 	for _, queue := range embeddingQueues {
 		go embedqueue.Run(ctx, queue.Paced())
 	}
+	go vectorSets.Follow(ctx, vectorSetsWake)
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1532,7 +1540,10 @@ func main() {
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The three
+	// returns at once, rolling back the fill, fold or recount in flight. Each fold folds every vector
+	// set's counts, records filled each set that is, runs the move from this process's current set
+	// to its next one when it is configured with both, and reads the process's sets again
+	// (CountsDeps.Sets); each recount recounts every live set too. The three
 	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
 	// timeout and the route's bound and make fills fail, for a test of each.
 	if boot.CoverageFillTimeout > 0 {
@@ -1547,7 +1558,7 @@ func main() {
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving, Sets: vectorSets})
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts

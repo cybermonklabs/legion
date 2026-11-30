@@ -736,8 +736,19 @@ func coverSetRows(ctx context.Context, deps Deps, identity string, added, repair
 // either is the run's failure, which runCoverage tries again after identityRecheckInterval. A set
 // of the new store has neither, as the identity steps and the issue sources are the embeddings
 // store's: its recheck runs the steps that build its rows again (buildRows, coverSetRows), which
-// add the row of an issue written before the set's catalog row was visible to its trigger.
+// add the row of an issue written before the set's catalog row was visible to its trigger. The
+// recheck of the queue of the process's current set then keeps every set (maintainSets).
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
+	steps, err := recheckSetCoverage(ctx, deps)
+	if err != nil {
+		return steps, err
+	}
+	maintainSets(ctx, deps)
+	return steps, nil
+}
+
+// recheckSetCoverage is recheckCoverage's steps over deps.Set's own rows.
+func recheckSetCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
 	if deps.Set.Store != vectorsets.EmbeddingsStore {
 		added, repaired, settled, err := buildRows(ctx, deps, identity)
@@ -760,6 +771,30 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 			"issueSourcesRecorded", recorded)
 	}
 	return steps, nil
+}
+
+// maintainSets keeps every vector set, at each recheck of the coverage loop of the queue of this
+// process's current set (deps.Sets), and of no other queue, so a process keeps them once: it builds
+// each index a live set of the new store lacks (vectorsets.BuildIndexes), marks the owners of each
+// live set not yet marked (vectorsets.MarkOwners), both of which the boot runs too, so a build or a
+// backfill page that failed, on a deadlock with a writer for one, runs again here rather than at
+// the next boot; and drops each set no live process names, nor this process (vectorsets.Drop). Each
+// runs whatever the one before answered. What failed is logged at ERROR and runs again at the next
+// recheck; it fails nothing of the recheck, whose steps over the set's own rows are done.
+func maintainSets(ctx context.Context, deps Deps) {
+	if deps.Sets == nil {
+		return
+	}
+	if current := deps.Sets.State().Current; current == nil || current.ID != deps.Set.ID {
+		return
+	}
+	built := vectorsets.BuildIndexes(ctx, deps.Store)
+	marked := vectorsets.MarkOwners(ctx, deps.Store)
+	dropped := vectorsets.Drop(ctx, deps.Store, deps.Sets.IDs())
+	if err := errors.Join(built, marked, dropped); err != nil && ctx.Err() == nil {
+		slog.Error("dispatch embedqueue: coverage recheck could not keep every vector set; it runs again at the next recheck",
+			"error", err, "retryIn", identityRecheckInterval)
+	}
 }
 
 // runCoverage runs Cover once at start, and the identity steps and the step that records issue
@@ -1162,9 +1197,22 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // caller that leaves once the rows are read still hands its connection back to the pool rather
 // than pgx destroying it over a rollback it refused to send.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	var report model.SearchCoverage
+	err := inCoverageTransaction(ctx, database, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		report, err = coverageRead(ctx, tx, identity)
+		return err
+	})
+	return report, err
+}
+
+// inCoverageTransaction runs fn in a transaction of options that Coverage's bound and settings
+// hold: its statements each run under coverageStatementTimeout, and under planCoverage's settings.
+// The rollback runs on a context the caller's cancellation does not end (Coverage says why).
+func inCoverageTransaction(ctx context.Context, database *store.Store, options pgx.TxOptions, fn func(pgx.Tx) error) error {
+	tx, err := database.Pool.BeginTx(ctx, options)
 	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
+		return fmt.Errorf("search coverage: %w", err)
 	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
@@ -1172,12 +1220,12 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 		_ = tx.Rollback(rollback)
 	}()
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+		return fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
 	if err := planCoverage(ctx, tx); err != nil {
-		return model.SearchCoverage{}, err
+		return err
 	}
-	return coverageRead(ctx, tx, identity)
+	return fn(tx)
 }
 
 // coverageRead runs the report's one statement (coverageReadStatement) for identity in tx, a
@@ -1189,7 +1237,31 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 // covered kind's counts with lacking computed here, an oldest lacking age past the statement's
 // now() read as 0, each not-indexed kind's items, and the totals.
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
-	var report model.SearchCoverage
+	return refusingUnread(readCoverageRows(ctx, tx, identity, coverageReadStatement, identity))
+}
+
+// refusingUnread answers a report readCoverageRows read, or the refusal its counts call for:
+// ErrCoverageNotFilled where they are not filled, ErrCoverageFoldBehind where the statement read
+// more than coverageDeltaBound delta rows.
+func refusingUnread(report model.SearchCoverage, deltaRows int64, filled bool, err error) (model.SearchCoverage, error) {
+	switch {
+	case err != nil:
+		return model.SearchCoverage{}, err
+	case !filled:
+		return model.SearchCoverage{}, ErrCoverageNotFilled
+	case deltaRows > coverageDeltaBound:
+		return model.SearchCoverage{}, ErrCoverageFoldBehind
+	}
+	return report, nil
+}
+
+// readCoverageRows runs statement with args in tx, a statement whose rows are
+// coverageReadStatement's (each kind's delta rows read, whether the counts are filled, and the
+// kind's six columns), and answers the report it reads under identity, with how many delta rows it
+// read and whether its counts are filled: each covered kind's counts with lacking computed here, an
+// oldest lacking age past the statement's now() read as 0, each not-indexed kind's items, and the
+// totals.
+func readCoverageRows(ctx context.Context, tx pgx.Tx, identity, statement string, args ...any) (report model.SearchCoverage, deltaRows int64, filled bool, err error) {
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
 		report.Identity, report.Place, report.Model = &identity, &place, &name
@@ -1205,24 +1277,22 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
-	rows, err := tx.Query(ctx, coverageReadStatement, identity)
+	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
+		return model.SearchCoverage{}, 0, false, coverageFailed(ctx, err)
 	}
 	defer rows.Close()
-	var deltaRows int64
-	var filled bool
 	for rows.Next() {
 		var kind string
 		var indexed bool
 		var counts model.SearchCoverageCounts
 		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
-			return model.SearchCoverage{}, coverageFailed(ctx, err)
+			return model.SearchCoverage{}, 0, false, coverageFailed(ctx, err)
 		}
 		if !indexed {
 			position, ok := notIndexedPositions[kind]
 			if !ok {
-				return model.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
+				return model.SearchCoverage{}, 0, false, fmt.Errorf("search coverage: unknown kind %q", kind)
 			}
 			report.NotIndexed[position].Items = counts.Items
 			continue
@@ -1235,18 +1305,12 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 		}
 		into, ok := kinds[kind]
 		if !ok {
-			return model.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
+			return model.SearchCoverage{}, 0, false, fmt.Errorf("search coverage: unknown kind %q", kind)
 		}
 		*into = counts
 	}
 	if err := rows.Err(); err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
-	}
-	switch {
-	case !filled:
-		return model.SearchCoverage{}, ErrCoverageNotFilled
-	case deltaRows > coverageDeltaBound:
-		return model.SearchCoverage{}, ErrCoverageFoldBehind
+		return model.SearchCoverage{}, 0, false, coverageFailed(ctx, err)
 	}
 	for _, counts := range kinds {
 		report.Total.Items += counts.Items
@@ -1257,5 +1321,166 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 			report.Total.OldestLackingSeconds = counts.OldestLackingSeconds
 		}
 	}
+	return report, deltaRows, filled, nil
+}
+
+// setIssueUnembedded is the test a row of a set of the new store meets to be an issue lacking a
+// vector of its current text, word for word the predicate of embedding_set_rows_issue_unembedded_since
+// (migration 20261130135509), whose entries the report's probe of the issue's oldest wait reads; a
+// window kind's probe reads embedding_set_rows_window_unembedded_since through windowUnembedded,
+// that index's predicate, as the embeddings store's probe reads its counterpart.
+var setIssueUnembedded = "kind = '" + issueKind + "' and " + somethingToEmbed("text_snapshot") + " and (embedding is null or embedded_hash is distinct from content_hash)"
+
+// setCoverageStatement is the report's one statement over set, a set of the new store, in the
+// shape of coverageReadStatement's rows: it reads the set's counts (embedding_set_counts and at
+// most coverageDeltaBound + 1 of its delta rows), and for each covered kind the oldest lacking item
+// through the first entry of an index, the issue's (setIssueUnembedded) or the window kinds'
+// (windowUnembedded), by the set, the kind where the index holds several and not dead. A set fixes
+// its identity, so each of its rows that holds a vector of its current text is current, and none is
+// of another model. Its filled column holds while the set is filled (embedding_sets.filled_at) and
+// every index of it stands valid in pg_index ($1, vectorsets.IndexNames, read as
+// vectorsets.IndexesStand reads it), so a set restored with its fill recorded is not answered
+// before its indexes are built.
+//
+// With notIndexed, the set is the current set, and the statement reads the not-indexed kinds as
+// coverageReadStatement does, from the embeddings store's counts and route_roster, whose fill its
+// filled column holds to as well, and counts their delta rows with the set's; without it, the set
+// is the next set, and the statement reads nothing but the set's.
+func setCoverageStatement(set vectorsets.Set, notIndexed bool) string {
+	id := setID(set)
+	arms := make([]string, 0, len(coverageKinds)+len(notIndexedKinds))
+	for _, kind := range coverageKinds {
+		probe := "select pending_since from embedding_set_rows where set_id = " + id + " and not dead and " + setIssueUnembedded
+		if kind != issueKind {
+			probe = "select pending_since from embedding_set_rows where set_id = " + id + " and kind = '" + kind + "' and not dead and (" + windowUnembedded + ")"
+		}
+		arms = append(arms, `select '`+kind+`'::text as kind, true as indexed, coalesce(sum(items), 0)::bigint as items,
+			       coalesce(sum(items) filter (where matched), 0)::bigint as current,
+			       coalesce(sum(items) filter (where dead and not matched), 0)::bigint as failed,
+			       floor(extract(epoch from now() - (`+probe+` order by pending_since limit 1)))::bigint as oldest
+			from set_classes where kind = '`+kind+`'`)
+	}
+	ctes := `set_deltas as (
+			select kind, matched, dead, items from embedding_set_count_deltas where set_id = ` + id + ` limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+		),
+		set_classes as (
+			select kind, matched, dead, sum(items)::bigint as items
+			from (select kind, matched, dead, items from embedding_set_counts where set_id = ` + id + `
+			      union all
+			      select kind, matched, dead, items from set_deltas) kept
+			group by kind, matched, dead
+		)`
+	deltaRows := `(select count(*) from set_deltas)`
+	filled := `exists (select 1 from embedding_sets s where s.id = ` + id + ` and s.filled_at is not null) and ` + vectorsets.IndexesStand("$1::text[]")
+	if notIndexed {
+		for _, kind := range notIndexedKinds {
+			items, from := "coalesce(sum(items), 0)", " from classes where kind = '"+kind.kind+"'"
+			if !kind.kept {
+				items, from = kind.items, ""
+			}
+			arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)
+		}
+		ctes = `deltas as (
+			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+		),
+		classes as (
+			select kind, model, matched, dead, sum(items)::bigint as items
+			from (select kind, model, matched, dead, items from search_coverage_counts
+			      union all
+			      select kind, model, matched, dead, items from deltas) kept
+			group by kind, model, matched, dead
+		),
+		` + ctes
+		deltaRows = `(select count(*) from deltas) + ` + deltaRows
+		filled = `exists (select 1 from search_coverage_filled where id) and ` + filled
+	}
+	return `
+		with ` + ctes + `
+		select ` + deltaRows + `, ` + filled + `, counted.*
+		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
+}
+
+// lastMoveStatement reads the newest move of search from one set to the next
+// (embedding_set_moves), with the identity and the text version of both sets: the embeddings
+// store's set, whose catalog row names no identity, by embedder_active's, the identity of its
+// vectors.
+const lastMoveStatement = `
+	select m.moved_at,
+	       coalesce(f.identity, (select identity from embedder_active)), f.text_version,
+	       coalesce(t.identity, (select identity from embedder_active)), t.text_version,
+	       m.to_lacking, m.to_failed, m.from_failed
+	from embedding_set_moves m
+	join embedding_sets f on f.id = m.from_set_id
+	join embedding_sets t on t.id = m.to_set_id
+	order by m.moved_at desc, m.to_set_id desc
+	limit 1`
+
+// SetsCoverage is the coverage route's report (GET /api/v1/search/coverage) of state, a process's
+// vector sets (vectorsets.Sets.State), nil for a process that registered none. Its fields count the
+// current set alone: the embeddings store's set as Coverage counts it, under identity, the
+// configured current embedder's (empty with none), and a set of the new store from its own counts
+// (setCoverageStatement), which answers ErrCoverageNotFilled until the set is filled. Next counts
+// the next set alone, with whether it is filled, and LastMove is the newest move's record
+// (lastMoveStatement). Every statement reads one snapshot: the transaction is repeatable-read and
+// read-only, under Coverage's bound and settings (inCoverageTransaction).
+func SetsCoverage(ctx context.Context, database *store.Store, identity string, state *vectorsets.State) (model.SearchCoverage, error) {
+	var report model.SearchCoverage
+	err := inCoverageTransaction(ctx, database, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		if state == nil || state.Current == nil || state.Current.Store == vectorsets.EmbeddingsStore {
+			report, err = coverageRead(ctx, tx, identity)
+		} else {
+			current := *state.Current
+			report, err = refusingUnread(readCoverageRows(ctx, tx, current.Identity, setCoverageStatement(current, true), vectorsets.IndexNames(current)))
+		}
+		if err != nil {
+			return err
+		}
+		if state != nil && state.Next != nil {
+			if report.Next, err = nextCoverageRead(ctx, tx, *state.Next); err != nil {
+				return err
+			}
+		}
+		report.LastMove, err = lastMoveRead(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return model.SearchCoverage{}, err
+	}
 	return report, nil
+}
+
+// nextCoverageRead reads the next set's counts (setCoverageStatement, with no not-indexed kind) in
+// tx, and answers them with the set's identity, place, model, text version and size, and whether it
+// is filled. It answers ErrCoverageFoldBehind where it read more than coverageDeltaBound delta
+// rows; a next set not filled is no refusal, since the report says so.
+func nextCoverageRead(ctx context.Context, tx pgx.Tx, set vectorsets.Set) (*model.SearchCoverageNext, error) {
+	report, deltaRows, filled, err := readCoverageRows(ctx, tx, set.Identity, setCoverageStatement(set, false), vectorsets.IndexNames(set))
+	if err != nil {
+		return nil, err
+	}
+	if deltaRows > coverageDeltaBound {
+		return nil, ErrCoverageFoldBehind
+	}
+	place, name := embed.IdentityPlace(set.Identity)
+	return &model.SearchCoverageNext{
+		Identity: set.Identity, Place: place, Model: name, TextVersion: set.TextVersion.Number(), Size: set.Dimension,
+		Filled: filled, Total: report.Total, Kinds: report.Kinds,
+	}, nil
+}
+
+// lastMoveRead reads the newest move's record (lastMoveStatement) in tx, nil before any move.
+func lastMoveRead(ctx context.Context, tx pgx.Tx) (*model.SearchCoverageMove, error) {
+	var move model.SearchCoverageMove
+	var fromVersion, toVersion int16
+	err := tx.QueryRow(ctx, lastMoveStatement).Scan(&move.MovedAt, &move.From.Identity, &fromVersion, &move.To.Identity, &toVersion,
+		&move.ToLacking, &move.ToFailed, &move.FromFailed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, coverageFailed(ctx, fmt.Errorf("read the last move of search: %w", err))
+	}
+	move.From.TextVersion, move.To.TextVersion = int(fromVersion), int(toVersion)
+	return &move, nil
 }

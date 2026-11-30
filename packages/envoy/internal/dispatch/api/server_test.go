@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -200,6 +201,10 @@ type testServerOptions struct {
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
+	// vectorSets is the vector sets the server's process registered (vectorsets.Register), which
+	// the coverage route counts; nil (every test but the vector set tests' own) is a process that
+	// registered none, whose route counts the embeddings store's set under embedder's identity.
+	vectorSets *vectorsets.Sets
 	// answerer answers a going request's question (INFRA-1279); nil (every test but the going
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
@@ -465,6 +470,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		AgentStream:            options.agentStream,
 		AgentPublisher:         agentPublisher,
 		Embedder:               options.embedder,
+		VectorSets:             options.vectorSets,
 		Answerer:               options.answerer,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
