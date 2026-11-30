@@ -31,7 +31,6 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `worker-silent` | The daemon already sent the work again; start nothing. Where a suspension holds the agent, ask its holder to resume it ("An agent of your tree that needs an action" in operations.md). |
 | `session-lost`, `session-forgotten` | Yours alone: the worker's session is gone and a fresh agent runs the role. Bring it up to date as "A lost session" in wake-routing-steps.md says. |
 | `provider-errors` | "An agent of your tree that needs an action" in operations.md. |
-| `merge-holds-changed` | "A merge hold" in acceptance.md. |
 | `worker-background-stalled` | Read the activity hold. For an adoption hold, check the holding claim named in the reason. End a hung job, or ask the controller to stop or retry the claim. |
 | `held` | No `reason`: answer the `worker-died` that comes with it. Only your `escalate` hands it to the controller. `reason: "escalated"`: the controller has it; start nothing. |
 | `message-refused` | Post what a person still needs yourself. Where Dispatch refused the status itself, ask a person to set it. |

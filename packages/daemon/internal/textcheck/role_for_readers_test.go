@@ -94,7 +94,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, test: "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"},
-	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.Tells"}:               {calls: 1, test: "TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder"},
+	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:               {calls: 1, test: "TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:            {calls: 1, test: "TestTheArchitectTaskOfEachShape"},
 	{file: "internal/workflow/awaiting_children.go", fn: "heldCause"}:                  {calls: 1, test: "TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}:     {calls: 1, test: "TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"},

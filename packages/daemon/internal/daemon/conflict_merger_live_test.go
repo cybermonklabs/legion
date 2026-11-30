@@ -11,11 +11,11 @@
 // Step ask); the implementer's topic takes no such message, and the architect is told once, in a
 // checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
-// told the merge landed and to merge only once the reviewer's approval of the new head is on the
-// pull request, and the reviewer is asked to read the merge with `git show --remerge-diff` and
-// approve the new head (R2). A required check that settles red on the new head is told to the
-// merger and the architect, and not to the implementer. GitHub's merge of the pull request closes
-// the issue. Throughout, the issue never enters implementing: every move the daemon logs for it goes
+// told the merge landed and to merge the new head once the checks the repository requires pass,
+// and the reviewer is asked for no new review. A required check that
+// settles red on the new head is told to the merger and the architect, and not to the implementer.
+// GitHub's merge of the pull request closes the issue. Throughout, the issue never enters
+// implementing: every move the daemon logs for it goes
 // from accepting to retro to merging to done, no read of GET /legion/v1/state shows implementing,
 // and the daemon writes no in_progress status to Dispatch. Last, the merger's launch names the
 // role prompt parts the daemon composed for a merger, not the driver's own prompt, and the
@@ -95,9 +95,9 @@ const (
 )
 
 // conflictMergerLive is one run of the proof: the booted daemon, its log and the baseline of each
-// role topic (conflictLive), the four roles the driver acts as over the worker stream - the
-// architect, the implementer, the merger and, from step 3, the reviewer that step's review wakes -
-// and the watch of the issue's phase over the whole run.
+// role topic (conflictLive), the three roles the driver acts as over the worker stream - the
+// architect, the implementer and the merger - and the watch of the issue's phase over the whole
+// run.
 type conflictMergerLive struct {
 	conflictLive
 	arch, imp, merger *liveClaimant
@@ -107,8 +107,8 @@ type conflictMergerLive struct {
 // TestAConflictPastTheReviewIsTheMergersLive drives the six steps of the proof against one booted
 // daemon, in the order each step's state follows from the last: the conflict in accepting that is
 // recorded and asks nobody, the sign-off and retro that ask nothing until retro's completion asks
-// the merger in merging, the merger's merge landing with the reviewer asked to read it, a red check
-// on the new head told to the merger and not the implementer, GitHub's merge closing the issue
+// the merger in merging, the merger's merge landing with no review asked of the reviewer, a red
+// check on the new head told to the merger and not the implementer, GitHub's merge closing the issue
 // with no move into implementing at any point, and the merger's prompt as its launch carries it.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
@@ -117,7 +117,7 @@ func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
 	r := newConflictMergerLive(t)
 	r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
 	r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
-	r.step("step3-the-mergers-push-lands-and-the-reviewer-is-asked-to-read-the-merge", r.mergerMergeLands)
+	r.step("step3-the-mergers-push-lands-and-asks-no-review", r.mergerMergeLands)
 	r.step("step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", r.redCheckReachesTheMerger)
 	r.step("step5-githubs-merge-closes-the-issue-which-never-entered-implementing", r.mergeClosesTheIssue)
 	r.step("step6-the-mergers-prompt-as-its-launch-carries-it", r.mergerPromptAsLaunched)
@@ -145,8 +145,9 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // began and never recorded, which the boot relaunches. Its reviewer's claim, launched in reviewing,
 // whose review approved the head, stands as the release of its idle pod leaves it
 // (supervise.SuspendedByReleased) at launch 1, its session ses_reviewer kept, as production holds
-// it once the issue has passed its review: the boot's resume by rule resumes no such claim, and the
-// review a landed merge forward asks of it wakes it (step 3). Every other role is started by the
+// it once the issue has passed its review: the boot's resume by rule resumes no such claim, and a
+// landed merge forward asks it for no new review, so nothing wakes it (step 5 reads that no
+// merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
 // merger by merging. The architect's, the implementer's and the reviewer's prompts are written to
 // disk as a launch writes one; the merger's is not, so its launch carries the role prompt the
@@ -333,8 +334,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if told[0].Message != ask.Message(r.key, record.PullRequest{Repo: liveRepo}) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
-		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, record.PullRequest{Repo: liveRepo}))
+	if told[0].Message != ask.Message(r.key, liveRepo) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
+		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, liveRepo))
 	}
 	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
 	checksRed := func() ([]record.Notice, []record.Notice) {
@@ -385,13 +386,10 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 // Step 3. The merger pushes its merge of the base, a new head, and GitHub's synchronize arrives,
 // sent by the implement App the merger pushes as: the merge forward landed (workflow's
 // mergeForwardLanded). The merger, the worker of merging, is told so on its role topic, with both
-// heads, how to read what the merge changed and to merge the new head only once the reviewer's
-// approval of it is on the pull request; the reviewer is asked on its own to read the merge with
-// `git show --remerge-diff` and approve the new head or request changes. That review is held for
-// the reviewer's session (the daemon's deliverHeld): its row wakes the reviewer's released claim,
-// whose new launch registers its session before the review is read. The record holds the merge
-// forward asked of the merger, landed at the new head, with the reviewer's review asked. The
-// merger's connection is sent nothing, and the issue stays in merging.
+// heads, how to read what the merge changed and to merge the new head once the checks the
+// repository requires pass, with no new review. The record holds the
+// merge forward asked of the merger, landed at the new head. The merger's connection is sent
+// nothing, and the issue stays in merging.
 func (r *conflictMergerLive) mergerMergeLands() {
 	t := r.t
 	r.github.conflicts(false)
@@ -402,32 +400,18 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	// The landing asked the reviewer, since the issue's task has a reviewer step, so the merger's
-	// landing holds its merge to that approval (MergeForward.ReviewAsked).
-	landedPR := record.PullRequest{Repo: liveRepo, MergeForward: &record.MergeForward{Landed: mergerMergeHead, ReviewAsked: true}}
-	if told[1].Message != landed.Message(r.key, landedPR) ||
-		!strings.Contains(told[1].Message, "only once the reviewer's approval of that head is on the pull request") {
-		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, landedPR))
+	if told[1].Message != landed.Message(r.key, liveRepo) ||
+		!strings.Contains(told[1].Message, "at head "+mergerMergeHead+" once the checks that the repository requires pass. It needs no new review.") {
+		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, liveRepo))
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
-	review := landed
-	review.Role, review.Step = claim.RoleReviewer, record.MergeForwardReview
-	reviewer := r.claimant(claim.RoleReviewer, "ses_reviewer")
-	r.note("read back: the review woke the reviewer's released claim into launch %d, which registered its session ses_reviewer and reported it ready",
-		reviewer.generation)
-	asked := r.awaitHeard(claim.RoleReviewer, 1, bound)
-	if asked[0].Message != review.Message(r.key, landedPR) || !strings.Contains(asked[0].Message, "git show --remerge-diff "+mergerMergeHead) ||
-		!strings.Contains(asked[0].Message, mergerAcceptedHead) {
-		t.Fatalf("the reviewer was told %q, want the review of the merge %q", asked[0].Message, review.Message(r.key, landedPR))
-	}
-	r.note("read back: the reviewer's role topic took the review ask — %s", asked[0].Message)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)
 	r.note("read back: the daemon logged %q for %s: head %v, landed %v, phase %v", logged.Message, r.key, logged.Attrs["head"], logged.Attrs["landed"], logged.Attrs["phase"])
 	pr := r.pullRequestOf(r.key)
-	if m := pr.MergeForward; m == nil || m.Asked() != claim.RoleMerger || m.Head != mergerAcceptedHead || m.Landed != mergerMergeHead || !m.ReviewAsked {
-		t.Fatalf("the record of #%d holds merge forward %+v, want the merger's merge of %s landed at %s with the review asked", r.number, pr.MergeForward, mergerAcceptedHead, mergerMergeHead)
+	if m := pr.MergeForward; m == nil || m.Asked() != claim.RoleMerger || m.Head != mergerAcceptedHead || m.Landed != mergerMergeHead {
+		t.Fatalf("the record of #%d holds merge forward %+v, want the merger's merge of %s landed at %s", r.number, pr.MergeForward, mergerAcceptedHead, mergerMergeHead)
 	}
-	r.note("read back: the record holds the merge forward asked of the %s in %s, of %s, landed at %s, the reviewer's review asked", pr.MergeForward.Asked(),
+	r.note("read back: the record holds the merge forward asked of the %s in %s, of %s, landed at %s", pr.MergeForward.Asked(),
 		pr.MergeForward.Phase, pr.MergeForward.Head, pr.MergeForward.Landed)
 	r.merger.silent(liveSettle)
 	r.note("read back over %s: the daemon sent the merger's connection nothing", liveSettle)
@@ -491,7 +475,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 // retro, to merging and to done, and no other; every read of GET /legion/v1/state the watch made
 // showed the issue in those phases, in that order, and never in implementing; the daemon wrote no
 // in_progress status to Dispatch; and every merge-forward message it delivered or ended went to the
-// merger or the reviewer, none to the implementer.
+// merger, none to the implementer and none to the reviewer.
 //
 // The order of the phases is read from the daemon's log, not from the watch. The daemon logs each
 // move its transition table makes once the move commits (phaseChangedLine). The watch reads the
@@ -534,6 +518,7 @@ func (r *conflictMergerLive) mergeClosesTheIssue() {
 	}
 	r.note("read back: the daemon wrote the statuses %v of %s to Dispatch, none of them in_progress", statuses, r.key)
 	r.noMergeForwardTo(claim.RoleImplementer)
+	r.noMergeForwardTo(claim.RoleReviewer)
 }
 
 // Step 6. The merger's prompt as its launch carries it: the role prompt the daemon composed at

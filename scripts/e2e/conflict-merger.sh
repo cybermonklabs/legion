@@ -8,8 +8,8 @@
 # and asked on its own Envoy role topic to merge the base forward and resolve the conflict itself,
 # the implementer's topic takes no merge-forward message, and the architect is told once in a
 # checks-red notice naming merging and the merger. The merger's push of its merge lands, and the
-# merger is told to merge only once the reviewer's approval of the new head is on the pull request,
-# while the reviewer is asked to read the merge with `git show --remerge-diff`. A required check
+# merger is told to merge the new head once the checks that the repository requires pass, while the
+# reviewer is asked for no new review. A required check
 # that settles red on the new head is told to the merger and the architect, not to the
 # implementer, and GitHub's merge closes the issue. No read of the state shows the issue in
 # implementing, and the daemon writes no in_progress status. Last, the merger's launch names the
