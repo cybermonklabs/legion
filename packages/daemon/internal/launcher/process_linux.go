@@ -232,6 +232,48 @@ func killDescendants(cfg RoleInitConfig, self int) {
 	}
 }
 
+// endUnheldRoleInit is the launcher's end of a microVM role-init whose user namespace it could not
+// hold, so no sweep could find its role's processes once role-init is gone (manager.start). It
+// stops role-init first, so role-init starts nothing more, and, while role-init still stands as
+// their child subreaper, sends SIGKILL to every live descendant of its through a pidfd
+// (signalDescendant), again every namespaceReapPoll until a listing finds none live: a killed
+// process forks nothing, and one forked before its parent's kill comes to role-init and is listed
+// next. Then it kills role-init, whose exit the caller reaps; the zombies it leaves come to the
+// launcher's orphan reaper. Role-init is killed whatever the listing answered, and a listing or a
+// kill that fails is answered.
+func endUnheldRoleInit(roleInit int) error {
+	var ended error
+	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
+		ended = fmt.Errorf("stop role-init %d: %w", roleInit, err)
+	}
+	for ended == nil {
+		listed, err := roleDescendants(roleInit)
+		if err != nil {
+			ended = err
+			break
+		}
+		live := false
+		for _, process := range listed {
+			if !process.live {
+				continue
+			}
+			live = true
+			if err := signalDescendant(roleInit, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
+				ended = err
+				break
+			}
+		}
+		if !live {
+			break
+		}
+		time.Sleep(namespaceReapPoll)
+	}
+	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
+		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
+	}
+	return ended
+}
+
 // namespaceParent opens the parent of the user namespace file holds (NS_GET_PARENT, _IO(0xb7, 0x2)
 // in include/uapi/linux/nsfs.h). The kernel refuses it, with EPERM, for a parent outside the
 // caller's own user namespace and those under it.

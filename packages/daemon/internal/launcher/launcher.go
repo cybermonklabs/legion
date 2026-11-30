@@ -688,9 +688,10 @@ type child struct {
 	// started (manager.start), which every process of the role runs in or under and none can
 	// leave: the launcher's sweep finds the role's processes by it (sweep). Held open, the
 	// namespace outlives every process of the role, so no namespace made later takes its number
-	// while the generation lasts. It is nil in any other pod, where the launcher could not open
-	// it, and once wait has swept the role and let it go (release). userMu guards it: a sweep
-	// holds the lock for its whole run, so the release never closes the descriptor under one.
+	// while the generation lasts. It is nil in any other pod, and once wait has swept the role and
+	// let it go (release): a microVM generation whose namespace cannot be opened does not start.
+	// userMu guards it: a sweep holds the lock for its whole run, so the release never closes the
+	// descriptor under one.
 	user   *os.File
 	userMu sync.Mutex
 	done   chan struct{}
@@ -1033,16 +1034,24 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// A microVM role's processes are found at its end by role-init's user namespace (child.user),
 	// opened at once: role-init cannot have left it, and before this lock is let go the reaper
 	// cannot have reaped role-init, so the number still names it even if it has already exited.
-	// A namespace that cannot be held leaves the role without that sweep: it is said, and
-	// role-init's own end, which kills every process of the role, and the kill of role-init at the
-	// end of a stop's grace are what is left.
+	// A generation whose namespace cannot be held would have no sweep, so a role-init killed at the
+	// end of a stop's grace would leave its role's processes running: it does not start. Role-init
+	// and every process it has started are killed (endUnheldRoleInit), role-init is reaped here,
+	// under the lock the reaper waits on, and the start is refused with the open's error.
 	if m.namespaced && m.cfg.MicroVM {
-		user, err := os.Open("/proc/" + strconv.Itoa(active.pid) + "/ns/user")
+		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
-			m.logf("launcher: generation %d of role %s: hold role-init's user namespace, which the launcher ends the role's processes by: %v", command.Generation, m.role, err)
-		} else {
-			active.user = user
+			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
+			if ended := endUnheldRoleInit(active.pid); ended != nil {
+				refusal = fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended)
+			}
+			_ = process.cmd.Wait()
+			_ = process.status.Close()
+			flushRoleOutput(process.output)
+			m.mu.Unlock()
+			return abandon(refusal)
 		}
+		active.user = user
 	}
 	m.child = active
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
@@ -1052,6 +1061,22 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	go m.wait(process.cmd, active)
 	_ = m.state()
 	return result
+}
+
+// holdRoleNamespace opens the user namespace of a microVM generation's role-init, which the
+// launcher holds for the generation's sweep (child.user). A test replaces it with one that fails.
+var holdRoleNamespace = func(roleInit int) (*os.File, error) {
+	return os.Open("/proc/" + strconv.Itoa(roleInit) + "/ns/user")
+}
+
+// flushRoleOutput writes out the last line a generation left unfinished on each of its prefixed
+// writers, once its processes are gone.
+func flushRoleOutput(output []io.Writer) {
+	for _, each := range output {
+		if w, ok := each.(*prefixWriter); ok {
+			w.flush()
+		}
+	}
 }
 
 func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
@@ -1151,11 +1176,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if err := cmd.Wait(); err != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, err)
 	}
-	for _, output := range active.output {
-		if w, ok := output.(*prefixWriter); ok {
-			w.flush()
-		}
-	}
+	flushRoleOutput(active.output)
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}

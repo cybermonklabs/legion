@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -58,6 +59,10 @@ type microVMRow struct {
 	// stops A.
 	Launcher bool
 	Grace    time.Duration
+	// HoldFails, in a launcher row, has the launcher's open of role A's role-init's user namespace
+	// fail (failRoleAHold) once role A's shim has left its processes, so the launcher refuses
+	// role A's start.
+	HoldFails bool
 }
 
 // leftoverNames are the four processes role A's shim leaves in every state row
@@ -214,6 +219,31 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 	requireReadings(t, report, output, []reading{
 		{"stage exit-signal", "killed", "the generation's exit is role-init's kill"},
 		{"stage next-start", "admitted", "the role's next generation starts"},
+	})
+}
+
+// A microVM role-init whose user namespace the launcher cannot hold starts no role, since no sweep
+// could end the role's processes once role-init is gone: the launcher kills role-init and every
+// process role A's shim left by the time of the failed open — one in a session of its own, one in
+// a process group of its own, one in a user namespace nested under the shim's, and an orphan —
+// reaps role-init, and refuses the start with the open's error. Role B and the stage's sentinel
+// are untouched, and the role's next start is admitted.
+func TestAMicroVMRoleInitWhoseNamespaceTheLauncherCannotHoldStartsNoRole(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, HoldFails: true}})
+	refusal := report["stage start-a"]
+	for _, want := range []string{"hold role-init's user namespace", failRoleAHoldError.Error()} {
+		if !strings.Contains(refusal, want) {
+			t.Errorf("the launcher answered role A's start %q, want a refusal naming %q\n%s", refusal, want, output)
+		}
+	}
+	if strings.Contains(refusal, "end role-init") {
+		t.Errorf("the launcher answered role A's start %q: it could not end role-init and the processes it started\n%s", refusal, output)
+	}
+	requireRoleEnded(t, report, output)
+	requireReadings(t, report, output, []reading{
+		{"stage next-start", "admitted", "the role's next generation starts once the refused one left nothing"},
 	})
 }
 
@@ -662,7 +692,8 @@ func (s *microVMStage) state() error {
 // test do, so manager.command starts role-init in microVM mode, its wait sweeps the role, and the
 // orphan reaper of the container's PID 1, which the stage is, reaps what the sweep kills. Role A's
 // generation ends by the row's event, its exit is read from the role's state, and its next
-// generation is started and stopped.
+// generation is started and stopped. A row whose hold fails (HoldFails) starts no generation of
+// role A: its start's refusal is read in the exit's place.
 func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	row := s.plan.Row
 	roleHome, roleHomeMounts, roleFixedRoot = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot
@@ -686,6 +717,12 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		tokens = append(tokens, token)
 	}
 	listener := listenForLauncher(s.t, tokens...)
+	// A row whose hold fails replaces the launcher's open before Run starts the managers that call it.
+	var held <-chan heldRoleA
+	armHold := func() {}
+	if row.HoldFails {
+		held, armHold = s.failRoleAHold()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	go func() {
@@ -737,19 +774,40 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	if err != nil {
 		return err
 	}
-	if got := conns["a"].start(shimwire.LauncherStart{
+	startA := shimwire.LauncherStart{
 		ID: "start-a-1", Generation: 1, Argv: append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
 		Env: []string{microVMAgentEnv + "=" + string(body)},
-	}); !got.OK {
-		return fmt.Errorf("start role A: %s", got.Error)
 	}
-	aReady, err := s.awaitReady("a", nil)
-	if err != nil {
-		return err
-	}
-	watch, user, err := s.watchRoleA(aReady, aReady["role-init"])
-	if err != nil {
-		return err
+	var watch pidfdWatch
+	var user *os.File
+	if row.HoldFails {
+		armHold()
+		if got := conns["a"].start(startA); got.OK {
+			fmt.Println("stage start-a=ok")
+		} else {
+			fmt.Printf("stage start-a=%s\n", oneLine(got.Error))
+		}
+		var taken heldRoleA
+		select {
+		case taken = <-held:
+		case <-time.After(time.Until(s.plan.Deadline)):
+			taken.err = errors.New("the launcher never called the stand-in open for role A")
+		}
+		if taken.err != nil {
+			return taken.err
+		}
+		watch, user = taken.watch, taken.user
+	} else {
+		if got := conns["a"].start(startA); !got.OK {
+			return fmt.Errorf("start role A: %s", got.Error)
+		}
+		aReady, err := s.awaitReady("a", nil)
+		if err != nil {
+			return err
+		}
+		if watch, user, err = s.watchRoleA(aReady, aReady["role-init"]); err != nil {
+			return err
+		}
 	}
 	defer watch.close()
 	defer user.Close()
@@ -769,9 +827,11 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		fmt.Printf("stage stop-took=%s\n", took)
 		fmt.Printf("stage stop-bound=%s\n", row.Grace+roleNamespaceDrain)
 	}
-	exit := conns["a"].awaitExit(1)
-	fmt.Printf("stage exit-code=%d\n", exit.Code)
-	fmt.Printf("stage exit-signal=%s\n", exit.Signal)
+	if !row.HoldFails {
+		exit := conns["a"].awaitExit(1)
+		fmt.Printf("stage exit-code=%d\n", exit.Code)
+		fmt.Printf("stage exit-signal=%s\n", exit.Signal)
+	}
 	s.reportRoleA(watch, user)
 	s.reportUntouched(bWatch, sentinel)
 	next := conns["a"].start(shimwire.LauncherStart{ID: "start-a-2", Generation: 2, Argv: []string{"/bin/sh", "-c", "exec /bin/sleep 600"}})
@@ -783,6 +843,58 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	}
 	conns["b"].stop(1)
 	return nil
+}
+
+// heldRoleA is what the stand-in open of a HoldFails row hands the stage: a pidfd on role A's
+// role-init, its shim and each process the shim left, and role A's user namespace, each taken
+// before the stand-in refused, or the error that kept the stand-in from taking them.
+type heldRoleA struct {
+	watch pidfdWatch
+	user  *os.File
+	err   error
+}
+
+// failRoleAHoldError is the error the stand-in open of a HoldFails row refuses with.
+var failRoleAHoldError = errors.New("the stand-in open refuses role A's user namespace")
+
+// failRoleAHold replaces the launcher's open of a role-init's user namespace (holdRoleNamespace),
+// in this stage's process alone, with a stand-in that opens it as the launcher does, but on its
+// first call after arm: then it waits for role A's stand-in to be ready, so role A's shim has left
+// its four processes, takes a pidfd on role-init, on the shim and on each of the four and opens
+// role A's user namespace (watchRoleA), hands them to the stage on the channel it answers, and
+// refuses with failRoleAHoldError.
+func (s *microVMStage) failRoleAHold() (<-chan heldRoleA, func()) {
+	open := holdRoleNamespace
+	var armed atomic.Bool
+	held := make(chan heldRoleA, 1)
+	holdRoleNamespace = func(roleInit int) (*os.File, error) {
+		if !armed.CompareAndSwap(true, false) {
+			return open(roleInit)
+		}
+		held <- s.takeRoleA(roleInit)
+		return nil, failRoleAHoldError
+	}
+	return held, func() { armed.Store(true) }
+}
+
+// takeRoleA is what the stand-in open takes of role A once its stand-in is ready (heldRoleA).
+func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
+	ready, err := s.awaitReady("a", nil)
+	if err != nil {
+		return heldRoleA{err: err}
+	}
+	watch, user, err := s.watchRoleA(ready, roleInit)
+	if err != nil {
+		return heldRoleA{err: err}
+	}
+	fd, err := unix.PidfdOpen(roleInit, 0)
+	if err != nil {
+		watch.close()
+		_ = user.Close()
+		return heldRoleA{err: fmt.Errorf("watch role A's role-init, pid %d: %w", roleInit, err)}
+	}
+	watch["role-init"] = fd
+	return heldRoleA{watch: watch, user: user}
 }
 
 // startShim runs one generation of role over the stage's layout through role-init in microVM mode,

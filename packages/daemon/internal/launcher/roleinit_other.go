@@ -21,6 +21,9 @@ func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesN
 // No microVM role runs here to sweep (roleNamespaceAttr refuses every role).
 func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
 
+// No microVM role-init runs here to end (roleNamespaceAttr refuses every role).
+func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
+
 // The deletions' own namespace is the same machinery, so it refuses the same way: a sweep that
 // cannot contain its deletions deletes nothing (volumedelete.go).
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
