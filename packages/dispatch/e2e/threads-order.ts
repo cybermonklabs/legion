@@ -216,7 +216,7 @@ export async function setThreadOrder(page: Page, value: "newest" | "oldest"): Pr
   if (!page.url().endsWith("/")) await page.goto("/");
   await chooseView(page, "Thread order", value);
   await page.locator("[data-inbox-view]").click();
-  await expect(page.getByRole("menu", { name: "View" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "View" })).toHaveCount(0);
 }
 
 /** Selects a thread row and hands back the pane's thread body. */

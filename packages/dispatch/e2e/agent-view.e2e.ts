@@ -24,6 +24,7 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
@@ -31,7 +32,12 @@ import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import {
+  expectBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -2371,6 +2377,117 @@ test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ br
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "agent thread viewport at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. A tool call's arguments grow in place inside one text node while
+// streaming; once the text reaches the box's 16 rem and keeps growing, the box's size stops
+// changing and nothing is added or removed, so the observer must watch text changed in place too.
+// SLOW(>=2s): opening a live session, streaming twenty lines into its open tool call arguments
+// one frame per line, and walking every Tab stop on the page.
+test("a tool call's arguments that stream in past their box are a Tab stop with a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  const session: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000a011",
+  };
+  const toolFrame = (seq: number, argsText: string, streaming: boolean) => ({
+    kind: "message",
+    message: {
+      at: 2_000,
+      id: "a2000",
+      parts: [
+        {
+          argsText,
+          toolCallId: TOOL_CALL_ID,
+          toolName: "read",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming,
+    },
+    seq,
+    v: 1,
+  });
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: [toolFrame(1, "line 1", true)], session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto(`/agents/${session.session_id}/live`);
+    const tool = page.getByTestId("agent-tool-call");
+    await expect(tool, "the live tool call is not drawn").toBeVisible();
+    await tool.getByRole("button").click();
+
+    const args = tool.locator("pre");
+    await expect(args, "the tool call arguments box is not drawn").toHaveCount(1);
+    await expect(args, "the tool call arguments box is not drawn").toBeVisible();
+    await expect(
+      args.locator("a, button, input, select, textarea, [tabindex]"),
+      "the tool call arguments box holds a control"
+    ).toHaveCount(0);
+    const expectFitsUnnamed = async (when: string): Promise<void> => {
+      await expectRunsPast(args, `the tool call arguments box ${when}`, {
+        axis: "either",
+        runsPast: false,
+      });
+      await expect(args, `the tool call arguments box is named ${when}`).not.toHaveAttribute(
+        "aria-label",
+        /.+/
+      );
+      await expect(args, `the tool call arguments box takes a role ${when}`).not.toHaveAttribute(
+        "role",
+        /.+/
+      );
+    };
+    await expectFitsUnnamed("with its first line");
+
+    // The box grows with each frame up to its 16 rem and no further. Fifteen lines of `text-xs`
+    // fill it exactly and sixteen run past it (measured in Firefox), so a frame from the
+    // sixteenth on changes the text inside a box whose size is held.
+    const FILLS = 15;
+    const LINES = 20;
+    let text = "line 1";
+    const streamTo = async (last: number): Promise<void> => {
+      for (let line = text.split("\n").length + 1; line <= last; line += 1) {
+        text = `${text}\nline ${line}`;
+        await publishAgentStreamFrame(session.session_id, toolFrame(line, text, line < LINES));
+        await expect(args).toContainText(`line ${line}`);
+      }
+    };
+    await streamTo(FILLS);
+    await expectFitsUnnamed(`with ${FILLS} lines, filled to its brim`);
+    // The size observer reports the box's last size change (the fifteenth line's) in the frame
+    // after it, and a build that reads sizes alone then reads a box that still fits. Without
+    // these frames the sixteenth line could land first, and that read would find it running
+    // past the box and name it, so the row would pass on a build that names nothing in place.
+    await nextFrames(page);
+    await streamTo(LINES);
+
+    await expectRunsPast(args, "the tool call arguments box after streaming", { axis: "y" });
+    await expect(
+      args.locator("a, button, input, select, textarea, [tabindex]"),
+      "the tool call arguments box holds a control after streaming"
+    ).toHaveCount(0);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, args, "the tool call arguments box");
+    }
+    expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
+    // Matches `TOOL_TEXT_NAMES.arguments` in `web/src/features/agent-view/AgentThread.tsx`.
+    await expect(args).toHaveRole("region");
+    await expect(args).toHaveAccessibleName("Tool call arguments");
   } finally {
     await context.close();
   }

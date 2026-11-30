@@ -105,6 +105,11 @@ export interface ViewMenuProps {
  *
  * The first three are the list's, so they ride in the address and a link carries them; the
  * thread order is the reader's own and is kept for their browser (`threads/thread-order.ts`).
+ *
+ * The panel holds four groups of radios, not menu items, so it is a non-modal `dialog` named
+ * **View** and its trigger says `aria-haspopup="dialog"`; the radios keep their native keys
+ * (dispatch://INFRA-5614). The panel scrolls past 24 rem, so Firefox makes it a Tab stop that
+ * needs that name and a fitting role.
  */
 export function ViewMenu({
   group,
@@ -144,7 +149,7 @@ export function ViewMenu({
     <div className="relative">
       <button
         aria-expanded={open}
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
         className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
         data-inbox-view=""
         onClick={() => onOpenChange(!open)}
@@ -164,7 +169,7 @@ export function ViewMenu({
             onOpenChange(false);
           }}
           ref={panelRef}
-          role="menu"
+          role="dialog"
         >
           <Section label="Sort by">
             {INBOX_SORTS.map((value) => (

@@ -731,3 +731,56 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
     await alice.close();
   }
 });
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. The Inbox View panel holds four radio groups in a 24 rem box that
+// overflows vertically, so it takes role dialog named View rather than menu.
+// SLOW(>=2s): opening the Inbox at 1440 px with its View panel open and walking every Tab stop
+// on the page.
+test("the Inbox View panel taller than its box is a Tab stop with a fitting role and a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1440 });
+    await page.goto(INBOX);
+    const trigger = page.locator("[data-inbox-view]");
+    await expect(trigger, "the Inbox View trigger is not drawn").toBeVisible();
+    await trigger.click();
+    await expect(trigger, "the Inbox View trigger did not open its panel").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    // Located by its place after the trigger rather than by role so the assertion below can
+    // read the panel and fail by role on a build that still draws it as a `menu`.
+    const panel = page.locator("[data-inbox-view] + div");
+    await expect(panel, "the Inbox View panel is not drawn").toBeVisible();
+    await expect(
+      panel.getByRole("group"),
+      "the Inbox View panel does not hold four radio groups"
+    ).toHaveCount(4);
+    await expect(
+      panel.getByRole("radio").first(),
+      "the Inbox View panel holds no radio control"
+    ).toBeVisible();
+    await expectRunsPast(panel, "the Inbox View panel", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
+    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, panel, "the Inbox View panel");
+    }
+    expectNoUnnamedScrollStop({ "Inbox View panel at 1440": stops });
+    await expect(
+      panel,
+      "the Inbox View panel holds radio groups, so dialog fits where menu does not"
+    ).toHaveRole("dialog");
+    await expect(panel).toHaveAccessibleName("View");
+    await expect(panel).not.toHaveAttribute("aria-modal", "true");
+    await expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+  } finally {
+    await alice.close();
+  }
+});

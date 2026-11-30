@@ -512,9 +512,11 @@ const parallelProjects = [
   // draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
   // unnamed Tab stop"),
   // `keyed-writes.e2e.ts` ("the pending changes list makes no unnamed Tab stop"),
-  // `agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop"),
+  // `agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop" and "a tool
+  // call's arguments that stream in past their box are a Tab stop with a name"),
   // `issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
   // `inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
+  // name" and "the Inbox View panel taller than its box is a Tab stop with a fitting role and a
   // name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
   // "the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
   // makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
