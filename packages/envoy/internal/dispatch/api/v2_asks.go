@@ -156,6 +156,8 @@ type askListV2Query struct {
 	// Sort is priority (the Inbox's order: the priority each ask's issue resolves to first, in
 	// every state) or created_at.
 	Sort querySort `query:"sort" enum:"priority,created_at" default:"priority"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // askListV2 is the body GET /api/v2/asks answers.
@@ -171,6 +173,8 @@ type askListV2 struct {
 // askReadV2Query is GET /api/v2/asks/{id}'s query.
 type askReadV2Query struct {
 	Include []string `query:"include,comma" enum:"thread,mark"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // issueAsksV2Query is GET /api/v2/issues/{key}/asks's query.
@@ -179,6 +183,8 @@ type issueAsksV2Query struct {
 	State string `query:"state" enum:"all,open,answered,resolved" default:"all"`
 	// Include adds thread, which renders each listed row whole (renders), and mark.
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
+	// AsOf is the cut the routes answer as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // editAskV2Input is PATCH /api/v2/asks/{id}'s body: a reword, editAskInput's fields, or a hand-on,
@@ -648,6 +654,9 @@ func askSource(source string) (kind, id string, err error) {
 // source's document, one row per question block, paged in memory, since one document's questions
 // are few.
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -785,6 +794,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1021,6 +1033,9 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

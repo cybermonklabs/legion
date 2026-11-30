@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/agents/{session_id}/answers"),
+		Read: answersAtACut(declaredRead("GET /api/v1/agents/{session_id}/answers"), asOfNotReadYet, "to"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +

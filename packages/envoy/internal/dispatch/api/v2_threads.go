@@ -143,6 +143,8 @@ var v2HandoffList = listBounds{}
 // commentReadV2Query is GET /api/v2/comments/{id}'s query.
 type commentReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // commentReadV2 is GET /api/v2/comments/{id}'s answer (the route map's J4): the comment's own
@@ -174,11 +176,15 @@ type issueCommentsV2Query struct {
 	pageQuery
 	// Artifact keeps the comments anchored in one document of the issue.
 	Artifact string `query:"artifact"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // messageReadV2Query is GET /api/v2/messages/{id}'s query.
 type messageReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // messageThreadV2 is one conversation as /api/v2 reads of messages answer it (the route
@@ -213,6 +219,8 @@ type postCorrectionsV2Query struct {
 	// the field (R5).
 	After  *string `query:"after"`
 	Before *string `query:"before"`
+	// AsOf is the cut the routes answer as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // postCorrectionV2 is one item of a post's corrections: a body an edit or a delete replaced
@@ -248,6 +256,8 @@ type messageRepliesV2Query struct {
 // issueMessagesV2Query is GET /api/v2/issues/{key}/messages's query: one page.
 type issueMessagesV2Query struct {
 	pageQuery
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // agentMessagesV2Query is GET /api/v2/agents/{session_id}/messages's query.
@@ -362,6 +372,9 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
 // /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -648,6 +661,9 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // own statement says whether the issue is there (readCommentListBasis), as an issue's event log
 // reads it (listIssueEventsV2), and only the page it answers is hydrated.
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -723,6 +739,9 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 // the read rule of GET /api/v1/messages/{id} (readableThreadAs) with the session the decoded query
 // names, and the blocks of the message the path names with include=blocks.
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -893,6 +912,9 @@ func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/messages lists, the roots read by the statement both versions run
 // (issueRootMessages) and only the page's threads hydrated.
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

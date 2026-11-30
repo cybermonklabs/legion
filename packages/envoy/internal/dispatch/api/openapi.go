@@ -987,7 +987,10 @@ var callerCodes = []apicode.Code{
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
-//     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route
+//     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a read
+//     that answers at a cut (asOfAnswers): the as_of gate's INVALID_AS_OF and the cut's
+//     AS_OF_NOT_SERVED (refuseCutElements, refuseACutNotReadYet), the search's
+//     AS_OF_SEARCH_NOT_FILLED being a refusal its row declares; a route
 //     that does not state ResultsScope, which is every /api/v2 route but the one the results list
 //     names: RESULTS_ONLY_TOKEN; a route the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
@@ -1033,10 +1036,13 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if !route.ResultsScope {
 		codes = append(codes, apicode.ResultsOnlyToken)
 	}
-	if route.Read.Writes != readWritesNothing {
+	switch {
+	case route.Read.Writes != readWritesNothing:
 		codes = append(codes, apicode.ReadOnlyToken)
-	} else if route.Read.AsOf == asOfNoHistory {
+	case route.Read.AsOf == asOfNoHistory:
 		codes = append(codes, apicode.AsOfTokenNotServed)
+	case route.Read.AsOf == asOfAnswers:
+		codes = append(codes, apicode.InvalidAsOf, apicode.AsOfNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
 	if route.Auth != authPublic || gated {

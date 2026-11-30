@@ -46,6 +46,7 @@ var (
 	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
+	searchPastTheFillRefusal        = apicode.Refusal{Condition: apicode.SearchPastTheFill, Code: apicode.AsOfSearchNotFilled}
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
@@ -97,6 +98,8 @@ type sessionAnswersV2Query struct {
 	From     *time.Time `query:"from"`
 	To       *time.Time `query:"to"`
 	MaxChars *int       `query:"max_chars" min:"1" max:"100000"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
@@ -112,6 +115,9 @@ type sessionAnswersV2 struct {
 // /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -272,6 +278,8 @@ type searchResultsV2Query struct {
 	KeywordsOnly  bool       `query:"keywords_only"`
 	// Kind keeps the rows of the kinds named alone; none is every kind (searchKinds).
 	Kind []string `query:"kind" enum:"issue,document,comment,ask,message"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // searchFiltersV2 is what a /api/v2 search narrowed the legs by: the projects, [] for every
@@ -299,6 +307,9 @@ type searchResultsV2 struct {
 // (searchAnswer), over the projects the request names, read as the acting person (actingReader),
 // as /api/v1's is.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return

@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Auth: authAny, Versions: onlyV2,
-		Read: artifactIncludeRead,
+		Read: answersAtACut(artifactIncludeRead, asOfNotReadYet, "include=text", "issue=<value>"),
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
 			"but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=<key> one issue's. " +
 			artifactRowText + " slug=<slug or file name> keeps the artifacts at that slug and the documents of that " +

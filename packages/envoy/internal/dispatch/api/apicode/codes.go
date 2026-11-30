@@ -471,9 +471,17 @@ var (
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
-	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
-	// not declare (QueryKeyUnknown).
+	// decoder does not read. Another /api/v2 row that does not answer as_of refuses it as it refuses
+	// any key it does not declare (QueryKeyUnknown). A /api/v2 row that answers as_of answers it
+	// to an element of its query it refuses at a cut (refuseCutElements), and to every request at a
+	// cut while its handler does not read the records at the cut yet (refuseACutNotReadYet).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
+	// The refusals of a read at a past time that answers as_of, on both versions (R7 of
+	// dispatch://INFRA-6278/spec). InvalidAsOf is an as_of the gate cannot read, one sent more than
+	// once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled is a
+	// search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
+	InvalidAsOf         = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
+	AsOfSearchNotFilled = both(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
 	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)
@@ -718,14 +726,6 @@ var (
 var (
 	// APIV1Ended is a /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
-
-	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
-	// /api/v2 stands at main's freeze
-	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
-	// than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
-	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
-	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
-	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the
 	// read of the check run, the spec files or the workflow file of a CI job's write of the result

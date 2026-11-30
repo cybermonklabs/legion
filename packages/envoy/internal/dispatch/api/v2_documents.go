@@ -318,6 +318,8 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 // artifactReadV2Query is GET /api/v2/artifacts/{id}'s query.
 type artifactReadV2Query struct {
 	Include []string `query:"include,comma" enum:"text,blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // artifactListV2Query is GET /api/v2/issues/{key}/artifacts's query.
@@ -328,6 +330,8 @@ type artifactListV2Query struct {
 	// Include adds each document's text (text) and its blocks (blocks), each of which renders
 	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
 	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // projectArtifactsV2Query is GET /api/v2/projects/{key}/artifacts's query.
@@ -339,6 +343,8 @@ type projectArtifactsV2Query struct {
 	// Include adds each document's text (text) and its blocks (blocks), each of which renders
 	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
 	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // agentArtifactsV2Query is GET /api/v2/agents/{session_id}/artifacts's query.
@@ -347,6 +353,8 @@ type agentArtifactsV2Query struct {
 	// Slug keeps the one artifact at this slug: a conversation holds no document, so no file name
 	// is matched (loadAgentArtifact).
 	Slug string `query:"slug"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // artifactList is one statement over the artifacts a /api/v2 list reads: the conditions its rows
@@ -434,6 +442,9 @@ var agentArtifactListAuthority = authorityRule{
 // /api/v1/agents/{session_id}/artifacts/{slug} reads. The list form, which names no slug, admits
 // the callers GET /api/v1/agents/{session_id}/artifacts admits.
 func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	query := v2Query[agentArtifactsV2Query](r)
 	if query.Slug == "" {
 		if _, ok := s.actingPerson(w, r); !ok {
@@ -458,6 +469,9 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
 // /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -477,6 +491,9 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
 // project's own, as those reads, and without issue= each of its issues' too.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -503,6 +520,9 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 // /api/v1/artifacts/{id} reads it (loadArtifact), with what include= adds in place of the /text and
 // /blocks reads.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -589,6 +609,9 @@ type artifactAsksV2Query = issueAsksV2Query
 // listArtifactAsksV2 answers GET /api/v2/artifacts/{id}/asks: a project document's asks, oldest
 // first, one page of them, each the row a list of asks answers.
 func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -681,6 +704,8 @@ func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 // artifactCommentsV2Query is GET /api/v2/artifacts/{id}/comments's query: one page.
 type artifactCommentsV2Query struct {
 	pageQuery
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // artifactCommentsV2Route names the kept answers of GET /api/v2/artifacts/{id}/comments apart from
@@ -701,6 +726,9 @@ func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasi
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
 // kept under the /api/v2 route's own key.
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1004,6 +1032,8 @@ type artifactVersionV2Query struct {
 	Download bool `query:"download"`
 	// Include=blocks adds a document version's own typed blocks, as /api/v1's blocks=true does.
 	Include []string `query:"include,comma" enum:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // getArtifactVersionV2 answers GET /api/v2/artifacts/{id}/versions/{number}: the version the

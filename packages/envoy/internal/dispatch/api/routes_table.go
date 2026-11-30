@@ -402,10 +402,12 @@ func declaredRoute(name string) (routeDecl, bool) {
 // GET that writes (readWritesState) stating no WriteNote to name what it writes, a GET route
 // stating no as_of kind (AsOf) or one that is no kind at all, asOfCaller on a route but GET
 // /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of kind answers stating no AtACut,
-// a route of another kind stating one, and a route that is not a GET stating any of it, which
-// would open a write to a credential minted only to read. register refuses to mount a table this
-// names anything for, so a GET route added later is served to no read-only credential and
-// answers no as_of until someone has read its handler and classed it.
+// a route of another kind stating one, elements refused at a cut (Refuses) on a route that is not
+// of kind answers or whose query the decoder does not read, or an element its query does not take,
+// and a route that is not a GET stating any of it, which would open a write to a credential minted
+// only to read. register refuses to mount a table this names anything for, so a GET route added
+// later is served to no read-only credential and answers no as_of until someone has read its
+// handler and classed it.
 //
 // A route's class is a field of its own declaration - a route file's routeDecl.Read, or a GET
 // routeRow's Read in its row file - so it cannot name a route that is not there.
@@ -414,7 +416,7 @@ func readClassRefusals(routes []apiRoute) []string {
 	for _, route := range routes {
 		name, entry := route.Method+" "+route.Pattern, route.Read
 		if route.Method != http.MethodGet {
-			if entry != (readEntry{}) {
+			if !entry.unset() {
 				refused = append(refused, name+": a route that is not a GET states a read class, and a write is no read")
 			}
 			continue
@@ -443,6 +445,21 @@ func readClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": a route of kind asOfAnswers whose read class has no AtACut saying what it answers at a cut")
 		case entry.AsOf != asOfAnswers && entry.AtACut != "":
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
+		}
+		switch {
+		case len(entry.Refuses) == 0:
+		case entry.AsOf != asOfAnswers:
+			refused = append(refused, name+": its read class refuses elements of its query at a cut (Refuses), and the route is not of kind asOfAnswers")
+		case !route.decoded():
+			refused = append(refused, name+": its read class refuses elements of its query at a cut (Refuses), and the decoder does not read its query, so no layer would refuse them")
+		default:
+			schema, err := compileV2Query(route.Query)
+			if err == nil {
+				_, err = compileCutElements(schema, entry.Refuses)
+			}
+			if err != nil {
+				refused = append(refused, name+": its read class refuses at a cut what its query does not take (Refuses): "+err.Error())
+			}
 		}
 	}
 	sort.Strings(refused)
@@ -539,9 +556,10 @@ func threadPageDescription(entries, filters string) string {
 // this answers and refuses a table whose facts it cannot decide (undecidableWrites,
 // shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses, itself,
 // by panic as it builds the table, a route file other than a test hook's that names neither the
-// /api/v2 route that answers it nor its deletion (routeDecl.Successor), and an approve list that
-// does not map onto the table (applyApprovePolicy), with each fault, which names its kind and its
-// route.
+// /api/v2 route that answers it nor its deletion (routeDecl.Successor), a /api/v2 GET row whose
+// as_of kind, or whose refusal of an element at a cut, differs from what the /api/v1 route files
+// give it (applyAsOfPolicy), and an approve list that does not map onto the table
+// (applyApprovePolicy), with each fault, which names its kind and its route.
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
@@ -566,15 +584,25 @@ func (s *server) routes() []apiRoute {
 	for _, row := range s.routeRows() {
 		routes = append(routes, mountRow(row)...)
 	}
+	// Each /api/v2 GET row's kind, and the elements of its query it refuses at a cut, are held to
+	// what the /api/v1 route files give it (applyAsOfPolicy), once, here, in place of a blanket rule
+	// for /api/v2: a row set back to asOfNoHistory, or one refusing an element a /api/v1 row of kind
+	// answers names, is no table this serves. The policy reads the routes' read classes, so it holds
+	// a table whose reads are classed: register refuses every other with the class's own refusal
+	// (readClassRefusals), which names the route whose class is wrong rather than its successor.
+	if len(readClassRefusals(routes)) == 0 {
+		if faults := applyAsOfPolicy(routes, declared); len(faults) > 0 {
+			panic("api: the /api/v2 reads at a past time differ from what the /api/v1 rows give them: " + strings.Join(faults, "; "))
+		}
+	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
-	// as_of gate reads.
-	// A route whose query the decoder reads (apiRoute.decoded)
-	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
-	// nothing of as_of. It is written here, once each route carries its class, so the route
-	// index, the OpenAPI document and each client generated from it carry it, and the
+	// as_of gate reads and on every row of kind answers. Every other route whose query the decoder
+	// reads (apiRoute.decoded) declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so
+	// its description says nothing of as_of. It is written here, once each route carries its class,
+	// so the route index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {
-		if !route.decoded() {
+		if !route.decoded() || route.Read.AsOf == asOfAnswers {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
 	}

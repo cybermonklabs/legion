@@ -225,6 +225,9 @@ type issueListV2Query struct {
 	// Ref keeps the issues an issue reference names (issueRefKeys), which GET
 	// /api/v1/issues/resolve answered the one key of.
 	Ref *string `query:"ref"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate). It is declared here and not on
+	// issueFiltersV2, which GET /api/v2/projects/{key}/issues shares and which holds no history.
+	AsOf string `query:"as_of"`
 }
 
 // projectIssuesV2Query is GET /api/v2/projects/{key}/issues's query.
@@ -235,6 +238,8 @@ type projectIssuesV2Query struct {
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields
@@ -523,6 +528,8 @@ type issueChecksV2Query struct {
 	pageQuery
 	// At compares every check with this one commit.
 	At string `query:"at"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
@@ -570,6 +577,9 @@ type retractResultStateInput struct {
 // across the projects named, or every project, and the issues an issue reference names where ref=
 // gives one.
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -695,6 +705,9 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key} reads them (readIssueParts), and each member include= names, read only
 // where it names it.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1055,6 +1068,9 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

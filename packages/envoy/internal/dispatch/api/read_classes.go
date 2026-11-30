@@ -1,6 +1,11 @@
 package api
 
 import (
+	"fmt"
+	"maps"
+	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -51,7 +56,8 @@ const (
 	// asOfAnswers is a row that answers what existed at the cut, from the records Dispatch
 	// keeps (package asof): the cut of an as_of, or the cut of a read-only token, which wins
 	// over any as_of the request sends (asOfGate). The read class's table of these rows is the
-	// plan's table "Routes and their kinds" (INFRA-4620).
+	// plan's table "Routes and their kinds" (INFRA-4620), and for /api/v2 each row that a /api/v1
+	// row of that table names as its successor (applyAsOfPolicy, INFRA-6278).
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
 	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
@@ -82,7 +88,8 @@ func asOfCallerRows(name string) bool {
 
 // readEntry is the read class of one GET row of the table: what the row writes, the note that
 // says so where the class alone does not, how the row answers a read at a past time, and, for a
-// row that answers one, what it answers at a cut.
+// row that answers one, what it answers at a cut and which elements of its query it refuses at a
+// cut.
 type readEntry struct {
 	// Writes is the row's class: readWritesNothing or readWritesState, never readWritesUnset.
 	Writes readWrites
@@ -98,6 +105,20 @@ type readEntry struct {
 	// (asOfDescription). Every row of kind answers carries one, and no other row does
 	// (readClassRefusals).
 	AtACut string
+	// Refuses is, on a /api/v2 row of kind answers whose query the decoder reads
+	// (apiRoute.decoded), each element of its query that answers a cut 400 AS_OF_NOT_SERVED, as
+	// cutElement writes one: a form that only /api/v1 rows that hold no history name, a value no
+	// /api/v1 row names, and a key whose /api/v1 counterpart refuses a cut or that has none
+	// (R7 of dispatch://INFRA-6278/spec). routes() holds the elements of the keys the /api/v1 rows
+	// name the row with to what those rows give it (applyAsOfPolicy), the layer behind the
+	// decoder answers each (refuseCutElements), and readClassRefusals refuses them on every
+	// other row, and an element the row's query does not take.
+	Refuses []string
+}
+
+// unset reports whether entry states nothing, as the read class of a route that is not a GET.
+func (entry readEntry) unset() bool {
+	return entry.Writes == readWritesUnset && entry.WriteNote == "" && entry.AsOf == asOfUnset && entry.AtACut == "" && entry.Refuses == nil
 }
 
 // docsCompactionNote is the WriteNote of every read that reads a document's live text through
@@ -112,11 +133,17 @@ const docsCompactionNote = "Writes nothing itself. A cold read of a document who
 // answer of a row can leave out at a cut are read from asof.AbsentFields, the table that the
 // answer's Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the description cannot name
 // another list. What a row of kind answers answers at a cut is the row's own sentence
-// (readEntry.AtACut).
+// (readEntry.AtACut), and so are the elements of its query it refuses at a cut (readEntry.Refuses).
 func asOfDescription(name string, entry readEntry) string {
 	switch entry.AsOf {
 	case asOfAnswers:
-		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription}, " ")
+		parts := []string{entry.AtACut}
+		if len(entry.Refuses) > 0 {
+			parts = append(parts, "At a cut a query that names "+strings.Join(entry.Refuses, ", or ")+" is 400 "+
+				contracts.DispatchAsOfNotServed+": the records at the cut do not give its answer.")
+		}
+		parts = append(parts, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription)
+		return " " + strings.Join(parts, " ")
 	case asOfCaller:
 		return " " + asOfCallerDescription
 	case asOfNoHistory:
@@ -227,6 +254,27 @@ func asOfPostHistoryAtACut(post string) string {
 		"deleted_at and deleted_by are the " + post + "'s present values, so a " + post + " deleted after the cut answers as a deleted " + post + " answers now."
 }
 
+// asOfPostCorrectionsAtACut is what the /api/v2 corrections route of a post of kind post
+// ("comment" or "message") answers at a cut: the read of the post's history route at the cut
+// (postHistory), paged by after and before.
+func asOfPostCorrectionsAtACut(post string) string {
+	return "At a cut the route lists only the corrections that the " + post + "'s edits and deletes at or before the cut wrote, paged and counted as now. " +
+		"deleted_at and deleted_by are the " + post + "'s present values, so a " + post + " deleted after the cut answers as a deleted " + post + " answers now."
+}
+
+// asOfVersionAtACut is what GET /api/v2/artifacts/{id}/versions/{number} answers at a cut: the
+// read of the /api/v1 version routes (serveArtifactVersion) of the document as it stood at the cut.
+const asOfVersionAtACut = "At a cut the route answers a version the document had at the cut: a version made after the cut is 404 VERSION_NOT_FOUND, as JSON, as a download and with include=blocks. " +
+	asOfRemovedDocumentAtACut
+
+// asOfNotReadYet is the AtACut of a /api/v2 row of kind answers whose handler does not read the
+// records at the cut yet, where its /api/v1 rows do: a handler of its own, or one that leaves out
+// the reads at the cut of the /api/v1 core it shares (its members left out, its kept answers, its
+// window). The handler refuses every request at a cut (refuseACutNotReadYet), so the route never
+// answers the present under Dispatch-As-Of, and the row says so.
+const asOfNotReadYet = "This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 " +
+	contracts.DispatchAsOfNotServed + ", and the /api/v1 routes it answers for answer that cut."
+
 // asOfCommentListAtACut is what both comment lists answer at a cut (answerCommentList,
 // writePastListAnswer).
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
@@ -243,12 +291,14 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // route file's routeDecl.Read, which v1Route copies into the routeRow it builds, or a GET routeRow's
 // Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 // asOfGate). The routes of the plan's table "Routes and their kinds" (INFRA-4620) answer as_of
-// (asOfAnswers), GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me describe the caller
-// now (asOfCaller), and every other GET route holds no history (asOfNoHistory); each route of kind
-// answers also says what it answers at a cut (AtACut). register refuses to mount a table whose GET
-// routes are not all classed with a kind, or whose write states a class (readClassRefusals,
-// routes_table.go), so a GET route added later is served to no read-only credential and answers
-// no as_of until someone has read its handler and classed it.
+// (asOfAnswers), and so does each /api/v2 GET row that a /api/v1 row of that kind names as the
+// route that answers it, or answers for its deletion (applyAsOfPolicy); GET /api/v1/whoami and its
+// /api/v2 successor GET /api/v2/me describe the caller now (asOfCaller), and every other GET route
+// holds no history (asOfNoHistory). Each route of kind answers also says what it answers at a cut
+// (AtACut), and a /api/v2 one which elements of its query it refuses at a cut (Refuses). register
+// refuses to mount a table whose GET routes are not all classed with a kind, or whose write states
+// a class (readClassRefusals, routes_table.go), so a GET route added later is served to no
+// read-only credential and answers no as_of until someone has read its handler and classed it.
 
 // readNoHistory is the read class of a GET row that writes nothing and holds no history, and
 // readNoHistoryNoted that class with the note that says what its read touches.
@@ -259,31 +309,403 @@ func readNoHistoryNoted(note string) readEntry {
 }
 
 // declaredRead is the read class the route file of name declares, by "<method> <pattern>", as a
-// routeRow that shares that route's core takes it (routeRow.Read): the route's class and note,
-// and the as_of kind of a /api/v2 row (v2AsOf). It is the zero entry, which classes nothing, where
-// no route file declares name: a routeRow that names a route nobody declares is then a GET with no
-// class, which register refuses (readClassRefusals).
+// routeRow that shares that route's core takes it (routeRow.Read): the route's class and note, and
+// its as_of kind where that is asOfCaller (GET /api/v2/me names the cut its token carries, as GET
+// /api/v1/whoami does), and asOfNoHistory for every other. A /api/v2 row that answers at a cut says
+// so itself (answersAtACut), with what it answers at a cut in its own words and the elements of its
+// own query it refuses, and routes() refuses a row whose kind differs from what the /api/v1 rows
+// give it (applyAsOfPolicy). It is the zero entry, which classes nothing, where no route file
+// declares name: a routeRow that names a route nobody declares is then a GET with no class, which
+// register refuses (readClassRefusals).
 func declaredRead(name string) readEntry {
 	route, declared := declaredRoute(name)
 	if !declared {
 		return readEntry{}
 	}
-	return v2AsOf(route.Read)
-}
-
-// v2AsOf is entry, a /api/v1 route's read class, with the as_of kind the /api/v2 row that shares
-// its core takes. A route that describes the caller now (asOfCaller, GET /api/v1/whoami) keeps it:
-// its successor GET /api/v2/me names the cut a token carries as whoami does. Every other kind
-// holds no history at /api/v2 (asOfNoHistory), and says nothing of a cut. /api/v2 stands at the
-// freeze, which answered no read at a past time, and a past-time answer names the
-// members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
-// /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
-// hold. So a /api/v2 row refuses a read-only token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED
-// (refuseLimitedToken) and an as_of 400 QUERY_KEY_UNKNOWN (asOfGate), and never answers either
-// with the present.
-func v2AsOf(entry readEntry) readEntry {
-	if entry.AsOf != asOfCaller {
-		entry.AsOf, entry.AtACut = asOfNoHistory, ""
+	entry := readEntry{Writes: route.Read.Writes, WriteNote: route.Read.WriteNote, AsOf: asOfNoHistory}
+	if route.Read.AsOf == asOfCaller {
+		entry.AsOf = asOfCaller
 	}
 	return entry
+}
+
+// answersAtACut is entry, the read class of a /api/v2 GET row, of kind answers: the row answers a
+// read at a cut, atACut says what it answers then, and refuses names each element of its query that
+// answers a cut 400 AS_OF_NOT_SERVED (readEntry.Refuses).
+func answersAtACut(entry readEntry, atACut string, refuses ...string) readEntry {
+	entry.AsOf, entry.AtACut, entry.Refuses = asOfAnswers, atACut, refuses
+	return entry
+}
+
+// cutElement is one element of the query of a /api/v2 row of kind answers that its read class
+// refuses at a cut (readEntry.Refuses), compiled against the row's query (compileCutElement). Its
+// text is written one of these ways:
+//
+//   - "<key>": the query names the key, with any value (to, at);
+//   - "<key>=<value>": the key's decoded value, its default applied, is that value: a member of
+//     the key's enum, of its comma list among them (state=answered, include=legion), or none of a
+//     filter (issue=none);
+//   - "<key>=<value>" with the placeholder <value> itself: a filter that names a value, not none
+//     (issue=<value>);
+//   - "<key> twice": the query names a key that repeats (a list that is no comma list) twice or
+//     more (project twice);
+//   - "no <key>, <key>...": the query names none of the keys, the bare form of a row that its
+//     /api/v1 rows name with a query (no slug).
+type cutElement struct {
+	text  string
+	form  cutElementForm
+	field queryField
+	value string
+	// keys are the keys of the bare form.
+	keys []string
+}
+
+// cutElementForm is which of the ways of cutElement an element is written.
+type cutElementForm int
+
+const (
+	cutFormKey cutElementForm = iota
+	cutFormValue
+	cutFormFilterValue
+	cutFormRepeated
+	cutFormBare
+)
+
+// cutAnyValue is the placeholder of a filter's element that names a value, not none.
+const cutAnyValue = "<value>"
+
+// compileCutElement reads text, an element as cutElement writes one, against schema, the row's
+// query, and refuses one the query does not take.
+func compileCutElement(schema v2QuerySchema, text string) (cutElement, error) {
+	element := cutElement{text: text}
+	if rest, bare := strings.CutPrefix(text, "no "); bare {
+		element.form, element.keys = cutFormBare, strings.Split(rest, ", ")
+		for _, key := range element.keys {
+			if _, declared := schema.field(key); !declared {
+				return cutElement{}, fmt.Errorf("%q names the key %q, which the query does not declare", text, key)
+			}
+		}
+		return element, nil
+	}
+	if key, repeated := strings.CutSuffix(text, " twice"); repeated {
+		field, declared := schema.field(key)
+		if !declared || field.kind != queryList || field.comma {
+			return cutElement{}, fmt.Errorf("%q names %q, which is no key the query repeats (a list that is no comma list)", text, key)
+		}
+		element.form, element.field = cutFormRepeated, field
+		return element, nil
+	}
+	key, value, valued := strings.Cut(text, "=")
+	field, declared := schema.field(key)
+	takesValues := field.kind == queryFilterValue || (len(field.enum) > 0 && field.kind != querySortValue)
+	switch {
+	case !declared:
+		return cutElement{}, fmt.Errorf("%q names the key %q, which the query does not declare", text, key)
+	case key == asOfParameter:
+		return cutElement{}, fmt.Errorf("%q names as_of, which is the cut itself", text)
+	case !valued && takesValues:
+		return cutElement{}, fmt.Errorf("%q names a key that takes values; name the value it refuses", text)
+	case !valued:
+		element.form = cutFormKey
+	case field.kind == queryFilterValue && (value == queryNone || value == cutAnyValue):
+		element.form = cutFormFilterValue
+	case takesValues && field.kind != queryFilterValue && slices.Contains(field.enum, value):
+		element.form = cutFormValue
+	default:
+		return cutElement{}, fmt.Errorf("%q names a value %s does not take", text, key)
+	}
+	element.field, element.value = field, value
+	return element, nil
+}
+
+// compileCutElements is compileCutElement of each of texts, refusing the first the query does not
+// take.
+func compileCutElements(schema v2QuerySchema, texts []string) ([]cutElement, error) {
+	elements := make([]cutElement, 0, len(texts))
+	for _, text := range texts {
+		element, err := compileCutElement(schema, text)
+		if err != nil {
+			return nil, err
+		}
+		elements = append(elements, element)
+	}
+	return elements, nil
+}
+
+// holds reports whether decoded, the request the decoder read, holds the element: the keys it
+// named (v2Request.values), and for a value, the decoded query's value, its default applied.
+func (element cutElement) holds(decoded *v2Request) bool {
+	switch element.form {
+	case cutFormBare:
+		for _, key := range element.keys {
+			if _, named := decoded.values[key]; named {
+				return false
+			}
+		}
+		return true
+	case cutFormKey:
+		_, named := decoded.values[element.field.key]
+		return named
+	case cutFormRepeated:
+		return len(decoded.values[element.field.key]) > 1
+	case cutFormFilterValue:
+		values, named := decoded.values[element.field.key]
+		return named && (soleValue(values) == queryNone) == (element.value == queryNone)
+	}
+	value := reflect.ValueOf(decoded.query).FieldByIndex(element.field.index)
+	switch value.Kind() {
+	case reflect.Pointer:
+		return !value.IsNil() && value.Elem().String() == element.value
+	case reflect.Slice:
+		for index := range value.Len() {
+			if value.Index(index).String() == element.value {
+				return true
+			}
+		}
+		return false
+	}
+	return value.String() == element.value
+}
+
+// cutMembersAnsweredBy names, for an element of a /api/v2 row's form that answers at a cut though
+// no /api/v1 row of kind answers names it as its successor, the /api/v1 row of kind answers that
+// answers the same members at a cut (spec version 15 of dispatch://INFRA-6278): the element answers
+// a cut as that row does. The thread of an ask is what GET /api/v1/asks/{id} answers at a cut
+// (its replies, edits, answers and followers), the blocks of a document's newest version what GET
+// /api/v1/artifacts/{id}/text?blocks=true answers, and each member the include of an issue's read
+// adds what GET /api/v1/issues/{key} answers with the issue.
+var cutMembersAnsweredBy = map[string]map[string]string{
+	"GET /asks/{id}":      {"include=thread": "GET /api/v1/asks/{id}"},
+	"GET /artifacts/{id}": {"include=blocks": "GET /api/v1/artifacts/{id}/text"},
+	"GET /issues/{key}": {
+		"include=blocks": "GET /api/v1/issues/{key}", "include=comment_count": "GET /api/v1/issues/{key}",
+		"include=open_asks": "GET /api/v1/issues/{key}", "include=children": "GET /api/v1/issues/{key}",
+		"include=progress": "GET /api/v1/issues/{key}", "include=design_gates": "GET /api/v1/issues/{key}",
+		"include=reach": "GET /api/v1/issues/{key}", "include=referenced_by_count": "GET /api/v1/issues/{key}",
+	},
+}
+
+// v2Cut is what the /api/v1 rows give one /api/v2 GET row at a cut (deriveV2Cuts): the /api/v1
+// rows of kind answers that name it as their successor, which make it answer at a cut; the keys of
+// the queries the /api/v1 rows name it with, its form keys; and, of the elements of those keys and
+// of its bare form, each that answers a cut 400 AS_OF_NOT_SERVED, sorted.
+type v2Cut struct {
+	answers  []string
+	formKeys []string
+	refuses  []string
+}
+
+// cutNamer is one /api/v1 route file's successor as deriveV2Cuts reads it: the route file, whether
+// it is of kind answers, and the query it names its successor with.
+type cutNamer struct {
+	name    string
+	answers bool
+	query   string
+}
+
+// deriveV2Cuts is what the /api/v1 route files declared give each /api/v2 GET row of rows, by
+// "<method> <pattern>" with the row's own pattern, where a /api/v1 route file of kind answers names
+// it as its Successor or as the route that answers for its deletion (R7 of
+// dispatch://INFRA-6278/spec); a row none names is no key of the answer. Of such a row, an element
+// of a form key answers at a cut where a /api/v1 row of kind answers names it, or answers its
+// members (cutMembersAnsweredBy), and answers a cut 400 otherwise: one that only rows that hold no
+// history name, and one that no row names. The bare form answers a cut 400 where the rows that
+// name it all hold no history; a row no /api/v1 row names bare reads its handler's own form, as GET
+// /api/v2/asks with no state reads the open asks (state=open, which rows of kind answers name). It
+// also answers each fault of the declarations it reads: a successor's query that names what the
+// row's query does not take, and a member that cutMembersAnsweredBy answers by a row that is not of
+// kind answers or for a row or an element that is none.
+func deriveV2Cuts(declared []routeDecl, rows []routeRow) (map[string]v2Cut, []string) {
+	kinds := map[string]asOfKind{}
+	namers := map[string][]cutNamer{}
+	for _, declaration := range declared {
+		name := declaration.Method + " " + declaration.Pattern
+		kinds[name] = declaration.Read.AsOf
+		next := declaration.Successor
+		if declaration.TestHook || declaration.Method != http.MethodGet || next.Method != http.MethodGet {
+			continue
+		}
+		namers[next.Method+" "+next.Pattern] = append(namers[next.Method+" "+next.Pattern],
+			cutNamer{name: name, answers: declaration.Read.AsOf == asOfAnswers, query: next.Query})
+	}
+	cuts := map[string]v2Cut{}
+	var faults []string
+	elementsOf := map[string][]string{}
+	for _, row := range rows {
+		name := row.Method + " " + row.Pattern
+		var cut v2Cut
+		for _, namer := range namers[name] {
+			if namer.answers {
+				cut.answers = append(cut.answers, namer.name)
+			}
+		}
+		if row.Method != http.MethodGet || len(cut.answers) == 0 {
+			continue
+		}
+		schema, err := compileV2Query(row.Query)
+		if err != nil {
+			faults = append(faults, name+": its query does not compile: "+err.Error())
+			continue
+		}
+		answered, named := map[string]bool{}, map[string]bool{}
+		for _, namer := range namers[name] {
+			keys, elements, err := successorElements(schema, namer.query)
+			if err != nil {
+				faults = append(faults, namer.name+" names "+name+" with ?"+namer.query+": "+err.Error())
+				continue
+			}
+			for _, key := range keys {
+				if !slices.Contains(cut.formKeys, key) {
+					cut.formKeys = append(cut.formKeys, key)
+				}
+			}
+			if len(elements) == 0 {
+				elements = []string{""}
+			}
+			for _, element := range elements {
+				named[element] = true
+				answered[element] = answered[element] || namer.answers
+			}
+		}
+		slices.Sort(cut.formKeys)
+		for _, key := range cut.formKeys {
+			field, _ := schema.field(key)
+			for _, element := range fieldElements(field) {
+				elementsOf[name] = append(elementsOf[name], element)
+				members, byMembers := cutMembersAnsweredBy[name][element]
+				if byMembers && kinds[members] != asOfAnswers {
+					faults = append(faults, "GET /api/v2"+row.Pattern+": "+element+" answers at a cut as "+members+
+						" answers its members (cutMembersAnsweredBy), and "+members+" is not of kind asOfAnswers")
+				}
+				if !answered[element] && !(byMembers && kinds[members] == asOfAnswers) {
+					cut.refuses = append(cut.refuses, element)
+				}
+			}
+		}
+		if len(cut.formKeys) > 0 && named[""] && !answered[""] {
+			cut.refuses = append(cut.refuses, "no "+strings.Join(cut.formKeys, ", "))
+		}
+		slices.Sort(cut.refuses)
+		cuts[name] = cut
+	}
+	for _, name := range slices.Sorted(maps.Keys(cutMembersAnsweredBy)) {
+		for _, element := range slices.Sorted(maps.Keys(cutMembersAnsweredBy[name])) {
+			if !slices.Contains(elementsOf[name], element) {
+				method, pattern, _ := strings.Cut(name, " ")
+				faults = append(faults, method+" "+versionPrefix(apiV2)+pattern+": cutMembersAnsweredBy answers "+element+
+					" at a cut, which is no element of a form key of the row, or the row does not answer at a cut")
+			}
+		}
+	}
+	return cuts, faults
+}
+
+// successorElements are the keys of query, the query a /api/v1 route file names its successor
+// with, and the elements it names (cutElement), read against schema, the successor's query: each
+// value of a key that takes an enum, none of a filter or the placeholder of one that names a value,
+// and the key itself for every other key. A `{name}` value is filled from the /api/v1 request, so
+// it names any value.
+func successorElements(schema v2QuerySchema, query string) ([]string, []string, error) {
+	if query == "" {
+		return nil, nil, nil
+	}
+	var keys, elements []string
+	for pair := range strings.SplitSeq(query, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		field, declared := schema.field(key)
+		if !declared {
+			return nil, nil, fmt.Errorf("its query does not declare %s", key)
+		}
+		keys = append(keys, key)
+		switch {
+		case field.kind == queryFilterValue && value == queryNone:
+			elements = append(elements, key+"="+queryNone)
+		case field.kind == queryFilterValue:
+			elements = append(elements, key+"="+cutAnyValue)
+		case len(field.enum) > 0 && field.kind != querySortValue:
+			for member := range strings.SplitSeq(value, ",") {
+				if !slices.Contains(field.enum, member) {
+					return nil, nil, fmt.Errorf("%s takes no value %q", key, member)
+				}
+				elements = append(elements, key+"="+member)
+			}
+		default:
+			elements = append(elements, key)
+		}
+	}
+	return keys, elements, nil
+}
+
+// fieldElements are the elements of one form key of a row's query, as successorElements writes
+// them: each value of its enum, none and a value of a filter, and the key itself for every other.
+func fieldElements(field queryField) []string {
+	switch {
+	case field.kind == queryFilterValue:
+		return []string{field.key + "=" + queryNone, field.key + "=" + cutAnyValue}
+	case len(field.enum) > 0 && field.kind != querySortValue:
+		elements := make([]string, len(field.enum))
+		for index, value := range field.enum {
+			elements[index] = field.key + "=" + value
+		}
+		return elements
+	}
+	return []string{field.key}
+}
+
+// applyAsOfPolicy holds each /api/v2 GET row of table to what the /api/v1 route files declared
+// give it at a cut (deriveV2Cuts): a row that a /api/v1 row of kind answers names as its successor
+// declares itself of kind answers (answersAtACut), and no other /api/v2 row does; and of the
+// elements of its form keys and its bare form, an answering row refuses at a cut (Refuses) exactly
+// those the derivation refuses. The elements of its other keys are the row's own to decide, since no
+// /api/v1 row names its successor with them. It answers each fault, which names the /api/v2 row, and
+// routes() refuses a table it names any of: so a row set back to asOfNoHistory, or a refusal of an
+// element a /api/v1 row answers, fails the table rather than mount it.
+func applyAsOfPolicy(table []apiRoute, declared []routeDecl) []string {
+	var rows []routeRow
+	for _, route := range table {
+		if route.Version != apiV2 || !route.columns || route.Method != http.MethodGet {
+			continue
+		}
+		row := route.routeRow
+		row.Pattern = strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))
+		rows = append(rows, row)
+	}
+	cuts, faults := deriveV2Cuts(declared, rows)
+	for _, row := range rows {
+		mounted := row.Method + " " + versionPrefix(apiV2) + row.Pattern
+		cut, answers := cuts[row.Method+" "+row.Pattern]
+		switch {
+		case answers && row.Read.AsOf != asOfAnswers:
+			faults = append(faults, mounted+": "+strings.Join(cut.answers, ", ")+", of kind asOfAnswers, name it as the route that answers them, "+
+				"so it answers at a cut, and its row declares another kind (answersAtACut)")
+			continue
+		case !answers && row.Read.AsOf == asOfAnswers:
+			faults = append(faults, mounted+": its row declares asOfAnswers, and no /api/v1 row of kind asOfAnswers names it as the route that answers it")
+			continue
+		case !answers:
+			continue
+		}
+		var refused []string
+		for _, element := range row.Read.Refuses {
+			key, _, _ := strings.Cut(element, "=")
+			if strings.HasPrefix(element, "no ") || (!strings.HasSuffix(element, " twice") && slices.Contains(cut.formKeys, key)) {
+				refused = append(refused, element)
+			}
+		}
+		slices.Sort(refused)
+		for _, element := range cut.refuses {
+			if !slices.Contains(refused, element) {
+				faults = append(faults, mounted+": at a cut "+element+" answers 400 "+contracts.DispatchAsOfNotServed+
+					", since no /api/v1 row of kind asOfAnswers names it, and its row does not refuse it (Refuses)")
+			}
+		}
+		for _, element := range refused {
+			if !slices.Contains(cut.refuses, element) {
+				faults = append(faults, mounted+": its row refuses "+element+" at a cut (Refuses), and a /api/v1 row of kind asOfAnswers names it, "+
+					"or answers its members (cutMembersAnsweredBy), or it is no element of the keys the /api/v1 rows name the row with")
+			}
+		}
+	}
+	slices.Sort(faults)
+	return faults
 }

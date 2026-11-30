@@ -930,7 +930,7 @@
     },
     "/api/v2/agents/{session_id}/answers": {
       "get": {
-        "description": "What people wrote that Dispatch delivered to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived, each naming its words (text, and on declined_your_ask alone dispatch_words, the sentences Dispatch wrote for the asking agent). A session owns an ask when it wrote the ask or follows it, and only an owner is told that an ask is its own: answered_your_ask, declined_your_ask and replied_on_your_ask (which outranks mentioned_you) for an owner, answered_an_ask and declined_an_ask for any other session, which reads a reply in an ask's thread by the reason that delivered it. It never lists an agent's or the system's words. from and to window at, RFC3339, from inclusive and to exclusive: from defaults to 72 hours ago, and one older than 7 days or in the future is 400 INVALID_QUERY, as is a to not after from. limit 1 to 200 (default 50) and offset page the window; max_chars (1 to 100000) then stops the page after the item whose words take the running sum past it, counting the UTF-16 units of text and of dispatch_words, while total counts every item in the window. to null where the request names none. A session_id that is not a session id is 400 INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. Not an authorization boundary: a person may read any session's list.",
+        "description": "What people wrote that Dispatch delivered to one session, newest first by at, then by id: each ask's current answer (replaced when it changed an earlier answer), each comment at its current body (edited_at when edited; a resolved comment stays), each message at its current body (edited_at when edited), a deleted comment or message in its place with deleted_at and deleted_by and an empty text, and each ask a person declined to answer, once however it arrived, each naming its words (text, and on declined_your_ask alone dispatch_words, the sentences Dispatch wrote for the asking agent). A session owns an ask when it wrote the ask or follows it, and only an owner is told that an ask is its own: answered_your_ask, declined_your_ask and replied_on_your_ask (which outranks mentioned_you) for an owner, answered_an_ask and declined_an_ask for any other session, which reads a reply in an ask's thread by the reason that delivered it. It never lists an agent's or the system's words. from and to window at, RFC3339, from inclusive and to exclusive: from defaults to 72 hours ago, and one older than 7 days or in the future is 400 INVALID_QUERY, as is a to not after from. limit 1 to 200 (default 50) and offset page the window; max_chars (1 to 100000) then stops the page after the item whose words take the running sum past it, counting the UTF-16 units of text and of dispatch_words, while total counts every item in the window. to null where the request names none. A session_id that is not a session id is 400 INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. Not an authorization boundary: a person may read any session's list. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names to is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2AgentsBySessionIdAnswers",
         "parameters": [
           {
@@ -983,6 +983,13 @@
               "maximum": 100000,
               "minimum": 1,
               "type": "integer"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -1041,7 +1048,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -1050,6 +1057,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -1072,7 +1080,7 @@
     },
     "/api/v2/agents/{session_id}/artifacts": {
       "get": {
-        "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does.",
+        "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names no slug is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2AgentsBySessionIdArtifacts",
         "parameters": [
           {
@@ -1104,6 +1112,13 @@
           },
           {
             "name": "slug",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
             "in": "query",
             "schema": {
               "type": "string"
@@ -1176,7 +1191,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -1185,6 +1200,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -1618,7 +1634,7 @@
     },
     "/api/v2/artifacts/{id}": {
       "get": {
-        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
+        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ArtifactsById",
         "parameters": [
           {
@@ -1643,6 +1659,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -1696,7 +1719,7 @@
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
           "ARTIFACT_NOT_FOUND": 404,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -1710,6 +1733,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "NO_IDENTITY": 401,
@@ -2096,7 +2120,7 @@
     },
     "/api/v2/artifacts/{id}/asks": {
       "get": {
-        "description": "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), open, answered or resolved. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; an issue's document is 400 ARTIFACT_LINKED, its asks being GET /api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
+        "description": "List a project document's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), open, answered or resolved. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; an issue's document is 400 ARTIFACT_LINKED, its asks being GET /api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=mark, or include=thread, or state=resolved is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ArtifactsByIdAsks",
         "parameters": [
           {
@@ -2155,6 +2179,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -2226,7 +2257,7 @@
           "ARTIFACT_AGENT_OWNED": 400,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -2236,6 +2267,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -2610,7 +2642,7 @@
     },
     "/api/v2/artifacts/{id}/comments": {
       "get": {
-        "description": "List a project document's comments, every comment and reply, oldest first, each as the issue comment list answers it. limit 1 to 200 (default 50) and offset. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included, and for every page; If-None-Match answers 304. An issue's document is 400 ARTIFACT_LINKED, its comments being its issue's, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
+        "description": "List a project document's comments, every comment and reply, oldest first, each as the issue comment list answers it. limit 1 to 200 (default 50) and offset. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included, and for every page; If-None-Match answers 304. An issue's document is 400 ARTIFACT_LINKED, its comments being its issue's, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ArtifactsByIdComments",
         "parameters": [
           {
@@ -2638,6 +2670,13 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -2702,7 +2741,7 @@
           "ARTIFACT_AGENT_OWNED": 400,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -2712,6 +2751,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -3034,7 +3074,7 @@
     },
     "/api/v2/artifacts/{id}/events": {
       "get": {
-        "description": "Page a project document's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. 404 ARTIFACT_NOT_FOUND for a document that does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED.",
+        "description": "Page a project document's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. 404 ARTIFACT_NOT_FOUND for a document that does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ArtifactsByIdEvents",
         "parameters": [
           {
@@ -3103,6 +3143,13 @@
             }
           },
           {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -3165,7 +3212,7 @@
           "ARTIFACT_AGENT_OWNED": 400,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -3175,6 +3222,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -4405,7 +4453,7 @@
     },
     "/api/v2/artifacts/{id}/versions/{number}": {
       "get": {
-        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND. At a cut the route answers a version the document had at the cut: a version made after the cut is 404 VERSION_NOT_FOUND, as JSON, as a download and with include=blocks. A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ArtifactsByIdVersionsByNumber",
         "parameters": [
           {
@@ -4444,6 +4492,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -4499,7 +4554,7 @@
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
           "ARTIFACT_NOT_FOUND": 404,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -4514,6 +4569,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "NO_IDENTITY": 401,
@@ -4531,7 +4587,7 @@
     },
     "/api/v2/asks": {
       "get": {
-        "description": "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, resolved or all. project=\u003ckey\u003e, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or \u003cemail\u003e keeps the asks waiting on that person, resolved as each ask is read: the person the question was handed to, then the issue's assignee, then the project's default assignee (an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. author_session=\u003csession\u003e keeps one session's own asks. from and to (RFC3339) window created_at, from inclusive and to exclusive. source=\u003ckind\u003e:\u003cid\u003e (kind artifact, ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text names, of every state where no state is given; the document's id is beside the page as document, a source on no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 INVALID_QUERY). The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. sort=priority (the default, in every state: by the priority the ask's issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose turn it is (the person's before the agent's), then by the latest activity, newest first) or created_at (oldest first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset, count, waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent count the rows among them whose state is open by whose turn it is (under state=open, the open asks on open issues and project documents; under another state, every ask of state open it keeps, one on a closed issue among them), and as_of the database time the read was made at.",
+        "description": "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, resolved or all. project=\u003ckey\u003e, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or \u003cemail\u003e keeps the asks waiting on that person, resolved as each ask is read: the person the question was handed to, then the issue's assignee, then the project's default assignee (an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. author_session=\u003csession\u003e keeps one session's own asks. from and to (RFC3339) window created_at, from inclusive and to exclusive. source=\u003ckind\u003e:\u003cid\u003e (kind artifact, ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text names, of every state where no state is given; the document's id is beside the page as document, a source on no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 INVALID_QUERY). The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. sort=priority (the default, in every state: by the priority the ask's issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose turn it is (the person's before the agent's), then by the latest activity, newest first) or created_at (oldest first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset, count, waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent count the rows among them whose state is open by whose turn it is (under state=open, the open asks on open issues and project documents; under another state, every ask of state open it keeps, one on a closed issue among them), and as_of the database time the read was made at. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=mark, or project twice, or source, or state=all, or state=answered, or state=resolved, or to is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2Asks",
         "parameters": [
           {
@@ -4651,6 +4707,13 @@
             }
           },
           {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -4726,7 +4789,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
           "ASSIGNEE_NOT_ALLOWED": 400,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -4736,6 +4799,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -4759,7 +4823,7 @@
     },
     "/api/v2/asks/{id}": {
       "get": {
-        "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
+        "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=mark is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2AsksById",
         "parameters": [
           {
@@ -4784,6 +4848,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -4848,7 +4919,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
           "ASK_NOT_FOUND": 404,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -4858,6 +4929,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "NO_IDENTITY": 401,
@@ -6112,7 +6184,7 @@
     },
     "/api/v2/comments/{id}": {
       "get": {
-        "description": "Read one comment: its own fields at top level, and replies, every comment replying to it, oldest first (a reply or an ask thread's comment has none of its own; an ask's thread is read on GET /api/v2/asks/{id}?include=thread). include=blocks adds blocks, the comment's current blocks in body order, from and to UTF-16 code units into its stored body; a comment owed a block index answers indexed false and no blocks, and the read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
+        "description": "Read one comment: its own fields at top level, and replies, every comment replying to it, oldest first (a reply or an ask thread's comment has none of its own; an ask's thread is read on GET /api/v2/asks/{id}?include=thread). include=blocks adds blocks, the comment's current blocks in body order, from and to UTF-16 code units into its stored body; a comment owed a block index answers indexed false and no blocks, and the read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=blocks is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2CommentsById",
         "parameters": [
           {
@@ -6136,6 +6208,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -6188,7 +6267,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -6199,6 +6278,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "NO_IDENTITY": 401,
@@ -6454,7 +6534,7 @@
     },
     "/api/v2/comments/{id}/corrections": {
       "get": {
-        "description": "Every body an edit or a delete of this comment replaced, each with the actor that replaced it and the time, beside the comment's own deleted_at and deleted_by, null on a comment that stands. Read by whoever reads the comment, which is any authenticated caller. A comment nobody edited or deleted answers no item; a delete writes an item of its own, so a comment deleted with no edit lists one, and a deleted comment answers every body empty. Position: edited_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the edited_at and id of an item a page answered, the id breaking a tie between two corrections written at one time. before keeps the items written before that item and after those written after it, both together a window; the items come newest first, and oldest first from an after. limit 1 to 200 (default 200) and offset; total the exact count of the items the window keeps. An after or a before that is no time and id, and an after above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id. 404 COMMENT_NOT_FOUND for an id no comment has.",
+        "description": "Every body an edit or a delete of this comment replaced, each with the actor that replaced it and the time, beside the comment's own deleted_at and deleted_by, null on a comment that stands. Read by whoever reads the comment, which is any authenticated caller. A comment nobody edited or deleted answers no item; a delete writes an item of its own, so a comment deleted with no edit lists one, and a deleted comment answers every body empty. Position: edited_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the edited_at and id of an item a page answered, the id breaking a tie between two corrections written at one time. before keeps the items written before that item and after those written after it, both together a window; the items come newest first, and oldest first from an after. limit 1 to 200 (default 200) and offset; total the exact count of the items the window keeps. An after or a before that is no time and id, and an after above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id. 404 COMMENT_NOT_FOUND for an id no comment has. At a cut the route lists only the corrections that the comment's edits and deletes at or before the cut wrote, paged and counted as now. deleted_at and deleted_by are the comment's present values, so a comment deleted after the cut answers as a deleted comment answers now. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2CommentsByIdCorrections",
         "parameters": [
           {
@@ -6493,6 +6573,13 @@
           },
           {
             "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
             "in": "query",
             "schema": {
               "type": "string"
@@ -6558,7 +6645,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -6569,6 +6656,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -8951,7 +9039,7 @@
     },
     "/api/v2/events": {
       "get": {
-        "description": "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the log's safe horizon. Position: id, each event's id. after=\u003cid\u003e keeps the events above it and before=\u003cid\u003e those below it; sort=id (the default, oldest first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads (GET /api/v2/me/threads?state=dismissed): counting the log costs about ten times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the credential of the write it records proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it or the event was written before Dispatch recorded the mark.",
+        "description": "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the log's safe horizon. Position: id, each event's id. after=\u003cid\u003e keeps the events above it and before=\u003cid\u003e those below it; sort=id (the default, oldest first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads (GET /api/v2/me/threads?state=dismissed): counting the log costs about ten times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the credential of the write it records proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it or the event was written before Dispatch recorded the mark. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2Events",
         "parameters": [
           {
@@ -8996,6 +9084,13 @@
                 "id",
                 "-id"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
               "type": "string"
             }
           },
@@ -9059,7 +9154,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -9068,6 +9163,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -9468,7 +9564,7 @@
     },
     "/api/v2/issues": {
       "get": {
-        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match.",
+        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names pinned, or project twice, or route_status=holder_unresponsive, or route_status=live, or route_status=no_holder, or route_status=unknown, or updated_to is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2Issues",
         "parameters": [
           {
@@ -9628,6 +9724,13 @@
             }
           },
           {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -9694,7 +9797,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -9706,6 +9809,7 @@
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ADVANCES": 400,
+          "INVALID_AS_OF": 400,
           "INVALID_CLOSED_WINDOW": 400,
           "INVALID_ISSUE_REF": 400,
           "INVALID_LIMIT": 400,
@@ -9886,7 +9990,7 @@
     },
     "/api/v2/issues/{key}": {
       "get": {
-        "description": "Read one issue: its own fields, and artifacts, its documents, files and images in creation order as GET /api/v2/issues/{key}/artifacts lists them. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. include= adds, each as a member of its name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no artifact=, 0 when it holds none; progress, its spec's task-list items and its direct children, each null when it has none; open_asks, its open asks, oldest first, each as GET /api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null where the daemon said nothing, in step order; reach, where its route reaches now and what state the session holding its claim is in, read from the Envoy listener, each null where there is none; where the listener did not answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; referenced_by_count, how many references to it stand; and legion, its Legion state from what the Legion intake recorded of the daemon of its project, the body a /ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET /api/v1/issues/{key}/legion answers it, read is the newest read of the daemon or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no run, and grows with each write of a run that stores something new. A project that names no daemon is not refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "Read one issue: its own fields, and artifacts, its documents, files and images in creation order as GET /api/v2/issues/{key}/artifacts lists them. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. include= adds, each as a member of its name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no artifact=, 0 when it holds none; progress, its spec's task-list items and its direct children, each null when it has none; open_asks, its open asks, oldest first, each as GET /api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null where the daemon said nothing, in step order; reach, where its route reaches now and what state the session holding its claim is in, read from the Envoy listener, each null where there is none; where the listener did not answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; referenced_by_count, how many references to it stand; and legion, its Legion state from what the Legion intake recorded of the daemon of its project, the body a /ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET /api/v1/issues/{key}/legion answers it, read is the newest read of the daemon or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no run, and grows with each write of a run that stores something new. A project that names no daemon is not refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=legion is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKey",
         "parameters": [
           {
@@ -9918,6 +10022,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -9970,7 +10081,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -9979,6 +10090,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "ISSUE_NOT_FOUND": 404,
@@ -10293,7 +10405,7 @@
     },
     "/api/v2/issues/{key}/artifacts": {
       "get": {
-        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=text is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -10345,6 +10457,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -10402,7 +10521,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -10415,6 +10534,7 @@
           "DOC_SERVICE_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -10610,7 +10730,7 @@
     },
     "/api/v2/issues/{key}/asks": {
       "get": {
-        "description": "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), open, answered or resolved. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's asks, oldest first, each as GET /api/v2/asks answers it. state=all (the default), open, answered or resolved. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a project document's ask, which has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=mark, or state=resolved is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyAsks",
         "parameters": [
           {
@@ -10669,6 +10789,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -10737,7 +10864,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -10746,6 +10873,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -10908,7 +11036,7 @@
     },
     "/api/v2/issues/{key}/checks": {
       "get": {
-        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise). limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND.",
+        "description": "The checks of the issue's Verification document in document order, each with its attributes, serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), its text - a link's text, never its target, and each dispatch:// address as written - the version its words last changed in and their digest, and results, the results recorded against it from any issue, newest first by when the recording transaction began. Each check carries compared_with, the commits and branches its results are compared with: for a before_merge check the pull request heads Dispatch holds for the check's issue, merged true on a merged pull request's final head: the open and merged pull requests attributed to the issue, and those its external links name (https://github.com/\u003cowner\u003e/\u003crepo\u003e/pull/\u003cn\u003e) in a repository it does not resolve to, a linked one's head carrying that repository as repo (owner/name); for an after_merge check, merge_commit where Dispatch holds the work's merge on that branch, for the branch the issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch check the repository's default branch; a repository in which the issue links a merged pull request adds its own such branches after them, each carrying repo. Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check stands only where one stands at each subject; where Dispatch cannot tell which merged pull request merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands (at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked repository is decided by that repository: a before_merge one by the pull request heads compared with, and an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, and retracted where a retraction stands against it, which makes it no evidence. A check CI proves carries ci, read from that check run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one: ci is the read of the open pull request of the highest number, each subject carries the read at its own head, and a result is derived from the run at each head on every read, standing at the head it was read at. at=\u003ccommit\u003e compares the checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY otherwise). limit 1 to 200 (default 50) and offset; an issue with no Verification document answers no checks. A caller that sent Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. 404 ISSUE_NOT_FOUND. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names at is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyChecks",
         "parameters": [
           {
@@ -10940,6 +11068,13 @@
           },
           {
             "name": "at",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
             "in": "query",
             "schema": {
               "type": "string"
@@ -11001,7 +11136,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -11014,6 +11149,7 @@
           "DOC_SERVICE_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -11412,7 +11548,7 @@
     },
     "/api/v2/issues/{key}/comments": {
       "get": {
-        "description": "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and the ask threads' comments. artifact=\u003cdocument id\u003e keeps the comments anchored in one document of the issue, which are its root comments and suggestions, since a reply carries no anchor. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included, and for every page; If-None-Match answers 304. A comment's author carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and the ask threads' comments. artifact=\u003cdocument id\u003e keeps the comments anchored in one document of the issue, which are its root comments and suggestions, since a reply carries no anchor. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included, and for every page; If-None-Match answers 304. A comment's author carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyComments",
         "parameters": [
           {
@@ -11444,6 +11580,13 @@
           },
           {
             "name": "artifact",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
             "in": "query",
             "schema": {
               "type": "string"
@@ -11508,7 +11651,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -11517,6 +11660,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -12067,7 +12211,7 @@
     },
     "/api/v2/issues/{key}/events": {
       "get": {
-        "description": "Page an issue's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. The answer carries an ETag over the issue's event sequence and the query; If-None-Match answers 304. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "Page an issue's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. The answer carries an ETag over the issue's event sequence and the query; If-None-Match answers 304. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyEvents",
         "parameters": [
           {
@@ -12136,6 +12280,13 @@
             }
           },
           {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -12198,7 +12349,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -12207,6 +12358,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -12588,7 +12740,7 @@
     },
     "/api/v2/issues/{key}/messages": {
       "get": {
-        "description": "List an issue's message threads, oldest first: the root messages of the issue, a targeted one listed like any other. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's message threads, oldest first: the root messages of the issue, a targeted one listed like any other. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2IssuesByKeyMessages",
         "parameters": [
           {
@@ -12616,6 +12768,13 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -12674,7 +12833,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -12683,6 +12842,7 @@
           "BROKER_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -17007,7 +17167,7 @@
     },
     "/api/v2/messages/{id}": {
       "get": {
-        "description": "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message the id names, in body order, from and to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) thread is read whole by a credential holding the person scope, since the conversation is that person's own; every other credential names its session in session= and reads only one whose root targets that session or that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's conversation by mistake, not an authorization boundary. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two or more do). 404 MESSAGE_NOT_FOUND for an id no message has.",
+        "description": "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message the id names, in body order, from and to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) thread is read whole by a credential holding the person scope, since the conversation is that person's own; every other credential names its session in session= and reads only one whose root targets that session or that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's conversation by mistake, not an authorization boundary. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two or more do). 404 MESSAGE_NOT_FOUND for an id no message has. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=blocks is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2MessagesById",
         "parameters": [
           {
@@ -17031,6 +17191,13 @@
               "type": "array"
             },
             "x-comma-list": true
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "session",
@@ -17083,7 +17250,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -17093,6 +17260,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "MESSAGE_NOT_FOUND": 404,
@@ -17345,7 +17513,7 @@
     },
     "/api/v2/messages/{id}/corrections": {
       "get": {
-        "description": "The bodies an edit or a delete of this message replaced, each with the actor that replaced it and the time, beside the message's own deleted_at and deleted_by, null on a message that stands. Read under GET /api/v2/messages/{id}'s rule: a credential without the person scope reading a direct message names its session in session= (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN). A message nobody edited or deleted answers no item; a delete writes an item of its own, so a message deleted with no edit lists one, and a deleted message answers the bodies empty. Position: edited_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the edited_at and id of an item a page answered, the id breaking a tie between two corrections written at one time. before keeps the items written before that item and after those written after it, both together a window; the items come newest first, and oldest first from an after. limit 1 to 200 (default 200) and offset; total the exact count of the items the window keeps. An after or a before that is no time and id, and an after above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id. 404 MESSAGE_NOT_FOUND for an id no message has.",
+        "description": "The bodies an edit or a delete of this message replaced, each with the actor that replaced it and the time, beside the message's own deleted_at and deleted_by, null on a message that stands. Read under GET /api/v2/messages/{id}'s rule: a credential without the person scope reading a direct message names its session in session= (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN). A message nobody edited or deleted answers no item; a delete writes an item of its own, so a message deleted with no edit lists one, and a deleted message answers the bodies empty. Position: edited_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the edited_at and id of an item a page answered, the id breaking a tie between two corrections written at one time. before keeps the items written before that item and after those written after it, both together a window; the items come newest first, and oldest first from an after. limit 1 to 200 (default 200) and offset; total the exact count of the items the window keeps. An after or a before that is no time and id, and an after above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id. 404 MESSAGE_NOT_FOUND for an id no message has. At a cut the route lists only the corrections that the message's edits and deletes at or before the cut wrote, paged and counted as now. deleted_at and deleted_by are the message's present values, so a message deleted after the cut answers as a deleted message answers now. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2MessagesByIdCorrections",
         "parameters": [
           {
@@ -17384,6 +17552,13 @@
           },
           {
             "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
             "in": "query",
             "schema": {
               "type": "string"
@@ -17449,7 +17624,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -17459,6 +17634,7 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -19636,7 +19812,7 @@
     },
     "/api/v2/projects/{key}/artifacts": {
       "get": {
-        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names include=text, or issue=\u003cvalue\u003e is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -19704,6 +19880,13 @@
             "x-comma-list": true
           },
           {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -19759,7 +19942,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -19772,6 +19955,7 @@
           "DOC_SERVICE_UNAVAILABLE": 503,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_LIMIT": 400,
           "INVALID_OFFSET": 400,
           "INVALID_QUERY": 400,
@@ -21902,7 +22086,7 @@
     },
     "/api/v2/search-results": {
       "get": {
-        "description": "Full-text search q= across issues, documents, asks, comments and messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, how many the pages can reach (each leg's best 100). A comment's, a message's and an ask's hit carries author, the actor that wrote it. A q that is one issue key - INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in the project the search is narrowed to where it names one; where it names several, it names that number's issue of each of them; and otherwise it is read in number_project, the project of the page the search was made from, which narrows nothing. A q is searched as typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time for its 5 rarest words ORed, and the answer's query names the forms it read and whether that second search answered. project=\u003ckey\u003e, repeatable, narrows every leg to those projects, with no default project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that item was last written. filters echoes project, [] for none. kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then recency, then id. limit 1 to 50 (default 20) and offset. A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over 1000 characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each keyword and meaning statement has a 15s bound. After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. Otherwise a statement timeout answers 503 SEARCH_TIMEOUT. Try again later or narrow the query.",
+        "description": "Full-text search q= across issues, documents, asks, comments and messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, how many the pages can reach (each leg's best 100). A comment's, a message's and an ask's hit carries author, the actor that wrote it. A q that is one issue key - INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in the project the search is narrowed to where it names one; where it names several, it names that number's issue of each of them; and otherwise it is read in number_project, the project of the page the search was made from, which narrows nothing. A q is searched as typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time for its 5 rarest words ORed, and the answer's query names the forms it read and whether that second search answered. project=\u003ckey\u003e, repeatable, narrows every leg to those projects, with no default project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that item was last written. filters echoes project, [] for none. kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then recency, then id. limit 1 to 50 (default 20) and offset. A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over 1000 characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each keyword and meaning statement has a 15s bound. After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. Otherwise a statement timeout answers 503 SEARCH_TIMEOUT. Try again later or narrow the query. This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 AS_OF_NOT_SERVED, and the /api/v1 routes it answers for answer that cut. At a cut a query that names project twice, or to is 400 AS_OF_NOT_SERVED: the records at the cut do not give its answer. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer leaves out no member. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV2SearchResults",
         "parameters": [
           {
@@ -22003,6 +22187,13 @@
             }
           },
           {
+            "name": "as_of",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -22058,7 +22249,8 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "AS_OF_NOT_SERVED": 400,
+          "AS_OF_SEARCH_NOT_FILLED": 409,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -22068,6 +22260,7 @@
           "CAP_EXCEEDED": 400,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
+          "INVALID_AS_OF": 400,
           "INVALID_AUTHOR": 400,
           "INVALID_LIMIT": 400,
           "INVALID_NUMBER_PROJECT": 400,
@@ -43945,6 +44138,7 @@
       "ASK_THREAD": 409,
       "ASSIGNEE_NOT_ALLOWED": 400,
       "AS_OF_NOT_SERVED": 400,
+      "AS_OF_SEARCH_NOT_FILLED": 409,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "AUTHOR_SESSION_OR_PROJECT_CONFLICT": 400,
       "AUTHOR_SESSION_OR_PROJECT_REQUIRED": 400,
@@ -44042,6 +44236,7 @@
       "INVALID_ASK_BLOCK": 400,
       "INVALID_ASK_STATE": 400,
       "INVALID_ASK_THREAD": 400,
+      "INVALID_AS_OF": 400,
       "INVALID_AUTHOR": 400,
       "INVALID_BODY": 400,
       "INVALID_CI_CHECK": 400,

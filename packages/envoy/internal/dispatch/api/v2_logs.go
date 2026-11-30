@@ -79,6 +79,8 @@ type eventLogV2Query struct {
 	Before *string `query:"before"`
 	// Sort is id, oldest first, or -id, newest first.
 	Sort querySort `query:"sort" enum:"id" default:"id"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // ownerEventsV2Query is the query of an issue's and a project document's event log: one page of
@@ -92,6 +94,8 @@ type ownerEventsV2Query struct {
 	IDs []int64 `query:"ids,comma" min:"1"`
 	// Sort is seq, oldest first, or -seq, newest first.
 	Sort querySort `query:"sort" enum:"seq" default:"seq"`
+	// AsOf is the cut the routes answer as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // maxEventIDs is the most event ids one read of an owner's log names, as parseEventIDs holds
@@ -235,6 +239,9 @@ func sqlDirection(sort querySort) string {
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
 // safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -373,6 +380,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
 // (listIssueEvents), keyed apart from that feed's.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -420,6 +430,9 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 // event log by seq, the document held to what GET /api/v1/artifacts/{id}/events holds it to
 // (documentOwnerFromRequest).
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
+	if refuseACutNotReadYet(w, r) {
+		return
+	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

@@ -537,6 +537,9 @@ var (
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
+	// SearchPastTheFill is a search at a cut that the keyword table's fill has not reached
+	// (writeSearchNotFilled).
+	SearchPastTheFill = Condition{"search at a cut past the keyword fill"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
 	// no reader would be served.
 	CredentialNamesNobody = Condition{"going credential names nobody"}

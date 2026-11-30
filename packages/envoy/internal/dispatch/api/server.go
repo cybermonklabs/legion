@@ -1177,6 +1177,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.resolveIDPrefixes(route, handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
+		// Just behind the decoder's query layer, so a request at a cut whose decoded query names
+		// an element the row refuses at a cut is answered 400 AS_OF_NOT_SERVED before any lookup
+		// (refuseCutElements).
+		handler = refuseCutElements(route, decoder, handler)
 		// Just inside the route's scope gate, so a query key the route does not declare is
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
@@ -2054,16 +2058,20 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // A caller whose credential carries a cut (model.Credential.Cut) reads at that cut, whatever
 // as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
 // under the token's cut (serveAtCut), as it runs next under an as_of below, and on every other
-// row it runs next as it is. The limited-token gate has already refused such a caller every row
-// but whoami, GET /api/v2/me and the rows that answer as_of. The caller is already resolved: only
-// a broker-issued token carries a cut, and decideBrokerToken resolves it before the limited-token
-// gate.
+// row it runs next as it is. On a row of kind answers whose query the decoder reads
+// (apiRoute.decoded), it takes each pair that names as_of out of the request's query first, a
+// pair that does not decode among them, so the decoder reads no as_of of that request, as /api/v1
+// reads none. The limited-token gate has already refused such a caller every row but whoami, GET
+// /api/v2/me and the rows that answer as_of. The caller is already resolved: only a broker-issued
+// token carries a cut, and decideBrokerToken resolves it before the limited-token gate.
 //
-// A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
-// tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
-// which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
-// as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// A row whose query the decoder reads and that does not answer as_of declares its query keys, and
+// as_of is none of them, so the layer reads no as_of of such a row's query, and the decoder
+// refuses one 400 QUERY_KEY_UNKNOWN as it refuses every key the row does not declare (R4). A row
+// of kind answers whose query the decoder reads declares as_of (R7 of dispatch://INFRA-6278/spec),
+// and the layer reads it as below before the decoder, which would refuse an as_of sent twice, or a
+// query whose as_of pair does not decode, 400 INVALID_QUERY; the decoder then reads the as_of that
+// is left, a cut this layer has read. For every other caller on every other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
@@ -2099,14 +2107,21 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
 	return func(w http.ResponseWriter, r *http.Request) {
 		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
-			if answers {
-				serveAtCut(w, r, name, asof.CutAt(credential.Cut), next)
+			if !answers {
+				next(w, r)
 				return
 			}
-			next(w, r)
+			if queryDecoded && queryNamesAsOf(r.URL.RawQuery) {
+				kept := r.WithContext(r.Context())
+				stripped := *r.URL
+				stripped.RawQuery = queryWithoutAsOf(r.URL.RawQuery)
+				kept.URL = &stripped
+				r = kept
+			}
+			serveAtCut(w, r, name, asof.CutAt(credential.Cut), next)
 			return
 		}
-		if queryDecoded {
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}
@@ -2184,6 +2199,64 @@ func queryNamesAsOf(raw string) bool {
 		}
 	}
 	return false
+}
+
+// queryWithoutAsOf is raw, a raw query, with each pair that names as_of taken out, as
+// queryNamesAsOf reads a pair: a pair whose key, or one of whose parts between its semicolons, names
+// as_of goes whole. Every other pair stays as it was sent.
+func queryWithoutAsOf(raw string) string {
+	var kept []string
+	for pair := range strings.SplitSeq(raw, "&") {
+		if !queryNamesAsOf(pair) {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// refuseCutElements is the layer just behind the decoder's query layer (readV2Query) on a row of
+// kind answers whose read class refuses elements of its query at a cut (readEntry.Refuses): a
+// request at a cut, from as_of or from a read-only token's cut (asOfGate), whose decoded query,
+// its defaults applied, holds one of them is answered 400 AS_OF_NOT_SERVED naming the element, and
+// next does not run. A request at no cut, and every request to every other row, runs next. Its
+// message is the same for a cut of either source, so a token's cut reads as its as_of does.
+func refuseCutElements(route apiRoute, decoder *v2Decoder, next http.HandlerFunc) http.HandlerFunc {
+	if route.Read.AsOf != asOfAnswers || len(route.Read.Refuses) == 0 {
+		return next
+	}
+	elements, err := compileCutElements(decoder.query, route.Read.Refuses)
+	if err != nil {
+		// readClassRefusals refuses such a table before register mounts it: this is a test's
+		// made-up row.
+		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
+	}
+	name := route.Method + " " + route.Pattern
+	return func(w http.ResponseWriter, r *http.Request) {
+		decoded, read := decodedV2(r)
+		if _, atCut := asof.CutFrom(r.Context()); atCut && read {
+			for _, element := range elements {
+				if element.holds(decoded) {
+					writeError(w, r, apicode.AsOfNotServed, asOfParameter+": at a cut "+name+" does not answer a query that names "+
+						element.text+": the records at the cut do not give its answer")
+					return
+				}
+			}
+		}
+		next(w, r)
+	}
+}
+
+// refuseACutNotReadYet answers a request at a cut 400 AS_OF_NOT_SERVED and reports true, on a
+// /api/v2 row of kind answers whose handler does not read the records at the cut yet, where the
+// /api/v1 rows it answers for do (asOfNotReadYet, the row's AtACut): the handler calls it first, so
+// it never answers the present under Dispatch-As-Of. At no cut it does nothing and reports false.
+func refuseACutNotReadYet(w http.ResponseWriter, r *http.Request) bool {
+	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+		return false
+	}
+	writeError(w, r, apicode.AsOfNotServed, asOfParameter+": "+routeName(r.Context())+
+		" does not read the records at a cut yet; the /api/v1 routes it answers for answer that cut")
+	return true
 }
 
 // actingPerson answers the person a request acts for, on a route gateRouteScopes has already
