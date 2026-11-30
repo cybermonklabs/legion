@@ -393,7 +393,13 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The ways back of
 // the later migrations of those tables run too, newest first as that section gives them, before
-// it: the held task's, in the header of the migration whose name ends _task_held.up.sql, which
+// it: the waited starts', in the header of the migration whose name ends _waited_starts.up.sql,
+// which drops the columns a step that waits for its agent keeps for its start after the wait
+// (plan_tasks.step_wait_from, start_report, start_task and start_moved_back) and deletes its
+// version row; then the step wait's, in the header of the one whose name ends _step_wait.up.sql,
+// which drops plan_tasks.step_wait, step_wait_since and start_reason with their checks and deletes
+// its version row; then the held task's, in the header of the migration whose name ends
+// _task_held.up.sql, which
 // drops the columns of a task's held start (plan_tasks.children_wait_start, children_wait_task and
 // children_wait_reason), writes each held task running again, drops plan_tasks.hold_reason, writes
 // the state check again without held and deletes its version row; then the task copies', in the
@@ -404,8 +410,9 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // row, and whose header gives that way back as a psql heredoc, which headerTransaction reads; and
 // then the givers of a plan version's, in the header of the one whose name ends
 // _plan_earlier_givers.up.sql. So the roll forward adds their columns and table again to the tables
-// it creates, which this release reads: left standing, the held task's or the task copies' version
-// row would keep its migration from running again, and every read of the plan tasks would fail,
+// it creates, which this release reads: left standing, the waited starts', the step wait's, the
+// held task's or the task copies' version row would keep its migration from running again, and
+// every read of the plan tasks would fail,
 // and the step agents' would keep the roll forward from adding the column to the plan_steps it
 // creates again, and every later write of a plan would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
@@ -414,7 +421,7 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 	if err != nil {
 		r.t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_task_held.up.sql", "_task_copies.up.sql", planStepAgentMigration, "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_waited_starts.up.sql", "_step_wait.up.sql", "_task_held.up.sql", "_task_copies.up.sql", planStepAgentMigration, "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		if suffix == planStepAgentMigration {
 			r.exec(strings.ReplaceAll(r.headerTransaction(suffix), "<PROJECT>", r.cfg.Project))
 			continue

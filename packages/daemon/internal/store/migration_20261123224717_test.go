@@ -51,14 +51,17 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	// The seed goes through this release's PutIssue, which writes issues.priority, the resolved
 	// priority's three columns and the observed step role, which the waiting line's issue priority
 	// (20261124060500), the P0 start (20261125181828) and the observed step role (20261127224354)
-	// add above this migration. Those are applied with the seed's schema, and Migrate, which decides
-	// each migration on its own row, then applies this one; none reads or writes another's column.
+	// add above this migration, and the observed step role it writes leaves out a step that waits for
+	// its agent by plan_tasks.step_wait (record's stepRoleObserved), which the step wait
+	// (20261130064330) adds.
+	// Those are applied with the seed's schema, and Migrate, which decides each migration on its own
+	// row, then applies this one; none reads or writes another's column.
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version != issuePriorityVersion && migration.Version != p0StartVersion && migration.Version != observedStepRoleVersion {
+		if migration.Version != issuePriorityVersion && migration.Version != p0StartVersion && migration.Version != observedStepRoleVersion && migration.Version != stepWaitVersion {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {
