@@ -676,16 +676,15 @@ func (r *Runtime) logEndReading(uid string, end endReading) bool {
 }
 
 // tellEndReadings writes the line of each pod end read while the runtime watched no claim of its
-// pod, once a claim of that pod is watched (logEndReading): the reconciliation calls it once it has
-// adopted the claims it was handed (ReconcileOrphans). At a boot the informers sync before that
-// reconciliation, so the end of a pod that ended while no daemon ran is read, with nothing
-// watched, before the claims of the pod are adopted; without this its line, the one record of
-// which roles that end ended, would be written at no point. A reading that has expired is told to
-// no one, as endReadingOf answers it to no one. Each line is written once: the record notes it
-// (told).
+// pod, once a claim of that pod is watched (logEndReading): the reconciliation calls it in the
+// same hold of r.mu in which it adopts the claims it was handed (adopt, ReconcileOrphans), so the
+// line names every role of the pod that reconciliation adopted. At a boot the informers sync
+// before that reconciliation, so the end of a pod that ended while no daemon ran is read, with
+// nothing watched, before the claims of the pod are adopted; without this its line, the one record
+// of which roles that end ended, would be written at no point. A reading that has expired is told
+// to no one, as endReadingOf answers it to no one. Each line is written once: the record notes it
+// (told). Called with r.mu held.
 func (r *Runtime) tellEndReadings() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := r.now()
 	for uid, end := range r.endReadings {
 		if end.told || end.expired(now) {

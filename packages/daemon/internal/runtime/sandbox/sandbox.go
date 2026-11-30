@@ -1340,9 +1340,13 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
 // either: the claim path passes over it, and sweepCaches keeps, repairs or retires it after the
 // claim path. known's located claims join the watch, unless it already holds a newer incarnation
-// of the claim, and are evaluated at once; the end of a pod read while no claim of it was watched,
-// as every end that came while no daemon ran is read at a boot, writes its line once its claims
-// are adopted (tellEndReadings). Nothing here lists Secrets: each goes with its Sandbox.
+// of the claim, and are evaluated at once: all of them in one hold of r.mu, in which the line of
+// each pod end read while no claim of its pod was watched is written too (adopt, tellEndReadings).
+// A pod's event reads its end under r.mu as well (captureEndReading), so at a boot, whose
+// informers read every end that came while no daemon ran before that hold, an event before the
+// hold sees no claim of the pod and leaves the line to the hold, and an event after it sees every
+// claim: the line names every role of the pod the boot adopted. Nothing here lists Secrets: each
+// goes with its Sandbox.
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
@@ -1359,6 +1363,8 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	var errs []error
 	// controllers are the Sandboxes of the known controller claims, which the sweep keeps.
 	controllers := map[string]bool{}
+	// located are the locators of the known claims that name a process this runtime minted.
+	located := make([]runtime.Locator, 0, len(known))
 	for _, k := range known {
 		if role, ok := k.Claim.Role(); ok && role == claim.RoleController {
 			controllers[SandboxName(k.Claim)] = true
@@ -1374,9 +1380,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 			errs = append(errs, fmt.Errorf("reconcile orphans: %w", err))
 			continue
 		}
-		r.adopt(*k.Locator)
+		located = append(located, *k.Locator)
 	}
-	r.tellEndReadings()
+	r.adopt(located)
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
