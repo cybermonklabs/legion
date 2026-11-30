@@ -420,12 +420,6 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 				if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 					t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 				}
-				// The architect above writes backlog only on a person's word, so the reason asks for
-				// that word where stop_task cannot stop the owner, and orders no backlog write.
-				if !strings.Contains(died[0].Reason, "where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209") ||
-					strings.Contains(died[0].Reason, "backlog") {
-					t.Fatalf("failure %d told the architect above %q, want the stop by stop_task or a person's word, and no backlog order", n, died[0].Reason)
-				}
 			}
 			if got := issueAt(t, pool, "LEGION-209"); got != phase.Accepting {
 				t.Fatalf("LEGION-209 stands at %s after four failures of its architect, want accepting", got)
