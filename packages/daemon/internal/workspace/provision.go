@@ -5,26 +5,50 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
 
-// Provision ports provisionIssueWorkspace (packages/workspace/src/workspace.ts). It updates an
-// existing working copy, obtains the shared clone through a temporary sibling, protects unreachable
-// worker commits before every fetch, resolves a bookmark before adding, and leaves pane credentials
-// on the clone.
-// The clone and the fetch reach the repository through request.Source: a pod's feed with no
-// credential, or GitHub with the one-shot credential. An issue with no branch starts at
-// request.DefaultBranch, which the request must name. Every command on the shared clone runs under
-// request.StoreLock, the `jj workspace add` that registers the issue's workspace with no files
-// among them. Only the checkout (`jj sparse reset`), which writes the issue's own working copy and
-// nothing of the clone's, runs with the lock let go, holding one of request.CheckoutSlot's places
-// instead.
+// Provision updates an existing working copy, obtains the shared clone through a temporary
+// sibling, protects unreachable worker commits before every fetch, resolves a bookmark before
+// adding, and leaves pane credentials on the clone. The clone and fetch reach the repository
+// through request.Source: GitHub for tmux, and the cache-plus-GitHub issue-pod source for
+// Kubernetes. An issue with no branch starts at request.DefaultBranch, which the request must name.
+// Every command on the shared clone runs under request.StoreLock. The checkout (`jj sparse
+// reset`), which writes the issue's own working copy and nothing of the clone, runs with the lock
+// let go, holding one of request.CheckoutSlot's places instead. The delete of a workspace
+// directory renamed aside (removingPath), which touches nothing of the clone's either, runs
+// outside the lock and holds no place. It begins its steps on request.Steps where each starts —
+// workspace-delete, update-stale, checkout-check, workspace-reset, workspace-registration,
+// configuration, workspace-delete again and checkout — and hands the step clock to the issue pod's
+// fill, which begins the fill's.
+//
+// A workspace that is there and holds no sparse pattern has not finished a checkout. Where it
+// carries checkoutMarkerFile, the provision that added it stopped somewhere from its `jj workspace
+// add` to its checkout's end, and no role has started in it: a role starts only once its provision
+// returns. So it is taken away under the store lock (resetUnfinishedWorkspace, step
+// workspace-reset), its directory renamed aside, and provisioned again from nothing, as a workspace
+// that was never there: its bookmark, creation record, marker and checkout (createWorkspace). Once
+// the store lock is let go, and before the checkout writes the new tree, the directory renamed aside
+// is deleted (step workspace-delete), as Remove deletes its own, so the provisions and removals of
+// the repository's other issues do not wait for a delete whose time follows what a cut-short
+// checkout wrote. Where it carries no marker (an agent cleared its patterns, or an earlier release
+// registered it), it keeps its files and is checked out where it stands. A whole workspace that
+// still carries the marker, which a stop between the checkout's end and the marker's removal
+// leaves, has the marker removed and nothing else.
+//
+// A directory a stopped workspace-reset or Remove left renamed aside is deleted before the store
+// lock is taken (step workspace-delete, the first the provision begins), as Remove clears one, so
+// what a cut-short checkout or a removed workspace wrote does not stay on the volume until the
+// issue's removal, and no other issue's provision waits for its delete. A fresh provision finds
+// nothing there and begins no such step.
 func Provision(ctx context.Context, run Runner, request Request) (Workspace, error) {
 	workspace, err := Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -44,10 +68,21 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	}
 	workspace.DefaultBranch = request.DefaultBranch
 	if request.Source == nil {
-		return Workspace{}, errors.New("workspace request names no way to the repository: FromFeed or FromGitHub")
+		return Workspace{}, errors.New("workspace request names no repository source")
 	}
 	if err := request.Source.check(request.Repo); err != nil {
 		return Workspace{}, err
+	}
+
+	// Lstat, so a link left at the aside path is found, and removed rather than followed.
+	aside := removingPath(workspace.Dir)
+	if _, err := os.Lstat(aside); err == nil {
+		request.Steps.Begin("workspace-delete")
+		if err := rolefile.RemoveTree(aside); err != nil {
+			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", workspace.Dir, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Workspace{}, fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", workspace.Dir, err)
 	}
 
 	store := &storeLock{locker: request.StoreLock}
@@ -58,6 +93,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 	if exists {
+		request.Steps.Begin("update-stale")
 		if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
@@ -66,10 +102,11 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err != nil {
 		return Workspace{}, err
 	}
+	source.steps = request.Steps
 	defer func() {
 		_ = source.remove()
 	}()
-	if err := ensureRepoClone(ctx, run, WallClock{}, workspace.Clone, GitHubURL(request.Repo), request.DefaultBranch, source); err != nil {
+	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, GitHubURL(request.Repo), source); err != nil {
 		return Workspace{}, err
 	}
 	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
@@ -79,15 +116,9 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 
+	checkout, marked := !exists, false
 	if exists {
-		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
-			return Workspace{}, err
-		}
-	} else if err := createWorkspace(ctx, run, workspace, request.Log); err != nil {
-		return Workspace{}, err
-	}
-	checkout := !exists
-	if exists {
+		request.Steps.Begin("checkout-check")
 		// A workspace whose checkout never finished — registered with no files, then the checkout
 		// failed or the daemon stopped — is checked out now, or its pane would start in an empty
 		// working copy.
@@ -96,7 +127,41 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 			return Workspace{}, err
 		}
 		checkout = !whole
+		if whole {
+			// A crash between the checkout's end and the marker's removal can leave the marker
+			// behind on a finished workspace; remove it so it never marks a later sparse clear. A
+			// tmux launch sends such a workspace here before its pane starts (the daemon's
+			// outbox.unprovisioned), as an issue pod's start does every workspace.
+			err = removeCheckoutMarker(workspace.Dir)
+		} else {
+			marked, err = HasCheckoutMarker(workspace.Dir)
+		}
+		if err != nil {
+			return Workspace{}, err
+		}
 	}
+	if marked {
+		request.Steps.Begin("workspace-reset")
+		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
+			return Workspace{}, err
+		}
+		exists = false
+	}
+
+	request.Steps.Begin("workspace-registration")
+	if exists {
+		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
+			return Workspace{}, err
+		}
+	} else {
+		// createWorkspace marks the workspace (checkoutMarkerFile) as soon as its `jj workspace
+		// add` has registered it with no file, so a provision stopped anywhere from there to the
+		// checkout's end leaves it marked.
+		if err := createWorkspace(ctx, run, workspace, request.Log); err != nil {
+			return Workspace{}, err
+		}
+	}
+	request.Steps.Begin("configuration")
 	// Every workspace provisioning touches has its git worktree entry locked, one added before
 	// provisioning locked any included, so a bare `git worktree prune` that cannot see it skips it.
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
@@ -108,6 +173,14 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// Every provision runs these, so a clone made before a setting existed takes it at its next
 	// provision.
 	if err := configureCloneReads(ctx, run, workspace.Clone); err != nil {
+		return Workspace{}, err
+	}
+	if source.issue != nil {
+		if err := configureIssueCloneMaintenance(ctx, run, workspace.Clone); err != nil {
+			return Workspace{}, err
+		}
+	}
+	if err := configurePackWindows(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
 	}
 	if err := configureCloneDefaultRepository(ctx, run, workspace.Clone); err != nil {
@@ -138,13 +211,22 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// daemon bounds checkouts by.
 	//
 	// It is also the one command past those steps that no change of this repository's makes fit
-	// CommandTimeout's five minutes: one write of the largest repository mapped took nine minutes
-	// in an issue pod (CheckoutTimeout), and the runner killing it there failed the whole
-	// provision and spent one of the claim's three launches. So this command alone takes
-	// CheckoutTimeout (request.checkoutBound), and every provisioning command but it and those
-	// steps keeps the runner's slow-command budget.
+	// CommandTimeout's five minutes: one write of the largest repository a project then worked
+	// in took nine minutes in an issue pod (CheckoutTimeout), and the runner killing it there
+	// failed the whole provision and spent one of the claim's three launches. So this command
+	// alone takes CheckoutTimeout (request.checkoutBound), and every provisioning command but it
+	// and those steps keeps the runner's slow-command budget.
 	store.unlock()
+	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
+	// space it held is free before the new tree is written.
+	if marked {
+		request.Steps.Begin("workspace-delete")
+		if err := rolefile.RemoveTree(aside); err != nil {
+			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", workspace.Dir, err)
+		}
+	}
 	if checkout {
+		request.Steps.Begin("checkout")
 		release, err := request.checkoutPlace(ctx)
 		if err != nil {
 			return Workspace{}, fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
@@ -154,25 +236,22 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		if err != nil {
 			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
 		}
+		// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
+		// which removeCheckoutMarker takes as done.
+		if err := removeCheckoutMarker(workspace.Dir); err != nil {
+			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+		}
 	}
 	return workspace, nil
 }
 
 // CheckedOut is whether workspace's checkout finished: it holds at least one sparse pattern — the
-// whole tree (`.`) after Provision's checkout, or whatever narrower set an agent chose since, which
-// a launch must not undo. Provision registers a workspace with no pattern and no file (`jj
+// whole tree (`.`) after Provision's checkout, or whatever narrower set an agent chose since,
+// which a launch must not undo. Provision registers a workspace with no pattern and no file (`jj
 // workspace add --sparse-patterns empty`) and checks it out after (`jj sparse reset`), so a
-// workspace whose checkout failed or was cut short — a jj error, a full disk, a daemon stopped
-// mid-checkout — holds no pattern until a provision checks it out. A shared clone made from a
-// pod's feed permanently holds none either, its patterns cleared when it was made so it carries no
-// working tree (feedClone's `jj sparse set --clear`), and that is no unfinished checkout. So
-// CheckedOut refuses two directories rather than answering for them: the shared clone itself, and
-// any directory under the clone root that clone sits in (CloneRoot). A clone's empty pattern set
-// would answer false, the caller would read that as an unfinished checkout, and its `jj sparse
-// reset` would write the whole tree into the clone. The read never snapshots the working copy
-// (--ignore-working-copy): a pane may be writing it, and a snapshot would run the working-copy
-// filters, fsmonitor and signing programs a tree agent can configure. A directory with no `.jj` is
-// refused, as every jj command in a workspace is (guardWorkspace).
+// workspace whose checkout failed or was cut short holds no pattern until a provision checks it
+// out. A clone itself intentionally has no sparse pattern, so CheckedOut refuses it and directories
+// under its clone root rather than treating it as an unfinished workspace.
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
 	// A clone sits at <clone root>/<owner>/<name> (Location), so the root it sits in is its
 	// grandparent, and the clone itself is under that root. The clone's own case is therefore
@@ -193,9 +272,8 @@ func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, err
 	return strings.TrimSpace(listed.Stdout) != "", nil
 }
 
-// whyACloneHasNoAnswer is the tail of both of CheckedOut's refusals: the reason a clone's pattern
-// set answers nothing, which is the same whichever clone directory was asked about.
-const whyACloneHasNoAnswer = " A clone holds no sparse pattern by design, because it carries no working tree (feedClone's `jj sparse set --clear`). An answer of false here reads as an unfinished checkout, and the caller then writes the whole tree into the clone"
+// whyACloneHasNoAnswer is the tail of both CheckedOut refusals.
+const whyACloneHasNoAnswer = " A clone holds no sparse pattern by design, because it carries no working tree. An answer of false here reads as an unfinished checkout, and the caller then writes the whole tree into the clone"
 
 // underDirectory is whether dir is root or lies below it, compared one path segment at a time
 // (filepath.Rel, then filepath.IsLocal, as cmd/legion's sessions.go and runtime/sandbox's
@@ -324,9 +402,9 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 // would case differently — is in no layout this inverts, and is refused rather than guessed at.
 //
 // It reads no file and is the one inverse of Location the daemon keeps: located asks it whether
-// the pair it was handed is a workspace Location names, and WorkspaceOf (gitworktree.go) asks it
-// for the clone of the directory a process stands in. A caller's own refusals — the derivation's
-// absolute path among them — stay with that caller.
+// the pair it was handed is a workspace Location names, and layoutWorkspace asks it for the clone
+// of a directory a process stands in. A caller's own refusals — the derivation's absolute path
+// among them — stay with that caller.
 func locationOf(dir string) (Workspace, error) {
 	stateDir := dir
 	for range layoutDepth {
@@ -345,6 +423,23 @@ func locationOf(dir string) (Workspace, error) {
 		return Workspace{}, fmt.Errorf("the workspace of %s under %s lies at %s", repository, stateDir, want.Dir)
 	}
 	return want, nil
+}
+
+// layoutWorkspace is the workspace at dir, cleaned, with the clone its place in the layout derives
+// (locationOf), from dir's path and from nothing inside dir: the derivation that WorkspaceOf
+// (gitworktree.go) and GuardJJ (config.go) both make for a directory a process other than the
+// daemon's own runner stands in. A dir that is no absolute path, or that the layout does not
+// account for, is refused, naming it.
+func layoutWorkspace(dir string) (Workspace, error) {
+	dir = filepath.Clean(dir)
+	if !filepath.IsAbs(dir) {
+		return Workspace{}, fmt.Errorf("the workspace %s is no absolute path, so the clone it belongs to cannot be derived", dir)
+	}
+	workspace, err := locationOf(dir)
+	if err != nil {
+		return Workspace{}, fmt.Errorf("the workspace %s is in no state directory's workspace layout: %w", dir, err)
+	}
+	return workspace, nil
 }
 
 // located is whether workspace's directory and clone are the pair Location derives for the issue

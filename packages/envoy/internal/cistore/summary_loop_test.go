@@ -26,7 +26,7 @@ type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 // heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(st, now, debounce)
+	return !st.SettledEmitted && settlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
 }
 
 // stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
@@ -36,7 +36,8 @@ func stuck(st State, now int64) bool {
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
-	return predicates{due(st, now, debounce), claimFresh(st, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
+	row := cachedOf(st, 0)
+	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
 // The summary loop queues a record by schedule's verdict and reads it again only when the verdict
@@ -76,6 +77,44 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	d := last + debounce.Milliseconds()
 	g := d + grace
 
+	// Reasons are part of the observer contract, not arbitrary labels on a verdict. Pin each
+	// one and its spelling independently so an attempted settlement cannot be reported idle.
+	stopped := ready()
+	stopped.VerifyStopped = stopped.Hash()
+	retrying := stopped
+	retrying.VerifyRetryAt = d + 200
+	verifying := ready(claimed(3, d+10))
+	verifying.Claim.Verify = true
+	for _, tc := range []struct {
+		name    string
+		state   State
+		now     int64
+		reason  scheduleReason
+		label   string
+		verdict verdict
+	}{
+		{"settled", ready(func(st *State) { st.SettledEmitted = true }), d, reasonIdle, "idle", verdictIdle},
+		{"given up", stopped, d, reasonIdle, "idle", verdictIdle},
+		{"retry", retrying, d, reasonRetry, "retry", verdictWait},
+		{"not ready", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", Status: "in_progress"} }), d, reasonNotReady, "not-ready", verdictWait},
+		{"debounce", ready(), last, reasonDebounce, "debounce", verdictWait},
+		{"held", ready(unstamped), g + 1, reasonHeld, "held", verdictHeld},
+		{"stuck", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", Status: "in_progress"} }), last + heldAfter.Milliseconds(), reasonStuck, "stuck", verdictStuck},
+		{"claim", ready(claimed(3, d+10)), d + 10, reasonClaim, "claim", verdictWait},
+		{"verify", verifying, d + 10, reasonVerify, "verify", verdictWait},
+		{"attempt", ready(), d, reasonAttempt, "attempt", verdictAttempt},
+	} {
+		t.Run("reason/"+tc.name, func(t *testing.T) {
+			reason, _ := schedule(cachedOf(tc.state, 0), tc.now, debounce)
+			if reason != tc.reason || reason.String() != tc.label {
+				t.Fatalf("schedule reason = %d (%q), want %d (%q)", reason, reason.String(), tc.reason, tc.label)
+			}
+			if got := reason.verdict(); got != tc.verdict {
+				t.Fatalf("reason %s acts as %s, want %s", reason, verdictNames[got], verdictNames[tc.verdict])
+			}
+		})
+	}
+
 	for _, tc := range []struct {
 		name     string
 		st       State
@@ -84,7 +123,10 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	}{
 		{"settled", ready(func(st *State) { st.SettledEmitted = true; st.EmittedCount = 1 }), debounce, []verdict{verdictIdle}},
 		{"not ready", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", CheckRunID: 700, Status: "in_progress"} }), debounce, []verdict{verdictWait, verdictStuck}},
-		{"not ready and unstamped", ready(unstamped, func(st *State) { st.Suites["9002"] = Suite{ID: "9002", AppID: "5789269", Status: "queued"} }), debounce, []verdict{verdictWait, verdictStuck}},
+		{"not ready and unstamped", ready(unstamped, func(st *State) { st.Suites["9002"] = Suite{ID: "9002", AppID: githubActionsAppID, Status: "queued"} }), debounce, []verdict{verdictWait, verdictStuck}},
+		{"another App's empty suite beside the finished run", ready(func(st *State) {
+			st.Suites["9003"] = Suite{ID: "9003", AppID: "5789269", Status: "queued"}
+		}), debounce, []verdict{verdictWait, verdictAttempt}},
 		{"overflowed", ready(func(st *State) { st.Overflowed = true }), debounce, []verdict{verdictWait, verdictStuck}},
 		{"stamped and terminal", ready(), debounce, []verdict{verdictWait, verdictAttempt}},
 		{"unstamped and terminal", ready(unstamped), debounce, []verdict{verdictWait, verdictAttempt, verdictHeld}},
@@ -102,10 +144,12 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 			}
 			// far is past every mark: an idle or stuck record must stay so there too.
 			far := last + 10*grace
+			row := cachedOf(tc.st, 0)
 			seen := map[verdict]bool{}
 			for _, mark := range marks {
 				for now := mark - 50; now <= mark+50; now++ {
-					v, at := schedule(tc.st, now, tc.debounce)
+					reason, at := schedule(row, now, tc.debounce)
+					v := reason.verdict()
 					seen[v] = true
 					p := predicatesAt(tc.st, now, tc.debounce)
 					if attempt := p.due && !p.claimFresh; (v == verdictAttempt) != attempt {
@@ -133,10 +177,10 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 						if at <= now {
 							t.Fatalf("at %d: schedule waits until %d, not a later millisecond", now, at)
 						}
-						if before, beforeAt := schedule(tc.st, at-1, tc.debounce); before != verdictWait || beforeAt != at {
-							t.Fatalf("at %d: schedule waits until %d, but at %d it is %s until %d", now, at, at-1, verdictNames[before], beforeAt)
+						if before, beforeAt := schedule(row, at-1, tc.debounce); before.verdict() != verdictWait || beforeAt != at {
+							t.Fatalf("at %d: schedule waits until %d, but at %d it is %s until %d", now, at, at-1, verdictNames[before.verdict()], beforeAt)
 						}
-						if after, afterAt := schedule(tc.st, at, tc.debounce); after == verdictWait && afterAt == at {
+						if after, afterAt := schedule(row, at, tc.debounce); after.verdict() == verdictWait && afterAt == at {
 							t.Fatalf("at %d: schedule waits until %d, and at %d it still waits until %d", now, at, at, afterAt)
 						}
 						if before, after := predicatesAt(tc.st, at-1, tc.debounce), predicatesAt(tc.st, at, tc.debounce); before == after {

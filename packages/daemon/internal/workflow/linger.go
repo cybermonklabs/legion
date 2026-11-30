@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -39,6 +40,15 @@ import (
 // board's, and Dispatch releases one at a close alone, so every departure short of a close queues
 // the row that releases it (record.ClaimRelease).
 //
+// A done is also where the retro of the issue's run is owed (retroAtClose): a run that started and
+// had no retro row gets its retro after the close, as a merged issue gets its check. The close
+// spares the retro's agent beside any checking role, so no IssueSuspend is written while either is
+// spared, and opens the retro once its stops are queued (openRetroAfterClose); the retro's end
+// stops that agent and writes the suspension (finishRetroAfterClose). A retro running at the close
+// keeps its turn, and the agent of a retro after an earlier close that is still open is spared by
+// any later move of the issue too. A root whose park lingered its tree leaves no second time, but
+// its later done is the close that owes its retro.
+//
 // A member's leave may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in merging while any issue beneath it is in the workflow
 // (closeMerged), and closes once the last of them leaves (closeAwaitingMerge). That is the tree
@@ -50,23 +60,38 @@ import (
 // close, so its start row follows the linger's suspends and resumes the checking role as a
 // root's own check does, rather than being stopped by them.
 //
+// Whatever the departure, the held start goes with the phase it was held in: an issue that leaves
+// from awaiting_children stands at done holding nothing (record.Issue.ChildrenWait, the children
+// of the wait among it, which the record's shape ties to that phase), as a held issue's hold goes
+// with its leave, while the fact of its run that outlives the phase, the moment it last waited,
+// stays on the record. A root a person moves to the backlog while it waits on its children leaves
+// like any root moved to the backlog, and a person's todo re-admits it as a new generation
+// (admit's readmit).
+//
 // Whatever the departure, the issue carries no mark of a slot released for a wait afterwards.
 // The mark is the daemon's answer to "this issue was started and its row is gone because it
-// waits on another issue" (record.Issue.ReleasedForWaitAt), and this write is the third of the
-// three that clear it: the other two are the grant of a slot and admission's release, which
-// reads the project's live issues alone (admit's releaseSlots), and a child this function parks
-// at phase.Done is in neither half of that read (record.Postgres.LiveIssues), so without this
-// write nothing would ever clear it. Left standing, a person's later todo would re-enter the
-// issue carrying it, and the line would stand it among the issues whose work came back, at a
-// moment from before the leave, rather than among the issues whose first phase can start, which
-// are ordered by Dispatch rank (record.Waiting). The write is made whatever the record in hand
-// says, because that copy may have been read before the release wrote the mark, and a departure
-// is rare enough that one statement costs nothing.
+// waits on another issue" (record.Issue.ReleasedForWaitAt, which lists every write that clears
+// it). Admission's release reads the project's live issues alone (admit's releaseSlots), and a
+// child this function parks at phase.Done is in neither half of that read
+// (record.Postgres.LiveIssues) and may never see its tree re-admitted, so without this write
+// nothing would ever clear it. Left standing, a person's later todo would
+// re-enter the issue carrying it, and the line would stand it among the issues whose work came
+// back, at a moment from before the leave, rather than among the issues whose first phase can
+// start, which are ordered by Dispatch rank (record.Waiting). The write is made whatever the
+// record in hand says, because that copy may have been read before the release wrote the mark,
+// and a departure is rare enough that one statement costs nothing.
 //
-// Nor does its pull request keep a merge forward (clearMergeForward): the ask, its landing and
-// the review it asked for are of the run that is leaving, and a run that comes back asks about a
+// Nor does its pull request keep a merge forward (clearMergeForward): the ask and its landing
+// are of the run that is leaving, and a run that comes back asks about a
 // conflict afresh. This is the one place an issue leaves the workflow, so it is the one clear of
 // a departure.
+//
+// Nor does the open production check of an issue that ran again outlive a leave with no merge of
+// the new run (closeCheckOfARunThatLeft): a check that outlived a child's re-entry or a root's
+// re-admission waited on that run, and the run ends here. It closes before any claim of the leave
+// is closed, whichever of the callers above left the issue, and it is a close of the check alone:
+// no Dispatch status, no issue close and no suspension of its own, since the leave decides those
+// for the issue's claims and its pod as for an issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
@@ -75,12 +100,33 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() {
-			return nil
+			// A root a park lingered leaves no second time, but a later done is its close, and
+			// owes its run's retro as any close does (retroAtClose): its claims stand as the park
+			// left them, and the retro's start resumes its agent.
+			plan, err := e.retroAtClose(ctx, tx, issue, status)
+			if err != nil {
+				return err
+			}
+			pr, err := e.taskPullRequest(ctx, tx, issue, plan)
+			if err != nil {
+				return err
+			}
+			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
+		}
+		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
+		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
+		// that ancestor's architect is told, and a step of it that waits on an ancestor's approval
+		// request ends that wait with nobody told, so no approval opens it later (leaveBases).
+		if err := e.leaveBases(ctx, tx, issue, status); err != nil {
+			return err
 		}
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
 			if err != nil {
@@ -88,7 +134,16 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			}
 			return e.leaveUnderOperator(ctx, tx, issue, status)
 		}
-		if err := e.beginLinger(ctx, tx, issue); err != nil {
+		// The root's retro is decided as it stands, before its linger writes it done.
+		plan, err := e.retroAtClose(ctx, tx, issue, status)
+		if err != nil {
+			return err
+		}
+		var retroAgent claim.Token
+		if plan.kind != retroCloseNone {
+			retroAgent = plan.agent
+		}
+		if err := e.beginLinger(ctx, tx, issue, status, retroAgent); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -97,27 +152,49 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if status != "done" {
 			return nil
 		}
+		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
+		if err != nil {
+			return err
+		}
+		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+			return err
+		}
 		return e.openCheckIfMerged(ctx, tx, issue, false)
 	}
+	// The child's retro is decided as it stands, before the leave writes it done.
+	plan, err := e.retroAtClose(ctx, tx, issue, status)
+	if err != nil {
+		return err
+	}
+	// The leave ends the child's task with its run, where it stands (endTaskWithLeave).
 	if issue.Phase != phase.Done {
-		issue.Phase, issue.Hold = phase.Done, nil
-		if err := e.store.PutIssue(ctx, tx, issue); err != nil {
+		if err := e.endTaskWithLeave(ctx, tx, &issue, status); err != nil {
 			return err
 		}
 	}
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
-	op, except := record.SuperviseOp("suspend"), claim.Role("")
+	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
 	}
-	if merged {
-		except = e.checkRole()
+	// The close spares the roles that still work the issue after it: the checking role of a merged
+	// child, the agent of the retro the close starts or keeps, and the agent of a retro after an
+	// earlier close that is still open.
+	var spared []claim.Role
+	if merged && e.checkRole() != "" {
+		spared = append(spared, e.checkRole())
 	}
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), except); err != nil {
+	if plan.kind != retroCloseNone {
+		spared = spareRole(spared, plan.agent)
+	}
+	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
+		return err
+	}
+	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -138,7 +215,9 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if root == nil {
 		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
-	if except == "" {
+	// A spared claim holds the pod, so the Sandbox stays while any claim is spared: the close of
+	// the check, or the end of the retro, writes the suspension (closeCheck, finishRetroAfterClose).
+	if len(spared) == 0 {
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
 			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation,
 		}); err != nil {
@@ -149,7 +228,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if status == "done" {
 		kind = "child-closed"
 	}
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is %s", issue.Key, status)}); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, pr, members)}); err != nil {
 		return err
 	}
 	// This departure may be the last one any merged ancestor of the issue waited for, and not
@@ -159,6 +238,10 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// and while it stands there its root can be neither accepted nor closed. Each ancestor's
 	// record is read again rather than taken from the snapshot above, because closing the
 	// nearest one leaves (transition's own leave) and may close the ones above it on the way.
+	// The same departure may be the last one an ancestor held before its retro waited for, a
+	// parent whose last step is not the owner's acceptance (record.HoldForChildren): the fact's settle starts
+	// its retro (releaseHeldParents), as it does for every other change of what stands beneath
+	// it.
 	for _, ancestor := range above {
 		current, err := e.store.Issue(ctx, tx, ancestor.Key)
 		if err != nil {
@@ -171,6 +254,10 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return err
 		}
 	}
+	// The retro opens after the close, as the check does, so its start follows the stops above.
+	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+		return err
+	}
 	if !merged {
 		return nil
 	}
@@ -179,6 +266,40 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	return e.openCheck(ctx, tx, issue, *pr, lingers)
+}
+
+// leaveState is the state the task of w is in once its issue leaves the workflow at status: done
+// where the status is done, which is a merged pull request's close and a person's close alike, and
+// left at any other status (backlog, icebox, triage), where the issue goes out before its task is
+// done. Either way the task keeps its place. A task that already left at an earlier leave of its
+// run, done or left, keeps the state that leave wrote, since nothing moves it again.
+func leaveState(w Walk, status string) record.TaskState {
+	switch {
+	case w.State == record.TaskDone || w.State == record.TaskLeft:
+		return w.State
+	case status == "done":
+		return record.TaskDone
+	}
+	return record.TaskLeft
+}
+
+// endTaskWithLeave writes issue out of the workflow at status: its task ends with its run where it
+// stands, in the state its leave gives it (moveTask, leaveState), which writes the phase done, and
+// its hold, its wait on a person and the start it held while it waited on its children
+// (record.Issue.ChildrenWait) are cleared, in the caller's transaction (writeIssueOn). Every
+// leave ends a task here: a child's (leave), a root's that begins its linger (beginLinger) and a
+// waiting root's while the operator runs a tree under its key (leaveUnderOperator). issue is the
+// caller's record, which it writes with any field it set, and which stands as written after.
+func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
+	w, err := e.walk(ctx, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if err := e.moveTask(ctx, tx, issue, &w, phase.Done, leaveState(w, status)); err != nil {
+		return err
+	}
+	issue.Hold, issue.Awaiting, issue.ChildrenWait = nil, nil, nil
+	return e.writeIssueOn(ctx, tx, *issue, w)
 }
 
 // releaseParkedClaim queues the row that clears the issue's Dispatch claim when the issue is
@@ -191,16 +312,56 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 	return e.enqueue(ctx, tx, issue.Key, record.ClaimRelease{})
 }
 
+// leftNotice is the reason of the child-closed or child-status notice that tells the architect
+// above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
+// and it names after that what the move leaves for that architect to act on
+// (dispatch://INFRA-3178/spec R4). The first is the child's pull request while it is open: the
+// daemon closes no pull request, and a merge of it later closes nothing (merged). The second is
+// each recorded issue under the child that is not done, with its status, in key order: the move
+// ends the child alone, so an issue under it in the workflow runs on, and one out of the workflow
+// stays out (record.Beneath, over members, the tree's records). A child with nothing to name gets
+// the first sentence alone, so every reader of that bare reason stays valid. The record holds no
+// state that says a pull request is in the merge queue (the daemon hears only GitHub's removal
+// from it, intake.PullRequestDequeued), so the notice cannot say so.
+func leftNotice(child record.Issue, status string, pr *record.PullRequest, members []record.Issue) string {
+	reason := fmt.Sprintf("%s is %s", child.Key, status)
+	if pr != nil && pr.State == record.PullRequestOpen {
+		reason += fmt.Sprintf(". Its pull request #%d is open", pr.Number)
+	}
+	under := record.Beneath(child, members)
+	slices.SortFunc(under, func(a, b record.Issue) int { return strings.Compare(a.Key, b.Key) })
+	var open []string
+	for _, member := range under {
+		if member.Status != record.DoneStatus {
+			open = append(open, fmt.Sprintf("%s (%s)", member.Key, member.Status))
+		}
+	}
+	if len(open) > 0 {
+		reason += ". Under it, not done: " + strings.Join(open, ", ")
+	}
+	return reason
+}
+
 // leaveUnderOperator takes a waiting root out of the workflow while the operator runs a tree under
 // its key: its record's phase is done, so todo with the label re-admits it as a closed root's does,
-// and nothing else is written. Its claims, its pod and its tree's cleanup are the operator's, which
-// share the root's tokens and names, so no suspend, IssueSuspend, linger close or disarm is queued
-// for the workflow's record, and the workflow never ran a phase of it to check in production.
+// and its task, where it has one, ends as a leave's does. Its claims, its pod and its tree's
+// cleanup are the operator's, which share the root's tokens and names, so no suspend,
+// IssueSuspend, linger close or disarm is queued for the workflow's record, and the workflow never
+// ran a phase of it to check in production. The one row it queues is the move's Dispatch claim
+// release (releaseParkedClaim), as every move short of a close does: it releases nothing while the
+// operator holds the tree, and writes why into the root's record (operator-tree), so a role that
+// reads the record learns why the claim stays; and if the operator's hold has ended by the time it
+// runs, it judges the claim as any move's row does.
 func (e *Engine) leaveUnderOperator(ctx context.Context, tx pgx.Tx, root record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: a waiting root left the workflow while the operator runs a tree under its key; the operator's tree is left alone",
 		"issue", root.Key, "tree", root.Tree, "status", status)
-	root.Phase, root.Hold, root.Awaiting = phase.Done, nil, nil
-	return e.store.PutIssue(ctx, tx, root)
+	// The record's phase is done, and its task ends with its run where it stands, as every leave's
+	// does (endTaskWithLeave), though the workflow never started it: the operator's tree runs the
+	// work under this key. A todo re-admits it as a closed root's does.
+	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
+		return err
+	}
+	return e.releaseParkedClaim(ctx, tx, root, status)
 }
 
 // LeaveUnslotted takes out of the workflow a root admission found in it with neither a slot nor a
@@ -220,13 +381,44 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 // with no merged pull request — a root closed before its first phase (close_root), a human's done
 // on an issue short of its merge — has nothing to check in production and opens none, and neither
 // does a merged one of a project that checks nothing in production, whose openCheck opens no
-// record, queues no bound row and starts no look (Engine.checkRole).
+// record, queues no bound row and starts no look (Engine.checkRole), and closes only a check of an
+// earlier merge that is still open.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wake bool) error {
-	pr, err := e.store.PullRequest(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 		return err
 	}
 	return e.openCheck(ctx, tx, issue, *pr, wake)
+}
+
+// closeCheckOfARunThatLeft closes issue's open production check as not run when issue ran again
+// since the check opened (ranAgain) and this leave at status opens no check of a new merge: a park
+// in backlog, icebox or triage, a close_root, or a done with no merged pull request, or with the
+// merged pull request of the check's own merge (checksMerge), through dispatchIssue, transition or
+// LeaveUnslotted alike. A done whose merged pull request is another merge's leaves the check to
+// openCheck, which the same leave calls and which closes it as replaced by that merge. The close
+// is markCheckClosed's alone: the check closed with its look and that look's task ended
+// (retireLook), and no Dispatch status, no issue close and no suspension, since the leave queues
+// what the issue's claims and pod take as for an issue with no check. A done child that a person
+// parks and sets done again, also under a root reopened inside its linger (whose re-admission
+// leaves a member's generation as it was), never ran again, and keeps its check.
+func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
+		return err
+	}
+	if status == record.DoneStatus {
+		pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
+			return nil
+		}
+	}
+	e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
+		"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
+	return e.markCheckClosed(ctx, tx, check, record.CheckNotRun, "")
 }
 
 // closeAwaitingMerge closes merged when its own merge was waiting on the issues beneath it: an
@@ -240,7 +432,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if !awaitsMerge(merged) {
 		return nil
 	}
-	pr, err := e.store.PullRequest(ctx, tx, merged.Key)
+	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 		return err
 	}
@@ -252,14 +444,16 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	return nil
 }
 
-// awaitsMerge says whether issue awaits its merge: in merging with its pull request merged, or
-// held from merging, the hold the upgrade's data move left an issue that was held in
-// production_check. The merge is what ends merging, so a merged pull request there is a close
-// still waiting on the rest of the tree rather than a merger still at work. It asks the one predicate written over a hold
+// awaitsMerge says whether issue awaits its merge: in merging, or held from merging (a failed
+// merger's claim, an escalation, a stopped task's, or the hold the upgrade's data move left an
+// issue that was held in production_check). The merge is what ends merging, so a merged pull
+// request there is a close still waiting on the rest of the tree rather than a merger still at
+// work. It asks the one predicate written over a hold
 // (record.StandsIn) of the one phase, and stays a question of its own rather than folding into
 // record.Accepted: a root in retro has been accepted and does not await its merge, and this is
-// what the merge itself closes (closeMerged), what closes an issue on a merge already recorded
-// (closeAwaitingMerge) and what keeps that merge against a later pull request (pullRequestOpened).
+// what closes an issue at its merge (merged, closeMerged), what closes an issue on a merge already
+// recorded (closeAwaitingMerge) and what keeps that merge against a later pull request
+// (pullRequestOpened).
 func awaitsMerge(issue record.Issue) bool {
 	return issue.Phase == phase.Merging || issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == phase.Merging
 }
@@ -302,22 +496,40 @@ func indexIssues(issues []record.Issue, slots []record.Slot) (map[string]record.
 }
 
 // beginLinger suspends the root's whole tree and arms its linger deadline, ending the root's hold
-// if it has one, as a child's leave does. Its one caller (leave) calls it once per close: a root
-// that already lingers leaves no second time.
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue) error {
+// if it has one, as a child's leave does, and its task with the state its leave at status gives it
+// (leaveState). Its one caller (leave) calls it once per close: a root that already lingers leaves
+// no second time. The suspension spares the agent of every retro after a close open in the tree,
+// and rootRetro, the agent of the retro the root's own close starts or keeps ("" for none): each
+// keeps its turn, its session and its issue's pod, so no IssueSuspend is written for an issue with
+// a spared claim, and the retro's end writes it (finishRetroAfterClose).
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, rootRetro claim.Token) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
 		return err
 	}
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if err != nil {
+		return err
+	}
+	spared := map[string][]claim.Role{}
+	for _, retro := range open {
+		spared[retro.Issue] = spareRole(spared[retro.Issue], retro.Agent)
+	}
+	if rootRetro != "" {
+		spared[root.Key] = spareRole(spared[root.Key], rootRetro)
+	}
 	root.LingerUntil = &until
-	root.Phase, root.Hold, root.Awaiting = phase.Done, nil, nil
-	if err := e.store.PutIssue(ctx, tx, root); err != nil {
+	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).
+	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
 	for _, member := range members {
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), ""); err != nil {
+		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
+		}
+		if len(spared[member.Key]) > 0 {
+			continue
 		}
 		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
 			Tree: member.Tree, Generation: member.Generation, TreeGeneration: root.Generation,
@@ -377,9 +589,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue) 
 // guard would otherwise strand is exactly the one holding an open pull request with no live tree
 // left to merge it — green and approved, with nothing in the workflow that would ever merge it.
 // Whether that pull request is open is the one fact here that record.Issue does not carry, so it
-// is read from the pull_requests row (record.Store.PullRequest), and only for a member of a
-// non-done root's tree that this clause could take — one at phase.Merging that is in the
-// workflow — so a tree of many members costs a handful of reads at most.
+// is read from the pull_requests row alone (record.Store.PullRequestRow): its state is all this
+// reads, so the read loads none of what the pull request remembers of its settled heads. It is
+// read only for a member of a non-done root's tree that this clause could take — one at
+// phase.Merging that is in the workflow — so a tree of many members costs a handful of reads at
+// most.
 //
 // What the close does around the hand-over, for a member handed over under either rule: the same
 // expiry still queues a tree_close for every role of every member and a workspace removal for
@@ -410,7 +624,7 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 			if member.Phase != phase.Merging {
 				continue
 			}
-			pr, err := e.store.PullRequest(ctx, tx, member.Key)
+			pr, err := e.store.PullRequestRow(ctx, tx, member.Key)
 			if err != nil {
 				return nil, err
 			}
@@ -436,22 +650,44 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 	return e.enqueue(ctx, tx, child.Key, record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation))
 }
 
-// lingerExpired closes the tree whose root's linger elapsed at the generation the fact names: a
-// tree_close of every member's claims, the removal of every member's workspace, and the hand-over
-// of each member unfinishedHandOvers names — every member a root that stayed done left in the
-// workflow, or, under a root that did not, one left awaiting its merge with its pull request open.
-// The close waits while a member's production check is open: the check's looks run in the
-// tree's Sandbox, on its volume, which the close deletes, so the fact returns a wait naming the
-// moment the earliest open check is bound to have ended its last look (its bound plus the look
-// bound), rolls back unapplied, and its row runs again then — or sooner, since the close of the
-// tree's last open check re-arms the row (closeCheck). A tree whose root was reopened, or that
-// lingers at a later generation, changes nothing.
+// lingerExpired closes the tree whose root's linger elapsed at the generation the fact names, at
+// its deadline: a tree_close of every member's claims, the removal of every member's workspace
+// (closeTreeRows), and the hand-over of each member unfinishedHandOvers names — every member a
+// root that stayed done left in the workflow, or, under a root that did not, one left awaiting its
+// merge with its pull request open. The close waits while a member's production check is open:
+// the check's looks run in the tree's Sandbox, on its volume, which the close deletes, so the fact
+// returns a wait naming the moment the earliest open check is bound to have ended its last look
+// (its bound plus the look bound), rolls back unapplied, and its row runs again then — or sooner,
+// since the close of the tree's last open check the close waits on re-arms the row (closeCheck).
+// It waits only on the checks a tree waited on before a check outlived a child's re-entry
+// (checksTheLingerWaitsOn).
+//
+// An open retro after a close holds no other issue (P8 of dispatch://INFRA-5602, as its architect
+// ruled in dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e): the retro moves
+// nothing, so it delays no hand-over, admission or start. The close applies at its deadline with
+// such a retro open, hands each member over as it does with none, and writes every close row but
+// the tree_close rows and the workspace removal of each member whose retro after its close is open:
+// that retro keeps its agent and its pod. Nor is the tree's cleanup reserved while it is open
+// (store's ReserveWorkflowTreeCleanup), so the tree's lifecycle stays open for the retro's agent,
+// which an idle release takes and a message to its role topic wakes, and for the root architect a
+// finding of it wakes (retroWake), which the close retired. The end of the tree's last open retro
+// writes the close of what is left once the hour Envoy keeps a finding's message has passed
+// (closeTreeAfterRetros): a fact naming RetrosEnded is that close coming due (closeAfterRetros). A
+// fact naming RetrosEnded while the linger still runs is the stop of the root architect that the
+// end of the tree's last retro after a close inside the linger left to that hour
+// (suspendArchitectAfterRetros, suspendAfterRetros): it deletes no Sandbox but the root's, and that
+// one only while no production check of the root is open (suspendRootPod), so no open production
+// check of another member holds it. A tree whose root was reopened, or that lingers at a later
+// generation, changes nothing.
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || !issue.Lingers() {
 		return intake.Result{}, err
 	}
-	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, issue.Tree)
+	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
+		return e.suspendAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+	}
+	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -460,24 +696,36 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, wait.Until(earliest.BoundAt.Add(CheckLookBound),
 			fmt.Sprintf("tree %s lingers past its deadline; member %s's production check is open", issue.Key, earliest.Issue))
 	}
+	if fact.RetrosEnded != nil {
+		return e.closeAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
+	}
+	retros, err := e.store.OpenRetrosOfTree(ctx, tx, issue.Tree)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// Each row names the root generation whose linger it expires: a member keeps its own generation
-	// across re-admission, so only that tells this linger's rows from a later one's.
+	var closing []record.Issue
+	var kept []string
 	for _, member := range members {
-		for _, role := range claim.Roles {
-			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: role, Generation: member.Generation, Linger: issue.Generation}
-			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
-				return intake.Result{}, err
-			}
+		if slices.ContainsFunc(retros, func(retro record.RunRetro) bool { return retro.Issue == member.Key }) {
+			kept = append(kept, member.Key)
+			continue
 		}
-		if err := e.enqueue(ctx, tx, member.Key, record.WorkspaceRemove{Linger: issue.Generation, Tree: member.Tree}); err != nil {
-			return intake.Result{}, err
-		}
+		closing = append(closing, member)
 	}
-	e.logOnCommit(ctx, "workflow: linger closed the tree", "tree", issue.Key, "generation", issue.Generation, "issues", len(members))
+	if err := e.closeTreeRows(ctx, tx, *issue, closing); err != nil {
+		return intake.Result{}, err
+	}
+	// The line names the members whose close an open retro after a close defers, and only when
+	// there are some, so a tree with none logs its close as it always did.
+	closed := []any{"tree", issue.Key, "generation", issue.Generation, "issues", len(members)}
+	if len(kept) > 0 {
+		closed = append(closed, "retrosOpen", kept)
+	}
+	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
 	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
 	if err != nil {
 		return intake.Result{}, err
@@ -497,6 +745,63 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		}
 	}
 	return intake.Result{}, nil
+}
+
+// checksTheLingerWaitsOn is every open production check of tree that the close of its linger
+// waits on (lingerExpired, closeCheck's re-arm, and the close the end of the tree's last retro
+// after a close queues, closeTreeAfterRetros): each open check but one whose issue ran again
+// since the check opened (ranAgain). Such a check is one a release before dispatch://INFRA-3518
+// closed at the child's re-entry. It now stays open while the run holds the issue, starts no look
+// there (endLookPending, checkWakeDue), and ends at the run's merge (openCheck), at the run's
+// leave with no merge (leave) or at its own bound (checkBound). A child re-enters only under a
+// live tree (ReenterChild), but its root can leave while the child runs, which lingers the tree
+// with the child still in the workflow, and the close of that tree hands the child over or leaves
+// it in its phase. A wait on its check would hold the tree's Sandbox up to that check's bound, past
+// the moment the tree closed before (decision 10 of dispatch://INFRA-3518/spec), and no look of
+// that check runs in the Sandbox the close deletes. A root's own check never counts here: a root
+// that ran again lingers only through its leave, which closes such a check. Each check's issue is
+// read as recorded, since an issue handed over as a root of its own keeps its check's tree.
+func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree string) ([]record.ProductionCheck, error) {
+	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, tree)
+	if err != nil {
+		return nil, err
+	}
+	waits := open[:0]
+	for _, check := range open {
+		issue, err := e.store.Issue(ctx, tx, check.Issue)
+		if err != nil {
+			return nil, err
+		}
+		if issue != nil && ranAgain(*issue, check) {
+			continue
+		}
+		waits = append(waits, check)
+	}
+	return waits, nil
+}
+
+// closeTreeRows queues the close of root's tree over members, its issues: a tree_close of every
+// role of every member and the removal of every member's workspace. Each row names the root
+// generation whose linger it closes: a member keeps its own generation across re-admission, so only
+// that tells this linger's rows from a later one's. The linger's expiry writes them for every
+// member but one whose retro after its close is open (lingerExpired). The close the end of the
+// tree's last open retro queued writes them for each member whose retro after a close ended at
+// the linger's deadline or later, and for the root where a retro's wake brought its architect
+// back or where the tree's cleanup is not reserved yet, so that a tree_close of the tree reserves
+// that cleanup even once each such member has left the tree (closeAfterRetros, rootCloseOwed).
+func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
+	for _, member := range members {
+		for _, role := range claim.Roles {
+			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: role, Generation: member.Generation, Linger: root.Generation}
+			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
+				return err
+			}
+		}
+		if err := e.enqueue(ctx, tx, member.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: member.Tree}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // warnKeptDecisionsOfAClosedTree names every decision a person made while nobody in this tree

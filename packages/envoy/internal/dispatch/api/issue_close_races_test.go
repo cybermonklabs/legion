@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,14 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // An issue's close races the writers of its asks and documents. Each race below ends in one of
 // the orders the issue's row allows, never in a mixture of them, and never in a deadlock.
-
-// raceDeadline bounds every request a race starts: a deadlock fails the test here instead of
-// hanging it.
-const raceDeadline = 10 * time.Second
 
 // A resolution of an open ask and the close of its issue, released together, serialise on the
 // issue's row. Either the resolution commits first, so the ask keeps the resolver's record and the
@@ -31,6 +30,7 @@ const raceDeadline = 10 * time.Second
 // 409 ISSUE_CLOSED and the ask reads withdrawn naming the closer. Either way the ask has exactly
 // one ask.resolved event, and a decision block's block reads resolved, as its row does.
 func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
+	t.Parallel()
 	resolver := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
 	for _, block := range []bool{false, true} {
 		name := "a plain ask"
@@ -124,6 +124,7 @@ func (d *afterCloseSettlementDocs) SettleIssueDocuments(ctx context.Context, iss
 // The close's sweep writes the copy from its source's row instead, so it reads resolved, as the
 // source does, without waiting for that settlement.
 func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t *testing.T) {
+	t.Parallel()
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -154,6 +155,7 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 // that closed issue writes the copy from its source's row, as the close's own sweep does, so it
 // reads resolved without waiting for that settlement.
 func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
+	t.Parallel()
 	// An hour, so the settlement the resolution arms for the copy never fires while the test runs.
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
@@ -179,6 +181,7 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 // block is left as the answer route wrote it. The settlement the reopen leaves owed writes the
 // answer into the copy.
 func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t *testing.T) {
+	t.Parallel()
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -217,6 +220,7 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 // answered with the answer left out, and leaves the decision's own block as the answer route
 // wrote it.
 func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
+	t.Parallel()
 	// An hour, so the settlement the answer arms for the copy never fires while the test runs.
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
@@ -235,6 +239,7 @@ func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 // The close's sweep writes an answered decision's copies with the answer left out only where they
 // do not already hold it, so this copy keeps its answer.
 func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
+	t.Parallel()
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		// An hour, so the only settlements are the ones this test runs.
@@ -368,15 +373,17 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 }
 
 // A decision block written within the settle delay, whose settlement is in flight - holding the
-// issue's row - when the issue is closed: the close waits for it on that row, so the settlement
+// issue's owner lock - when the issue is closed: the close waits for that lock, so the settlement
 // indexes the block as an ask credited to its writer, and the close then withdraws that ask,
 // naming the closer. The close's own settlement, behind it, finds the document settled, so the
 // two write at most one version of it before the close, and none holds the block resolved. The
 // close's write of the block resolved leaves the document owing a settlement, which runs on the
 // closed issue and writes exactly one version more, the newest, holding the block resolved.
 func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) {
+	t.Parallel()
 	var documents *docs.Service
-	// hold names the document whose next settlement is held at its owner row, until release.
+	// hold names the document whose next settlement is held once it holds its owner lock (its
+	// issue's), until release.
 	var hold atomic.Pointer[string]
 	held := make(chan struct{})
 	release := make(chan struct{})
@@ -412,11 +419,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write the decision block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	select {
-	case <-held:
-	case <-time.After(raceDeadline):
-		t.Fatal("the decision block's settlement never started")
-	}
+	testwait.Receive(t, "the decision block's settlement to start", held)
 	if id := findBlockAsk(t, handler, issue.Key, spec, "late-decision"); id != "" {
 		t.Fatalf("the decision block is ask %s while its settlement is held", id)
 	}
@@ -427,20 +430,19 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 		defer close(closing)
 		closed = dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	}()
-	// The close's own settlement of the document waits on the issue's row, which the held
-	// settlement owns.
+	// The close waits for the issue's owner lock, which the held settlement holds. lockWaiters
+	// counts any backend of this database that waits on a lock, not the close's alone, and that is
+	// enough here: in 15 runs that logged the waiter, the one waiter ran owner_lock('exclusive', …),
+	// and with the close never sent no backend waited in 20 of 20 runs. A close that does not wait
+	// fails the test anyway, at the select below or at the end-state checks after it.
 	awaitLockWaiters(t, database, 1)
 	select {
 	case <-closing:
-		t.Fatalf("the close answered %d while the settlement held the issue's row: body=%s", closed.Code, closed.Body.String())
+		t.Fatalf("the close answered %d while the settlement held the issue's owner lock: body=%s", closed.Code, closed.Body.String())
 	default:
 	}
 	releaseSettlement()
-	select {
-	case <-closing:
-	case <-time.After(raceDeadline):
-		t.Fatalf("the close did not answer within %v of the settlement's release", raceDeadline)
-	}
+	testwait.Receive(t, "the close's answer once the settlement was released", closing)
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
@@ -490,6 +492,7 @@ func versionMarkdowns(t *testing.T, database *store.Store, document string) []st
 // written a moment before is indexed as an ask credited to its writer, and the document owes no
 // settlement afterwards, whatever becomes of the close.
 func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
+	t.Parallel()
 	// cancelOn names the document whose next settlement cancels the close's request once it holds
 	// the issue's row.
 	var cancelOn atomic.Pointer[string]
@@ -543,8 +546,9 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	awaitSettled(t, database, spec)
 }
 
-// awaitRequests releases start, then waits up to raceDeadline for requests, failing the test
-// when they do not all answer: a deadlock between them.
+// awaitRequests releases start, then waits for requests to answer. Its one bound is the test
+// binary's deadline (testwait.Receive): a deadlock between them fails the test by name, and a pair
+// a loaded machine merely slows still answers.
 func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string) {
 	t.Helper()
 	answered := make(chan struct{})
@@ -553,9 +557,61 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 		close(answered)
 	}()
 	close(start)
-	select {
-	case <-answered:
-	case <-time.After(raceDeadline):
-		t.Fatalf("%s did not both answer within %v", what, raceDeadline)
+	testwait.Receive(t, what+" both to answer", answered)
+}
+
+// holdLock opens a transaction that runs lock and keeps it until the returned release runs, so a
+// test can stop requests at a known point and let them through together.
+func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (release func()) {
+	t.Helper()
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the holding transaction: %v", err)
 	}
+	if _, err := tx.Exec(context.Background(), lock, args...); err != nil {
+		_ = tx.Rollback(context.Background())
+		t.Fatalf("take %q: %v", lock, err)
+	}
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			_ = tx.Rollback(context.Background())
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// lockWaiters counts the backends of this test's own database that wait on a lock. Scoped to
+// current_database() because one Postgres serves every test in the package.
+func lockWaiters(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var waiting int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from pg_stat_activity
+		where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
+	`).Scan(&waiting); err != nil {
+		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+	}
+	return waiting
+}
+
+// awaitLockWaiters waits until at least count backends of this test's own database wait on a lock.
+// Its one bound is the test binary's deadline (testwait.UntilPolling): a request a loaded machine
+// runs late still ends the wait, and its failure prints the count last read.
+func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
+	t.Helper()
+	testwait.UntilPolling(t, 5*time.Millisecond, fmt.Sprintf("%d request(s) to wait on a lock (the count waiting)", count), func() (int, bool) {
+		waiting := lockWaiters(t, database)
+		return waiting, waiting >= count
+	})
+}
+
+// awaitAnswer waits for the answer of the request what names on answered. Its one bound is the
+// test binary's deadline (testwait.Receive): a request a loaded machine answers late passes, and
+// one that never answers fails the test by name.
+func awaitAnswer(t *testing.T, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
+	t.Helper()
+	return testwait.Receive(t, what+" to answer", answered)
 }

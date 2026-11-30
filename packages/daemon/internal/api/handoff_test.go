@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -52,8 +54,8 @@ func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner 
 }
 
 // InstalledOwners is the owner accounts each App is installed on, which the controller's gh
-// bundle reads from GitHub at every build (appauth.OwnerInstallations): the two accounts these
-// harnesses' project serves repositories under.
+// bundle reads at every build (appauth.OwnerInstallations): the two accounts these harnesses'
+// project serves repositories under.
 func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"acme", "sjawhar"}, nil
 }
@@ -61,8 +63,9 @@ func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 // handoffGitHub is GitHub's REST API for one repository, acme/widgets unless a test names another
 // (repo), as a completion reads it: pull request #42 on main, and the implementer's completion's
 // list of the open pull requests on its branch, which lists #42 while it is open, whatever head
-// the list asks for. A test changes what it serves between calls; every call's bearer and every
-// path it is asked for (served) are recorded.
+// the list asks for, after a fork's pull request #43 on the same branch when fork is set. A test
+// changes what it serves between calls; every call's bearer and every path it is asked for
+// (served) are recorded.
 type handoffGitHub struct {
 	url  string
 	mu   sync.Mutex
@@ -79,7 +82,10 @@ type handoffGitHub struct {
 	merged         bool
 	pullUpdatedAt  time.Time
 	pullFiles      string
-	bearers        []string
+	// fork is whether the list also holds #43, whose head is legion/LEGION-208 of a fork the
+	// repository's owner made of it (<owner>/widgets-fork), listed first.
+	fork    bool
+	bearers []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
 }
@@ -113,12 +119,19 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
 		case path == "pulls":
-			if g.pullState != "open" {
-				_, _ = io.WriteString(w, "[]")
-				return
+			owner, _, _ := strings.Cut(g.repo, "/")
+			var listed []string
+			if g.fork {
+				listed = append(listed, fmt.Sprintf(`{"number":43,"state":"open","html_url":"https://github.com/%s/pull/43","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, forkHeadSHA, owner+"/widgets-fork", g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
-			_, _ = fmt.Fprintf(w, `[{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208","head":{"ref":"legion/LEGION-208","sha":%q},"base":{"ref":"main"},"updated_at":%q}]`,
-				g.repo, g.pullHead, g.pullUpdatedAt.Format(time.RFC3339))
+			if g.pullState == "open" {
+				listed = append(listed, fmt.Sprintf(`{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
 		case path == "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
@@ -156,7 +169,7 @@ func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.G
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
@@ -211,7 +224,7 @@ func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 // seedIssueOn records key as a root at the given phase on repo, the repository its record names.
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
-	err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
 			Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Phase: at, Generation: 1, Status: "in_progress",
 		})
@@ -231,7 +244,7 @@ func seedPullRequest(t *testing.T, h *harness, key, head string) {
 // request's updated_at at.
 func seedPullRequestAt(t *testing.T, h *harness, key, head string, at time.Time) {
 	t.Helper()
-	err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: head, HeadUpdatedAt: at,
 		})
@@ -245,7 +258,7 @@ func seedPullRequestAt(t *testing.T, h *harness, key, head string, at time.Time)
 // approval names the head the round approved, and nil is a round that recorded none.
 func seedReviewDecision(t *testing.T, h *harness, key string, decision *record.ReviewDecision) {
 	t.Helper()
-	err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim", Decision: decision})
 	})
 	if err != nil {
@@ -332,7 +345,7 @@ func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.P
 	var at phase.Phase
 	var pr *record.PullRequest
 	records := record.NewStore()
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(context.Background(), tx, key)
 		if err != nil {
 			return err
@@ -350,7 +363,7 @@ func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.P
 func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.PhaseRow {
 	t.Helper()
 	var found *record.PhaseRow
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := record.NewStore().Phases(context.Background(), tx, key)
 		for _, row := range rows {
 			if row.Role == role {
@@ -370,8 +383,9 @@ func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.P
 // commit, or without a record, is refused before anything is recorded or read. The completion also
 // reads its branch's open pull request on GitHub, as the implement App minted for the repository's
 // owner: one the daemon has not recorded - its opened webhook lost, or still waiting behind the
-// GitHub consumer's backlog - is recorded, and the completion moves the issue to testing, where
-// without the read it would wait in implementing for that webhook.
+// GitHub consumer's backlog - is recorded, and the completion moves the issue to its task's next
+// step, testing in the default steps this issue walks, where without the read it would wait in
+// implementing for that webhook.
 func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -428,9 +442,72 @@ func TestHandoffCompleteRetriedNamingTheSameRecordIsTheSameFact(t *testing.T) {
 	}
 }
 
+// A plugin from contract 46 to 85 sends `ready` on every handoff_complete, `false` on a phase
+// completion and on a check report. The daemon reads `false` by name and ignores it, so such a
+// completion is applied as any completion is, rather than refused for a member the request type
+// does not name.
+func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.writeHandoff("implement", 2)
+
+	// The body the plugin at 85 builds (pi-shared's legion-phase-ops.ts, completeHandoff): every
+	// member its strict request schema names, `verdict` empty for an implementer and `ready`
+	// false.
+	completion(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": implementer.grant(t), "summary": "implemented", "verdict": "", "ready": false,
+		"commit": headSHA, "handoffId": written, "handoffVersion": 2,
+	}, nil))
+	if fact := lastCompletion(t, facts); fact.Commit != headSHA || fact.HandoffRecord != written || fact.HandoffVersion != 2 || fact.Role != claim.RoleImplementer || fact.Summary != "implemented" {
+		t.Fatalf("completion = %+v, want the implementer's naming %s version 2 at the commit it reported, %s", fact, written, headSHA)
+	}
+}
+
+// A merger's READY from a plugin below contract 86 sends `ready: true`, which at 85 armed the
+// daemon's merge. No daemon at 86 or later merges, so accepting it would record a completion that
+// merges nothing: the call is refused with a code of its own, and nothing is recorded.
+func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Merging)
+	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
+
+	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
+	}, nil), http.StatusBadRequest, "READY_RETIRED")
+	if message != readyRetired {
+		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the refused READY = %#v, want none", got)
+	}
+}
+
+// `ready` is read by name as a boolean, which is what every plugin from 46 to 85 sends. A `ready`
+// of another type is no body any plugin builds, and the decoder's type check refuses it before
+// the route reads anything: the refusal names the field's type, and nothing is recorded.
+func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Merging)
+	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
+
+	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": "true", "commit": headSHA,
+	}, nil), http.StatusBadRequest, "")
+	for _, want := range []string{"invalid request body", "HandoffCompleteRequest.ready", "of type bool"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("the refusal is %q, want it to say %q", message, want)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the refused ready of a string = %#v, want none", got)
+	}
+}
+
 // An implementer's completion with no open pull request on its branch is refused before anything
 // is applied: the implementer's phase row and the pull request record stay as they were, so the
-// same completion, once the pull request is open, is applied and moves the issue to testing.
+// same completion, once the pull request is open, is applied and moves the issue to its task's
+// next step (testing, in the default steps this issue walks).
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
@@ -489,7 +566,7 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) {
 	t.Helper()
 	recorded := record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, Failing: []string{}}
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(context.Background(), tx, recorded)
 	}); err != nil {
 		t.Fatalf("record the %s pull request: %v", state, err)
@@ -522,8 +599,9 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 
 // A pull request merged while the issue was in implementing told the architect (pr-merged), and
 // the workflow runs on: GitHub lists no open pull request on the branch, and the completion is
-// applied and moves the issue to testing on the merged record, where a refusal would leave it in
-// implementing with nothing recorded and nobody told.
+// applied and moves the issue to its task's next step (testing, in the default steps this issue
+// walks) on the merged record, where a refusal would leave it in implementing with nothing
+// recorded and nobody told.
 func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
@@ -695,6 +773,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)
 			recorder := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", HandoffID: named, HandoffVersion: 1})
@@ -716,23 +795,32 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 	}
 }
 
-// The reviewer's own approval moves the issue on as well: the review event takes reviewing to
-// accepting, the architect's sign-off and a phase that ends with no handoff record, before the
-// reviewer's completion lands. That completion is still of reviewing, the phase the reviewer left,
-// so the route reads its own new review record back against reviewing's word rather than refusing
-// a record for accepting, and the engine records it on the reviewer's row and leaves the issue in
-// accepting for the architect.
+// The reviewer's own approval moves the issue on as well: the review event takes reviewing to the
+// task's next step, accepting in the default steps this issue walks, the architect's sign-off and
+// a phase that ends with no handoff record, before the reviewer's completion lands. That
+// completion is still of reviewing, the phase the reviewer left, so the route reads its own new
+// review record back against reviewing's word rather than refusing a record for accepting, and
+// the engine records it on the reviewer's row and leaves the issue in accepting for the architect.
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
 	own := reviewer.writeHandoff("review", 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved", HandoffID: own, HandoffVersion: 1}))
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != own || row.HandoffVersion != 1 {
 		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming %s version 1", row, own)
 	}
 	assertIssuePhase(t, h, phase.Accepting)
+}
+
+// markPhaseStarted adds the durable start without replacing a fixture's review decision.
+func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
+	t.Helper()
+	if _, err := h.store.Pool().Exec(t.Context(), "update phases set entry = 1, entry_task = 'review this change' where issue = $1 and role = $2", issue, string(role)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A completion of a phase its role has left that names no record — its commit alone, as the
@@ -827,6 +915,7 @@ func TestHandoffCompleteRefusesAnImplementersLeftCompletionNamingNoRecord(t *tes
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 			seedPullRequest(t, h, "LEGION-208", headSHA)
+			seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 1)
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 			at := tc.stand(t, h, implementer)
 			assertIssuePhase(t, h, at)
@@ -909,10 +998,15 @@ func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
 // (record.ProductionCheck.ID), which the look's own task carries and the route holds a report to.
 var checkOpenedAt = time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
 
+// checkLookID is the look id seedCheck's check holds for its current look, look 2, the id the
+// look's own task gives and its report gives back (record.ProductionCheck.CurrentLookID): 26
+// base32 characters, as workflow's startLook makes one with crypto/rand's Text.
+const checkLookID = "SEEDEDLOOKIDOFLOOKTWOABCDE"
+
 // seedCheck records key's production check on acme/widgets#42 at look 2 — open, with its look
-// open, unless closed — as the close and a pending first look leave it. role is the role the
-// check records as its own (record.ProductionCheck.Role), the one whose reports it takes, and
-// last marks the check's last look, after which no look follows.
+// open, unless closed — as the close and a pending first look leave it, with checkLookID as the
+// id of look 2. role is the role the check records as its own (record.ProductionCheck.Role), the
+// one whose reports it takes, and last marks the check's last look, after which no look follows.
 func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, last bool) {
 	t.Helper()
 	opened := checkOpenedAt
@@ -921,11 +1015,12 @@ func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, la
 		Issue: key, Project: testProject, Tree: key, Repo: "acme/widgets", Number: 42, MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
 		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: role, Looks: 2, LookOpen: true, LookWakeAt: &woke,
 		LastWakeKind: "check wake", LastWakeDetail: "the deploy of the merge commit", LastWakeAt: &woke, Last: last,
+		LookID: checkLookID, LookIDLook: 2, LookIDOpenedAt: opened,
 	}
 	if closed {
 		check.LookOpen, check.ClosedAt, check.Outcome = false, &woke, record.CheckRecorded
 	}
-	err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutProductionCheck(context.Background(), tx, check)
 	})
 	if err != nil {
@@ -937,13 +1032,18 @@ func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, la
 // reads that a pending names one, and the engine, which clamps it, is not in this harness.
 var checkWakeAt = time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 
-// sameCheckReport says whether got is want, comparing the reports' wake times as instants: the
-// report travels as JSON, so the fact the route applies carries a pointer of its own.
+// sameCheckReport says whether got is want, comparing the reports' wake times and check instants
+// as instants: the report travels as JSON, so the fact the route applies carries a pointer of its
+// own, and the check's OpenedAt is the one the store read back.
 func sameCheckReport(got, want intake.CheckReport) bool {
 	if (got.WakeAt == nil) != (want.WakeAt == nil) || (got.WakeAt != nil && !got.WakeAt.Equal(*want.WakeAt)) {
 		return false
 	}
+	if !got.OpenedAt.Equal(want.OpenedAt) {
+		return false
+	}
 	got.WakeAt, want.WakeAt = nil, nil
+	got.OpenedAt, want.OpenedAt = time.Time{}, time.Time{}
 	return got == want
 }
 
@@ -961,11 +1061,11 @@ func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 	return fact
 }
 
-// The checking role's call inside the turn of a look's task is a report on that look: it carries
-// no commit (the look pushed nothing) and one of the three verdicts, and the fact is the check
-// report of that look, not a phase completion. No run is read — the check fences itself on the
-// look, not on a run — and nothing reads GitHub. A repeated report of the same look and verdict
-// is answered as already received.
+// checkOpenedAt selects the check path. The role and the look id then identify which look the
+// report records: the look the id names, the check's current one. The look pushed nothing, so it
+// carries no commit, and it names one of the three verdicts. No phase run or GitHub read chooses
+// the report kind. A repeated report of the same look and verdict is answered as already
+// received.
 func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
@@ -975,8 +1075,8 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	token := implementer.token
 
 	for _, verdict := range []string{"pending", "fail", "pass"} {
-		report := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked: " + verdict, Verdict: verdict}
-		want := intake.CheckReport{Issue: "LEGION-208", Claim: token, Look: 2, Verdict: verdict, Summary: "looked: " + verdict}
+		report := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked: " + verdict, Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
+		want := intake.CheckReport{Issue: "LEGION-208", Claim: token, Look: 2, OpenedAt: checkOpenedAt, Verdict: verdict, Summary: "looked: " + verdict}
 		if verdict == "pending" {
 			report.WakeAt, want.WakeAt = &checkWakeAt, &checkWakeAt
 		}
@@ -988,7 +1088,7 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	if got := facts.recorded(); len(got) != 3 {
 		t.Fatalf("facts = %#v, want the three reports", got)
 	}
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked again", Verdict: "pass"}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "look 2") {
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked again", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "look 2") {
 		t.Fatalf("refusal = %q, want it to name the look", message)
 	}
 	if got := facts.recorded(); len(got) != 3 {
@@ -1010,7 +1110,7 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
 	for _, verdict := range []string{"", "maybe"} {
-		if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: verdict}), http.StatusBadRequest, "CHECK_VERDICT_REQUIRED"); message != "a production check report names a verdict of pass, pending or fail" {
+		if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadRequest, "CHECK_VERDICT_REQUIRED"); message != "a production check report names a verdict of pass, pending or fail" {
 			t.Fatalf("refusal of verdict %q = %q, want the three named", verdict, message)
 		}
 	}
@@ -1019,34 +1119,34 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 	}
 }
 
-// A caller whose live assignment is a look of its issue's production check, on an issue with no
-// open check — none ever opened, or the check closed on an earlier look — reports on nothing: the
-// call is refused by name, with nothing recorded, rather than falling into the phase path.
+// A call naming checkOpenedAt reports no check when none is open, whether none ever opened or
+// an earlier look closed it. The route refuses it before any fact and never falls back to the
+// phase path.
 func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	implementer.worksLook(t, 2, checkOpenedAt)
 
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass"}), http.StatusConflict, "CHECK_NOT_OPEN"); message != "LEGION-208 has no open production check; this completion changed nothing" {
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN"); !strings.Contains(message, "no open production check opened at") {
 		t.Fatalf("refusal with no check = %q", message)
 	}
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, true, false)
-	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass"}), http.StatusConflict, "CHECK_NOT_OPEN")
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
 	}
 }
 
-// The engine's refusal of a check report — the look the route read ended before the report landed —
-// is answered as the engine wrote it.
+// The engine's refusal of a check report — a new look started between the route's read and the
+// report's fact — is answered as the engine wrote it.
 func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, &intake.Refusal{Status: http.StatusConflict, Code: "CHECK_LOOK_NOT_OPEN", Message: "look 2 of LEGION-208's production check is not open"})
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pending", WakeAt: &checkWakeAt}), http.StatusConflict, "CHECK_LOOK_NOT_OPEN"); message != "look 2 of LEGION-208's production check is not open" {
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_LOOK_NOT_OPEN"); message != "look 2 of LEGION-208's production check is not open" {
 		t.Fatalf("refusal = %q, want the engine's sentence", message)
 	}
 }
@@ -1064,7 +1164,7 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	put := func(check record.ProductionCheck) {
 		t.Helper()
-		if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutProductionCheck(context.Background(), tx, check)
 		}); err != nil {
 			t.Fatalf("put the production check: %v", err)
@@ -1075,10 +1175,11 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 		Issue: "LEGION-208", Project: testProject, Tree: "LEGION-208", Repo: "acme/widgets", Number: 42, MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
 		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: claim.RoleImplementer, Looks: 1, LookOpen: true, LookWakeAt: &opened,
 		LastWakeKind: "merge", LastWakeDetail: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0", LastWakeAt: &opened,
+		LookID: "FIRSTCHECKLOOKONEABCDEFGHI", LookIDLook: 1, LookIDOpenedAt: opened,
 	}
 	put(first)
 	implementer.worksLook(t, 1, opened)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the merge yet", Verdict: "pending", WakeAt: &checkWakeAt}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the merge yet", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &opened, LookID: first.LookID}))
 	if got := facts.recorded(); len(got) != 1 {
 		t.Fatalf("facts after the first check's report = %#v, want one", got)
 	}
@@ -1094,14 +1195,15 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 	second.Looks, second.LookOpen, second.LookWakeAt = 1, true, &reopened
 	second.LastWakeDetail, second.LastWakeAt = second.MergeSHA, &reopened
 	second.ClosedAt, second.Outcome = nil, ""
+	second.LookID, second.LookIDOpenedAt = "SECONDCHECKLOOKONEABCDEFGH", reopened
 	put(second)
 	implementer.worksLook(t, 1, reopened)
 
-	answer := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the rerun's merge yet", Verdict: "pending", WakeAt: &checkWakeAt})
+	answer := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the rerun's merge yet", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &reopened, LookID: second.LookID})
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the rerun's first look reported pending = %d: %s; want it taken as the second check's own report, not the first check's", answer.Code, answer.Body)
 	}
-	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 1, Verdict: "pending", Summary: "no production carries the rerun's merge yet", WakeAt: &checkWakeAt}
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 1, OpenedAt: reopened, Verdict: "pending", Summary: "no production carries the rerun's merge yet", WakeAt: &checkWakeAt}
 	if got := facts.recorded(); len(got) != 2 || !sameCheckReport(lastCheckReport(t, facts), want) {
 		t.Fatalf("facts after the second check's report = %#v, want the first check's report and then %+v", got, want)
 	}
@@ -1111,7 +1213,7 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck {
 	t.Helper()
 	var check *record.ProductionCheck
-	if err := h.store.Tx(context.Background(), func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		check, err = record.NewStore().ProductionCheck(context.Background(), tx, key)
 		return err
@@ -1142,7 +1244,7 @@ func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRec
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending"}),
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
 		http.StatusBadRequest, "CHECK_WAKE_REQUIRED")
 	if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "look 2 stays open") {
 		t.Fatalf("refusal = %q, want it to name wakeAt and say the look stays open", message)
@@ -1157,8 +1259,8 @@ func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRec
 		t.Fatalf("the check after the refusal = %+v, want it open at look 2 with the look open", check)
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", WakeAt: &checkWakeAt}))
-	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 2, Verdict: "pending", Summary: "no deploy carries the merge", WakeAt: &checkWakeAt}
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pending", Summary: "no deploy carries the merge", WakeAt: &checkWakeAt}
 	if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
 		t.Fatalf("the report sent again = %+v, want %+v", got, want)
 	}
@@ -1186,7 +1288,7 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 			seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, tc.last)
 			implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
-			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: tc.verdict, WakeAt: &checkWakeAt}),
+			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: tc.verdict, WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
 				http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
 			if !strings.Contains(message, "wakeAt") {
 				t.Fatalf("refusal of %s = %q, want it to name the field", tc.name, message)
@@ -1207,21 +1309,18 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 // recorded and the record unchanged, and the same look's report from the check's own role is
 // taken.
 //
-// The implementer holds its look by the one path that reaches this refusal: a start row queued
-// before start rows carried the check instance, whose zero instance names no check
-// (record.ProductionCheck.NamedBy), so the look is not refused as a replaced check's and the
-// role is what catches it. Every look this daemon starts is the check's own role's and names
-// its instance (workflow's startLook).
+// The role is read before the look id, and no turn of the claim is read at all, so another
+// role's report is refused for its role even when it gives the current look's id, which only
+// the look's task gives and so no other role's session holds.
 func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	implementer.worksLook(t, 2, time.Time{})
 	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	before := recordedCheck(t, h, "LEGION-208")
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass"}),
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
 		http.StatusConflict, "CHECK_ROLE_MISMATCH")
 	if !strings.Contains(message, "tester") || !strings.Contains(message, "implementer") {
 		t.Fatalf("refusal = %q, want both roles named", message)
@@ -1233,8 +1332,8 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 		t.Fatalf("the check after another role's report = %+v, want it unchanged: %+v", got, before)
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass"}))
-	want := intake.CheckReport{Issue: "LEGION-208", Claim: tester.token, Look: 2, Verdict: "pass", Summary: "driven in production"}
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: tester.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pass", Summary: "driven in production"}
 	if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
 		t.Fatalf("the check's own role's report = %+v, want %+v", got, want)
 	}
@@ -1456,7 +1555,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	h.recordIssue(issue)
-	if err := h.store.Tx(ctx, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
 			Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	}); err != nil {
@@ -1665,6 +1764,8 @@ func (c *turnClock) fire(after time.Duration) int {
 // its send after the turn's start, and the re-send acknowledged and then answered busy, by a late
 // refusal or by its result.
 func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
+	// Oh My Pi's busy answer as the stream hands it on: its words for the log, and the outcome the
+	// stream minted from its code, which is all the daemon decides by.
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct {
 		name string
@@ -1673,7 +1774,7 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 	}{
 		{name: "the re-send refused at its send, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
 			t.Helper()
-			refusal := &stream.RefusedError{Claim: token, Command: shimwire.TypePrompt, Reason: busy}
+			refusal := &stream.RefusedError{Claim: token, Command: shimwire.TypePrompt, Reason: busy, Outcome: runtime.OutcomeAgentBusy}
 			if err := machine.Handle(context.Background(), supervise.PromptRefused{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id, Err: refusal}); err != nil {
 				t.Fatalf("refuse the re-send: %v", err)
 			}
@@ -1683,7 +1784,7 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
 				t.Fatalf("acknowledge the re-send: %v", err)
 			}
-			if err := machine.Handle(context.Background(), supervise.StreamLateRefusal{Claim: token, DeliveryID: id, Error: busy}); err != nil {
+			if err := machine.Handle(context.Background(), supervise.StreamLateRefusal{Claim: token, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
 				t.Fatalf("refuse the re-send late: %v", err)
 			}
 		}},
@@ -1692,7 +1793,7 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
 				t.Fatalf("acknowledge the re-send: %v", err)
 			}
-			if err := machine.Handle(context.Background(), supervise.StreamPromptResult{Claim: token, DeliveryID: id, Error: busy}); err != nil {
+			if err := machine.Handle(context.Background(), supervise.StreamPromptResult{Claim: token, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
 				t.Fatalf("answer the re-send busy: %v", err)
 			}
 		}},
@@ -2197,7 +2298,7 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
 					t.Fatalf("suspend: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token}); err != nil {
+				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
 					t.Fatalf("resume: %v", err)
 				}
 				// The relaunched pane registers its session again, which is what revokes the old

@@ -40,8 +40,6 @@ export const GOING_EVENT_CHANGED = "changed";
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
 
-/** The frame ending a stream that answered, with what the answer came to.
- *  Generated into Go as `contracts.GoingEventEnd`. */
 export const GOING_EVENT_END = "end";
 
 /** The frame ending a stream that failed, carrying one of the `GOING_ERROR_*` codes.
@@ -61,6 +59,12 @@ export const GOING_ERROR_NO_MODEL_CONFIGURED = "NO_MODEL_CONFIGURED";
  *  model service's own text is not shown to a reader. Generated into Go as
  *  `contracts.GoingErrorAnswerFailed`. */
 export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
+
+/** The error code of a run that was given a comment or an issue message its author has since
+ *  deleted. The answer may quote that post, so after the delete every read of the run's stream
+ *  gives this frame alone, at the place of the run's ending, and no `text` or `item` frame of
+ *  the run. Generated into Go as `contracts.GoingErrorAnswerWithdrawn`. */
+export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 
 /** The name of the one tool the model is given: another search of Dispatch.
  *  Generated into Go as `contracts.GoingSearchTool`. */
@@ -120,7 +124,6 @@ export interface GoingItemEvent {
   };
 }
 
-/** The answer was cut; `words` is how many words it carries. */
 export interface GoingCutEvent {
   readonly event: typeof GOING_EVENT_CUT;
   readonly data: { readonly words: number };
@@ -133,7 +136,6 @@ export interface GoingChangedEvent {
   readonly data: { readonly dropped: number };
 }
 
-/** The model produced no answer text at all. */
 export interface GoingNoneEvent {
   readonly event: typeof GOING_EVENT_NONE;
   readonly data: Record<string, never>;

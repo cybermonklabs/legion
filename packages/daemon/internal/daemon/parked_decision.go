@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -42,12 +44,25 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 // nobody in its tree hears (record.RelayParkedDecision): the project's controller is told, in a
 // parked-decision notice of its own, and the decision is kept for the root's next architect start.
 // It runs in a transaction of its own that marks key processed and owns the commit hook the write
-// registers (projectRecords, intake.OnCommit), so the notice's lane wakes as it commits. It does
-// nothing for a kind that is no spec decision. Every outcome logs one line that pairs the
+// registers (projectRecords, store.OnCommit), so the notice's lane wakes as it commits. It does
+// nothing for a kind that is no spec decision, nor for a changes request the person has since
+// replaced with a newer one of the same document (workflow.ChangesSuperseded): the workflow tells
+// such a request when it arrives after the newer one — late, or replayed from a message the intake
+// gave up on, however late — and kept now it would take the newer decision's place, and its
+// claim, under the document's ref. Every outcome logs one line that pairs the
 // undelivered row with what became of its decision: sent, kept for a root that waits for its slot,
-// not relayed (by no person, on a root that is no parked tree, on a tree that hears it, or on a
-// root with no record), or handled before under the same key, by an earlier run or another row
-// carrying the same notice, whose own line said what became of it.
+// not relayed (by no person, on a root that is no parked tree, on a tree that hears it, on a root
+// with no record, or replaced since), or handled before under the same key, by an earlier run or
+// another row carrying the same notice, whose own line said what became of it. The line is a hook
+// of the transaction, so it is logged once the transaction has committed.
+//
+// A decision that is no longer the person's word is not relayed: the gates of the issue it was
+// made on, as the record holds them now, are asked (workflow.NoticeSuperseded), and the
+// controller is not told to act on a review the person's own approval took the place of, nor on
+// an approval the gate no longer holds. The same read of the gates says whether a newer changes
+// request replaced it (workflow.ChangesSuperseded). The relay carries the notice's facts of the
+// review (record.RelayParkedDecision), so the publish of a relayed changes request asks again
+// of the same decision (controllerNotice).
 func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice record.Notice, key string, row int64) error {
 	decision, ok := record.SpecDecision(notice.Kind)
 	if !ok {
@@ -55,41 +70,141 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "root", root, "key", key}
 	now := r.now().UTC()
-	outcome, fresh, recorded := record.RelayNone, false, false
-	scoped, committed := intake.WithCommitHooks(ctx)
-	if err := pgx.BeginFunc(scoped, r.pool, func(tx pgx.Tx) error {
-		marked, err := r.records.MarkProcessed(scoped, tx, parkedDecisionSource, key)
+	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
+	var superseded *workflow.Supersession
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		store.OnCommit(ctx, func() {
+			switch {
+			case !fresh:
+				r.log.Info("outbox parked decision handled before under this key", args...)
+			case !recorded:
+				r.log.Info("outbox parked decision not relayed: its root has no record", args...)
+			case superseded != nil && superseded.By == nil:
+				r.log.Info("outbox parked decision not relayed: the gate no longer holds the approval it reports",
+					append(args, "version", notice.Version)...)
+			case superseded != nil:
+				r.log.Info("outbox parked decision not relayed: the person's approval followed it",
+					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
+			case replaced:
+				r.log.Info("outbox parked decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
+			case outcome == record.RelaySent:
+				r.log.Info("outbox parked decision sent to the controller", args...)
+			case outcome == record.RelayKept:
+				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
+			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
+				r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
+			case outcome == record.RelayNotParked:
+				r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
+			default:
+				r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
+			}
+		})
+		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
 		if err != nil || !marked {
 			return err
 		}
 		fresh = true
-		stored, err := r.records.Issue(scoped, tx, root)
+		stored, err := r.records.Issue(ctx, tx, root)
 		if err != nil || stored == nil {
 			return err
 		}
 		recorded = true
-		outcome, err = record.RelayParkedDecision(scoped, tx, r.records, issue, *stored, true,
-			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: now}, notice.Version, notice.Reason, r.gatedSteps)
+		gates, err := r.records.GatesOf(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if superseded = workflow.NoticeSuperseded(gates, r.gatedSteps, issue, notice, decision); superseded != nil {
+			return nil
+		}
+		if decision == record.DecisionDesignChangesRequested {
+			if replaced = workflow.ChangesSuperseded(gates, issue, notice); replaced {
+				return nil
+			}
+		}
+		// The decision is kept at Dispatch's mark of the review it reports (record.Notice.Review),
+		// so a later approval is weighed against it by Dispatch's order and not by this clock;
+		// this clock places it only where the notice carries no time of the review (one an
+		// earlier release queued, or a Dispatch event that gave none). It is kept with the
+		// document reviewed and its version (record.Notice.Artifact and Version), as its relay
+		// carries them, so the kept decision and the relay are asked the same question of the
+		// same review.
+		at := notice.Review.At
+		if at.IsZero() {
+			at = now
+		}
+		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
+			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
+				Artifact: notice.Artifact, Version: notice.Version},
+			notice, r.gatedSteps)
 		return err
 	}); err != nil {
 		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
 	}
-	committed()
-	switch {
-	case !fresh:
-		r.log.Info("outbox parked decision handled before under this key", args...)
-	case !recorded:
-		r.log.Info("outbox parked decision not relayed: its root has no record", args...)
-	case outcome == record.RelaySent:
-		r.log.Info("outbox parked decision sent to the controller", args...)
-	case outcome == record.RelayKept:
-		r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
-	case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
-		r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
-	case outcome == record.RelayNotParked:
-		r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
-	default:
-		r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
+	return nil
+}
+
+// keptPodControllerSource is the processed-event source of the copies of workspace-kept and
+// workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
+// event id is the dedupe key the undelivered notice went under (record.Notice.Published: a re-held
+// copy's is its original row's), so one notice queues one controller row however often its row
+// runs and however many copies carry it.
+const keptPodControllerSource = "workspace-kept-controller"
+
+// diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
+// told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
+// still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
+// Where its owning architect will not hold its role again, it goes to the controller
+// (tellControllerOfKeptPod).
+func diskNotice(kind record.NoticeKind) bool {
+	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
+}
+
+// tellControllerOfKeptPod hands a notice of an issue pod's disk (diskNotice) whose owning
+// architect will not hold its role again, for why, to the project's controller (the Legion
+// reviewer's point 1 on R6 of #5285). The daemon counts a kept pod told when it
+// queues the notice (store's recordDecline), and keeps the pod until a read finds it clean, and a
+// workspace-taken notice is the one word of a disk that is gone, so neither must finish with
+// nobody told: the controller gets a controller notice of its own with the notice's words
+// (record.ControllerNotice, published on the controller's role topic by its own row once the
+// registered controller session holds that role live, controllerNotice), queued once under key in
+// a transaction that marks key processed, so a row whose finish did not commit runs again and
+// queues nothing more. The undelivered row then finishes.
+//
+// It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
+// is no spec decision, so every place a notice finishes undelivered because nobody will hold its
+// architect's role calls both, before its own line: an architect that will not hold its role
+// again (noticeAnswered), and one that stopped with its finished tree, found before a publish
+// (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
+// (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
+// its notice, sent or handed over before under the same key, once the transaction has committed.
+func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+	architect claim.Token, why string) error {
+	if !diskNotice(notice.Kind) {
+		return nil
+	}
+	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
+	if err != nil {
+		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
+	}
+	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
+		if err != nil {
+			return err
+		}
+		store.OnCommit(ctx, func() {
+			if !fresh {
+				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
+				return
+			}
+			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
+		})
+		if !fresh {
+			return nil
+		}
+		return r.records.Enqueue(ctx, tx, copied)
+	}); err != nil {
+		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
 }
@@ -104,8 +219,9 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 // first, left them KEPT for the next start or catch-up of each one's own tree to name.
 //
 // A row neither says reached no claim — an earlier generation, a phase left, a lingering tree, a
-// claim that never took the task — and hands what it claimed over (workflow.HandOverKept), so no
-// release leaves a decision unclaimed while the tree it is owed to has an architect to tell.
+// claim that never took the task — and hands what it claimed over
+// (workflow.Engine.HandOverKept), so no release leaves a decision unclaimed while the tree it is
+// owed to has an architect to tell.
 //
 // Every supervise row is settled after its work (the outbox's execute), and the one step that
 // names decisions inside a start's own run — the ClaimReady a start applies when it finds the root
@@ -133,28 +249,53 @@ func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload r
 
 // handOverKept hands the decisions outbox row claims to a fresh catch-up of the architect of each
 // tree they are owed to now, and leaves KEPT what is owed to a tree with no architect to tell
-// (workflow.HandOverKept). root names the row's own tree in the error the settlement reports.
+// (workflow.Engine.HandOverKept). root names the row's own tree in the error the settlement reports.
 func (r *outbox) handOverKept(ctx context.Context, root string, row int64) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
-		return workflow.HandOverKept(ctx, tx, r.records, r.gatedSteps, row, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 	})
 }
 
-// writeSettlement runs one settlement of what outbox row named of what root keeps, in a
-// transaction of its own that serializes with every fact (intake.SerializeFacts), since a hand-over
-// reads the root and writes the catch-up a ready would write, and owns the commit hooks its writes
-// register (projectRecords, intake.OnCommit), so a queued catch-up's lane wakes as it commits.
+// workflowEngine is the workflow engine attach set, which a hand-over of what a tree keeps writes
+// its catch-up through, and which tells the owner its owed acceptance after it
+// (workflow.Engine.CatchUpTheTreesOwed). An outbox with none refuses the hand-over, since the
+// catch-up would go out without the telling the ready's rule owes.
+func (r *outbox) workflowEngine() (*workflow.Engine, error) {
+	if r.engine == nil {
+		return nil, errors.New("the outbox holds no workflow engine, so it writes no hand-over's catch-up")
+	}
+	return r.engine, nil
+}
+
+// writeSettlement runs one settlement of what outbox row named of what root keeps
+// (settleUnderFacts): a hand-over reads the root and writes the catch-up a ready would write, so a
+// queued catch-up's lane wakes as it commits. Its failure names the row and the root.
 func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, write func(context.Context, pgx.Tx) error) error {
-	scoped, committed := intake.WithCommitHooks(ctx)
-	if err := pgx.BeginFunc(scoped, r.pool, func(tx pgx.Tx) error {
-		if err := intake.SerializeFacts(scoped, tx); err != nil {
-			return fmt.Errorf("serialize the settlement with every fact: %w", err)
-		}
-		return write(scoped, tx)
-	}); err != nil {
+	if err := r.settleUnderFacts(ctx, write); err != nil {
 		return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row, root, err)
 	}
-	committed()
+	return nil
+}
+
+// settleUnderFacts runs write in a transaction of its own that serializes with every fact
+// (intake.SerializeFacts) and owns the commit hooks its writes register (projectRecords,
+// store.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
+// the outbox writes under the fact lock runs here: a hand-over of what a root keeps
+// (writeSettlement), and the settlement of the news a tree is owed (settleNews). The caller names
+// what was settled in the error.
+func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the settlement with every fact: %w", err)
+		}
+		return write(ctx, tx)
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -165,9 +306,11 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 // it named and the next start or catch-up would tell it a second time. The mark goes under the
 // telling's dedupe key, which a re-held copy shares with the row it copies
 // (record.Notice.Published), since one key is one telling however many rows publish it. A start
-// needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows).
+// needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows). It marks
+// the telling alone: whether a text published under the key withheld the kept approval was marked
+// before that publish (withheldKept).
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
-	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
 		return err
 	}); err != nil {
@@ -176,16 +319,70 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	return nil
 }
 
+// withheldKept records, before a catch-up publishes under key, that the text of that publish
+// leaves out the kept approval its row claims because the told standing alone withholds it
+// (readNoticeTree, workflow.KeptApprovalWithheld): it marks key under
+// record.KeptApprovalWithheldSource in a transaction of its own, which commits before the publish,
+// so the settle of every row of that key leaves the approval's row KEPT (settleTold). The mark
+// cannot wait for the answer: each attempt of the row, and each re-held copy under the same key,
+// writes the text again from the gates as they stand then, and the listener answers a repeat of a
+// key from the forward it stored for the first attempt that reached it, so the text the architect
+// read can be an earlier attempt's than the one the daemon saw answered — an attempt whose answer
+// was lost, or one an older listener answered `receipt_timeout` after it forwarded it. Written
+// before each publish, the mark stands for every attempt that withheld the approval, whatever
+// answer came back. A key already told (record.KeptToldSource) is marked no more: every attempt up
+// to that telling was published while the key was not told, so the mark already stands for each
+// of them that withheld the approval; a later publish under the key is answered from the forward
+// the listener stored, or dropped by a session that holds a forward under it, and the settle after
+// the telling may have forgotten the approval's row already. Where an attempt that withheld the
+// approval never reached the session and a later one named it, the approval is told a second
+// time. One case loses it: a listener of a release before the confirmed publish route can answer
+// a publish 200 and report later, on its role lane, that its forward failed (rehold). Where that
+// 200 was for a text that named the approval, its telling marked the key told and its settle
+// forgot the approval's row; the copy rehold queues under the same key is then the text the
+// architect reads, and where the copy's text withholds the approval, no mark can keep a row that
+// is already gone, and no later start or ready names that approval. A failure returns an error
+// before anything is published, so the row retries.
+func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+		if err != nil || told {
+			return err
+		}
+		_, err = r.records.MarkProcessed(ctx, tx, record.KeptApprovalWithheldSource, key)
+		return err
+	}); err != nil {
+		return fmt.Errorf("record that the catch-up of %s withholds the kept approval it claims: %w", root, err)
+	}
+	return nil
+}
+
 // settleTold tells what outbox row's catch-up named of what its tree is owed, once the row has run
 // and told it (toldKept), however that run ended: the publish that told it, a newer catch-up that
-// superseded the row since, a holder that refused it, a grant that denied it, an architect that
-// will not hold its role again, or the row's own deletion under its lease. The telling is held to
-// the one validity rule (record.Store.ForgetKeptDecisions): a row whose issue has left this tree
-// since the catch-up was composed is not deleted but left KEPT, for the tree it stands in now to
-// name. Only a row that told nothing is left to settle another way — the hand-over of a superseded
-// catch-up (supersededKept), and otherwise the architect's next ready, which names every unclaimed
-// decision. A failure returns an error, so the row retries and tells again; a telling of what is
-// already gone deletes nothing.
+// superseded the row since, a holder that refused it, a grant that denied it, or an architect that
+// will not hold its role again. The telling is held to the one validity rule
+// (record.Store.ForgetKeptDecisions): a row whose issue has left this tree since the catch-up was
+// composed is not deleted but left KEPT, for the tree it stands in now to name. Only a row that
+// told nothing is left to settle another way — the hand-over of a superseded catch-up
+// (supersededKept), and otherwise the architect's next ready, which names every unclaimed decision.
+// A failure returns an error, so the row retries and tells again; a telling of what is already gone
+// deletes nothing.
+//
+// One row it does not forget: the kept approval, where the key is marked as withholding it by the
+// told standing alone (record.KeptApprovalWithheldSource, which the delivery writes before a
+// publish whose own read withholds it, withheldKept, workflow.KeptApprovalWithheld). Such a text
+// may be the one the architect read, since the listener answers a repeat of a key from the first
+// forward it stored, and nothing has ended that row: no later decision superseded the approval,
+// and the gate did not stand open on it. So the rest of what the row named is forgotten, and the
+// claim the row still holds then, which is that approval's, is released
+// (record.Store.ReleaseKeptClaims): the approval is KEPT at once for the next start or ready to
+// name, as a compose in that window leaves it (workflow.ParkedDecisionTask). What this leaves to
+// a second telling, and the one case in which it loses the approval, is withheldKept's. The
+// mark is read, not the gates: the mark is the answer of the read that wrote each text that
+// withheld the approval, and the owed digest can settle the step before this runs, after which the
+// gates of an approval such a text withheld read as those of one it named. An approval a text left
+// out for any other reason is forgotten with the rest, as it always was: it no longer stands, or
+// the gate stood open on it, and either ends its row.
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil
@@ -196,7 +393,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	// copy's being the row it copies (record.Notice.Published).
 	root := row.Issue
 	_, key := payload.Published(row.ID)
-	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || !told {
 			return err
@@ -205,7 +402,19 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		if err != nil {
 			return err
 		}
-		return r.records.ForgetKeptDecisions(ctx, tx, tree, *payload.CatchUp.Kept, row.ID)
+		named := *payload.CatchUp.Kept
+		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
+		if err != nil {
+			return err
+		}
+		if withheld {
+			named.KeptApproval = record.KeptApproval{}
+		}
+		if err := r.records.ForgetKeptDecisions(ctx, tx, tree, named, row.ID); err != nil || !withheld {
+			return err
+		}
+		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
+		return err
 	}); err != nil {
 		return fmt.Errorf("tell the decisions the catch-up of %s named: %w", root, err)
 	}
@@ -224,16 +433,21 @@ func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (stri
 
 // supersededKept hands what outbox row's catch-up named over to a fresh catch-up once a newer one
 // has superseded it, so that it will never publish: the newer catch-up was composed from what
-// nothing claimed and left this row's decisions out (workflow.HandOverKept). A row that published
-// before — its telling failed, or the daemon died between the two — told what it named and hands
-// nothing over: settleTold tells it when the row finishes here.
+// nothing claimed and left this row's decisions out (workflow.Engine.HandOverKept). Only a
+// catch-up that names kept decisions comes here (record.CatchUp.Kept). A row that published before
+// — its telling failed, or the daemon died between the two — told what it named and hands nothing
+// over: settleTold tells it when the row finishes here.
 func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key string) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || told {
 			return err
 		}
-		return workflow.HandOverKept(ctx, tx, r.records, r.gatedSteps, row, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 	})
 }
 
@@ -241,10 +455,11 @@ func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key
 // no copy is queued to carry its claims on, and the architect it went to still holds its launch,
 // so nothing else would name those decisions until that architect's next launch. claims is the
 // row still running that claims them (the receipt timeout the notice executor answers), whose
-// claims go to a fresh catch-up of the launch the architect stands at (workflow.HandOverKept); 0
-// is an earlier listener's report after the row finished and its deletion released them, and then
-// a fresh catch-up names what the tree is owed and nothing claims, when there is any. A telling
-// one of the catch-up's rows already made hands nothing over: settleTold tells it.
+// claims go to a fresh catch-up of the launch the architect stands at
+// (workflow.Engine.HandOverKept); 0 is an earlier listener's report after the row finished and its
+// deletion released them, and then a fresh catch-up names what the tree is owed and nothing
+// claims, when there is any. A telling one of the catch-up's rows already made hands nothing over:
+// settleTold tells it.
 func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key string) error {
 	return r.writeSettlement(ctx, root, claims, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
@@ -252,7 +467,11 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 			return err
 		}
 		if claims != 0 {
-			return workflow.HandOverKept(ctx, tx, r.records, r.gatedSteps, claims, r.now().UTC())
+			engine, err := r.workflowEngine()
+			if err != nil {
+				return err
+			}
+			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
 		}
 		tree, err := r.treeOfIssue(ctx, tx, root)
 		if err != nil {
@@ -262,6 +481,10 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
 			return err
 		}
-		return workflow.CatchUpTheTreesOwed(ctx, tx, r.records, r.gatedSteps, []string{tree}, r.now().UTC())
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
 	})
 }

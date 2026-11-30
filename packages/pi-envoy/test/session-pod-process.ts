@@ -19,12 +19,17 @@
  * environment Oh My Pi's shell is built from. Their reports are part of its own.
  */
 import { roleTopic } from "@legion/contracts";
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import { exitProcess } from "@legion/envoy-client/process-exit";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import { logger } from "@oh-my-pi/pi-utils";
 import envoyExtension, { setNatsConnectForTests } from "../extensions/envoy";
 import { REPORT_MARKER, type Report, runSessionPod } from "./session-pod-report";
-import { createStandInHost, type EventHandler } from "./stand-in-host";
+import {
+  createStandInHost,
+  type EventHandler,
+  processSessionContext,
+  standInListenerFetch,
+} from "./stand-in-host";
 
 const [sessionID = "", mode] = process.argv.slice(2);
 if (sessionID === "")
@@ -93,67 +98,31 @@ setNatsConnectForTests((async () => quietConnection()) as unknown as Parameters<
 >[0]);
 
 const claims: { role: string; session_id: string }[] = [];
-globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-  const { pathname } = new URL(input instanceof Request ? input.url : input.toString());
-  const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-  if (pathname === "/v1/interests/subscribe") {
-    return Response.json({
-      session_id: body.session_id,
-      machine_id: "test",
-      dir: body.dir,
-      topics: body.topics,
-      delivery: consumerDelivery(body.session_id),
-    });
-  }
-  if (pathname === "/v1/roles/set") {
-    claims.push({ role: body.role, session_id: body.session_id });
-    return Response.json({
-      session_id: body.session_id,
-      machine_id: "test",
-      dir: "/tmp/session-pod-process",
-      topics: [roleTopic(body.role)],
-    });
-  }
-  if (pathname.startsWith("/v1/roles/")) {
-    return Response.json({ error: "no holder" }, { status: 404 });
-  }
-  return Response.json({});
-}) as typeof fetch;
+globalThis.fetch = standInListenerFetch((pathname, body) => {
+  if (pathname !== "/v1/roles/set") return undefined;
+  claims.push({ role: String(body.role), session_id: String(body.session_id) });
+  return Response.json({
+    session_id: body.session_id,
+    machine_id: "test",
+    dir: "/tmp/session-pod-process",
+    topics: [roleTopic(String(body.role))],
+  });
+});
 
 const { entries, handlers, pi } = createStandInHost();
-const context = {
-  cwd: "/tmp/session-pod-process",
-  hasUI: true,
-  agent: { kind: "main" as const },
-  sessionManager: {
-    getSessionId: () => sessionID,
-    getSessionName: () => undefined,
-    getBranch: (): readonly unknown[] => entries,
-    getEntries: (): readonly unknown[] => entries,
-    getSessionFile: () => undefined,
-    ensureOnDisk: async (): Promise<void> => undefined,
-  },
-  isIdle: () => true,
-  setInterval: () => undefined,
-  setTimeout: () => undefined,
-  ui: {
-    notify: () => undefined,
-    onTerminalInput: () => () => undefined,
-    getEditorText: () => "",
-  },
-};
+const context = processSessionContext({ sessionID, cwd: "/tmp/session-pod-process", entries });
 
 // The stand-in host is a subset of the real `PiApi`: the extension reads only what the suite's
 // host supplies, and the cast is that same narrowing.
-envoyExtension(pi as unknown as PiApi);
+await envoyExtension(pi as unknown as PiApi);
 const start: EventHandler | undefined = handlers.get("session_start");
 if (start === undefined) throw new Error("the extension registered no session_start handler");
 await start({}, context);
 
 /**
- * This script for `session`, started the way `spawn` names, and what it reported. A child that
- * hangs is killed at 20 s, before the test's own bound on this process, so none is left running
- * and its stderr comes back in the error.
+ * This script for `session`, started the way `spawn` names, and what it reported. The wait for a
+ * child ends at the deadline this process was handed (`runSessionPod`), which kills a child that
+ * hangs, so none is left running, and this process then reports that wait's failure.
  */
 async function child(
   spawn: "no env" | "process.env",
@@ -161,7 +130,6 @@ async function child(
 ): Promise<Report & { readonly spawn: string }> {
   const report = await runSessionPod({
     session,
-    timeoutMs: 20_000,
     ...(spawn === "process.env" ? { env: process.env } : {}),
   });
   return { spawn, ...report };
@@ -182,5 +150,6 @@ const report: Report = {
   ...(children === undefined ? {} : { children }),
 };
 console.log(`${REPORT_MARKER}${JSON.stringify(report)}`);
-// The extension's own timers would keep the process up; its report is all it is for.
-process.exit(0);
+// The extension's own timers would keep the process up; its report is all it is for, so it ends
+// once the report has reached the pipe (`exitProcess`).
+await exitProcess(0);

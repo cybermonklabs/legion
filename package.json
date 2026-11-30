@@ -11,13 +11,15 @@
   "description": "Autonomous development swarm using Oh My Pi agents",
   "private": true,
   "scripts": {
+    "postinstall": "bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above), so packages/contracts/src/dispatch-api.generated.ts and packages/contracts/src/dispatch-api-v2.generated.ts are removed: every type check that reads the Dispatch API types fails naming one until `bun run gen:api` in packages/contracts succeeds' >&2; }",
     "dispatch:local": "cd packages/dispatch && bun run dispatch:local",
     "docs:dev": "cd docs/site && bun run dev",
     "docs:build": "cd docs/site && bun run build",
-    "docs:media": "bun docs/site/media/shots.ts"
+    "docs:media": "bun docs/site/media/shots.ts",
+    "test:e2e-lib": "bun test --parallel=8 --timeout 200000 scripts/e2e/lib"
   },
   "workspaces": [
-    "packages/broker-client",
+    "packages/cipher-client",
     "packages/contracts",
     "packages/envoy-client",
     "packages/pi-envoy",
@@ -36,10 +38,11 @@
     "zod": "4.3.6"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.3.14",
+    "@biomejs/biome": "2.5.15",
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
     "@types/spdx-expression-parse": "3.0.0",
+    "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "mdast-util-from-markdown": "2.0.3",
     "mdast-util-frontmatter": "2.0.1",
     "mdast-util-gfm": "3.1.0",
@@ -57,6 +60,7 @@
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",
     "micromark-core-commonmark@2.0.3": "patches/micromark-core-commonmark@2.0.3.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
-    "mdast-util-from-markdown@2.0.3": "patches/mdast-util-from-markdown@2.0.3.patch"
+    "mdast-util-from-markdown@2.0.3": "patches/mdast-util-from-markdown@2.0.3.patch",
+    "playwright@1.64.1": "patches/playwright@1.64.1.patch"
   }
 }

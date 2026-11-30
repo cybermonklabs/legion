@@ -11,15 +11,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMatchingTopics(t *testing.T) {
+	t.Parallel()
 	base := "notifications.dispatch.issue.T-1"
 	cases := []struct {
 		name   string
@@ -179,7 +182,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, ServerURL: "https://dispatch.example", Settle: 20 * time.Millisecond,
+		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {
@@ -222,6 +225,7 @@ func createTestIssue(t *testing.T, handler http.Handler, project, title string) 
 }
 
 func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
 	envoyURL, _ := newFakeListener(t, map[string][]string{
@@ -258,6 +262,7 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 // the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
 // straight from the listener, so this asks the handler body with no database behind it.
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
+	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"
 	envoyURL, listener := newFakeListener(t, map[string][]string{
 		"live":       {topic},
@@ -296,6 +301,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 // The subscriber list needs the person scope: the deployment's shared token holds none and is
 // turned away, and a person's own token reads the list their browser reads.
 func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
 	envoyURL, _ := newFakeListener(t, nil, nil)
@@ -306,8 +312,8 @@ func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
@@ -317,6 +323,7 @@ func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.
 }
 
 func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	handler := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, handler, "TEST", "Issue")
@@ -331,6 +338,7 @@ func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 // refused as refilling answers 503 ENVOY_REFILLING with the listener's Retry-After, never a
 // subscriber list missing rows; any other refusal is still ENVOY_UNAVAILABLE.
 func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -369,6 +377,7 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 }
 
 func TestListArtifactSubscribersRejectsIssueLinkedArtifacts(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -393,6 +402,7 @@ func TestListArtifactSubscribersRejectsIssueLinkedArtifacts(t *testing.T) {
 }
 
 func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	if response := dispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -417,6 +427,7 @@ func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
 }
 
 func TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -462,6 +473,7 @@ func TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession(t
 }
 
 func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key1 := createTestIssue(t, bootstrap, "TEST", "Issue one")
@@ -503,6 +515,7 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 }
 
 func TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -538,6 +551,7 @@ func TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempote
 }
 
 func TestUnsubscribeAfterResubscriptionAppendsAnotherCompletion(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -582,6 +596,7 @@ func TestUnsubscribeAfterResubscriptionAppendsAnotherCompletion(t *testing.T) {
 }
 
 func TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -597,6 +612,7 @@ func TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed(t *testing.T) {
 }
 
 func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -612,6 +628,7 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 // Unsubscribing a session needs the person scope, which the deployment's shared token, holding
 // none, does not.
 func TestUnsubscribeIssueSessionRejectsACredentialWithoutThePersonScope(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -623,12 +640,13 @@ func TestUnsubscribeIssueSessionRejectsACredentialWithoutThePersonScope(t *testi
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
 func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
@@ -656,6 +674,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 // subscription.removed: read under the lock, the request is answered and nothing more is appended;
 // read before it, the request would be answered twice.
 func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Removed once", "A spec")
 	ctx := context.Background()
@@ -706,13 +725,8 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the other completion: %v", err)
 	}
-	select {
-	case got := <-completed:
-		if got.err != nil {
-			t.Fatalf("the completion: %v", got.err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the completion never answered once the other one committed")
+	if got := testwait.Receive(t, "the completion's answer once the other one committed", completed); got.err != nil {
+		t.Fatalf("the completion: %v", got.err)
 	}
 	var removals int
 	if err := database.Pool.QueryRow(ctx, `
@@ -733,6 +747,7 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 // other unsubscribe's request: read under the lock, this one takes the pending request as its own
 // and the issue holds one request; read before it, the issue would hold two.
 func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	bootstrap := newSubscribersHandler(t, database, "")
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")

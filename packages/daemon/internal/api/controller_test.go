@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -37,10 +38,17 @@ func newControllerHarness(t *testing.T, launched bool) *harness {
 // tokens, whose daemon launches the project's controller itself when controllerLaunched is true.
 func (h *harness) serve(controllerLaunched bool) {
 	h.t.Helper()
+	h.serveWatched(controllerLaunched, nil)
+}
+
+// serveWatched is serve for a project whose `watched_workflows` names workflows.
+func (h *harness) serveWatched(controllerLaunched bool, workflows []config.WatchedWorkflow) {
+	h.t.Helper()
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), ControllerLaunched: controllerLaunched,
+		WatchedWorkflows: workflows,
 	}).Handler
 }
 
@@ -72,7 +80,7 @@ func (h *harness) launchController() (claim.Token, string) {
 
 func (h *harness) controllerSecret(bearer string) *httptest.ResponseRecorder {
 	h.t.Helper()
-	return h.controllerSecretFor(bearer, DaemonAPIVersion)
+	return h.controllerSecretFor(bearer, DaemonAPIVersion())
 }
 
 // controllerSecretFor is the secret request of a `legion controller start` that held its plugin
@@ -129,9 +137,7 @@ func newControllerCredentialHarness(t *testing.T, tokens appauth.Source, launche
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), ControllerLaunched: launched,
-		Tokens: tokens, GitHubRepositories: func() []ghrepo.Repository {
-			return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-		},
+		Tokens: tokens, Served: servesOneOf(ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")),
 	}).Handler
 	return h
 }
@@ -159,7 +165,7 @@ func (failingTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 }
 
 // uninstalledTokens is an App installed on no account at all, which is what a daemon with no
-// GitHub owner to act as now means: the bundle holds no directory, whatever the mapping names.
+// GitHub owner to act as means: the bundle holds no directory, whatever the records name.
 type uninstalledTokens struct{ handoffTokens }
 
 func (uninstalledTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
@@ -224,12 +230,12 @@ func TestAControllerSecretForAnotherContractLeavesTheIncumbentControllerAsItWas(
 		t.Fatal(err)
 	}
 
-	wantRefusal(t, h.controllerSecretFor(testOperatorToken, DaemonAPIVersion+1), http.StatusConflict, fmt.Sprintf(
+	wantRefusal(t, h.controllerSecretFor(testOperatorToken, DaemonAPIVersion()+1), http.StatusConflict, fmt.Sprintf(
 		"legion controller start holds the controller's pi-legion to daemon API contract %d; this daemon requires %d: run the legion built with this daemon",
-		DaemonAPIVersion+1, DaemonAPIVersion))
+		DaemonAPIVersion()+1, DaemonAPIVersion()))
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/controller/secret", "{}", http.Header{"Authorization": {"Bearer " + testOperatorToken}}),
 		http.StatusConflict, fmt.Sprintf(
-			"legion controller start names no daemon API contract; this daemon requires %d: run the legion built with this daemon", DaemonAPIVersion))
+			"legion controller start names no daemon API contract; this daemon requires %d: run the legion built with this daemon", DaemonAPIVersion()))
 
 	after, _, err := h.store.Controller(context.Background(), testProject)
 	if err != nil {
@@ -279,10 +285,10 @@ func TestAControllerSpeakingAnotherContractIsRefusedNamingBoth(t *testing.T) {
 	capability := h.mintedSecret()
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
-		AgentID: "agent-ses_controller", PluginContract: DaemonAPIVersion + 1,
+		AgentID: "agent-ses_controller", PluginContract: DaemonAPIVersion() + 1,
 	}, nil)
 	wantRefusal(t, recorder, http.StatusConflict, fmt.Sprintf(
-		"pi-legion speaks daemon API contract %d; this daemon requires %d", DaemonAPIVersion+1, DaemonAPIVersion))
+		"pi-legion speaks daemon API contract %d; this daemon requires %d", DaemonAPIVersion()+1, DaemonAPIVersion()))
 	record, found, err := h.store.Controller(context.Background(), testProject)
 	if err != nil || !found || record.Registered() {
 		t.Fatalf("controller record = %+v, %v, %v, want the capability minted and no session registered", record, found, err)
@@ -450,7 +456,6 @@ func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208"}`, "status"},
 		{"/legion/v1/signoff", `{"grantId":"g"}`, "issue"},
 		{"/legion/v1/controller/github-credential", "{}", "secret"},
-		{"/legion/v1/children/park", `{"grantId":"g"}`, "issue"},
 		{"/legion/v1/children/rerun", `{"grantId":"g"}`, "issue"},
 	} {
 		t.Run(route.path+" "+route.body, func(t *testing.T) {
@@ -523,7 +528,7 @@ func TestControllerGitHubCredential(t *testing.T) {
 
 // installedTokens is refusingTokens over a review App installed on owners of its own, where
 // handoffTokens answers the two accounts the harnesses' project serves repositories under: the
-// installations are the account's choice and no mapping's.
+// installations are the account's choice alone.
 type installedTokens struct {
 	refusingTokens
 	installed []string
@@ -533,6 +538,13 @@ func (t installedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]st
 	return t.installed, nil
 }
 
+// The bundle holds a directory for every account the review App is installed on, whatever the
+// project's records name (dispatch://INFRA-4401 A3, check a-go, item 12): installed on acme and
+// globex, of which no record names a repository — the rule serves none and no rename is
+// configured — it answers each account's directory with that account's own lease, and both in
+// `installed`. Control: with the bundle's accounts narrowed to the ones the records name, none
+// here (installedLayout reading no owner), the route answers GITHUB_OWNER_UNCONFIGURED.
+//
 // The answer's `installed` is the installations the bundle's own build read, and not the
 // bundle's directories, which is what `legion controller start` tells its controller its App is
 // installed on. The two differ both ways. A resolving rename puts a directory in the bundle for
@@ -547,10 +559,30 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil),
-		Tokens: installedTokens{refusingTokens: refusingTokens{owner: "acme"}, installed: []string{"acme", "cybermonklabs"}},
-		GitHubRepositories: func() []ghrepo.Repository {
-			return []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")}
-		},
+		Tokens: installedTokens{installed: []string{"acme", "globex"}}, Served: servesOneOf(),
+	}).Handler
+	every := h.controllerGitHubCredential(h.mintedSecret())
+	if every.Code != http.StatusOK {
+		t.Fatalf("controller github credential of a review App installed on two accounts no record names = %d, want 200; body %s", every.Code, every.Body)
+	}
+	var each ControllerCredentialResponse
+	decodeInto(t, every, &each)
+	if want := map[string]ControllerOwnerCredential{
+		"acme":   {Hosts: ghconfig.Hosts("review-token-for-acme-read"), Config: ghconfig.Config},
+		"globex": {Hosts: ghconfig.Hosts("review-token-for-globex-read"), Config: ghconfig.Config},
+	}; !maps.Equal(each.Owners, want) {
+		t.Fatalf("the answer's owners = %+v, want %+v: a directory for each account the review App is installed on, though no record names either", each.Owners, want)
+	}
+	if want := []string{"acme", "globex"}; !slices.Equal(each.Installed, want) {
+		t.Errorf("the answer's installed = %q, want %q", each.Installed, want)
+	}
+
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil),
+		Tokens:            installedTokens{refusingTokens: refusingTokens{owner: "acme"}, installed: []string{"acme", "cybermonklabs"}},
+		Served:            servesOneOf(ghrepo.MustParse("cybermonklabs/legion")),
 		RepositoryRenames: transferredLegion,
 	}).Handler
 	served := h.controllerGitHubCredential(h.mintedSecret())
@@ -581,16 +613,28 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 // A review App installed on no account at all answers the credential route's
 // GITHUB_OWNER_UNCONFIGURED, which legion controller start reads as a daemon with nothing to
 // act as: the bundle's directories are the App's installations, so an App installed nowhere is
-// a bundle with no directory to serve (appauth.ControllerCredential).
+// a bundle with no directory to serve (appauth.ControllerCredential). The code keeps its name for
+// the clients already deployed, and the sentence says what is true, that the App is installed on
+// no account, so the controller has no GitHub owner, and names no configuration
+// (dispatch://INFRA-4401 A3, check a-go, item 12). Control: with contract 152's text put back
+// (`no repository owner is configured for GitHub App tokens`), the answer's text is refused.
 func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Tokens: uninstalledTokens{}, GitHubRepositories: func() []ghrepo.Repository { return nil },
+		Controller: h.store, Grants: credential.New(nil), Tokens: uninstalledTokens{},
 	}).Handler
-	secret := h.mintedSecret()
-	refused(t, h.controllerGitHubCredential(secret), http.StatusInternalServerError, "GITHUB_OWNER_UNCONFIGURED")
+	served := h.controllerGitHubCredential(h.mintedSecret())
+	if served.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d; body %s", served.Code, http.StatusInternalServerError, served.Body)
+	}
+	var failure Failure
+	decodeInto(t, served, &failure)
+	want := Failure{Code: "GITHUB_OWNER_UNCONFIGURED", Error: "the review App is installed on no account, so the controller has no GitHub owner"}
+	if failure != want {
+		t.Fatalf("failure = %+v, want %+v", failure, want)
+	}
 }
 
 // A daemon that launches its own controller (`controller: daemon`) refuses the credential route
@@ -675,6 +719,120 @@ func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
 			}
 			if _, old := body["designGate"]; old {
 				t.Errorf("the body still carries the design gate policy word: %v", body["designGate"])
+			}
+		})
+	}
+}
+
+// testWatchedWorkflows is a project's `watched_workflows` as the loader reads them, in the file's
+// order, one entry watching two events; wireWatchedWorkflows is what the controller's answers
+// carry of them, as a reader of the wire decodes it.
+var testWatchedWorkflows = []config.WatchedWorkflow{
+	{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
+	{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly.yml", Events: []string{"schedule"}},
+}
+
+var wireWatchedWorkflows = []any{
+	map[string]any{"owner": "acme", "repo": "widgets", "workflow": "x.yaml", "events": []any{"schedule", "push"}},
+	map[string]any{"owner": "Acme", "repo": "Gadgets", "workflow": "nightly.yml", "events": []any{"schedule"}},
+}
+
+// controllerRegistration registers session as the project's controller in the launch form
+// launched names: the daemon's own controller with its launch's boot token, or the operator's with
+// the capability `legion controller start` fetched; it answers the body, which must be a 200.
+func (h *harness) controllerRegistration(launched bool, session string) []byte {
+	h.t.Helper()
+	if launched {
+		_, boot := h.launchController()
+		return h.registration(boot, session, 0)
+	}
+	return h.registration(h.mintedSecret(), session, 0)
+}
+
+// Both launch forms read the project's watched workflows from their registration's answer: the
+// controller `legion controller start` launches, registering with the capability its operator's
+// bearer bought, and the one the daemon launches itself, registering with its launch's boot
+// token. Each entry carries its owner, repository, workflow file and events as the configuration
+// spells them, in the file's order, so the plugin builds the topics Envoy publishes on. The route
+// reads no runtime, so the answer is the same under each. A project that watches none answers no
+// `watchedWorkflows` key on either route, as a daemon before the list answers.
+func TestControllerRegisterResponseCarriesTheWatchedWorkflows(t *testing.T) {
+	for _, launched := range []bool{false, true} {
+		form := "the operator's controller"
+		if launched {
+			form = "the daemon's own controller"
+		}
+		for _, tc := range []struct {
+			name    string
+			watched []config.WatchedWorkflow
+			want    []any
+		}{
+			{"a project watching two workflows", testWatchedWorkflows, wireWatchedWorkflows},
+			{"a project watching none", nil, nil},
+		} {
+			t.Run(form+", "+tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				h.serveWatched(launched, tc.watched)
+				keys := answerKeys(t, h.controllerRegistration(launched, "ses_watching"))
+				got, carried := keys["watchedWorkflows"]
+				switch {
+				case tc.want == nil && carried:
+					t.Errorf("the registration answered watchedWorkflows %v, want no key", got)
+				case tc.want != nil && !reflect.DeepEqual(got, tc.want):
+					t.Errorf("the registration answered watchedWorkflows %v (carried: %t), want %v", got, carried, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A plugin below the watched-workflows entry did not ask for the list, and a strict reader before
+// it refuses a key it does not know, so a caller that states such a contract is served the
+// controller's registration without `watchedWorkflows`, while one at the entry is served it. The
+// harness relaunches no claim for its contract, so the older plugin's registration is answered
+// rather than refused.
+func TestControllerRegisterResponseWatchedWorkflowsStrippedBelowItsEntry(t *testing.T) {
+	for _, tc := range []struct {
+		contract int
+		carried  bool
+	}{
+		{contract: entryNumber(watchedWorkflowsContract) - 1},
+		{contract: entryNumber(watchedWorkflowsContract), carried: true},
+	} {
+		h := newHarnessUnrelaunchable(t)
+		h.serveWatched(true, testWatchedWorkflows)
+		_, boot := h.launchController()
+		keys := answerKeys(t, h.registration(boot, "ses_watching", tc.contract))
+		if got, carried := keys["watchedWorkflows"]; carried != tc.carried {
+			t.Errorf("a registration stating contract %d answered watchedWorkflows %v (carried: %t), want carried: %t", tc.contract, got, carried, tc.carried)
+		}
+	}
+}
+
+// The controller secret route answers the project's watched workflows beside the design-gate
+// steps, so `legion controller start` tells its controller the list in the prompt it composes. A
+// project that watches none answers the empty list on the wire, never a missing key: the CLI
+// reads a missing key as a daemon before the list and refuses to start (cmd/legion's
+// fetchControllerSecret).
+func TestControllerSecretResponseCarriesTheWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		watched []config.WatchedWorkflow
+		want    []any
+	}{
+		{"a project watching two workflows", testWatchedWorkflows, wireWatchedWorkflows},
+		{"a project watching none", nil, []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.serveWatched(false, tc.watched)
+			recorder := h.controllerSecret(testOperatorToken)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("controller secret = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+			got, named := answerKeys(t, recorder.Body.Bytes())["watchedWorkflows"]
+			if !named || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the body's watchedWorkflows = %v (named %t), want %v", got, named, tc.want)
 			}
 		})
 	}

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line
@@ -99,13 +101,56 @@ const (
 	completionLeavesAnAsker = "completion-leaves-an-asker"
 	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
 	leftoverAsker = "leftover-asker"
+	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output two seconds
+	// after the fake exits, then exits. One second is what os/exec gives the copy of a pipe after
+	// the exit it copies from (Cmd.WaitDelay, set at the run).
+	outputHeldPastExit = "output-held-past-exit"
+	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
+	// hour, past the run's bound.
+	outputHeldPastTheRun = "output-held-past-the-run"
+	// outputHolder is the process outputHeldPastExit and outputHeldPastTheRun start. It reads its
+	// standard input, which the fake holds open, to its end, the fake's exit, and then keeps the
+	// fake's standard output for the time its argument names.
+	outputHolder = "output-holder"
 )
 
+// TestMain runs this binary as the fake fakeEnv names, where it names one, and runs the tests
+// otherwise. Only TestMain makes a fake of a copy a test starts: in a build of these tests without
+// it, a copy started as a fake runs the tests, each of which starts copies that run them again.
+// testBinary refuses to start a copy in such a process (fakeCopyRefusal), and
+// TestACopyStartedAsAFakeRunsAsTheFake fails in such a build by name.
 func TestMain(m *testing.M) {
 	if defect, ok := os.LookupEnv(fakeEnv); ok {
 		os.Exit(runFake(defect, os.Args[1:]))
 	}
 	os.Exit(m.Run())
+}
+
+// A copy started as a fake runs as the fake: on -h it prints the fake's help. In a build without
+// TestMain, the testing package reads -h before any test runs, prints its own flag usage and
+// exits, so this test fails there by name and its copy starts no copy of its own.
+func TestACopyStartedAsAFakeRunsAsTheFake(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(testBinary(t), "-h")
+	cmd.Env = []string{fakeEnv + "=" + noDefect, oneP}
+	out, err := cmd.CombinedOutput()
+	if want := fakeRoot(noDefect).Short + "\n"; err != nil || !strings.HasPrefix(string(out), want) {
+		t.Fatalf("a copy started as the fake %s with -h: %v, want exit 0 and the fake's help, which starts %q\n%s", noDefect, err, want, out)
+	}
+}
+
+// fakeCopyRefusal, which testBinary asks before any copy starts, refuses a process that has fakeEnv
+// set and no other. While TestMain is in the build no copy reaches it, so this test is what holds
+// the refusal.
+func TestAProcessStartedAsAFakeStartsNoCopy(t *testing.T) {
+	fixtureenv.Unset(t, fakeEnv)
+	if err := fakeCopyRefusal(); err != nil {
+		t.Fatalf("with %s unset: %v, want no refusal", fakeEnv, err)
+	}
+	t.Setenv(fakeEnv, noDefect)
+	if err := fakeCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeEnv+"="+noDefect) {
+		t.Fatalf("with %s=%s: %v, want a refusal that names it", fakeEnv, noDefect, err)
+	}
 }
 
 // A command line built the way a conversion builds its root passes every check. Each control
@@ -139,7 +184,7 @@ func TestRecorderCountsTheBinarysRequests(t *testing.T) {
 	t.Parallel()
 	rec := NewRecorder(t)
 	cmd := exec.Command(testBinary(t), "alpha", "bob")
-	cmd.Env = []string{fakeEnv + "=" + noDefect, fakeURLEnv + "=" + rec.URL()}
+	cmd.Env = []string{fakeEnv + "=" + noDefect, fakeURLEnv + "=" + rec.URL(), oneP}
 	out, err := cmd.CombinedOutput()
 	// The recorder answers 404, so the command fails once it has asked.
 	var exit *exec.ExitError
@@ -283,15 +328,6 @@ func TestConformanceFailsOnATLSContactAfterATypo(t *testing.T) {
 	)
 }
 
-// A request that a process the binary left behind makes after the binary exited is counted
-// against the run that started it.
-func TestConformanceFailsOnARequestByAProcessLeftBehind(t *testing.T) {
-	t.Parallel()
-	requireFails(t, completionLeavesAnAsker, "", []string{"usage-error"},
-		"completion clitest-unknown-shell: made 1 request(s), want none: GET /v1/late",
-	)
-}
-
 // A help that exits 0 and prints nothing fails the help check.
 func TestConformanceFailsOnAHelpThatPrintsNothing(t *testing.T) {
 	t.Parallel()
@@ -368,18 +404,11 @@ func TestConformanceFailsWhenAPrefixCompletesNothing(t *testing.T) {
 	)
 }
 
-// Each shell's own reader decides a script's syntax: a bash script bash -n refuses fails, bash
-// missing from PATH fails, and zsh and fish refuse where they are on PATH. The zsh and fish here
-// are stand-ins that refuse every script, so these rows run on a machine with neither installed.
+// Each shell's own reader decides a script's syntax: a bash script bash -n refuses fails, and bash
+// missing from PATH fails. zsh and fish refuse where they are on PATH
+// (TestConformanceFailsOnACompletionZshAndFishRefuse, which runs stand-ins for them).
 func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 	t.Parallel()
-	refusing := t.TempDir()
-	for _, shell := range []string{"zsh", "fish"} {
-		script := "#!/bin/sh\necho \"$0: refused $*\" >&2\nexit 1\n"
-		if err := os.WriteFile(filepath.Join(refusing, shell), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, row := range []struct {
 		name, defect, path string
 		failed             []string
@@ -389,9 +418,6 @@ func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 			says: []string{"bash -n refuses the output of"}},
 		{name: "no bash", defect: noDefect, path: t.TempDir(), failed: []string{"completion/bash"},
 			says: []string{"bash is not on PATH"}},
-		{name: "zsh and fish refuse", defect: noDefect, path: refusing + string(os.PathListSeparator) + os.Getenv("PATH"),
-			failed: []string{"completion/fish", "completion/zsh"},
-			says:   []string{"zsh -n refuses the output of", "fish --no-execute refuses the output of"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -410,16 +436,47 @@ func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 	)
 }
 
+// A process the binary starts that holds its standard output after the binary exits, and ends
+// within the bound, ends the run when it ends, as the package documentation says of a run's group:
+// Conformance passes. The holder keeps the output two seconds after the fake's exit, past the one
+// second os/exec gives the copy of a pipe after the exit it copies from, which a loaded machine
+// can also outlast with no process left at all.
+func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
+	t.Parallel()
+	requirePasses(t, outputHeldPastExit)
+}
+
+// The files a run writes its output to are in a directory of the test's own, so the test's end
+// removes one that a run never dropped, as a run stopped part way leaves it, and nothing is left
+// in the test process's temporary directory.
+func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
+	t.Parallel()
+	var left string
+	t.Run("a run that never drops its output file", func(t *testing.T) {
+		out, err := newHarness(t, testBinary(t), Case{}).newStreamFile()
+		if err != nil {
+			t.Fatalf("make a run's output file: %v", err)
+		}
+		left = out.file.Name()
+		// Closed, so a system that removes no open file can remove it, and not removed: removing
+		// it is drop's work, which such a run never reaches.
+		if err := out.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(left)
+		t.Fatalf("the output file %s of a run that never dropped it, once its test ended: %v, want it gone with the test's own directories", left, err)
+	}
+}
+
 // Each run gets the environment, the directory and the input the package documentation gives it,
 // and nothing of the test process's environment: the fake refuses a run that differs, and the
 // test process that runs Conformance here holds childEnv in its environment and a line on its
 // standard input, neither of which the fake may see.
 func TestConformanceGivesEachRunAnEnvironmentOfItsOwn(t *testing.T) {
 	t.Parallel()
-	out, err := runChild(t, checksItsRun)
-	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
-		t.Fatalf("Conformance on %s: %v, want a pass\n%s", checksItsRun, err, out)
-	}
+	requirePasses(t, checksItsRun)
 }
 
 // The fake that checks its run passes the run the package documentation gives each run, and
@@ -428,14 +485,14 @@ func TestTheRunCheckRefusesEachDifferenceFromTheDocumentedRun(t *testing.T) {
 	t.Parallel()
 	home, tmp := t.TempDir(), t.TempDir()
 	// The fake's own selector comes first, so each row that drops a variable keeps it.
-	documented := []string{fakeEnv + "=" + checksItsRun, "PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp}
+	documented := []string{fakeEnv + "=" + checksItsRun, "PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + tmp, oneP}
 	for _, row := range []struct {
 		name, dir, stdin, says string
 		env                    []string
 	}{
 		{name: "the documented run", dir: home, env: documented},
 		{name: "a variable of the test process", dir: home, env: with(documented, leakEnv+"=1"), says: leakEnv + " reached the binary"},
-		{name: "no TMPDIR", dir: home, env: documented[:3], says: "are not a PATH and two directories"},
+		{name: "no TMPDIR", dir: home, env: slices.Concat(documented[:3], documented[4:]), says: "are not a PATH and two directories"},
 		{name: "a run outside HOME", dir: tmp, env: documented, says: "not in HOME"},
 		{name: "an input to read", dir: home, env: documented, stdin: "a line\n", says: "standard input is not empty"},
 	} {
@@ -543,7 +600,7 @@ func TestConformanceChild(t *testing.T) {
 		c.Commands = append(c.Commands, []string{})
 	case "case-with-a-flag":
 		c.Commands = append(c.Commands, []string{"-v"})
-	case hangingHelp:
+	case hangingHelp, outputHeldPastTheRun:
 		// Long enough that every run but the hanging one ends well inside it on a loaded machine.
 		before := runTimeout
 		runTimeout = 15 * time.Second
@@ -557,8 +614,24 @@ func fakeCase(rec *Recorder, defect string) Case {
 	return Case{
 		Commands: [][]string{{"alpha"}, {"group"}, {"group", "child"}},
 		Hidden:   [][]string{{"internal"}, {"pass"}, {"group", "quiet"}},
-		Env:      []string{fakeEnv + "=" + defect, fakeURLEnv + "=" + rec.URL()},
+		Env:      []string{fakeEnv + "=" + defect, fakeURLEnv + "=" + rec.URL(), oneP},
 		Server:   rec,
+	}
+}
+
+// oneP runs a copy of this test binary on one P. The parallel tests keep dozens of copies alive
+// at once, controls and the fakes their Conformance runs, and a copy left to size GOMAXPROCS to
+// the host starts a thread for each P its collector's idle mark workers take, about 80 on a
+// 288-CPU host.
+const oneP = "GOMAXPROCS=1"
+
+// requirePasses runs TestConformanceChild on child in a process of its own and fails unless that
+// process passed.
+func requirePasses(t *testing.T, child string) {
+	t.Helper()
+	out, err := runChild(t, child)
+	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
+		t.Fatalf("Conformance on %s: %v, want a pass\n%s", child, err, out)
 	}
 }
 
@@ -587,13 +660,13 @@ func requireFails(t *testing.T, child, path string, failed []string, says ...str
 	return out
 }
 
-// runChild runs TestConformanceChild on child in a process of its own, with env added to this
-// process's environment and a line on its standard input, which no run of the binary may read,
-// and answers its output and how it ended.
+// runChild runs TestConformanceChild on child in a process of its own, on one P (oneP), with env
+// added to this process's environment and a line on its standard input, which no run of the
+// binary may read, and answers its output and how it ended.
 func runChild(t *testing.T, child string, env ...string) (string, error) {
 	t.Helper()
 	cmd := exec.Command(testBinary(t), "-test.run=^TestConformanceChild$", "-test.v", "-test.count=1")
-	cmd.Env = append(append(os.Environ(), childEnv+"="+child), env...)
+	cmd.Env = append(append(os.Environ(), oneP, childEnv+"="+child), env...)
 	cmd.Stdin = strings.NewReader("standard input no run of the binary may read\n")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -619,13 +692,29 @@ func failedChecks(output string) []string {
 	return leaves
 }
 
+// testBinary is the path of this test binary, from which every fake and every control's child
+// runs. It fails t where fakeCopyRefusal refuses.
 func testBinary(t *testing.T) string {
 	t.Helper()
+	if err := fakeCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return self
+}
+
+// fakeCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
+// process that has fakeEnv set was started as a fake, and TestMain runs such a process as the fake,
+// so one that runs the tests runs in a build without TestMain, and a copy started there would run
+// the tests again.
+func fakeCopyRefusal() error {
+	if defect, ok := os.LookupEnv(fakeEnv); ok {
+		return fmt.Errorf("this process has %s=%s, so a test started it as a fake, but it runs the tests: this build of the tests has no TestMain that runs a fake, and a copy started here would run the tests again", fakeEnv, defect)
+	}
+	return nil
 }
 
 // usageError is a usage error, on which the fake exits 2 as a conversion's main does.
@@ -652,6 +741,19 @@ func runFake(defect string, args []string) int {
 		return 0
 	case defect == hangingHelp && slices.Equal(args, []string{"help", "pass"}):
 		time.Sleep(time.Hour)
+	case defect == outputHolder && len(args) == 1:
+		hold, err := time.ParseDuration(args[0])
+		if err != nil {
+			panic(err)
+		}
+		// Its standard input ends when the fake that started it exits.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		time.Sleep(hold)
+		return 0
+	case defect == outputHeldPastExit && slices.Equal(args, []string{"-h"}):
+		holdOutput("2s")
+	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
+		holdOutput("1h")
 	case defect == leftoverAsker:
 		time.Sleep(300 * time.Millisecond)
 		_ = fetch("/v1/late")
@@ -689,7 +791,7 @@ func runFake(defect string, args []string) int {
 func runProblem() string {
 	for _, entry := range os.Environ() {
 		switch name, _, _ := strings.Cut(entry, "="); name {
-		case "PATH", "HOME", "TMPDIR", fakeEnv, fakeURLEnv:
+		case "PATH", "HOME", "TMPDIR", fakeEnv, fakeURLEnv, "GOMAXPROCS":
 		default:
 			return name + " reached the binary, which only PATH, HOME, TMPDIR and Case.Env may"
 		}
@@ -841,18 +943,43 @@ func unknownCommand(defect string) cobra.PositionalArgs {
 	}
 }
 
-// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
-// exited, and does not wait for it.
-func leaveAnAsker() {
+// fakeCommand is a run of this binary as defect with args.
+func fakeCommand(defect string, args ...string) *exec.Cmd {
 	self, err := os.Executable()
 	if err != nil {
 		panic(err)
 	}
-	asker := exec.Command(self)
-	asker.Env = append(os.Environ(), fakeEnv+"="+leftoverAsker)
-	if err := asker.Start(); err != nil {
+	cmd := exec.Command(self, args...)
+	cmd.Env = append(os.Environ(), fakeEnv+"="+defect)
+	return cmd
+}
+
+// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
+// exited, and does not wait for it.
+func leaveAnAsker() {
+	if err := fakeCommand(leftoverAsker).Start(); err != nil {
 		panic(err)
 	}
+}
+
+// fakeExit is the end of a pipe this process holds until it exits, whose other end is the standard
+// input of the holder holdOutput starts. A package variable, so the collector never closes it.
+var fakeExit *os.File
+
+// holdOutput starts this binary as outputHolder, holding this process's standard output for hold
+// once this process has exited, and does not wait for it. The holder joins this process's group.
+func holdOutput(hold string) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		panic(err)
+	}
+	holder := fakeCommand(outputHolder, hold)
+	holder.Stdin, holder.Stdout = read, os.Stdout
+	if err := holder.Start(); err != nil {
+		panic(err)
+	}
+	_ = read.Close()
+	fakeExit = write
 }
 
 // knownTopic refuses, with a usage error, a help topic Find does not resolve to a command, for

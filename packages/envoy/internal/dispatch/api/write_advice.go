@@ -40,15 +40,6 @@ type adviceDeclinedAsk struct {
 	Note     string `json:"note"`
 }
 
-// The routes of the two writes whose author may be about to put a question to a person: the ask
-// route, and a document edit, whose ops can add the ask blocks that settle into asks. Each names
-// itself in its own writeAdvice call, which is where the log line of an omitted advice query
-// gets its route, and routeEditDocument names the same write to supersededApprovalAdvice.
-const (
-	routeOpenAsk      = "POST /api/v1/issues/{key}/asks"
-	routeEditDocument = "POST /api/v1/artifacts/{id}/edits"
-)
-
 type writeAdvice struct {
 	IssueStatus             string      `json:"issue_status"`
 	SessionWritesSinceHuman int         `json:"session_writes_since_human"`
@@ -243,7 +234,7 @@ func (s *server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route
 	}
 	var managed bool
 	if row != nil {
-		managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.parent, row.labels)
+		managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.project, row.parent, row.labels)
 	} else {
 		managed, err = legionManagedStatus(ctx, walk, issueKey)
 	}
@@ -400,12 +391,13 @@ func (s *server) writeAdvice(
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, appending, opensAQuestion, nil)
 }
 
-// adviceIssueRow is the part of an issue row a write's advice reads - its parent and its labels,
-// which the walk for who owns the issue's status starts from (legionManagedStatusOfRow) - as the
-// write leaves the row.
+// adviceIssueRow is the part of an issue row a write's advice reads - its project, its parent and
+// its labels, which the walk for who owns the issue's status starts from
+// (legionManagedStatusOfRow) - as the write leaves the row.
 type adviceIssueRow struct {
-	parent *string
-	labels []string
+	project string
+	parent  *string
+	labels  []string
 }
 
 // writeAdviceBefore is writeAdvice for a write that reads its advice before it writes the issue
@@ -560,7 +552,7 @@ type decisionBlockCheck struct {
 // new approval of the new version restores it. A person's review restores the approval of a
 // document that is not a plan; a plan's comes back through a plan review recorded with
 // `dispatch plan-approve`, since Dispatch refuses a request for a person's approval of any plan
-// (requestArtifactApproval, PLAN_APPROVED_BY_REVIEW), whoever approved it. Every write that
+// (requestApproval, PLAN_APPROVED_BY_REVIEW), whoever approved it. Every write that
 // supersedes an approval is reported, whatever the document is: the approval it made stale is a
 // fact about that document and nothing else. The writer is the only one who can be told in time,
 // and only the write that superseded the approval is told: a write on a document whose approval
@@ -568,10 +560,11 @@ type decisionBlockCheck struct {
 //
 // Whether a Legion design gate was among the things that approval held open is what DesignGates
 // answers. Dispatch keeps, issue by issue, which document each gated step records (design_gates,
-// PUT /api/v1/issues/{key}/design-gates), and the list is that record read for this document,
-// kept to the gates that hold a READY back: the issue is in the workflow there, and the project's own
-// list of gated steps names the row's step (supersededApprovalGates). Where nothing is left,
-// this write closed no gate anyone here knows of.
+// PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}'s design_gates), and the
+// list is that record read for this document, kept to the live gates: the issue is not done, and
+// the row holds its tree, as the daemon that published it says or, where it said nothing, as the
+// project's own list of gated steps says (supersededApprovalGates). Where nothing is left, this
+// write closed no gate anyone here knows of.
 type supersededApproval struct {
 	// ApprovedVersion is the version that approval pinned, the one this write superseded.
 	ApprovedVersion int `json:"approved_version"`
@@ -580,7 +573,7 @@ type supersededApproval struct {
 	// ApprovedBy is who gave that approval, as its review records the actor's id.
 	ApprovedBy string `json:"approved_by"`
 	// DesignGates are the design gates Dispatch's record says this document is: one entry per
-	// issue and step, kept to the issues still in the workflow whose step the project gates.
+	// issue and step, kept to the issues that are not done whose row holds its tree.
 	// Omitted when empty, and empty is also what a failed gate read leaves
 	// (supersededApprovalAdvice), because an absent list and an empty one say the one thing a
 	// client acts on - Dispatch names no gate here.
@@ -658,23 +651,39 @@ func (s *server) supersededApprovalAdvice(
 }
 
 // supersededApprovalGates reads Dispatch's record of which issues' design gates record this
-// document (design_gates, written by PUT /api/v1/issues/{key}/design-gates), keeping the rows
-// that hold a READY back and no others. Two things decide that, and the row alone says neither.
+// document (design_gates, written by PUT /api/v1/issues/{key}/design-gates and by PATCH
+// /api/v2/issues/{key}'s design_gates), keeping the live rows and no others. Two things decide
+// that.
 //
-// The issue must be in the workflow, which is every status but the four that take it out
-// (model.IssueStatusesOutOfWorkflow): a closed tree, and a tree parked in `backlog` or `icebox`,
-// refuse no READY, and an issue still in `triage` runs nothing either. Nothing clears a parked
+// The issue must not be done, since the approved requirement says "A gate is live for this
+// sentence while the issue holding it is not `done` in Dispatch". Nothing clears a parked
 // issue's gate rows - the daemon suspends its claims and deletes none, and its boot republishes
-// them for as long as it stays parked - so the rows outlive the tree that ran, and only the
-// re-admission that brings it back clears them.
+// them for as long as it stays parked - so its rows stand until the re-admission that brings the
+// tree back clears them, and the clause names them until then.
 //
-// The deployment must gate the row's step, which is the project's own list (projects.gated_steps,
-// written by PUT /api/v1/projects/{key}/gated-steps, the publication of the same boot that writes
-// these rows). A daemon records a gate row for a step it does not gate - with `gates.design: off`
-// the registration records the spec step, approves it, and no later event ever moves it - and
-// that gate refuses nothing. A project whose daemon has published no list gates nothing it holds,
-// and prints no clause, which is the direction this whole change takes: a reader told nothing
-// asks the architect, where a reader told a gate that is not there stops working.
+// The row must hold its tree, and the daemon that published it says whether it does
+// (design_gates.holds): which steps a tree is gated on is the daemon's rule, and the project's
+// own list (projects.gated_steps, written by PUT /api/v1/projects/{key}/gated-steps, the
+// publication of the same boot that writes these rows, or by PATCH /api/v2/projects/{key}'s
+// gated_steps) is not the whole of it. A root's architect may register its Verification document
+// as `criteria` beside a deployment whose list names `spec` and not `criteria`, and that row holds
+// the tree although the list does not name its step. A daemon also records a gate row for a step
+// it does not gate - with `gates.design: off` the registration records the spec step, approves
+// it, and no later event ever moves it - and that row holds nothing.
+//
+// A null holds is a row whose publish did not say whether it holds its tree, and the rule keeps it
+// where the project's list names its step (`coalesce`), which is how every row was read before
+// the daemon said. A daemon older than the column publishes no holds, so a Dispatch with the
+// column reads that daemon's rows as it always read them. A Dispatch older than the column takes
+// a newer daemon's publish and answers 200, dropping holds, since decodeJSON ignores a member it
+// does not declare, and nothing retries the publish. Each row it took that way is null once
+// Dispatch has the column, so a `criteria` row a root registered beside a deployment whose list
+// names `spec` and not `criteria` is left out of this advice until the daemon publishes the set
+// again, which every daemon boot does. So the operator deploys Dispatch first, or restarts the
+// daemon once Dispatch has the column. For a null row, a project whose daemon has published no
+// list gates nothing, and prints no clause, which is the direction this whole change takes: a
+// reader told nothing asks the architect, where a reader told a gate that is not there stops
+// working.
 //
 // The order is the issue's key and then the order a gate runs the steps in ($2,
 // model.GatedStepsKnown), the order the issue read lists an issue's own gates in.
@@ -684,9 +693,10 @@ func supersededApprovalGates(ctx context.Context, q docs.Queryer, artifactID str
 		from design_gates g
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
-		where g.artifact_id = $1 and not (i.status = any($3::text[])) and g.step = any(p.gated_steps)
+		where g.artifact_id = $1 and i.status <> 'done'
+			and coalesce(g.holds, g.step = any(p.gated_steps))
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown, model.IssueStatusesOutOfWorkflow)
+	`, artifactID, model.GatedStepsKnown)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -867,7 +877,7 @@ func movedApprovalArtifacts(
 	// (refs.loadArtifactNodes): an approval's stored id that is not a uuid would fail the cast
 	// and cost the whole report, where this read simply returns no row for it.
 	rows, err := q.Query(ctx, `
-		select `+artifactColumns+`
+		select `+docs.ArtifactColumns+`
 		from artifacts where id::text = any($1::text[])
 	`, ids)
 	if err != nil {
@@ -1022,15 +1032,11 @@ func (response advisedResponse) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded := make([]byte, 0, len(payload)+len(advice)+11)
-	encoded = append(encoded, payload[:len(payload)-1]...)
+	key := `"advice":`
 	if len(payload) > 2 {
-		encoded = append(encoded, ',')
+		key = "," + key
 	}
-	encoded = append(encoded, `"advice":`...)
-	encoded = append(encoded, advice...)
-	encoded = append(encoded, '}')
-	return encoded, nil
+	return slices.Concat(payload[:len(payload)-1], []byte(key), advice, []byte("}")), nil
 }
 
 func withAdvice(payload any, advice *writeAdvice) any {

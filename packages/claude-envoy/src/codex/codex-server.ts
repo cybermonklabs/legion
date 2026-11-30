@@ -3,7 +3,10 @@ import { unwatchFile, watchFile } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
-import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
+import {
+  type ActiveDispatchConfig,
+  activeDispatchSettings,
+} from "@legion/envoy-client/dispatch-config"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
@@ -20,12 +23,15 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { connect } from "nats"
 import { z } from "zod"
 /** The npm package a Codex session runs, which its registrations name. */
-import { name as CODEX_PACKAGE_NAME } from "../../codex/package.json" with { type: "json" }
+import {
+  name as CODEX_PACKAGE_NAME,
+  version as CODEX_PACKAGE_VERSION,
+} from "../../codex/package.json" with { type: "json" }
 import {
   admittingMoves,
   channelReopener,
   closeUnstartedConnection,
-  dialChannelNats,
+  dialChannelInbound,
   sessionAdmission,
 } from "../channel-connection"
 import type { ChannelConnection } from "../channel-topics"
@@ -37,13 +43,13 @@ import {
   executeEnvoyTool,
   MCP_SERVER_INFO,
   mcpResult,
-  postDispatchReply,
   startChannelSession,
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
-import { installedPluginVersion } from "../installed-build"
+import { channelConnectionName, installedPluginVersion } from "../installed-build"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
+import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import { askSideQuestion, type CodexCommand, codexProcessEnv, queueMessage } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
@@ -120,6 +126,23 @@ const STANDBY_NOTE =
 /** How often the owning server checks it still owns the session. */
 const OWNER_RECHECK_MS = 5_000
 
+/** What a Dispatch request of this server names it as: the program and its own package's
+ *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
+export const CODEX_ENVOY_USER_AGENT = `codex-envoy/${CODEX_PACKAGE_VERSION}`
+
+/** The Dispatch client the Codex user-turn router reads with, bounded to `ms` and naming this
+ *  server in its `User-Agent` (`CODEX_ENVOY_USER_AGENT`). */
+export function codexDispatchClient(
+  active: ActiveDispatchConfig,
+  ms: number,
+  fetchImpl: typeof fetch = fetch,
+): DispatchClient {
+  return new DispatchClient(active.url, active.credential, fetchImpl, {
+    signal: AbortSignal.timeout(ms),
+    userAgent: CODEX_ENVOY_USER_AGENT,
+  })
+}
+
 /**
  * The Codex thread whose turn made a tool call, from the request's `_meta`: Codex 0.154.0 sends
  * `threadId` on every MCP tool call, beside `x-codex-turn-metadata` naming the same thread
@@ -140,7 +163,7 @@ export function callingThread(meta: unknown): string | undefined {
 export function dispatchToolDefinition() {
   return {
     description:
-      'Runs the `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code: 0 written or read, 1 refused by Dispatch, 2 a usage error.',
+      'Runs the `dispatch` command as this session, outside Codex\'s sandbox. Pass the words after `dispatch` as `args` (for example ["read", "--issue", "LEGION-3"]) and what the command would read on standard input as `stdin` (the text of a here-document given as `--body-file -`). `["--help"]` lists the commands. Answers with what the command printed and its exit code. A command that a Dispatch spec defines exits 0 when it wrote or read. It exits 1 when Dispatch or AskGate refused it, Dispatch failed, the command could not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer for a call that writes nothing (`ANSWER_NOT_KEPT`, which you run again). It exits 2 on a usage error or a session or configuration it cannot use. `dispatch proxy` and `dispatch login` give their own exit codes in their help.',
     inputSchema: {
       properties: {
         args: {
@@ -263,13 +286,17 @@ export async function runCodexEnvoyServer(): Promise<void> {
   const endedNow = (sessionId: string): Promise<boolean> =>
     sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
   const configFile = sessionConfigFile("codex", process.env)
-  const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
   const bundlePath = resolve(pluginRoot, process.argv[1] ?? "")
 
   let record: CodexSessionRecord | undefined
   let runtime: ChannelToolRuntime | undefined
   let notReady = "this session's Envoy side starts at its first prompt"
   const stopping = new AbortController()
+  // The server's tell gate over its stop (`stop`, R24 of dispatch://INFRA-3589): once the stop
+  // has begun, a warning of its own is written nowhere. The session reads the same stop from
+  // `startSignal`, and the client's stop gate from `stopping.signal` too.
+  const serverStderr = gatedStderr(() => stopping.signal.aborted)
+  const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -388,6 +415,10 @@ export async function runCodexEnvoyServer(): Promise<void> {
     (entry) => {
       self = entry
     },
+    undefined,
+    undefined,
+    // The tell gate: a look that fails once the stop has begun writes no warning.
+    warn,
   )
   if (owning === undefined) {
     await stopped.promise
@@ -452,7 +483,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
     RECORD_POLL_MS,
   )
   const id = new SessionIdentity(bound.session_id, bound.cwd)
-  const { dispatch, envoy, notice } = sessionSettings(configFile, process.env, {
+  const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
     cwd: bound.cwd,
     session: () => id.id,
   })
@@ -486,6 +517,9 @@ export async function runCodexEnvoyServer(): Promise<void> {
     baseUrl: envoy.url,
     credential: envoy.credential,
     fetch: globalThis.fetch,
+    // The stop gate: once `stop` has begun, no call of the session's registration or role
+    // state is sent, the DELETE of the stop apart.
+    stopping: () => stopping.signal.aborted,
   })
   const clientInstanceID = newClientInstanceID()
   /** The session the `codex` process runs now, as its record names it: what `codex queue` and the
@@ -534,22 +568,36 @@ export async function runCodexEnvoyServer(): Promise<void> {
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
-      session = inboundOffChannelSession({ identity: id, stateDirectory, why: inbound.off })
+      session = inboundOffChannelSession({
+        identity: id,
+        stateDirectory,
+        why: inbound.off,
+        stopping: () => stopping.signal.aborted,
+      })
     } else {
-      // Dialled as the Claude Code session's connection is (`dialChannelNats`): with a seed, no
-      // credential, or the session's broker token, which is then kept renewed and, at a `/new`,
-      // moved to the new session's (`followSession`) before that session's subjects are taken. A
+      // Dialled as the Claude Code session's connection is (`dialChannelInbound`): NATS with a
+      // seed, no credential, or the session's broker token, which is then kept renewed and, at a
+      // `/new`, moved to the new session's (`followSession`) before that session's subjects are
+      // taken; or the listener's relay socket, opened again for the new session at a `/new`. A
       // connection that closes for good is replaced as the Claude Code one is (`channelReopener`):
       // Codex starts no plugin server again for a thread whose server lost its connection.
-      const natsName = `codex-envoy-channel-${id.id}`
+      const natsName = channelConnectionName(
+        `codex-envoy-channel-${id.id}`,
+        bundlePath,
+        CODEX_PACKAGE_NAME,
+      )
       // A stop asked for while the token or the dial is awaited ends the start, and is no failure:
       // the process ends as an asked-for stop does, as the Claude Code server's does.
-      const dialled = await dialChannelNats(
+      const dialled = await dialChannelInbound(
         inbound,
+        envoy.url,
+        () => id.id,
         natsName,
         warn,
         connect,
         stopping.signal,
+        // The relay socket opens no socket again once the server's stop has begun.
+        () => stopping.signal.aborted,
       ).catch((error: unknown) => {
         if (isStopping) return undefined
         throw error
@@ -568,8 +616,12 @@ export async function runCodexEnvoyServer(): Promise<void> {
       const followSession = admitting(dialled.followSession)
       const reopen = channelReopener({
         inbound,
+        listenerUrl: envoy.url,
+        session: () => id.id,
         name: natsName,
         signal: stopping.signal,
+        stopping: () => stopping.signal.aborted,
+        warn,
         swapKeeper: (stop) => {
           stopNatsKeeper()
           stopNatsKeeper = stop
@@ -590,28 +642,28 @@ export async function runCodexEnvoyServer(): Promise<void> {
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),
+        ...(dialled.reportOutagesTo === undefined
+          ? {}
+          : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
           notification: ({ content, eventId }) =>
             codexDelivery.deliver({ content, ...(eventId === undefined ? {} : { eventId }) }),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state) =>
+        router: (state, reply) =>
           createCodexUserTurnRouter({
             ask: (question) => askSideQuestion(command(), id.id, question),
             deliver: (item) => codexDelivery.deliver(item),
-            dispatch: (ms) => {
+            dispatch: async (ms) => {
               const active = activeDispatchSettings(
-                sessionDispatchSettings(configFile, process.env, { cwd: bound.cwd }).dispatch,
+                (await sessionDispatchSettings(configFile, process.env, { cwd: bound.cwd }))
+                  .dispatch,
               )
-              return active === null
-                ? undefined
-                : new DispatchClient(active.url, active.credential, fetch, {
-                    signal: AbortSignal.timeout(ms),
-                  })
+              return active === null ? undefined : codexDispatchClient(active, ms)
             },
             expect: (text, messageId) => stream?.expect(text, messageId),
-            reply: (target, result) => postDispatchReply(id, configFile, target, result),
+            reply,
             sessionId: () => id.id,
             state,
             warn,
@@ -622,6 +674,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
         startSignal: stopping.signal,
         stateDirectory,
         title,
+        userAgent: CODEX_ENVOY_USER_AGENT,
         ...(dispatch.enabled ? { stampTitle } : {}),
       }).catch((error: unknown) => {
         // A stop asked for while the session was still starting ends the start, and is no
@@ -636,6 +689,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
       session = started
       stream = startCodexAgentStream({
         connection,
+        liveView: dialled.liveView,
         sessionId: id.id,
         warn,
         ...(admission === undefined

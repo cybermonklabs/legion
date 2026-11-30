@@ -121,6 +121,27 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	requireClusteredOutputs(t, resp, true)
 }
 
+// A consumer can send the federated identity through Construct with no tailnetAuthKey. The
+// tailnet Deployment registers and the tailscale container receives the supplied identifiers.
+func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
+	inputs := clusteredPlainInputs()
+	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+	inputs["tailnetIdentity"] = property.New(property.NewMap(map[string]property.Value{
+		"clientId":             property.New(clusteredTailnetClientID),
+		"audience":             property.New(clusteredTailnetAudience),
+		"googleServiceAccount": property.New(clusteredTailnetGoogleAccount),
+	}))
+	m, resp, err := constructClustered(t, inputs, false)
+	require.NoError(t, err)
+	require.NotContains(t, m.Types(), kubeSecretType)
+	template := deploymentPodTemplate(t, m, clusteredTailnetName)
+	env := containerEnv(t, podContainer(t, template, "tailscale"))
+	require.Equal(t, clusteredTailnetClientID+"?ephemeral=true&preauthorized=true", env["TS_CLIENT_ID"])
+	require.Equal(t, clusteredTailnetAudience, env["TS_AUDIENCE"])
+	require.NotContains(t, env, "TS_AUTHKEY")
+	requireClusteredOutputs(t, resp, true)
+}
+
 // At preview the kubeconfig and the key may be unknown (the cluster and the key are created in
 // the same update): the resolver judges them by being set, and the outputs stay known.
 func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
@@ -210,6 +231,7 @@ func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T)
 				}))
 				require.EqualError(t, awaited, "envoy-infra:gcp:ClusteredNatsHub example-clustered-hub: "+row.want)
 				require.NotContains(t, strings.ToUpper(awaited.Error()), seed)
+				requireInputError(t, awaited, input)
 			})
 		}
 		t.Run(input+", a usable value", func(t *testing.T) {

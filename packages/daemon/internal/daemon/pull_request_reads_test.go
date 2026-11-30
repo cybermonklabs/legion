@@ -36,7 +36,7 @@ import (
 func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *atomic.Int32) *httptest.Server {
 	t.Helper()
 	pull := `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
-		`"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
+		`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
 	return githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch strings.ToLower(r.URL.Path) {
 		case "/repos/acme/widgets/pulls":
@@ -83,6 +83,7 @@ func headReads(t *testing.T, pool *store.Pool, kind string) int {
 // have carried, with GitHub's updated_at, so the handler's own clock fence decides it. A head that
 // did not move applies nothing, and a read older than the record's clock moves nothing.
 func TestTheReadFollowsAHeadWhoseSynchronizeHasNotArrived(t *testing.T) {
+	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name     string
@@ -125,6 +126,7 @@ func TestTheReadFollowsAHeadWhoseSynchronizeHasNotArrived(t *testing.T) {
 // new head with it, so the push the webhook would have carried is recorded, and that webhook
 // arriving afterwards decides nothing.
 func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
+	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim"})
@@ -146,6 +148,7 @@ func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
 // reaches it. followHead compares GitHub's head with the record as it stands then, so a head the
 // webhook already recorded applies nothing again.
 func TestFollowHeadComparesWithTheRecordAsItStandsNow(t *testing.T) {
+	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
@@ -172,6 +175,7 @@ func TestFollowHeadComparesWithTheRecordAsItStandsNow(t *testing.T) {
 // and declined again, and the issue stays where it is. Once the record changes (a new generation
 // removes the closed pull request), the same read records it and the issue moves on.
 func TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 	pool := isolatedOutboxPool(t)
 	seedDeclinedOpened(t, pool, opened)
@@ -209,7 +213,7 @@ func TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead(t *testing.T)
 func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 	t.Helper()
 	seedUnrecorded(t, pool, "handoff")
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestClosed, Issue: "CAPTURE-1", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "handoff", HeadUpdatedAt: opened.Add(time.Hour), Failing: []string{}})
 	}); err != nil {
@@ -219,8 +223,9 @@ func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 
 // The read does not take the list's head filter on trust: a filter GitHub did not apply as meant
 // would list other pull requests, so it takes one only when its head is the issue's branch, and one
-// on another branch records nothing.
+// on another branch of the repository itself records nothing.
 func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "handoff")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +233,35 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main"},"head":{"ref":"it/IT-1","sha":"other"},"updated_at":"2026-10-26T19:30:00Z"}]`))
+		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
+			`"head":{"ref":"it/IT-1","sha":"other","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-10-26T19:30:00Z"}]`))
+	}))
+	t.Cleanup(server.Close)
+	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
+		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
+	}
+	if got := headReads(t, pool, "opened-read"); got != 0 {
+		t.Fatalf("the read applied %d opened facts, want none", got)
+	}
+}
+
+// The per-issue read lists the open pull request on the issue's branch through
+// githubrest.Client.OpenPullRequestOn, which takes a listed pull request only when its head is in
+// its own base repository (its fork matrix is githubrest's
+// TestOpenPullRequestOnTakesOnlyAHeadInItsOwnBaseRepository). A fork's pull request on the
+// issue's branch, listed alone, records nothing.
+func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "handoff")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/pulls" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
+			`"head":{"ref":"legion/CAPTURE-1","sha":"forked","repo":{"full_name":"acme/widgets-fork"}},"updated_at":"2026-10-26T19:40:00Z"}]`))
 	}))
 	t.Cleanup(server.Close)
 	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
@@ -245,6 +278,7 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 // read is no newer than what moved it, and following it could move the head back. A read newer
 // than the record's clock is followed.
 func TestFollowHeadKeepsARecordMovedSinceTheListByWhatItReadNoLater(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
@@ -282,8 +316,7 @@ func TestFollowHeadKeepsARecordMovedSinceTheListByWhatItReadNoLater(t *testing.T
 func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	t.Helper()
 	records := record.NewStore()
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-		ctx := context.Background()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
 			return err
@@ -294,29 +327,31 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	}
 }
 
-// An implementer's completion moves its issue to testing only once the pull request is recorded,
-// and the record comes only from the opened webhook: one lost, or hours back in the queue, held
-// the issue in implementing with its pull request open on GitHub. The read looks up the open pull
-// request on the branch of each implementing issue with a recorded handoff and no open record, and
-// applies the opened the webhook would have carried, which records it and moves the issue on; a
-// pull request the record holds closed is applied as its reopen. It names the repository as a
-// webhook's fact does, the mapping's spelling when the mapping serves it, so the webhooks that
-// follow find the record. An issue whose implementer has not completed, or whose pull request is
-// recorded open or merged, costs no read.
+// An implementer's completion moves its issue to its task's next step (testing, in the default
+// steps) only once the pull request is recorded, and the record comes only from the opened
+// webhook: one lost, or hours back in the queue, held the issue in implementing with its pull
+// request open on GitHub. The read looks up the open pull request on the branch of each
+// implementing issue with a recorded handoff and no open record, and applies the opened the
+// webhook would have carried, which records it and moves the issue on; a pull request the record
+// holds closed is applied as its reopen. It names the repository as a webhook's fact does, the
+// spelling GitHub intake hears it by when the heard set names it (heardSpelling), so the webhooks
+// that follow find the record. An issue whose implementer has not completed, or whose pull
+// request is recorded open or merged, costs no read.
 func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name     string
 		handoff  string
 		recorded record.PullRequestState
-		served   string
+		heard    string
 		want     phase.Phase
 		listed   int32
 		repo     string
 	}{
 		{"the implementer completed", "handoff", "", "", phase.Testing, 1, "acme/widgets"},
 		{"the implementer completed on a pull request recorded closed", "handoff", record.PullRequestClosed, "", phase.Testing, 1, "acme/widgets"},
-		{"the mapping spells the repository otherwise", "handoff", "", "Acme/Widgets", phase.Testing, 1, "Acme/Widgets"},
+		{"GitHub intake hears the repository in another spelling", "handoff", "", "Acme/Widgets", phase.Testing, 1, "Acme/Widgets"},
 		{"the implementer has not completed", "", "", "", phase.Implementing, 0, ""},
 		{"the pull request is recorded open", "handoff", record.PullRequestOpen, "", phase.Implementing, 0, ""},
 		{"the pull request is recorded merged", "handoff", record.PullRequestMerged, "", phase.Implementing, 0, ""},
@@ -325,7 +360,7 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			seedUnrecorded(t, pool, tc.handoff)
 			if tc.recorded != "" {
-				if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 					return record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: tc.recorded, Issue: "CAPTURE-1", Repo: "acme/widgets",
 						Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "handoff", HeadUpdatedAt: opened.Add(-time.Hour), Failing: []string{}})
 				}); err != nil {
@@ -334,9 +369,8 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 			}
 			var listed atomic.Int32
 			w := readRuntime(pool, pullRequestStandIn(t, "handoff", opened, &listed).URL, quietLogger())
-			if tc.served != "" {
-				w.repositories = newRepositories("CAPTURE", ghrepo.Renames{})
-				w.repositories.set([]mappedRepository{{Repo: ghrepo.MustParse(tc.served), Default: true}}, nil)
+			if tc.heard != "" {
+				w.heard.Store(&[]ghrepo.Repository{ghrepo.MustParse(tc.heard)})
 			}
 			w.readIssuesAtStart(context.Background())
 			got, pr := capturePhase(t, pool)
@@ -484,7 +518,7 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 	}, Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main"},`+
+		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},`+
 			`"head":{"ref":"legion/CAPTURE-1","sha":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":%q,"mergeable":true,"mergeable_state":"clean"}`,
 			g.head, g.updated.Format(time.RFC3339))
 		switch r.URL.Path {
@@ -524,7 +558,8 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeState}, log)
+		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeState,
+		ReadBaseMergeStates: w.queueBaseMergeStates}, log)
 	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
 	return w
 }
@@ -541,6 +576,7 @@ func webhookPush(before, after, pusher string) intake.Push {
 // the synchronize, so the head is judged with its chain of pushes and no head run stays open. The
 // push webhooks arriving afterwards decide nothing.
 func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
@@ -570,6 +606,7 @@ func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 // that activity, so the head is judged with its push, and the push webhook arriving afterwards
 // decides nothing.
 func TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"push", "force_push"} {
 		t.Run(kind, func(t *testing.T) {
@@ -593,6 +630,7 @@ func TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt(t *testing.T) {
 // again), or GitHub fails the read - the read applies no push, logs a WARN saying why, and applies
 // the synchronize as it did before it read the activity.
 func TestTheReadAppliesNoPushWhenTheActivityCannotBeFollowed(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	zero := strings.Repeat("0", 40)
 	for _, tc := range []struct {

@@ -12,9 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,6 +118,72 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 	return "", false
 }
 
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for issue, the asking claim
+// included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where the
+// activity route writes it. A report of running work holds from when it was read until a later
+// report of the same launch says nothing runs, whatever turns came between: a pane sends nothing
+// while its jobs are unchanged. A claim whose process cannot run (RunsNothing, ProcessGone, or
+// DeathCharged, which a restart keeps) is passed over, though the store keeps its report until
+// its relaunch is written.
+//
+// With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
+// holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
+// (RetryAt), where the waiting machine decides its adoption again (supervise's
+// TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
+func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (supervise.AdoptionBackgroundHold, error) {
+	var awaiting supervise.AdoptionBackgroundHold
+	if issue == "" || s.deps.ClaimActivity == nil {
+		return awaiting, nil
+	}
+	now := s.deps.Clock.Now()
+	for _, machine := range s.supervised() {
+		c := machine.Published()
+		if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+			continue
+		}
+		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
+		if err != nil {
+			return supervise.AdoptionBackgroundHold{}, err
+		}
+		if held && report.Background {
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
+		}
+		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
+			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
+		}
+	}
+	return awaiting, nil
+}
+
+// turnEndReportBound is the allowance the hosts give a turn-end report: a report read this long
+// before the daemon dated the turn's end can still be that end's.
+const turnEndReportBound = 3 * time.Second
+
+// turnEndReportGrace allows two 5 s Oh My Pi activity samples plus turnEndReportBound. It bounds
+// the adoption wait for a missing report, not how long a report can take: the hold lapses at the
+// end of it (AdoptionBackgroundHold.RetryAt). A running report, if one arrives, has no grace
+// deadline.
+const turnEndReportGrace = 2*5*time.Second + turnEndReportBound
+
+// awaitsTurnReport is whether c's last turn, begun after its agent last said it was ready
+// (Claim.LastReady) and closed less than turnEndReportGrace before now, has no report read at or
+// after its settle: its end less turnEndReportBound, but no earlier than its start. A report read
+// inside the turn before that says nothing of a job the turn started last. A turn still open is
+// not owed one, and neither is a turn of an earlier launch: a death dates the end of the turn it
+// cut off (supervise's chargeDeath), and the relaunched process runs nothing the dead one began.
+func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
+	start, open := c.OpenTurn()
+	if open || !start.After(c.LastReady) || now.Sub(c.LastTurnEnd) >= turnEndReportGrace {
+		return false
+	}
+	settle := c.LastTurnEnd.Add(-turnEndReportBound)
+	if settle.Before(start) {
+		settle = start
+	}
+	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
+}
+
 // wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
 // has recorded that end: a claim holding a task it would not adopt the shared working copy for
 // can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather
@@ -205,26 +275,27 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // launch the last daemon began and never finished: live with no locator — launching, its process,
 // if one opened at all, never recorded, or in any later live state a daemon wrote with no process
 // recorded — or a launch it released at boot and stopped before the relaunch wrote its next
-// generation (supervise.Claim.ReleasedLaunch). Each is put back to launch_uncertain, which is what
-// it is: the daemon cannot yet say whether a process runs for it. Every boot claim is normalized
-// before the store and NewMachine see it, so state a claim holds only with a recorded process
-// cannot survive a repair. Each repair is logged with the state it was stored in, and written back
-// into claims, so the boot's later passes over them (refreshStalePlugins, replayTerminal) read it
-// as restored rather than as a live claim with no process.
+// generation (supervise.Claim.ReleasedLaunch); supervise.Claim.UnfinishedLaunch reads both. Each
+// is put back to launch_uncertain, which is what it is: the daemon cannot yet say whether a
+// process runs for it. Every boot claim is normalized before the store and NewMachine see it, so
+// state a claim holds only with a recorded process cannot survive a repair. Each repair is logged
+// with the state it was stored in, and written back into claims, so the boot's later passes over
+// them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
+// no process.
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
-	live := supervise.LiveStates()
 	for i, c := range claims {
-		repaired := (c.Locator == nil && slices.Contains(live, c.State)) || c.ReleasedLaunch()
+		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
+		// start failure goes by the state the claim's agent last reached.
+		dropped := supervise.DropStaleStartFailure(&c)
+		repaired := c.UnfinishedLaunch()
 		if repaired {
 			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
 			c.State = supervise.StateLaunchUncertain
 		}
-		before := c
-		enrollment := supervise.NormalizeClaim(&c)
-		normalized := repaired || len(c.CapabilityHash) != len(before.CapabilityHash) ||
-			c.SuspendedBy != before.SuspendedBy || c.Enrollment != before.Enrollment
+		enrollment, normalized := supervise.NormalizeClaim(&c)
+		normalized = normalized || repaired || dropped
 		if normalized {
 			if err := s.deps.Store.PutClaim(ctx, supervise.StoredClaim(c)); err != nil {
 				return nil, err
@@ -321,21 +392,23 @@ func (s *supervisor) inDecision() []string {
 	return busy
 }
 
-// post queues ev for the claim's machine. An event for a claim the daemon does not supervise, or
-// one that arrives once supervision is stopping, goes nowhere.
-func (s *supervisor) post(token claim.Token, ev supervise.Event) {
+// post queues ev for the claim's machine and answers whether it delivered. An event for a claim
+// the daemon does not supervise, or one that arrives once supervision is stopping, goes nowhere
+// and answers false.
+func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.stopped {
-		return
+		return false
 	}
 	m, ok := s.machines[token]
 	if !ok {
 		s.log.Warn("supervise: an event for a claim this daemon does not supervise", "claim", token,
 			"event", fmt.Sprintf("%T", ev))
-		return
+		return false
 	}
 	m.inbox.put(ev)
+	return true
 }
 
 // drained puts the stream's mark (stream.Drained) in token's inbox behind every event posted to it
@@ -353,14 +426,19 @@ func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
 	m.inbox.mark(done)
 }
 
-// pump hands each worker-stream event to its claim's machine, in the order the stream queued
-// them, until the stream ends: a mark an agent's request queued (stream.Drained) goes behind the
-// events posted before it (supervisor.drained), and every other event is the machine's own
-// (superviseEvent).
+// pump hands each worker-stream event to its claim's machine, in the order the stream queued them,
+// until the stream ends. A mark an agent's request queued (stream.Drained) goes behind the events
+// posted before it (supervisor.drained). A launch's last model totals (stream.FinalTotals) are kept
+// in the store (keepFinal). Every other event is the machine's own (superviseEvent).
 func (s *supervision) pump() {
 	for ev := range s.stream.Events() {
 		if mark, ok := ev.(stream.Drained); ok {
 			s.supervisor.drained(mark.Claim, mark.Done)
+			continue
+		}
+		if final, ok := ev.(stream.FinalTotals); ok {
+			// No machine decides on what a launch counted. So the pump takes the totals itself.
+			s.keepFinal(final)
 			continue
 		}
 		mapped, err := superviseEvent(ev)
@@ -372,8 +450,31 @@ func (s *supervision) pump() {
 	}
 }
 
+// keepFinalBound bounds the write of one launch's final totals (keepFinal).
+const keepFinalBound = 30 * time.Second
+
+// keepFinal keeps final, what a launch's shim counted as its harness exited, as the final totals
+// of that launch (record.Store.KeepFinal). A step that the launch ended during reads them in the
+// place of a read at its end. The write runs on a goroutine of its own, so the pump waits on no
+// store. It is bounded by keepFinalBound, and a failure is logged. A step that needed the totals
+// then says that it does not know its counts.
+func (s *supervision) keepFinal(final stream.FinalTotals) {
+	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
+	read := record.LaunchRead{Totals: final.Totals, At: s.plan.totalsClock.Now()}
+	go func() {
+		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+		defer cancel()
+		if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().KeepFinal(ctx, tx, key, read)
+		}); err != nil {
+			s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
+				"claim", string(final.Claim), "generation", final.Generation, "error", err)
+		}
+	}()
+}
+
 // streamDrainBound bounds how long an agent's request waits for its claim's machine
-// (supervision.awaitStream).
+// (supervision.awaitStream), and each read of an agent's totals before a fact (readTotals).
 const streamDrainBound = 5 * time.Second
 
 // awaitStream is awaitStreamWithin at streamDrainBound: what an agent's own request — a
@@ -424,10 +525,11 @@ func (s *supervisor) supervised() []*supervise.Machine {
 // (supervised), for a reader inside a fact's transaction: Create holds mu across the store's
 // AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding that lock
 // and waiting on mu would wait on a Create that waits on it, which nothing in PostgreSQL can see
-// or break. A machine's published view names its claim without its lock either (View).
+// or break. A machine's published claim names it without its lock either (Machine.Published),
+// and is shared rather than copied, since this reads its token alone.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
 	for _, machine := range s.supervised() {
-		if machine.View().Token == token {
+		if machine.Published().Token == token {
 			return machine, true
 		}
 	}
@@ -535,16 +637,12 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.PromptResult:
 		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID,
 			AgentInvoked: ev.AgentInvoked, Error: ev.Error, Retryable: ev.Retryable,
-			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model}, nil
+			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome}, nil
 	case stream.LateRefusal:
-		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Replayed: ev.Replayed,
-			ConnSequence: ev.ConnSequence}, nil
+		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,
+			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence}, nil
 	case stream.Answered:
-		model := ev.Model
-		if ev.Provider != "" {
-			model = ev.Provider + "/" + ev.Model
-		}
-		return supervise.StreamAnswered{Claim: ev.Claim, Model: model, Generation: ev.Generation}, nil
+		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:
 		return supervise.StreamClosed{Claim: ev.Claim}, nil
 	}
@@ -663,13 +761,18 @@ func (b *inbox) take() (inboxItem, bool) {
 }
 
 // close ends the inbox. A mark it still holds is closed, since no event before it will be
-// handled now and its asker waits for nothing more.
+// handled now and its asker waits for nothing more. A refresh post it still holds gives back the
+// credit of the stale-plugin refresh gate it carries, since no machine will decide that post and
+// the post is the credit's one holder until one does (supervise.RefreshGate, its rule of return).
 func (b *inbox) close() {
 	b.mu.Lock()
 	b.closed = true
 	for _, item := range b.items {
 		if item.drained != nil {
 			close(item.drained)
+		}
+		if stale, ok := item.ev.(supervise.StalePlugin); ok {
+			stale.Credit.Release()
 		}
 	}
 	b.items = nil

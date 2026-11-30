@@ -1,41 +1,59 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// reviewerAppID is DISPATCH_REVIEWER_APP_ID as a reconcile pass takes it: the text of the number
-// GitHub's own check run objects carry under app.id, which the pass compares a verdict check's
-// App against (contracts.ReviewerVerdictDecision). Unset it is empty, and the pass then records
-// no `tester` or `architect` check run at all. Anything but a positive decimal number refuses
-// startup naming the variable, as DISPATCH_APP_ID's own reader does (auth.LoadAppFromEnv).
+// reviewerAppID is DISPATCH_REVIEWER_APP_ID as a reconcile pass takes it (appIDSetting), which the
+// pass compares a verdict check's App against (contracts.ReviewerVerdictDecision). Unset it is
+// empty, and the pass then records no `tester` or `architect` check run at all.
 func reviewerAppID(env settingValues) (string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_REVIEWER_APP_ID"))
+	return appIDSetting(env, "DISPATCH_REVIEWER_APP_ID", "the review App's numeric ID")
+}
+
+// verdictAppID is DISPATCH_VERDICT_APP_ID as a reconcile pass takes it (appIDSetting), the App
+// whose check suites the pass leaves out of the record (contracts.VerdictAppsOwnSuite). Unset it
+// is empty, and the pass records every App's completed suite.
+func verdictAppID(env settingValues) (string, error) {
+	return appIDSetting(env, "DISPATCH_VERDICT_APP_ID", "the verdict App's numeric ID")
+}
+
+// appIDSetting is the GitHub App id the setting name holds, as the text of the number GitHub's
+// own objects carry under app.id, and empty when it is unset or blank. Anything but a positive
+// decimal number refuses startup naming the variable, as DISPATCH_APP_ID's own reader does
+// (auth.LoadAppFromEnv); expected says what the value should be.
+func appIDSetting(env settingValues, name, expected string) (string, error) {
+	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
 		return "", nil
 	}
 	id, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || id == 0 {
-		return "", fmt.Errorf("DISPATCH_REVIEWER_APP_ID=%q (expected the review App's numeric ID)", raw)
+		return "", fmt.Errorf("%s=%q (expected %s)", name, raw, expected)
 	}
 	// The number as GitHub spells it, so a value written with a leading zero still matches the
-	// app.id of the checks the review App posted.
+	// app.id of the objects that App posted.
 	return strconv.FormatUint(id, 10), nil
 }
 
@@ -81,13 +99,21 @@ func (r *registeredInstance) get() string {
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
 // id rather than be handed it.
-func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer string,
-	interval time.Duration, instance *registeredInstance) (*cireconcile.Reconciler, error) {
+//
+// renames is the rename pairs the boot read, which each pass names its repositories by
+// (cireconcile.Reconciler.Renames). counted is the process's one count of its calls to GitHub,
+// which the pass's client counts on for the rate reading (nil counts none).
+//
+// requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
+// writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
+// the shutdown (endCIVerifyWatch).
+func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
+	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -103,7 +129,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
 		if err != nil {
 			return nil, err
 		}
@@ -111,16 +137,74 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	return &cireconcile.Reconciler{
 		Pool:          database.Pool,
+		Renames:       renames,
 		GitHub:        github,
 		Limits:        limits,
 		Open:          open,
 		ReviewerAppID: reviewer,
+		VerdictAppID:  verdict,
 		Logger:        slog.Default(),
 		Pace:          cireconcile.RequestPace,
 		PassTimeout:   interval,
 		Instance:      instance.get,
-		// The WARN of a mapped name GitHub could not hold names the request of the settings
-		// route that mends the mapping, read by the route's own package.
-		MappingRepairs: api.MappingRepairs(database.Pool),
 	}, nil
+}
+
+// windowCIRecords is the merge window reconcile's read of the listener's CI record bucket
+// (delivery.CIRecords), bound as ciReconciler's writer is: through the client's own connection
+// and JetStream context, so a read after a reconnect binds the connection the client now holds.
+// It binds once per connection rather than once per read. A bus that is down answers an error,
+// which marks the head's checks unread, and does not stop the boot.
+type windowCIRecords struct {
+	client *bus.Client
+	mu     sync.Mutex
+	conn   *nats.Conn
+	reader *cistore.Reader
+}
+
+func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	reader, err := r.bind()
+	if err != nil {
+		return cistore.State{}, false, err
+	}
+	return reader.Head(ctx, owner, repo, number, sha)
+}
+
+// bind is the reader of the client's current connection.
+func (r *windowCIRecords) bind() (*cistore.Reader, error) {
+	if !r.client.Connected() {
+		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+	}
+	conn, js := r.client.Connection(), r.client.JS()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil || r.conn != conn {
+		reader, err := cistore.OpenReader(conn, js)
+		if err != nil {
+			return nil, err
+		}
+		r.conn, r.reader = conn, reader
+	}
+	return r.reader, nil
+}
+
+// ciVerifyWatchEnd bounds the shutdown's end of the watch of the verify requests
+// (endCIVerifyWatch): one consumer delete, which a server that answers at all answers in
+// milliseconds.
+const ciVerifyWatchEnd = 5 * time.Second
+
+// newCIVerifyWatch is the process's one watch of the CI verify requests (cistore.VerifyWatch),
+// which the first verify pass that lists them makes and which follows the bucket from then on. Its
+// watcher logs as the reconcile's writers do.
+func newCIVerifyWatch() *cistore.VerifyWatch {
+	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+}
+
+// endCIVerifyWatch ends requests at the shutdown, before the NATS client closes, so the consumer
+// its watcher reads through is deleted while the connection still carries the delete, rather than
+// left for the server to delete once its interest is gone (cistore.VerifyWatch.End).
+func endCIVerifyWatch(requests *cistore.VerifyWatch) {
+	ctx, cancel := context.WithTimeout(context.Background(), ciVerifyWatchEnd)
+	defer cancel()
+	requests.End(ctx)
 }

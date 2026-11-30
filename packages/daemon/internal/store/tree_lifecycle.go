@@ -40,7 +40,7 @@ func (s *Store) OpenOperatorTreeLifecycle(ctx context.Context, project, tree str
 func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, authority treelifecycle.Authority,
 	created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error) {
 	var lifecycle treelifecycle.Lifecycle
-	err := s.Tx(ctx, func(tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := treelifecycle.Open(ctx, tx, project, tree, authority)
 		if err != nil {
 			return err
@@ -63,30 +63,84 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 // those opens, so there is nothing for the transaction to hold.
 func runNothing(context.Context, pgx.Tx) error { return nil }
 
+// ReopenTreeForRetro reopens the lifecycle of project's tree for the retro Legion runs after a
+// close, where the tree's linger has ended and its cleanup has retired every claim: the retro's
+// agent, and the root architect a finding of it wakes, launch only in a lifecycle the workflow
+// runs (Store.AdmitClaim, Store.CheckLaunch), and nothing else opens a tree past its linger again
+// but a re-admission, which no closed issue gets. The reopen is the next epoch under the
+// workflow, as admission's re-admission opens one (treelifecycle.Open), and the workflow closes
+// it again the hour after the last retro after a close of the tree ends (its
+// closeTreeAfterRetros), whose tree_close reserves this epoch's cleanup.
+//
+// It answers the lifecycle and whether this call reopened it. A tree absent from the table
+// reopens nothing, and neither does one open under the workflow: its linger has not ended, or it
+// ended while a retro after a close of the tree was open, which reserves no cleanup
+// (ReserveWorkflowTreeCleanup), so the start runs in the epoch the tree holds. A cleanup reserved
+// and not yet confirmed is a wait (treelifecycle.ErrCleanupReserved): the release that confirms it
+// retires the claims a reopen would launch into, so the reopen follows the confirmation, on the
+// start row's backoff. A tree the operator holds is refused (treelifecycle.ErrAuthorityHeld): the
+// workflow records nothing that acts on such a tree's claims.
+//
+// A tree whose cleanup has started reopens under the shared serializer (treelifecycle.Serialize),
+// the lock every other writer of a lifecycle takes, so it orders against the cleanup's
+// reservation and confirmation and against a re-admission's open: the lifecycle is read again
+// under the lock, and treelifecycle.Open decides it, as it decides a re-admission's. The read
+// before the lock answers the common start, whose tree is still open, without taking the lock
+// every fact takes.
+func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
+	var lifecycle treelifecycle.Lifecycle
+	var reopened bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		lifecycle, reopened = treelifecycle.Lifecycle{}, false
+		current, found, err := treelifecycle.Read(ctx, tx, project, tree)
+		if err != nil || !found {
+			return err
+		}
+		if !current.CleanupStarted {
+			if current.Authority != treelifecycle.AuthorityWorkflow {
+				return fmt.Errorf("reopen tree lifecycle %s for a retro after a close: %w", tree, treelifecycle.ErrAuthorityHeld)
+			}
+			lifecycle = current
+			return nil
+		}
+		if err := treelifecycle.Serialize(ctx, tx); err != nil {
+			return err
+		}
+		if current, found, err = treelifecycle.Read(ctx, tx, project, tree); err != nil || !found {
+			return err
+		}
+		if lifecycle, err = treelifecycle.Open(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow); err != nil {
+			return fmt.Errorf("reopen tree lifecycle %s for a retro after a close: %w", tree, err)
+		}
+		reopened = current.CleanupStarted
+		return nil
+	})
+	if err != nil {
+		return treelifecycle.Lifecycle{}, false, err
+	}
+	return lifecycle, reopened, nil
+}
+
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
 // globally serialized transaction. The caller receives the epoch it must carry through every later
 // launch; runtime work happens after this transaction commits. The project controller's claim
 // (`controller: daemon`) belongs to no tree, so it binds no lifecycle: it is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	var queued bool
-	err := s.Tx(ctx, func(tx pgx.Tx) (err error) {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if claim.IsController(c.Role, c.Issue, c.Tree) {
 			c.TreeEpoch = 0
-			queued, err = s.putClaim(ctx, tx, c)
-			return err
+			return s.putClaim(ctx, tx, c)
 		}
 		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 		if err != nil {
 			return err
 		}
 		c.TreeEpoch = epoch
-		queued, err = s.putClaim(ctx, tx, c)
-		return err
+		return s.putClaim(ctx, tx, c)
 	})
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
 	}
-	s.CommittedClaim(c, queued)
 	return c, nil
 }
 
@@ -98,7 +152,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
-	return s.Tx(ctx, func(tx pgx.Tx) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
@@ -114,10 +168,20 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // that never had a lifecycle: a root that left admission's waiting line before a slot opened its
 // tree lingers like any root, but its tree holds nothing a cleanup releases (a carried child's
 // own Sandbox is the orphan sweep's once that linger ends, IssueSandboxHome).
+//
+// Nor does a fresh reservation start while a retro Legion runs after the close of an issue of the
+// tree is open (run_retros: opened, not ended; INFRA-5602's P8). The linger's end applies at its
+// deadline with such a retro open and closes every other claim of the tree, whose tree_close
+// retires its claim through the outbox's ordinary fences, but the retro keeps its agent and its
+// pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that agent
+// to retire (pendingTreeClaims), so the agent an idle release took, and the root architect a
+// finding of it wakes, could not come back while the retro runs. The workflow writes the close of
+// what that end left once the tree's last open retro has ended, and its tree_close reserves the
+// cleanup then.
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
-	err := s.Tx(ctx, func(tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
@@ -142,14 +206,15 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		var generation int64
-		var lingering bool
+		var lingering, retroOpen bool
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
-		if err := tx.QueryRow(ctx, `select generation, linger_until is not null from issues
-			where key = $1 for update`, tree).Scan(&generation, &lingering); err != nil {
+		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
+			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
+			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
-		if uint64(generation) != rootGeneration || !lingering {
+		if uint64(generation) != rootGeneration || !lingering || retroOpen {
 			return nil
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
@@ -167,7 +232,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 // cleanup confirmed reserves nothing, so the operator's retry answers as the finished close it is.
 func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
-	err := s.Tx(ctx, func(tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		reserved, err := treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityOperator)
 		if err != nil {
 			return err
@@ -188,10 +253,10 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // Read after the tree's cleanup reservation committed, it is the tree's complete runnable
 // population: no later claim can bind to the reserved epoch, and a claim that won before the
 // reservation is already stored, whether or not its process launched yet. A claim whose issue has
-// since moved to another tree (a child re-admitted as a root of its own) and that runs nothing is
-// not the tree's: its new tree re-points it before it starts again (supervise.Machine.Retree), and
+// since moved to another tree and runs nothing is not this tree's: its next start re-points it, and
 // waiting on it would hold this tree's cleanup for as long as the new tree leaves it idle. "Runs
-// nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded.
+// nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
+// still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and c.state <> 'retired'
 		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
@@ -235,7 +300,7 @@ type TreeReleaser interface {
 // The confirmation goes first, since it takes treelifecycle.Serialize, which every writer of a
 // pod hold takes before the issue's lock (LockIssueForPause).
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
-	err := s.Tx(ctx, func(tx pgx.Tx) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckReservation(ctx, tx, project, tree, epoch); err != nil {
 			return err
 		}
@@ -254,7 +319,7 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 	if err := releaser.CleanupTree(ctx, tree); err != nil {
 		return fmt.Errorf("release the resources of tree %s: %w", tree, err)
 	}
-	return s.Tx(ctx, func(tx pgx.Tx) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
 			return err
 		}
@@ -266,8 +331,10 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 // releasing. Such a tree's resources are its cleanup's to delete, and no orphan sweep's.
 func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error) {
 	var live bool
-	err := s.pool.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
-		where project = $1 and tree = $2 and cleanup_confirmed_at is null)`, project, tree).Scan(&live)
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
+			where project = $1 and tree = $2 and cleanup_confirmed_at is null)`, project, tree).Scan(&live)
+	})
 	if err != nil {
 		return false, fmt.Errorf("read the lifecycle of tree %s: %w", tree, err)
 	}
@@ -297,7 +364,8 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 // it says of that project's line, linger or hand-over.
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
-	err := s.pool.QueryRow(ctx, `select coalesce((select case
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select coalesce((select case
 			when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
 			when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
 				case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
@@ -305,6 +373,7 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 			when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
 			else '' end
 		from issues i where i.key = $2 and lower(i.project) = $1), '')`, project, issue).Scan(&home)
+	})
 	if err != nil {
 		return "", fmt.Errorf("read the tree issue %s's Sandbox belongs to: %w", issue, err)
 	}

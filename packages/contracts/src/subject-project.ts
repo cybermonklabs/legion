@@ -51,24 +51,17 @@ function legionTokenProject(token: string | undefined): string {
     : NO_PROJECT;
 }
 
-/**
- * The project a role works for, read from the role's own name: a Legion role,
- * `legion-<token>-…` (`roleToken`, `controllerToken`), works for the project whose key is its
- * token in upper case, and every other role, a lead role among them, for none (`NO_PROJECT`).
- */
 export function roleProject(role: string): string {
   return legionTokenProject(LEGION_ROLE_TOKEN.exec(role)?.[1]);
 }
 
-/** A role-lane name's project, read from the tokens after the lane's prefix: the new form's
- * first of two, the old form's role. */
 function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
 }
 
 export interface SubjectProject {
-  /** The project, `NO_PROJECT` for a name of none, and "" for a GitHub name, whose project is the
-   * one its repository is mapped to. */
+  /** The project, `NO_PROJECT` for a name of none, and "" for a GitHub name, which names a
+   * repository and no project. */
   readonly project: string;
   /** A GitHub name's repository, `owner/name` as the name writes both (sanitized), else "". */
   readonly repo: string;
@@ -77,7 +70,6 @@ export interface SubjectProject {
 }
 
 interface SubjectProjectRow {
-  /** The family the row reads, as the pattern that names all of it. */
   readonly family: string;
   readonly read: (rest: readonly string[]) => { project: string; repo?: string };
 }
@@ -98,7 +90,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.issue.>",
     read: (rest) => ({ project: issueProject(rest[0] ?? "") ?? projectOfToken(rest[0]) }),
   },
-  // Dispatch's document and project events, each named under its project already.
   {
     family: "notifications.dispatch.document.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
@@ -107,7 +98,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.project.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
-  // Dispatch's own start (startup.Subject), which is no project's.
   { family: "notifications.dispatch.server.>", read: none },
   // One session's messages: the new form names a project, the old form none.
   {
@@ -121,7 +111,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? legionTokenProject(rest[0]) : NO_PROJECT }),
   },
-  // A repository's events: the project is the one Dispatch maps the repository to.
   {
     family: "notifications.github.>",
     read: (rest) => ({
@@ -133,7 +122,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: "notifications.ghostwispr.>", read: none },
   { family: "notifications.whatsapp.>", read: none },
   { family: "notifications.team.>", read: none },
-  // A failed delivery's report is the project's of the name it reports on.
   {
     family: "notifications.envoy.exceptions.>",
     read: (rest) => {
@@ -143,7 +131,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
-  // The listener's kept role messages and their drain cursors, each a role lane's.
   {
     family: "notifications.envoy.kept.>",
     read: (rest) =>
@@ -153,10 +140,15 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
-  // A role a session took from another: the role's own project, as its kept lane reads it.
+  // A role a session took from another, named by its claim's key before the previous holder and
+  // the attempt: a key of one token, a role's bare name, works for the role's own project, and a
+  // key of two, a free-form role under a project, for the project it names first, as its kept
+  // lane reads it.
   {
     family: "notifications.envoy.takeover.>",
-    read: (rest) => ({ project: roleProject(rest[0] ?? "") }),
+    read: (rest) => ({
+      project: rest.length === 4 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
+    }),
   },
 ];
 
@@ -183,7 +175,6 @@ export function subjectProject(subject: string): SubjectProject {
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 
-/** A kept lane's role or cursor name: its kind and the tokens after it. */
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {
   if (!topic.startsWith(KEPT_PREFIX)) return undefined;
   const [kind, ...rest] = topic.slice(KEPT_PREFIX.length).split(".");
@@ -233,8 +224,6 @@ export function canonicalTopic(topic: string): { canonical: string; legacy: bool
   return unchanged;
 }
 
-/** Whether `token` may stand in a new-form name's project position for a twin: a project key,
- * `NO_PROJECT`, or a wildcard over every project. */
 function isProjectPosition(token: string | undefined): boolean {
   return (
     token !== undefined &&
@@ -281,11 +270,6 @@ export function legacyTwin(canonical: string): string | undefined {
   return undefined;
 }
 
-/**
- * Every form a reader takes `topic` in while the old form is read: `topic`, then its new form
- * when it is in the old one (`canonicalTopic`), then its old form when it is in the new one
- * (`legacyTwin`). A topic of a family the rename does not move is its one form.
- */
 export function topicForms(topic: string): string[] {
   const { canonical, legacy } = canonicalTopic(topic);
   if (legacy) return [topic, canonical];
@@ -351,11 +335,10 @@ export function roleClaimKey(project: string, role: string): string {
 
 /**
  * The project a claim of `role` works for, given the project the claim requested (`undefined` or
- * `""` for none), or an `Error` for a request the rule refuses, once a claim keys on its project.
- * Nothing calls it in this slice: while every claim keys on its bare role name, the listener's
- * `POST /v1/roles/set` refuses any new-form role whose project is not `roleProject(role)`, so for a
- * free-form role under a project (`PRIV.lead-reviewer`) the route answers 400 where this answers
- * `PRIV`. Plan C's t-c-8 wires it into the route, and t-c-6 reads Dispatch's claims through it.
+ * `""` for none), or an `Error` for a request the rule refuses. The listener's `POST /v1/roles/set`
+ * asks its Go twin of a role named in the new form and refuses a claim it refuses; a claim it
+ * allows is keyed by `roleClaimKey` of that project, so a free-form role under a project
+ * (`PRIV.lead-reviewer`) is that project's own claim beside the claim of the same name under none.
  *
  * A Legion role token (`legion-<token>-…`) works for the project its own name gives
  * (`roleProject`), whatever the claim asks for, and a request naming another project is refused

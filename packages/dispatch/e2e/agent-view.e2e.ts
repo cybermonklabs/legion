@@ -6,6 +6,7 @@ import {
   type FakeSession,
   getSentMessages,
   openAgents,
+  pollAgentListEvery,
   setListsState,
   setLiveSessions,
   setSessionLastSeen,
@@ -29,8 +30,9 @@ import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -198,14 +200,19 @@ interface LiveViewLayout {
   /** The document's scrollable height and the layout viewport's height. */
   documentHeight: number;
   viewportHeight: number;
-  /** The visual viewport's bottom edge, in the layout viewport's coordinates. */
+  /** The visual viewport's top and bottom edges, in the layout viewport's coordinates. */
+  visualTop: number;
   visualBottom: number;
+  /** The view's header, the row with `← Agents` and the session's name: its own edges. */
+  headerTop: number;
+  headerBottom: number;
   composerTop: number;
   composerBottom: number;
   /** The row under the message box (R6), which is the view's last element: its own edges. */
   footerTop: number;
   footerBottom: number;
-  /** The newest turn's bottom edge, and the thread's own top edge and scroll position. */
+  /** The newest turn's edges, and the thread's own top edge and scroll position. */
+  newestTop: number;
   newestBottom: number;
   threadTop: number;
   threadScrollTop: number;
@@ -213,8 +220,10 @@ interface LiveViewLayout {
   mainPaddingBottom: number;
   threadScrollHeight: number;
   threadClientHeight: number;
-  /** The live view's own bottom edge: the row under the message box, or the line under that
-   *  row where a switch or a notice puts one. */
+  /** The live view's own top and bottom edges. Its bottom is the row under the message box, or
+   *  the line under that row where a switch or a notice puts one; with a phone's keyboard up,
+   *  the view is laid over the visual viewport and its edges are that viewport's. */
+  viewTop: number;
   viewBottom: number;
 }
 
@@ -232,6 +241,7 @@ function liveViewLayout(page: Page): Promise<LiveViewLayout> {
     const conversation = byTestId("agent-conversation").getBoundingClientRect();
     const composer = byTestId("agent-composer").getBoundingClientRect();
     const footer = byTestId("agent-composer-footer").getBoundingClientRect();
+    const header = byTestId("agent-view-header").getBoundingClientRect();
     const turns = thread.querySelectorAll('[data-testid^="agent-message-"]');
     const newest = turns[turns.length - 1]?.getBoundingClientRect();
     if (newest === undefined) throw new Error("no turns");
@@ -243,16 +253,21 @@ function liveViewLayout(page: Page): Promise<LiveViewLayout> {
       documentHeight: document.documentElement.scrollHeight,
       footerBottom: footer.bottom,
       footerTop: footer.top,
+      headerBottom: header.bottom,
+      headerTop: header.top,
       mainBottom: main.getBoundingClientRect().bottom,
       mainPaddingBottom: Number.parseFloat(getComputedStyle(main).paddingBottom),
       newestBottom: newest.bottom,
+      newestTop: newest.top,
       threadClientHeight: thread.clientHeight,
       threadScrollHeight: thread.scrollHeight,
       threadScrollTop: thread.scrollTop,
       threadTop: thread.getBoundingClientRect().top,
       viewBottom: conversation.bottom,
+      viewTop: conversation.top,
       viewportHeight: window.innerHeight,
       visualBottom: viewport.offsetTop + viewport.height,
+      visualTop: viewport.offsetTop,
     };
   }, FRONT_LIVE_VIEW);
 }
@@ -361,55 +376,130 @@ async function rebuildThroughResubscribe(
   await dropAgentStreamViewers(sessionID);
 }
 
-/** iOS Safari's keyboard: the composer takes focus and only the visual viewport shrinks, to
- *  `height`, panned `offsetTop` px down the page (Safari pans it to bring a low input into view).
- *  `<main>` is capped in the same task as the resize event (a deferred write would leave a frame
- *  with the composer behind the keyboard), and the composer then sits one page gutter above the
- *  visual viewport's bottom edge. */
+/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it. */
+const KEYBOARD_LEAVES = 664 - PHONE_KEYBOARD;
+
+/** iOS Safari's keyboard comes up as the composer takes focus. In the same task as its resize
+ *  event (a deferred write would leave a frame with the composer behind the keyboard), `<main>`
+ *  is capped at the visual viewport's bottom edge and the live view is laid over the visual
+ *  viewport, edge to edge: its header at the top of what the person sees and its composer just
+ *  above the keyboard. */
 async function raiseKeyboard(page: Page, height: number, offsetTop = 0): Promise<void> {
-  await frontLiveView(page).getByTestId("agent-composer").locator("textarea").focus();
-  const sameTask = await page.evaluate(
-    ({ visualHeight, visualTop }) => {
-      const viewport = window.visualViewport;
+  await keyboardFollowsFocus(page, height, offsetTop);
+  const sameTask = await frontLiveView(page)
+    .getByTestId("agent-composer")
+    .locator("textarea")
+    .evaluate((box, front) => {
       const main = document.querySelector<HTMLElement>('[data-testid="main-content"]');
-      if (viewport === null || main === null) throw new Error("no visualViewport or main");
-      Object.defineProperty(viewport, "height", { configurable: true, get: () => visualHeight });
-      Object.defineProperty(viewport, "offsetTop", { configurable: true, get: () => visualTop });
-      viewport.dispatchEvent(new Event("resize"));
+      const view = document.querySelector<HTMLElement>(
+        `${front} [data-testid="agent-conversation"]`
+      );
+      if (main === null || view === null) throw new Error("no main or live view");
+      box.focus();
+      const viewport = window.visualViewport;
+      if (viewport === null) throw new Error("no visualViewport");
+      const drawn = view.getBoundingClientRect();
       return {
-        expected: visualTop + visualHeight - main.getBoundingClientRect().top,
+        expected: viewport.offsetTop + viewport.height - main.getBoundingClientRect().top,
         maxHeight: getComputedStyle(main).maxHeight,
+        view: { bottom: drawn.bottom, top: drawn.top },
       };
-    },
-    { visualHeight: height, visualTop: offsetTop }
-  );
+    }, FRONT_LIVE_VIEW);
   expect(Number.parseFloat(sameTask.maxHeight)).toBeCloseTo(sameTask.expected, 1);
-  await expect
-    .poll(async () => {
-      const layout = await liveViewLayout(page);
-      return layout.visualBottom - layout.mainPaddingBottom - layout.viewBottom;
-    })
-    .toBe(0);
-  expect((await liveViewLayout(page)).visualBottom).toBe(offsetTop + height);
+  expect(sameTask.view).toEqual({ bottom: offsetTop + height, top: offsetTop });
+  const layout = await liveViewLayout(page);
+  expect(layout.visualBottom).toBe(offsetTop + height);
+  expect(layout.composerBottom).toBeLessThanOrEqual(layout.visualBottom);
 }
 
-/** The keyboard closes: the visual viewport is the whole window again and the composer blurs,
- *  which returns it to one page gutter above the bottom of the screen. */
+/** The composer blurs and the keyboard closes after it, which returns the view to the page, one
+ *  page gutter above the bottom of the screen. */
 async function lowerKeyboard(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const viewport = window.visualViewport;
-    if (viewport === null) throw new Error("no visualViewport");
-    Reflect.deleteProperty(viewport, "height");
-    Reflect.deleteProperty(viewport, "offsetTop");
-    viewport.dispatchEvent(new Event("resize"));
-  });
   await frontLiveView(page).getByTestId("agent-composer").locator("textarea").blur();
+  await expectKeyboardDown(page);
+}
+
+/** With the keyboard down the view is back in the page, and the conversation has the screen: the
+ *  view ends one page gutter above the bottom of the screen. */
+async function expectKeyboardDown(page: Page): Promise<void> {
   await expect
     .poll(async () => {
       const layout = await liveViewLayout(page);
       return layout.viewportHeight - layout.mainPaddingBottom - layout.viewBottom;
     })
     .toBe(0);
+}
+
+/** With the keyboard up the person sees the visual viewport alone. The view's header and its
+ *  composer are whole inside it, and so is the newest turn: below the thread's top edge and above
+ *  the composer, so no part of it is behind the composer or the keyboard. */
+async function expectNewestTurnWholeOnScreen(page: Page): Promise<void> {
+  await expect(async () => {
+    const layout = await liveViewLayout(page);
+    expect(
+      layout.headerTop,
+      "the header's top edge, against the screen's top"
+    ).toBeGreaterThanOrEqual(layout.visualTop);
+    expect(
+      layout.composerBottom,
+      "the composer's bottom edge, against the keyboard's top"
+    ).toBeLessThanOrEqual(layout.visualBottom);
+    expect(
+      layout.newestTop,
+      "the newest turn's top edge, against the top of the thread on screen"
+    ).toBeGreaterThanOrEqual(Math.max(layout.threadTop, layout.visualTop));
+    expect(
+      layout.newestBottom,
+      "the newest turn's bottom edge, against the composer's top"
+    ).toBeLessThanOrEqual(layout.composerTop);
+  }).toPass({ timeout: 5_000 });
+}
+
+/** Puts in the report what the person sees, the visual viewport cut out of the page, and the
+ *  layout measured there, under `name`. */
+async function attachScreen(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+  const layout = await liveViewLayout(page);
+  const path = testInfo.outputPath(`${name}.png`);
+  await page.screenshot({
+    clip: {
+      height: layout.visualBottom - layout.visualTop,
+      width: page.viewportSize()?.width ?? 0,
+      x: 0,
+      y: layout.visualTop,
+    },
+    path,
+  });
+  await testInfo.attach(name, { contentType: "image/png", path });
+  await testInfo.attach(`${name}.json`, {
+    body: JSON.stringify(layout, null, 2),
+    contentType: "application/json",
+  });
+}
+
+/** The newest turn is whole on screen with the keyboard up, which the report shows under `name`,
+ *  and the thread scrolls under the person's finger: back to its first turn, which is then on
+ *  screen above the composer, and on to the newest turn again. */
+async function expectReadableWithKeyboardUp(
+  page: Page,
+  testInfo: TestInfo,
+  name: string
+): Promise<void> {
+  try {
+    await expectNewestTurnWholeOnScreen(page);
+  } finally {
+    await attachScreen(page, testInfo, name);
+  }
+  const layout = await liveViewLayout(page);
+  expect(layout.threadScrollHeight).toBeGreaterThan(layout.threadClientHeight);
+  await scrollThreadTo(page, 0);
+  const firstTop = await frontLiveView(page)
+    .getByText("Turn 0:")
+    .evaluate((turn) => turn.getBoundingClientRect().top);
+  const scrolled = await liveViewLayout(page);
+  expect(firstTop).toBeGreaterThanOrEqual(Math.max(scrolled.threadTop, scrolled.visualTop));
+  expect(firstTop).toBeLessThan(scrolled.composerTop);
+  await scrollThreadTo(page, "bottom");
+  await expectNewestTurnWholeOnScreen(page);
 }
 
 test.beforeEach(async () => {
@@ -983,23 +1073,33 @@ function connection(page: Page): Locator {
   );
 }
 
-/** A change of the registry reaches an open live view on the shell's next poll of the agent list
- *  (`AGENT_REGISTRY_POLL_MS`, `web/src/features/refs/agent-registry.ts`); this is that poll twice
- *  over. The row below waits for the poll in real time rather than jumping the page's clock to it
- *  as other rows do: its eight changes would take eight 15 s jumps, which leave the live socket
- *  more than 45 s without a frame unless one arrives between them. That is past the page's silence
- *  limit (`LIVE_SOCKET_SILENT_MS`, read by `replaceIfSilent` in `web/src/api/live-socket.ts`), so
- *  the page would replace the socket, and the new one sends again the subscribe the row asserts
- *  is sent once. A listener that is down refuses the poll's read with no wait named, so the
- *  page's two retries of it come half a second apart and the view says it is unreachable within
- *  this too. */
-const REGISTRY_POLL_TIMEOUT = 2 * AGENT_REGISTRY_POLL_MS;
+/** The agent list's cadence on the pages of the row below (`pollAgentListEvery`): a change of
+ *  the registry reaches an open live view on the shell's next poll of the list, and at the shell's
+ *  own 15 s (`AGENT_REGISTRY_POLL_MS`, `web/src/features/refs/agent-registry.ts`) the row's eight
+ *  changes waited out about two minutes of polls. The row waits for the poll in real time rather
+ *  than jumping the page's clock to it as other rows do: eight jumps of the clock would leave the
+ *  live socket more than 45 s without a frame unless one arrives between them, which is past the
+ *  page's silence limit (`LIVE_SOCKET_SILENT_MS`, read by `replaceIfSilent` in
+ *  `web/src/api/live-socket.ts`), so the page would replace the socket, and the new one sends
+ *  again the subscribe the row asserts is sent once. */
+const ROW_POLL_MS = 1_000;
 
-/** A list that starts refilling reaches an open live view later than another change: the view
- *  says so only once the page's two retries of the poll's refused read are out, and each waits
- *  the listener's `Retry-After: 5` and up to as much again (`queryRetryDelay`,
- *  `web/src/api/query-client.ts`). */
-const REGISTRY_REFILLING_TIMEOUT = REGISTRY_POLL_TIMEOUT + 20_000;
+/** How long an assertion waits for a change to reach the view: the shell's own cadence, so a
+ *  loaded runner has many of the row's short polls to land in. It is an upper bound only: an
+ *  assertion passes on the first poll that brings the change. A listener that is down refuses the
+ *  poll's read with no wait named, so the page's two retries of it come half a second apart and
+ *  the view says it is unreachable within this too. */
+const REGISTRY_POLL_TIMEOUT = AGENT_REGISTRY_POLL_MS;
+
+/** The `Retry-After` the row's refilling list carries (`setListsState`): the view says the list
+ *  is refilling only once the page's two retries of the poll's refused read are out, and each
+ *  waits that long and up to as much again (`queryRetryDelay`, `web/src/api/query-client.ts`). */
+const ROW_REFILLING_RETRY_AFTER_SECONDS = 1;
+
+/** A list that starts refilling reaches an open live view later than another change, by the two
+ *  retries' waits. */
+const REGISTRY_REFILLING_TIMEOUT =
+  REGISTRY_POLL_TIMEOUT + 2 * 2 * ROW_REFILLING_RETRY_AFTER_SECONDS * 1_000;
 
 /** A session of a row's own, listed beside the planner. `last_seen` is taken when the row seeds,
  *  never at this module's scope, which a worker evaluates once and every later spec of that worker
@@ -1028,14 +1128,14 @@ function listedSession(
 // list refilling or the listener down, is no word of the registry's: the header says why it has
 // no list to read, and the last list's word stands beside that, in the header and in the line.
 // SLOW(>=2s): three live views, a reconnect the page draws its own wait for, and eight changes of
-// the registry each waited on through the shell's 15 s poll of the agent list, one of them a
+// the registry each waited on through the agent list's poll (`ROW_POLL_MS`), one of them a
 // refilling list the page retries twice for before it says so.
 test("a silent session says so in the header and in a line above its messages, in the relay's words or the registry's", async ({
   browser,
 }) => {
   // Eight changes of the registry, each given `REGISTRY_POLL_TIMEOUT` and the refilling one
-  // `REGISTRY_REFILLING_TIMEOUT`, beside three page loads and a reconnect.
-  test.setTimeout(300_000);
+  // `REGISTRY_REFILLING_TIMEOUT` at most, beside three page loads and a reconnect.
+  test.setTimeout(180_000);
   const stored = listedSession("01a0e0c1-0000-7000-8000-0000000043a1", "Stored");
   const empty = listedSession("01a0e0c1-0000-7000-8000-0000000043a2", "Empty");
   const answering = listedSession("01a0e0c1-0000-7000-8000-0000000043a3", "Answering");
@@ -1064,6 +1164,7 @@ test("a silent session says so in the header and in a line above its messages, i
   );
 
   const context = await asUser(browser, "alice");
+  await pollAgentListEvery(context, ROW_POLL_MS);
   const page = await context.newPage();
   const sockets = watchLiveSockets(page);
   const view = frontLiveView(page);
@@ -1181,7 +1282,7 @@ test("a silent session says so in the header and in a line above its messages, i
     // The list starts refilling. The header says so, and the list's last word stands beside it:
     // the session is still unresponsive, the header still reads no Live beside its note, and the
     // line still says what the list says.
-    await setListsState("refilling");
+    await setListsState("refilling", { retryAfterSeconds: ROW_REFILLING_RETRY_AFTER_SECONDS });
     await expect(view.getByTestId("agent-list-refilling")).toBeVisible({
       timeout: REGISTRY_REFILLING_TIMEOUT,
     });
@@ -1403,24 +1504,29 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
 
     // Chromium on Android, told `interactive-widget=resizes-content`, opens the keyboard by
     // shrinking the layout viewport, which already fits the shell above it. With the composer
-    // unfocused <main> carries no cap; focused, the cap equals <main>'s own height, so it moves
-    // nothing, and the composer sits one gutter above the keyboard either way.
+    // unfocused <main> carries no cap and the view stays in the page. Focused, the cap equals
+    // <main>'s own height, so it moves nothing, and the view lies over the screen above the
+    // keyboard, edge to edge, with the composer whole inside it.
     const composerInput = page.getByTestId("agent-composer").locator("textarea");
     await page.setViewportSize({ height: 500, width: 390 });
     expect(await mainCap(page)).toEqual({ capped: false, fitsOwnHeight: false });
     await expectViewportBound(page);
     await composerInput.focus();
-    // The pair discriminates jointly: mainCap says a cap is present and not larger than <main>,
-    // and expectViewportBound's gutter check is the one that proves the cap moves nothing, so it
-    // is not redundant beside it.
     await expect.poll(() => mainCap(page)).toEqual({ capped: true, fitsOwnHeight: true });
-    await expectViewportBound(page);
+    await expect
+      .poll(async () => {
+        const layout = await liveViewLayout(page);
+        return { bottom: layout.viewBottom, top: layout.viewTop };
+      })
+      .toEqual({ bottom: 500, top: 0 });
+    expect((await liveViewLayout(page)).composerBottom).toBeLessThanOrEqual(500);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await composerInput.blur();
     await page.setViewportSize({ height: 844, width: 390 });
 
     // iOS Safari opens it by shrinking only the visual viewport. A reader at the newest turn
-    // raises the keyboard: the composer sits one page gutter above it, and the newest turn stays
-    // in view above the composer.
+    // raises the keyboard: the view lies over the visual viewport, its composer just above the
+    // keyboard, and the newest turn stays in view above the composer.
     await scrollThreadTo(page, "bottom");
     await raiseKeyboard(page, 500);
     await expect(page.getByRole("link", { name: "← Agents" })).toBeInViewport({ ratio: 1 });
@@ -1440,9 +1546,168 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     expect((await liveViewLayout(page)).threadScrollTop).toBe(reading);
 
     // Safari also pans the visual viewport down the page to bring a low input into view: the cap
-    // and the gutter follow the visual viewport's bottom in page coordinates, offsetTop included.
+    // and the view follow the visual viewport in page coordinates, offsetTop included.
     await raiseKeyboard(page, 500, 120);
     await lowerKeyboard(page);
+  } finally {
+    await context.close();
+  }
+});
+
+// With the keyboard up, the shell's header, the page's gutters and the row under the message box
+// leave the thread no height of its own, and Safari's pan puts the view's header above the
+// screen: the view lies over the visual viewport instead. Each keyboard here comes up from a tap
+// on the box, as a person raises it, at the project's own 390 x 664 page.
+test("on a phone the live view keeps the newest turn whole above the composer and the keyboard, and its thread scrolls while the keyboard is up @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a01" };
+  await setLiveSessions([planner, phone]);
+  await publishAgentStreamFrame(phone.session_id, longReplay(phone.session_id), "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${phone.session_id}/live`);
+    await expect(page.getByText("Turn 39:")).toBeVisible();
+    const box = frontLiveView(page).getByTestId("agent-composer").locator("textarea");
+
+    // Chromium on Android, told `interactive-widget=resizes-content`, shrinks the layout viewport.
+    const screen = page.viewportSize();
+    if (screen === null) throw new Error("the page has no viewport size");
+    await scrollThreadTo(page, "bottom");
+    await box.tap();
+    await page.setViewportSize({ height: KEYBOARD_LEAVES, width: screen.width });
+    await expectReadableWithKeyboardUp(page, testInfo, "android-keyboard");
+    // The phone turns sideways and back with the keyboard up: the view lies over the screen
+    // above the keyboard again. The turn back waits until the page has seen the sideways width.
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      root.dataset.resizedTo = "";
+      window.addEventListener("resize", () => {
+        root.dataset.resizedTo = `${root.dataset.resizedTo ?? ""} ${window.innerWidth}`;
+      });
+    });
+    await page.setViewportSize({ height: 200, width: screen.height });
+    await expect
+      .poll(() =>
+        page.evaluate(() => (document.documentElement.dataset.resizedTo ?? "").trim().split(" "))
+      )
+      .toContain(String(screen.height));
+    await page.setViewportSize({ height: KEYBOARD_LEAVES, width: screen.width });
+    await expect
+      .poll(async () => {
+        const layout = await liveViewLayout(page);
+        return { bottom: layout.viewBottom, top: layout.viewTop };
+      })
+      .toEqual({ bottom: KEYBOARD_LEAVES, top: 0 });
+    await box.blur();
+    await page.setViewportSize(screen);
+    await expectKeyboardDown(page);
+
+    // iOS Safari shrinks only the visual viewport, and pans it down the page to show a low box:
+    // here as far as it goes, so the visual viewport ends at the page's bottom edge.
+    for (const { name, offsetTop } of [
+      { name: "ios-keyboard", offsetTop: 0 },
+      { name: "ios-keyboard-panned", offsetTop: screen.height - KEYBOARD_LEAVES },
+    ]) {
+      await keyboardFollowsFocus(page, KEYBOARD_LEAVES, offsetTop);
+      await scrollThreadTo(page, "bottom");
+      await box.tap();
+      await expectReadableWithKeyboardUp(page, testInfo, name);
+      await lowerKeyboard(page);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+/** What the person writes with the keyboard up, and the same after they bring the keyboard back
+ *  with the caret after "Deploy" and type " now". */
+const DRAFT = "Deploy once the tests pass";
+const DRAFT_GONE_ON = "Deploy now once the tests pass";
+
+// The keyboard covers half a phone's screen. The person puts it away to read the conversation
+// without losing what they are writing, brings it back to go on writing, uses the view's other
+// controls with one tap, and sends with one tap.
+test("on a phone the live view puts the keyboard away and brings it back with the draft and the caret, and one tap on Send sends @phone @phone-only", async ({
+  browser,
+}, testInfo) => {
+  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a03" };
+  await setLiveSessions([planner, phone]);
+  await publishAgentStreamFrame(phone.session_id, longReplay(phone.session_id), "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${phone.session_id}/live`);
+    await expect(page.getByText("Turn 39:")).toBeVisible();
+    await keyboardFollowsFocus(page, KEYBOARD_LEAVES);
+    const box = frontLiveView(page).getByTestId("agent-composer").locator("textarea");
+    await box.tap();
+    await box.fill(DRAFT);
+    const keyboardUp = await liveViewLayout(page);
+
+    // The control beside Send puts the keyboard away with the caret after "Deploy". The box loses
+    // its focus, which is what closes a phone's keyboard, and holds the draft. The conversation
+    // has the screen again: the view ends one gutter above the screen's bottom, the row under the
+    // message box is back, and the thread is taller than with the keyboard up.
+    await box.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(6, 6));
+    const hide = frontLiveView(page).getByRole("button", { name: "Hide keyboard" });
+    await expect(hide).toBeVisible();
+    await hide.tap();
+    await expect(box).not.toBeFocused();
+    await expect(box).toHaveValue(DRAFT);
+    await expectKeyboardDown(page);
+    await expect(frontLiveView(page).getByTestId("agent-composer-footer")).toBeVisible();
+    expect((await liveViewLayout(page)).threadClientHeight).toBeGreaterThan(
+      keyboardUp.threadClientHeight
+    );
+    await attachScreen(page, testInfo, "keyboard-put-away");
+
+    // The same control brings it back: the box has the focus and the draft, and the caret is
+    // where it was, so what the person types next goes there.
+    await frontLiveView(page).getByRole("button", { name: "Show keyboard" }).tap();
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(DRAFT);
+    expect(
+      await box.evaluate((input: HTMLTextAreaElement) => [input.selectionStart, input.selectionEnd])
+    ).toEqual([6, 6]);
+    await page.keyboard.type(" now");
+    await expect(box).toHaveValue(DRAFT_GONE_ON);
+    try {
+      await expectNewestTurnWholeOnScreen(page);
+    } finally {
+      await attachScreen(page, testInfo, "keyboard-back");
+    }
+
+    // A tap on the conversation puts it away too, and a tap on the box brings it back.
+    await frontLiveView(page).getByText("Turn 39:").tap();
+    await expect(box).not.toBeFocused();
+    await expect(box).toHaveValue(DRAFT_GONE_ON);
+    await expectKeyboardDown(page);
+    await box.tap();
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue(DRAFT_GONE_ON);
+    await expectNewestTurnWholeOnScreen(page);
+
+    // With the keyboard up and the reader scrolled back, one tap on Jump to latest takes the
+    // thread to its live end.
+    await scrollThreadTo(page, 0);
+    await frontLiveView(page).getByTestId("jump-to-latest").tap();
+    await expect
+      .poll(async () => {
+        const layout = await liveViewLayout(page);
+        return layout.threadScrollHeight - layout.threadScrollTop - layout.threadClientHeight;
+      })
+      .toBeLessThanOrEqual(1);
+
+    // With the keyboard up, one tap on Send sends the message.
+    await box.tap();
+    await expect(box).toBeFocused();
+    await frontLiveView(page).getByRole("button", { name: "Send" }).tap();
+    await expect
+      .poll(async () => (await getSentMessages()).map((sent) => sent.message))
+      .toContain(DRAFT_GONE_ON);
+    await expect(box).toHaveValue("");
   } finally {
     await context.close();
   }
@@ -1777,10 +2042,11 @@ test("sending a message from the live view while scrolled back takes the reader 
     await page.getByRole("button", { name: "Send" }).click();
     refuse();
     await expect(page.getByTestId("agent-send-error")).toBeVisible();
-    // A refused message is not lost: it is held on screen, with Retry, to send again.
-    await expect(page.getByTestId("agent-send-held")).toContainText(
-      "Your message: “and this one is refused”"
-    );
+    // A refused message is not lost: it is held on screen, named as the reader's, with Retry, to
+    // send again.
+    const held = page.getByTestId("agent-send-held");
+    await expect(held).toContainText("Your message");
+    await expect(held.locator(".dispatch-markdown")).toHaveText("and this one is refused");
     expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
   } finally {
     await context.close();

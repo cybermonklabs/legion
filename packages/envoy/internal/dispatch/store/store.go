@@ -18,15 +18,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // Store is the shared Dispatch database handle.
 type Store struct {
 	Pool *Pool
+	// TextVersionsReachMargin is the margin TextVersionsReach computes the keyword table's reach
+	// with (ComputeTextVersionsReach). Zero, as Open leaves it, is 1 s (textVersionsReachMargin);
+	// no deployment sets it. A test sets a shorter one, on its store and on the fill it compares
+	// that store's reach with, so its waits on the database's clock pass the margin sooner.
+	TextVersionsReachMargin time.Duration
+	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
+	// once its statement has returned and before its version is recorded, and its error fails
+	// that migration. Only a test sets it: the runner closes that connection before Migrate
+	// returns, so this is the one place the session that applied the statement can be asked
+	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
+	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 }
 
-// Every file in migrations, so pgmigrate.Load judges each one; pgmigratetest.CheckEmbedsEveryFile
-// states why the pattern is all:migrations and holds the tree to it.
+// Every file in migrations, so the store's tests judge each one with pgmigrate.Load
+// (TestTheEmbeddedMigrationsPassEveryCheckLoadMakes) and a start reads each one with
+// pgmigrate.LoadBuilt; pgmigratetest.CheckEmbedsEveryFile states why the pattern is all:migrations
+// and holds the tree to it.
 //
 //go:embed all:migrations
 var migrationFiles embed.FS
@@ -41,11 +55,25 @@ var migrationFiles embed.FS
 // override them, deliberately and per pool (Pool.separate).
 const poolSizeParam = "pool_max_conns"
 
+// DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
+const DSNSetting = "DATABASE_URL"
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
-// string that names its database. Every connection it opens scans timestamptz in UTC
-// (scanTimestampsInUTC), as do the pools Pool.separate copies from its configuration.
+// string that names its database. Its pool is PoolConfig's, so every connection it opens scans
+// timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
+// does; each also adds each statement and each wait for a connection a request makes to that
+// request's access-log line (requestTimer), and gives back a large statement's encoded arguments
+// when it returns to its pool (argumentReleaser). The pools Pool.separate copies from its
+// configuration do all four. A URL holding an "@" after its user part, where a password holding
+// an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
+// (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
+// URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
+// since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
+		return nil, err
+	}
 	declared, err := declaresPoolSize(databaseURL)
 	if err != nil {
 		return nil, err
@@ -55,21 +83,78 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
 			poolSizeParam, sharedPoolSize)
 	}
-	config, err := pgxpool.ParseConfig(databaseURL)
+	config, err := PoolConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse Postgres URL: %w", err)
+		return nil, err
 	}
 	config.MaxConns = sharedPoolSize
-	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("open Postgres pool: %w", err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("ping Postgres: %w", err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	return &Store{Pool: NewPool(pool)}, nil
+}
+
+// sessionSettings are the server settings every connection Dispatch opens on its database sends in
+// its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
+// among them, and so every pool Pool.separate copies from its configuration and every connection
+// opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
+// the test helpers' pools), and every connection opened from ConnConfig (Census, CheckVersions,
+// the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
+// the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
+// keep it, and it replaces whatever the connection string sets for the same name.
+//
+// jit = off. A server built with LLVM JIT (pg_jit_available(); the official postgres image and the
+// pgdg packages are) compiles a statement, again at each execution, when the planner's estimate of
+// its cost passes jit_above_cost (100,000 by default), and inlines and optimizes the code as well
+// past jit_inline_above_cost and jit_optimize_above_cost (500,000). That pays off for a long
+// analytic scan. Dispatch's statements read a few rows through indexes, but the planner prices
+// some of them far above what they read: a recursive walk is estimated at many times its rows, and
+// each arm of a union adds its estimate. Such a statement passes the thresholds and spends every
+// execution compiling a plan that then runs in milliseconds. On a test server with JIT, the pull
+// request attribution pass's statement (delivery's attribution.go) compiled about 380 functions at
+// each execution and took 0.13 to 0.28 s with its expressions compiled, 2.8 to 5 s inlined and
+// optimized as well; the thread read in api/messages.go spent 780 ms compiling and 3 ms running on
+// production's own data. A statement that does read widely sets its own plan settings in its
+// transaction (embedqueue's coverageSettings).
+var sessionSettings = map[string]string{"jit": "off"}
+
+// applySessionSettings sets sessionSettings on config, over any value its connection string gave.
+func applySessionSettings(config *pgx.ConnConfig) {
+	for name, value := range sessionSettings {
+		config.RuntimeParams[name] = value
+	}
+}
+
+// PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
+// builds its own before it sizes it: every connection scans timestamptz in UTC
+// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
+// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	config.AfterConnect = scanTimestampsInUTC
+	applySessionSettings(config.ConnConfig)
+	return config, nil
+}
+
+// ConnConfig is the configuration of one connection of its own on the Dispatch database
+// databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
+// connection that is not opened from a Store's Pool.Config, as Census's and CheckVersions' are.
+func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
+	config, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	applySessionSettings(config)
+	return config, nil
 }
 
 // scanTimestampsInUTC makes every timestamptz a connection scans come back in UTC, whatever zone
@@ -116,7 +201,7 @@ func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
 func declaresPoolSize(databaseURL string) (bool, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return false, fmt.Errorf("parse Postgres URL: %w", err)
+		return false, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	_, declared := config.RuntimeParams[poolSizeParam]
 	return declared, nil
@@ -125,29 +210,80 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // Migrate applies embedded migrations in version order. Unmarked files commit with their
 // version record in one transaction; marked concurrent indexes run outside a transaction under
 // the same advisory key until their version is recorded. Every wait for that key polls, for the
-// reason lockMigrations gives. It refuses a set pgmigrate.Load refuses before touching the
+// reason lockMigrations gives. It refuses a set pgmigrate.LoadBuilt refuses before touching the
 // database, refuses a database whose schema_migrations records a version under another file's
 // identity before applying anything (prepareVersionTable), and bounds every migration's lock
-// waits by LockTimeout.
+// waits by LockTimeout. A marked migration whose statement is not one idempotent concurrent index
+// build is refused at its turn, after the pending migrations before it have been applied
+// (pgmigrate.LoadBuilt says why the start reads the set that way).
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
+}
+
+// MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves
+// the schema a release whose newest migration is version leaves, and a later Migrate applies the
+// rest, as the next release's boot does over that deployment. It refuses a version no embedded
+// migration carries, which names no release. Tests read a store as an earlier release left it
+// through it (cmd/dispatch's supertag node tests).
+func (s *Store) MigrateThrough(ctx context.Context, version int) error {
+	return s.migrateThrough(ctx, migrationFiles, version)
+}
+
+// MigrationText is the whole text of the embedded forward migration numbered version, comments
+// included, as the runner applies it. It refuses a version no embedded forward migration carries,
+// and one that two carry. A caller that names an operator's remedy reads a migration's statement
+// here rather than keeping a second copy of it (graphcensus' refusal without its indexes).
+func MigrationText(version int) (string, error) {
+	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
+	if err != nil {
+		return "", fmt.Errorf("find migration %d: %w", version, err)
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
+	}
+	text, err := migrationFiles.ReadFile(names[0])
+	if err != nil {
+		return "", fmt.Errorf("read migration %d: %w", version, err)
+	}
+	return string(text), nil
 }
 
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "schema_migrations"
 
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
+	return s.migrateThrough(ctx, fsys, math.MaxInt)
+}
+
+func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) error {
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
 	}
-	migrations, err := pgmigrate.Load(fsys, "migrations")
+	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
-	if err := s.prepareVersionTable(ctx, migrations); err != nil {
+	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
+		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
+	}
+	recorded, err := s.prepareVersionTable(ctx, migrations)
+	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
+		if migration.Version > version {
+			break
+		}
+		// The prepare read these as recorded under the key, in the transaction that judged every
+		// row of the table against this whole set, so this runner applies them no second time and
+		// would otherwise only recheck each one (applyMigrationOnce and
+		// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each migration it did not
+		// read as recorded still goes through applyMigration, which judges the table again under
+		// the key before it applies anything, so a version another runner recorded in between is
+		// still found there.
+		if recorded[migration.Version] {
+			continue
+		}
 		if err := s.applyMigration(ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
@@ -331,7 +467,8 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 //
 // It then judges every row before the runner applies anything (pgmigrate.ReconcileRecorded, whose
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
-// with the table, and each is logged once they have (pgmigrate.LogFixes).
+// with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
+// that judgment read as recorded, which the runner applies nothing for (migrateThrough).
 //
 // The callback pins its transaction first (pgmigrate.Pin), as applyMigrationOnce's does, so every
 // statement the runner sends on its version table runs under one set of values:
@@ -341,8 +478,9 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 // transaction back and tries it again, as a migration is tried
 // (pgmigrate.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump or a census
 // holds the table waits it out within that bound rather than fail on its first wait.
-func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) error {
+func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
+	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
 	err := pgmigrate.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		fixes = nil
@@ -367,19 +505,23 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 			}); err != nil {
 				return err
 			}
-			_, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
+			rows, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
 			if err != nil {
 				return pgmigrate.Labelled(versionTable, err)
 			}
 			fixes = reconciled
+			clear(applied)
+			for _, row := range rows {
+				applied[row.Version] = true
+			}
 			return nil
 		})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
-	return nil
+	return applied, nil
 }
 
 // applyMigration applies one migration of migrations, the boot's whole set, trying it again while
@@ -483,6 +625,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	}
 	if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
+	}
+	if s.afterNonTransactionalStatement != nil {
+		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
+			return err
+		}
 	}
 	return pgmigrate.Record(ctx, conn, versionTable, migration)
 }

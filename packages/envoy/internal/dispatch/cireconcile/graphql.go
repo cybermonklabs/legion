@@ -18,7 +18,7 @@ import (
 const (
 	// pullsPerQuery is the open pull requests one query reads. Twenty heads, each with up to
 	// thirty check suites and sixty check runs in each of them, is the page size that keeps one
-	// answer inside githubapp's 1 MiB response limit for the repositories Dispatch maps: the
+	// answer inside githubapp's 1 MiB response limit for the repositories Dispatch reads: the
 	// largest head Legion has run carries 32 runs over 7 suites, and twenty of those is about
 	// 200 KiB of JSON. A page that does come back past the limit is read over REST instead
 	// (walk.restPage), so the size is a budget rather than a promise.
@@ -35,11 +35,11 @@ const (
 
 	// GraphQLTimePerMinute is the GraphQL processing time the pass allows itself in a minute.
 	// GitHub's secondary rate limit for the GraphQL API is 60 seconds of processing time a
-	// minute for the whole App, and this pass is not the only query the App pays for: the
-	// delivery reconcile's merged-pull-request search runs on the same budget. The pass waits
-	// after each query so its own queries never take more than this of any minute
-	// (graphQLWait).
-	GraphQLTimePerMinute = 45 * time.Second
+	// minute for the whole App, and this pass is not the only query the App pays for: the merge
+	// window reconcile takes 20 seconds of it (delivery.WindowGraphQLTimePerMinute), and the
+	// delivery reconcile's merged-pull-request search runs on the 10 left. The pass waits after
+	// each query so its own queries never take more than this of any minute (githubapp.GraphQLWait).
+	GraphQLTimePerMinute = 30 * time.Second
 )
 
 // headsQuery reads one page of a repository's open pull requests with every check suite and
@@ -50,14 +50,16 @@ const (
 // beside its check suites (headsDocument), is what a repository is queried with where it does:
 // there a head read over REST asks for three, its commit statuses the third (readStatuses).
 //
-// Four things in it are load-bearing.
+// Four things in it matter. The first keeps it the REST read's equal; the other three are
+// load-bearing.
 //
-// `filterBy: {checkType: ALL}` is required. GitHub's default for a commit's check runs is
-// LATEST, which answers only the newest run of each name and drops every earlier attempt -- on
-// one measured Legion head, 29 of the 32 runs. Those attempts are exactly what this pass exists
-// to recover: the listener's record holds a run GitHub later re-ran, and a settlement waits on
-// the attempt whose completion webhook never arrived. The REST listing is read with
-// `filter=all` for the same reason (githubapp.Client.CommitCheckRuns).
+// `filterBy: {checkType: ALL}` asks for every attempt of each name, as the REST listing's
+// `filter=all` does (githubapp.Client.CommitCheckRuns), so a head read either way is recorded from
+// the same runs. GitHub's default, LATEST, answers only the newest run of each name -- on one
+// measured Legion head, 3 of its 32 runs. The record keeps the newest run of each name whichever
+// is read (cistore's applyCheckRun), and a run GitHub has not finished is recorded as well
+// (recordRuns), so the newest runs alone would write the same record; a pass that recorded
+// finished runs alone needed the earlier attempts, since the newest might be one it skipped.
 //
 // `commits(last: 1)` is the head commit. A pull request's commits are ordered oldest first, so
 // the last of them is the head GitHub's own REST `head.sha` names, and asking for one keeps the
@@ -282,7 +284,7 @@ type graphQLRun struct {
 //
 // It waits before the query rather than after it, as the REST pace does, so a pass of one query
 // waits for nothing and the time a query takes is paid for before the query that follows it
-// (graphQLWait).
+// (githubapp.GraphQLWait).
 func (r *Reconciler) query(ctx context.Context, repository reconciled, after string, c *counts) (queryPage, error) {
 	r.graphQLPace(ctx, c)
 	variables := map[string]any{"owner": repository.owner, "name": repository.repo}
@@ -293,9 +295,10 @@ func (r *Reconciler) query(ctx context.Context, repository reconciled, after str
 	if repository.statuses {
 		document = headsQueryWithStatuses
 	}
-	started := time.Now()
+	clk := r.deadlineClock()
+	started := clk.Now()
 	body, status, _, err := r.GitHub.GraphQL(ctx, repository.token, document, variables)
-	c.graphQLTook = time.Since(started)
+	c.graphQLTook = clk.Now().Sub(started)
 	c.queries++
 	if err != nil {
 		return queryPage{}, err
@@ -678,10 +681,10 @@ func errorText(errors []graphQLError) string {
 
 // graphQLPace waits for what the query before it in this pass took, so the pass's queries never
 // take more than GraphQLTimePerMinute of a minute: a query of d seconds is followed by a wait of
-// d*(60-45)/45, which leaves GitHub processing the pass's queries for 45 seconds of every 60.
-// A pass of 16 repositories measured 53 queries and 178 seconds of GitHub's own time, so the
-// waits this leaves add about a minute to a pass and keep it well inside GitHub's own 60
-// seconds a minute.
+// d*(60-30)/30 (githubapp.GraphQLWait), which leaves GitHub processing the pass's queries for 30
+// seconds of every 60. A pass of 16 repositories measured 53 queries and 178 seconds of GitHub's
+// own time, so the waits this leaves add about three minutes to such a pass; one that reaches its
+// bound leaves the rest of its cycle to the next pass (cmd/dispatch/README.md, "CI reconcile").
 //
 // It waits before a query rather than after it, as Reconciler.pace does, so the pass's last
 // query is not followed by a wait that buys nothing and a pass of one query is as quick as that
@@ -693,16 +696,5 @@ func (r *Reconciler) graphQLPace(ctx context.Context, c *counts) {
 	if c.graphQLTook <= 0 {
 		return
 	}
-	timer := time.NewTimer(graphQLWait(c.graphQLTook))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
-
-// graphQLWait is the pause one query of took earns: the time outside the budget, shared out in
-// the same proportion the budget shares out the minute.
-func graphQLWait(took time.Duration) time.Duration {
-	return took * (time.Minute - GraphQLTimePerMinute) / GraphQLTimePerMinute
+	r.waitForPace(ctx, githubapp.GraphQLWait(c.graphQLTook, GraphQLTimePerMinute))
 }

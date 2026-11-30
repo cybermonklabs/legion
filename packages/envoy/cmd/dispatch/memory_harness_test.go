@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -37,6 +39,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The real-process harness the memory tests (memory_test.go) drive Dispatch through: a test
@@ -44,6 +48,19 @@ import (
 // server's resident memory read from /proc, and requests over HTTP and the document websocket.
 // Both files build only under the `memory` tag, which the dispatch-memory CI job sets: their rows
 // run past go test's default deadline, so the unit run of every Go package leaves them out.
+//
+// The tests run at the same time (t.Parallel), each on a database of its own (newMemoryHarness).
+// What a test measures is one server process's own memory - its resident peak above its own idle
+// (peakAboveIdle) or the heap its own collector found live (liveHeapAboveIdle) - which other
+// processes do not move while the machine has memory to spare: the most any test reads is about
+// 400 MiB above a server's idle (TestColdReadCacheEvictionPlateaus), four servers at once on a
+// 16 GB runner. One after another, the suite kept 0.92 of 4 CPUs busy on average (2,461 CPU
+// seconds over 2,675 s, the whole suite pinned to 4 CPUs of a dev box). The two tests that
+// measure this test process's own allocations (TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound
+// and TestTableRowsOfSpannedTablesShareOneSpanBudget) do not call t.Parallel, so go test runs
+// them before any parallel test starts. At most testlimits.MaxProcessesAtOnce servers run at once
+// (dispatchSlots), the count the lane's Postgres is sized for, and a test that runs two at once
+// reserves both before its first start (dispatchSlots.reserve).
 
 const memoryTestToken = "memory-test-token"
 
@@ -89,26 +106,24 @@ func (h *memoryHarness) waitForSettlement(t *testing.T, upload uploadResult) {
 	}
 }
 
-// waitForSettled waits until a document has settled every write it has had: the settlement that
-// has read every update deletes the document's doc_settlements_pending row as it commits.
+// waitForSettled waits, through the shared wait, until a document has settled every write it has
+// had: the settlement that has read every update deletes the document's doc_settlements_pending
+// row as it commits. Its reading is when that row was marked, while it is there.
 func (h *memoryHarness) waitForSettled(t *testing.T, artifactID string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		var owed bool
-		if err := h.database.Pool.QueryRow(context.Background(),
-			`select exists(select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
-		).Scan(&owed); err != nil {
+	reading := testwait.Context(t)
+	testwait.Until(t, fmt.Sprintf("document %s to settle every write it has had (its doc_settlements_pending row gone)", artifactID), func() (string, bool) {
+		var markedAt *time.Time
+		if err := h.database.Pool.QueryRow(reading,
+			`select max(marked_at) from doc_settlements_pending where artifact_id = $1`, artifactID,
+		).Scan(&markedAt); err != nil {
 			t.Fatalf("read the document's pending settlement: %v", err)
 		}
-		if !owed {
-			return
+		if markedAt != nil {
+			return "its settlement pending since " + markedAt.Format(time.RFC3339Nano), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("document %s never settled", artifactID)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return "no settlement pending", true
+	})
 }
 
 // memoryTestCollectEnv makes a memory test's server collect its heap each time it is sent SIGUSR1
@@ -166,13 +181,15 @@ func collectOnSignal() {
 
 // start starts a Dispatch server on a loopback port the kernel chose and the test holds from that
 // moment, which the server inherits as DISPATCH_LISTEN_FD and serves on, so no other program can
-// take the port before it serves.
+// take the port before it serves. It takes the server's slot before the drain, so what the drain
+// leaves owed is what the server meets.
 func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	t.Helper()
+	releaseSlot := dispatchSlots.take(t)
 	held := cmdtest.HoldPort(t)
 	port := strconv.Itoa(held.Port)
 	h.drainBeforeStart(t, port)
-	command := exec.Command(os.Args[0])
+	command := exec.Command(dispatchCopy(t))
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + t.TempDir(),
@@ -202,48 +219,44 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	held.Pass(command, "DISPATCH_LISTEN_FD")
 	// This server is a Dispatch process like any other a test starts, so the connection guard
 	// counts it, and releases it before exited closes, so a test that sees the exit sees the
-	// count fall (requireConnectionCeiling, cmdtest.StartThen). StartThen closes the test's copy
-	// of the held socket once the server has started, so the server releases the port when it
-	// exits.
+	// count fall (requireConnectionCeiling, cmdtest.StartThen); its slot goes back with it.
+	// StartThen closes the test's copy of the held socket once the server has started, so the
+	// server releases the port when it exits.
 	releaseConnections := requireConnectionCeiling(t, h.database.Pool.Config().ConnString())
-	process := cmdtest.StartThen(t, "the Dispatch server", command, releaseConnections)
+	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
+		releaseConnections()
+		releaseSlot()
+	})
 	server := &memoryServer{command: command, base: "http://127.0.0.1:" + port, output: process.Output, exited: process.Exited, database: h.database}
 	// Registered after StartThen's own cleanup, so it runs first: the server is stopped with
 	// SIGTERM as a deploy stops it, and StartThen's kill finds it gone.
 	t.Cleanup(func() { server.stop(t) })
-	deadline := time.Now().Add(time.Minute)
-	// The kernel queues a request on the held socket until the server serves it, so each one is
-	// bounded by the start's own deadline.
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	for {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.base+"/healthz", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if response, err := http.DefaultClient.Do(request); err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
-			}
-		}
+	// The kernel queues a request on the held socket until the server serves it, so each one
+	// carries the shared wait's context, which ends where the wait gives up.
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the Dispatch server to answer /healthz with 200", func() (string, bool) {
 		select {
 		case <-server.exited:
 			t.Fatalf("the Dispatch server exited while starting:\n%s", server.outputTail())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the Dispatch server did not answer /healthz:\n%s", server.outputTail())
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.base+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return fmt.Sprintf("GET /healthz: %v; the server's output ends:\n%s", err, server.outputTail()), false
+		}
+		_ = response.Body.Close()
+		return fmt.Sprintf("GET /healthz: %d; the server's output ends:\n%s", response.StatusCode, server.outputTail()), response.StatusCode == http.StatusOK
+	})
 	// The idle is read after a collection that gives the heap's free memory back to the system.
-	// Every boot compiles the pg_query WebAssembly module its migrations parse with
-	// (pgmigrate.Load, wazero), which holds about 220 MiB of the heap until it is done, and whether
-	// a collection frees that before /healthz answers is the luck of where the boot's collections
-	// fall: read at once, the idle was about 90 MiB on one server and about 330 MiB on the next,
-	// and a request then reused the dead pages, so its peak above idle read up to about 240 MiB
-	// low, and below zero (INFRA-3904).
+	// Whether a collection had freed what a boot left dead before /healthz answered was the luck of
+	// where the boot's collections fell: read at once, the idle was about 90 MiB on one server and
+	// about 330 MiB on the next, and a request then reused the dead pages, so its peak above idle
+	// read up to about 240 MiB low, and below zero (INFRA-3904). Most of that dead heap was the
+	// migrations' libpg_query parse, which a start no longer runs (pgmigrate.LoadBuilt).
 	server.collect(t)
 	server.idle = server.resident(t, "VmRSS")
 	return server
@@ -307,10 +320,10 @@ func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
 		return
 	}
 	// One service for both pieces of work, shut down before the server starts, so neither its
-	// compaction queue nor a lease of its own outlives this step. ServerURL is the port the test
-	// already holds, the one refs.ReindexOwed hands text.ExtractAt, so the index this writes
-	// is the index the server would have written.
-	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), ServerURL: "http://127.0.0.1:" + port})
+	// compaction queue nor a lease of its own outlives this step. Its one origin is the server's,
+	// at the port the test already holds, the origins refs.ReindexOwed hands text.ExtractAt, so the
+	// index this writes is the index the server would have written.
+	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins("http://127.0.0.1:" + port)})
 	defer service.Shutdown(context.Background())
 	if owed.settlements > 0 {
 		h.settleOwed(t, service)
@@ -479,6 +492,9 @@ func (h *memoryHarness) owedDocumentNames(t *testing.T) []string {
 	return names
 }
 
+// stop stops the server with SIGTERM, as a deploy does, and waits through the shared wait for it to
+// exit: what its graceful stop writes (a compaction, history_memory_test.go) is read after it, and
+// StartThen's cleanup kill stays the last resort.
 func (p *memoryServer) stop(t *testing.T) {
 	t.Helper()
 	select {
@@ -487,12 +503,7 @@ func (p *memoryServer) stop(t *testing.T) {
 	default:
 	}
 	_ = p.command.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-p.exited:
-	case <-time.After(30 * time.Second):
-		_ = p.command.Process.Kill()
-		<-p.exited
-	}
+	testwait.Receive(t, "the Dispatch server to exit on SIGTERM", p.exited)
 }
 
 // collect asks the server for a collection (collectOnSignal), waits until the server has reported
@@ -504,8 +515,11 @@ func (p *memoryServer) collect(t *testing.T) (collection, int) {
 	if err := p.command.Process.Signal(syscall.SIGUSR1); err != nil {
 		t.Fatalf("ask the server for a collection: %v\n%s", err, p.outputTail())
 	}
-	deadline := time.Now().Add(time.Minute)
-	for {
+	var (
+		reported collection
+		end      int
+	)
+	testwait.Until(t, "the server to report the collection it was asked for (is "+memoryTestCollectEnv+"=1 set?)", func() (string, bool) {
 		logged := p.outputFrom(offset)
 		if at := collectedLine.FindStringSubmatchIndex(logged); at != nil {
 			number, err := strconv.Atoi(logged[at[2]:at[3]])
@@ -516,18 +530,17 @@ func (p *memoryServer) collect(t *testing.T) (collection, int) {
 			if err != nil {
 				t.Fatalf("read the collection's live heap %q: %v", logged[at[4]:at[5]], err)
 			}
-			return collection{number: number, live: live}, offset + at[1]
+			reported, end = collection{number: number, live: live}, offset+at[1]
+			return logged[at[0]:at[1]], true
 		}
 		select {
 		case <-p.exited:
 			t.Fatalf("the server exited before it reported the collection it was asked for:\n%s", p.outputTail())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server did not report the collection it was asked for within a minute: is %s=1 set?\n%s", memoryTestCollectEnv, p.outputTail())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return "what the server wrote since the ask: " + tailOf(logged), false
+	})
+	return reported, end
 }
 
 // resident is the server's resident memory in bytes, VmRSS now or VmHWM its peak.
@@ -812,9 +825,11 @@ func requireAnswered(t *testing.T, upload uploadResult) {
 }
 
 // loadOverWebsocket opens the document's room as a browser does - it connects and asks for the
-// whole document - and closes once the room has sent it.
+// whole document - closes once the room has sent it, and returns once the server has ended the
+// socket, the settlement attempt its departure makes included.
 func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 	t.Helper()
+	written := p.output.Len()
 	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	connection, answer, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {"alice"}})
 	if err != nil {
@@ -828,8 +843,11 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 	if err := connection.WriteMessage(gws.BinaryMessage, append(frame, ygsync.EncodeSyncStep1(crdt.New())...)); err != nil {
 		t.Fatalf("ask the room for the document: %v", err)
 	}
-	if err := connection.SetReadDeadline(time.Now().Add(2 * time.Minute)); err != nil {
-		t.Fatalf("set the read deadline: %v", err)
+	// The room's answer is read under the shared wait's give-up, which is every wait's one bound.
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		if err := connection.SetReadDeadline(deadline); err != nil {
+			t.Fatalf("set the read deadline: %v", err)
+		}
 	}
 	for {
 		_, message, err := connection.ReadMessage()
@@ -850,16 +868,52 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 	if err := connection.Close(); err != nil {
 		t.Fatalf("close the connection: %v", err)
 	}
-	// The room's last peer leaving runs its settlement; give it the time a settlement of the
-	// heaviest admitted document takes here, so the peak counts it.
-	time.Sleep(3 * time.Second)
+	// The room's last peer leaving runs the settlement it owes on the socket's own handler: ygo's
+	// ServeHTTP runs the departure (handleDisconnect, which calls OnLastPeer, the service's
+	// settleLastPeer, and waits for it) before it returns, and the access log writes the request's
+	// line once the handler has returned (accesslog.Handler). So the socket's line is the moment
+	// the departure, and the settlement attempt it made, have ended, and the peak read after it
+	// counts them. A settlement whose timer fired before the departure, or one that attempt arms
+	// again, runs on its own and can end after the line; this load sends no update, and the
+	// server it meets started owing nothing (drainBeforeStart), so it leaves neither.
+	// A fixed 3 s stood here before, which counted no settlement that ran past it: across nine
+	// cold loads of heavy documents the server spent at most 40 ms of CPU in those 3 s.
+	p.waitForRequestLine(t, written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
+}
+
+// waitForRequestLine waits until the server's output past offset holds the access log line of a
+// request whose line carries every one of fields, and fails the test if the server exits first.
+// The shared wait (testwait.Until) is its one bound, and a give-up prints the last 4,000 bytes the
+// server wrote past offset.
+func (p *memoryServer) waitForRequestLine(t *testing.T, offset int, fields ...string) {
+	t.Helper()
+	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
+	testwait.Until(t, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool) {
+		logged := p.outputFrom(offset)
+		for line := range strings.Lines(logged) {
+			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
+				return line, true
+			}
+		}
+		select {
+		case <-p.exited:
+			t.Fatalf("the server exited before it logged the request %q:\n%s", fields, p.outputTail())
+		default:
+		}
+		return "what the server wrote since the request began: " + tailOf(logged), false
+	})
 }
 
 // outputTail is the last 4,000 bytes the server has written, for a failure to show.
 func (p *memoryServer) outputTail() string {
-	output := p.output.String()
+	return tailOf(p.output.String())
+}
+
+// tailOf is the last 4,000 bytes of output, as outputTail and the waits on the server's output show
+// it.
+func tailOf(output string) string {
 	if len(output) > 4000 {
-		output = output[len(output)-4000:]
+		return output[len(output)-4000:]
 	}
 	return output
 }
@@ -913,7 +967,9 @@ func (h *memoryHarness) coldReads(t *testing.T, name, artifactID string) {
 }
 
 // coldTextReads reads a document's text readers times at once, failing unless every read answers
-// 200. Its caller measures the fresh server's peak around it.
+// 200. Its caller measures the fresh server's peak around it. Each read carries trySend's
+// 20-minute client timeout, which can outlast the test binary's deadline, so the join on them goes
+// through the shared wait (testwait.Returns), which is their bound.
 func (p *memoryServer) coldTextReads(t *testing.T, artifactID string, readers int) {
 	t.Helper()
 	failures := make([]error, readers)
@@ -927,7 +983,7 @@ func (p *memoryServer) coldTextReads(t *testing.T, artifactID string, readers in
 			failures[index] = err
 		})
 	}
-	group.Wait()
+	testwait.Returns(t, fmt.Sprintf("the %d cold text reads at once to return", readers), group.Wait)
 	if err := errors.Join(failures...); err != nil {
 		t.Fatal(err)
 	}
@@ -952,8 +1008,8 @@ func (h *memoryHarness) coldEdit(t *testing.T, name, artifactID string, edit map
 // the issue's spec, in that order, once it has indexed every one.
 func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []string {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	var ids []string
+	testwait.Until(t, fmt.Sprintf("settlement to index the %d asks of %s's spec", count, issueKey), func() (string, bool) {
 		answer := p.send(t, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?state=all", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 		var asks []struct {
 			ID      string  `json:"id"`
@@ -968,20 +1024,15 @@ func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []str
 				byBlock[*ask.BlockID] = ask.ID
 			}
 		}
-		ids := make([]string, 0, count)
+		ids = make([]string, 0, count)
 		for index := range count {
 			if id, found := byBlock[fmt.Sprintf("ask-%d", index)]; found {
 				ids = append(ids, id)
 			}
 		}
-		if len(ids) == count {
-			return ids
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("settlement indexed %d of the spec's %d asks", len(ids), count)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return fmt.Sprintf("settlement indexed %d of the spec's %d asks", len(ids), count), len(ids) == count
+	})
+	return ids
 }
 
 // createdIssue is an issue a memory test created, and its primary document.

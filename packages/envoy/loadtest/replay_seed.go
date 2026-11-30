@@ -28,6 +28,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/oauthrefusal"
 )
 
 // replayIDsDDL is the logged-to-local id map a seed writes as it goes and a resumed seed reads,
@@ -110,7 +112,7 @@ func runReplaySeed(args []string) error {
 	if err := checkStack(ctx, ep); err != nil {
 		return err
 	}
-	pool, err := pgxpool.New(ctx, pgURL)
+	pool, err := workerPool(ctx, pgURL, *workers)
 	if err != nil {
 		return err
 	}
@@ -118,7 +120,7 @@ func runReplaySeed(args []string) error {
 	s := &replaySeeder{
 		b: b, api: newAPI(ep.dispatch, ep.token, *workers*2+2), pool: pool, rngSeed: *rngSeed,
 		dispatchPID: ep.pids["dispatch"], workers: *workers,
-		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(),
+		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(), pause: time.Sleep,
 		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
 	}
 	if *opsLog != "" {
@@ -138,7 +140,8 @@ func runReplaySeed(args []string) error {
 func withDatabase(pgURL, db string) (string, error) {
 	u, err := url.Parse(pgURL)
 	if err != nil {
-		return "", fmt.Errorf("postgres url: %w", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		return "", errors.New("postgres url: does not parse")
 	}
 	u.Path = "/" + db
 	return u.String(), nil
@@ -154,6 +157,9 @@ type replaySeeder struct {
 	workers     int
 	lg          *log.Logger
 	start       time.Time
+	// pause waits out write's backoff before it tries a transient answer again: time.Sleep, which
+	// runReplaySeed sets.
+	pause func(time.Duration)
 
 	mu      sync.Mutex
 	ops     *csv.Writer
@@ -332,11 +338,12 @@ type seedWrite struct {
 	ok       []int
 }
 
-// write sends one write, retrying a transport error, 429 or 5xx with backoff, and records it in the
-// counts and the ops log. A 2xx or a status in ok returns the body; any other status is a
-// *seedError. A write the seed's context ended returns that context's error alone: its cause is
-// the error another issue's write failed with (errgroup), and wrapped here it would read as this
-// write's own refusal (anchored would take another write's 413 for its quote's).
+// write sends one write, retrying a transport error or an outage status (a 408, a 429, a 5xx) with
+// backoff, waited out with pause, and records it in the counts and the ops log. A 2xx or a status
+// in ok returns the body; any other status is a *seedError. A write the seed's context ended
+// returns that context's error alone: its cause is the error another issue's write failed with
+// (errgroup), and wrapped here it would read as this write's own refusal (anchored would take
+// another write's 413 for its quote's).
 func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) {
 	backoff := 250 * time.Millisecond
 	for attempt := 0; ; attempt++ {
@@ -345,7 +352,7 @@ func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) 
 		after := s.ticks()
 		if res.transient() && attempt < 10 && ctx.Err() == nil {
 			s.lg.Printf("%s %s: transient status %d (%v); retrying in %s", sw.step, sw.logged, res.status, errClass(res.err), backoff)
-			time.Sleep(backoff)
+			s.pause(backoff)
 			backoff = min(2*backoff, 8*time.Second)
 			continue
 		}
@@ -751,11 +758,14 @@ func (s *replaySeeder) adoptUnmapped(ctx context.Context, kind, query string, ar
 	return "", nil
 }
 
+// ensureFile maps a recorded file or image to its local artifact: one a killed seed already made
+// under the name the replay sends it as (replayFileName), else the one its upload makes now.
 func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArtifact) error {
 	if _, ok := s.ids.get(idArtifact, a.ID); ok {
 		return nil
 	}
-	local, err := s.adoptArtifact(ctx, key, a.Name)
+	name := replayFileName(a.Name)
+	local, err := s.adoptArtifact(ctx, key, name)
 	if err != nil {
 		return err
 	}
@@ -769,7 +779,7 @@ func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArti
 		}
 		// The upload form is built in one place (multipartFile): the boundary is the replay's,
 		// derived from the rng seed and the logged id, and the parts are the same bytes.
-		ct, body, err := multipartFile(s.rngSeed, &replayFile{Name: a.Name, MIME: mimeType, Seed: a.ID, Size: *a.Size,
+		ct, body, err := multipartFile(s.rngSeed, &replayFile{Name: name, MIME: mimeType, Seed: a.ID, Size: *a.Size,
 			Actor: sessionActor(replaySeedActorID)})
 		if err != nil {
 			return err
@@ -1284,8 +1294,11 @@ func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueD
 				s.addMark(d.local, 1)
 				return local, s.ids.put(ctx, rowKind, logged, local)
 			}
+			// Only a 4xx that is no outage refuses the quote (oauthrefusal.Refuses): an outage
+			// status (a 408 or a 429, past write's retries) says nothing of the quote, so the seed
+			// stops on it rather than anchoring the item on another sentence.
 			var se *seedError
-			if !errors.As(err, &se) || se.status/100 != 4 {
+			if !errors.As(err, &se) || !oauthrefusal.Refuses(se.status) {
 				return "", err
 			}
 			s.lg.Printf("%s %s: quote refused (branch %s, status %d code %q)", kind, logged, choice.Branch, se.status, se.code)

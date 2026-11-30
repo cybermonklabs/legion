@@ -18,6 +18,7 @@ type rankedIssue struct {
 }
 
 func TestPatchIssueRankPlacesCardBetweenProjectNeighbors(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	for _, project := range []string{"TEST", "OTHER"} {
 		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -94,6 +95,7 @@ func TestPatchIssueRankPlacesCardBetweenProjectNeighbors(t *testing.T) {
 }
 
 func TestPatchIssueRankAllocatesDistinctRanksForSequentialMovesIntoSameGap(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -143,6 +145,7 @@ func TestPatchIssueRankAllocatesDistinctRanksForSequentialMovesIntoSameGap(t *te
 }
 
 func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -208,6 +211,7 @@ func TestPatchIssueRankSerializesConcurrentMovesIntoSameGap(t *testing.T) {
 }
 
 func TestCreateIssueWaitsForProjectRankAllocationLock(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -241,7 +245,99 @@ func TestCreateIssueWaitsForProjectRankAllocationLock(t *testing.T) {
 	}
 }
 
+// TestNewChildRanksBelowItsParent: a new issue under a parent of its own project takes the rank
+// right after the lowest-ranked issue already under that parent in the project (its whole
+// subtree), or right below the parent when none is, and above the issue that followed, so the
+// board, which is the delivery order, keeps a tree's work together and its children in the order
+// they were made. A parent at the end of the board takes its child at the end, and a child under
+// another project's parent goes after its own project's last issue, as an issue with no parent
+// does.
+func TestNewChildRanksBelowItsParent(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, project := range []string{"TEST", "OTHER"} {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": project, "name": project + " project",
+		}, "alice"); response.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
+		}
+	}
+	create := func(project, title, parent string) rankedIssue {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[rankedIssue](t, response)
+	}
+	parent := create("TEST", "Parent", "")
+	follower := create("TEST", "Follower", "")
+	last := create("TEST", "Last", "")
+
+	child := create("TEST", "Child", parent.Key)
+	if !(parent.Rank < child.Rank && child.Rank < follower.Rank) {
+		t.Fatalf("child rank %q, want between its parent %q and the follower %q", child.Rank, parent.Rank, follower.Rank)
+	}
+	grandchild := create("TEST", "Grandchild", child.Key)
+	if !(child.Rank < grandchild.Rank && grandchild.Rank < follower.Rank) {
+		t.Fatalf("grandchild rank %q, want between its parent %q and the follower %q", grandchild.Rank, child.Rank, follower.Rank)
+	}
+	second := create("TEST", "Second child", parent.Key)
+	if !(grandchild.Rank < second.Rank && second.Rank < follower.Rank) {
+		t.Fatalf("second child rank %q, want between the first child's subtree, last %q, and the follower %q", second.Rank, grandchild.Rank, follower.Rank)
+	}
+	underLast := create("TEST", "Under the last", last.Key)
+	if !(last.Rank < underLast.Rank) {
+		t.Fatalf("child of the last issue rank %q, want after its parent %q", underLast.Rank, last.Rank)
+	}
+
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	issues := decodeBody[[]rankedIssue](t, listed)
+	want := []string{parent.Key, child.Key, grandchild.Key, second.Key, follower.Key, last.Key, underLast.Key}
+	if len(issues) != len(want) {
+		t.Fatalf("listed issues = %#v, want %d rows", issues, len(want))
+	}
+	for index, key := range want {
+		if issues[index].Key != key {
+			t.Fatalf("listed issue %d = %s, want %s (%#v)", index, issues[index].Key, key, issues)
+		}
+	}
+
+	other := create("OTHER", "Other", "")
+	foreign := create("OTHER", "Under TEST's parent", parent.Key)
+	if !(other.Rank < foreign.Rank) {
+		t.Fatalf("child of another project's parent rank %q, want after its own project's last issue %q", foreign.Rank, other.Rank)
+	}
+	afterForeign := create("TEST", "After the foreign child", parent.Key)
+	if !(second.Rank < afterForeign.Rank && afterForeign.Rank < follower.Rank) {
+		t.Fatalf("child after a foreign descendant rank %q, want between the last local descendant %q and follower %q", afterForeign.Rank, second.Rank, follower.Rank)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
+		"rank": map[string]string{"after": afterForeign.Key, "before": follower.Key},
+	}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("move the older child: status=%d body=%s", response.Code, response.Body.String())
+	}
+	child = decodeBody[rankedIssue](t, response)
+	if !(afterForeign.Rank < child.Rank && child.Rank < follower.Rank) {
+		t.Fatalf("moved child rank %q, want between the newest child %q and follower %q", child.Rank, afterForeign.Rank, follower.Rank)
+	}
+	afterMove := create("TEST", "After the moved child", parent.Key)
+	if !(child.Rank < afterMove.Rank && afterMove.Rank < follower.Rank) {
+		t.Fatalf("child after a rank move %q, want between the lowest-ranked descendant %q and follower %q", afterMove.Rank, child.Rank, follower.Rank)
+	}
+}
+
 func TestListIssuesOrdersStatusColumnsThenRank(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -304,6 +400,7 @@ func TestListIssuesOrdersStatusColumnsThenRank(t *testing.T) {
 // (the shape the pre-existing append rule always produced) -- against ranks that already carry
 // a lowercase digit, asserting the project's list order after each move.
 func TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 
 	// This test's whole point is a database whose default collation disagrees with byte order

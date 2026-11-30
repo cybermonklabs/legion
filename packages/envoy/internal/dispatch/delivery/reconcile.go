@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ReconcileInterval is how often reconcile re-imports GitHub facts. The Delivery page's
+// ReconcileInterval is the longest reconcile waits after a pass before it re-imports GitHub facts
+// again: each wait is more than 0.9 of it and at most it (duty.RunJittered). The Delivery page's
 // freshness row promises a missed event appears "by the next five-minute reconcile".
 const ReconcileInterval = 5 * time.Minute
 
@@ -45,26 +46,29 @@ const reconcileOverlap = time.Hour
 // (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
 // architecture.Importer and Intake.
 type Reconcile struct {
-	pool     *store.Pool
-	github   *githubapp.Client
-	events   *events.Broker
-	atStart  bool
-	interval time.Duration
+	pool       *store.Pool
+	github     *githubapp.Client
+	events     *events.Broker
+	attributor *Attributor
+	atStart    bool
+	interval   time.Duration
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
 	// goes through it, and nil records nothing.
 	gitHubReads githubreads.Recorder
 }
 
-// NewReconcile builds a Reconcile.
-func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker) *Reconcile {
-	return &Reconcile{pool: pool, github: github, events: broker}
+// NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
+// attributor, the Attributor of the rename pairs the process read at boot.
+func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
+	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor}
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
 // end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, under
-// the test hooks). The pass takes the lease for the current interval as any tick's does, so a
-// jittered tick inside that interval finds it served. A deployment never sets it: the jitter is
-// what keeps a restart from stampeding GitHub.
+// the test hooks). The pass takes the lease for the period its start falls in, as any tick's does:
+// a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
+// comes within one tick interval of the start, so it can land in that bucket and find it served.
+// A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
 func (r *Reconcile) FirstPassAtStart() *Reconcile {
 	r.atStart = true
 	return r
@@ -87,10 +91,14 @@ func (r *Reconcile) RecordGitHubReads(record githubreads.Recorder) *Reconcile {
 	return r
 }
 
-// tickInterval is how often the loop ticks, ReconcileInterval unless TickEvery shortened it. It
-// is also the lease period one pass takes, and the two must be the same value: duty.Exclusive
-// refuses a pass whose period another pass already served, so a loop ticking every second under
-// five-minute lease periods would run one pass and then be refused for five minutes.
+// tickInterval is the longest the loop waits between two ticks, ReconcileInterval unless TickEvery
+// shortened it: each wait is more than 0.9 of it and at most it (duty.RunJittered). The lease
+// period one pass takes is duty.LeasePeriod of it, shorter than any of those waits, so a lone
+// loop's tick is never refused as a period its own last pass served. A period of the tick interval
+// itself would refuse a tick that came less than an interval after the one before whenever both
+// fell in one bucket. And the period must follow the tick interval: duty.Exclusive refuses a pass
+// whose period another pass already served, so a loop ticking every second under five-minute lease
+// periods would run one pass and then be refused for five minutes.
 func (r *Reconcile) tickInterval() time.Duration {
 	if r.interval > 0 {
 		return r.interval
@@ -108,16 +116,17 @@ func (r *Reconcile) HasApp() bool {
 // requests - so N processes reconciling is N times those calls for one result.
 const deliveryReconcileLease = "delivery-reconcile"
 
-// Run re-imports delivery facts on the interval it ticks on (ReconcileInterval unless TickEvery
-// shortened it) until ctx is cancelled. The first tick is jittered so a restart does not stampede
-// GitHub, and a server without App credentials logs once and stops: no import can be signed.
+// Run re-imports delivery facts about every interval it ticks on (ReconcileInterval unless
+// TickEvery shortened it), and never waits longer than that interval after a pass, until ctx is
+// cancelled. The first tick is jittered so a restart does not stampede GitHub, and a server
+// without App credentials logs once and stops: no import can be signed.
 //
-// Each pass runs under deliveryReconcileLease for one such interval, so one process reconciles
-// per interval however many serve the database: the two tickers are jittered to phases of their
-// own, so the second's tick lands between the first's rather than on it, and finds the interval
-// reconciled. leases is required: unlike StartIntakes, which opens the lease pool itself
-// because it is the boot's error-returning constructor, Run has no error to return, so it takes
-// the pool cmd/dispatch has already opened (and exits at boot without).
+// Each pass runs under deliveryReconcileLease for one period of duty.LeasePeriod of that interval,
+// so one process reconciles per period however many serve the database: the two tickers are
+// jittered to phases of their own, so the second's tick lands between the first's rather than on
+// it, and finds the period reconciled. leases is required: unlike StartIntakes, which opens the
+// lease pool itself because it is the boot's error-returning constructor, Run has no error to
+// return, so it takes the pool cmd/dispatch has already opened (and exits at boot without).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, time.Now())
@@ -131,10 +140,10 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	}, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
 }
 
-// leasedPass runs one reconcile pass under the lease, for the interval this loop ticks on and
-// the tick due at due.
+// leasedPass runs one reconcile pass under the lease, for the tick due at due. Its period is
+// duty.LeasePeriod of the interval this loop ticks on (tickInterval).
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, leases, deliveryReconcileLease, due, r.tickInterval(), r.runOnce)
+	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 // runOnce performs one reconcile pass: the pull-request head refresh, then — where delivery is
@@ -166,12 +175,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // population, the deploy repository, its workflow paths) or run against the deploy repository's
 // own grants.
 //
-// The intake's NATS consumer is gated on the settings for a reason of its own, not for the one
-// above: it binds its durable only once the settings cache holds settings (Intake.Run), and the
-// durable is created with no start policy (deliveryConsumerConfig, so JetStream's DeliverAll), so
-// a first bind in a deployment that never had settings would deliver the stream's whole 72-hour
-// backlog
-// (docs/solutions/envoy/a-fresh-jetstream-consumer-reports-ack-floor-0-so-create-it-at-a-start-sequence-INFRA-594.md).
+// The intake's NATS consumer follows the same split: it binds its durable and writes every
+// `pull_request` envelope's head row whatever the settings say, and hands its delivery-timeline
+// work to the settings (Intake.Run, route). Its first bind starts at the stream's next sequence,
+// so turning the intake on hands it none of the stream's 72-hour retained history
+// (heldDurable.takeOver, takeOverStart).
 //
 // It is the pass the lease runs (leasedPass), so it is one attempt at reading GitHub
 // (githubreads), recorded through RecordGitHubReads' recorder when it ends: the GitHub client
@@ -182,11 +190,12 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // An answer a step takes as data is no failure, and neither are the steps that read no GitHub nor
 // the runs backfills, which never fail the pass (the client still notes what they meet). It is
 // recorded on the context the lease handed the pass, so a pass this process's shutdown cut short
-// records nothing.
+// records nothing. Begin also names the read as the caller kind its calls to GitHub are counted
+// under, for the rate reading.
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
-	ctx, attempt := githubreads.Begin(ctx)
-	defer githubreads.Finish(caller, githubreads.DeliveryReconcile, attempt, r.gitHubReads, nil)
+	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
+	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := time.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	// Where the pass returns before record() below exists, the head pass's failure can only be
@@ -278,7 +287,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The attribution backfill runs last, within its own call budget: it is the one step whose
 	// work can wait a pass, so the timeline's own facts take the rate limit first.
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
-	if changed, err := AttributePullRequests(ctx, r.pool, AttributionResolveBatch); err != nil {
+	if changed, err := r.attributor.AttributePullRequests(ctx, r.pool, AttributionResolveBatch); err != nil {
 		record("attribute stored pull requests", err)
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
@@ -290,6 +299,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		record("record issue.deployed events", err)
 	} else if written > 0 {
 		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
+	}
+	if _, err := RecordProductionDeploys(ctx, r.pool, settings, r.events); err != nil {
+		record("record production deploys", err)
 	}
 
 	if len(failures) > 0 {
@@ -561,29 +573,21 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 	return nil
 }
 
-// reconcilePullRequestHeads re-reads the pull request heads ListStalePullRequestHeads hands it,
-// at most PullRequestHeadBatch of them a pass, the longest unread first: the open rows Dispatch
-// last checked over PullRequestHeadStaleAfter ago, the merged rows credited to nobody that no
-// read has reached, and every merged row a rule older than this build's judged, each of those
-// taken once per rule version (AttributionRuleVersion). A row this pass moves from one issue to
-// another records that move on both issues, through the broker handed to the refresh
-// (UpsertPullRequestHead). GitHub's `pull_request` events carry every head move, so this is
-// the backstop for an event that never arrived — a delivery Dispatch was down for, a
-// repository whose webhook was installed late — and the one way a merge that happened while
-// Dispatch was not listening reaches the head row at all. The
-// merged arm is the backstop for an envelope that arrived but said too little, and for a rule
-// that has changed since: an envelope naming no head repository attributes nobody, only
-// GitHub's own answer, which always names `head.repo`, can attribute that row, and a merged row
-// is the one row no other writer ever revisits before a result at its head stands at no basis
-// for good. A rate limit stops the batch and fails the pass, as every other GitHub step's does;
-// any other per-row failure is logged and leaves the row for the next pass.
+// reconcilePullRequestHeads reads the pull request heads ListStalePullRequestHeads hands it, at
+// most PullRequestHeadBatch of them a pass: the rows a write left unread (UpsertPullRequestHead
+// lists those writes) and the rows a rule older than this build's judged, once per rule version
+// (AttributionRuleVersion). ListStalePullRequestHeads states what reaches a row without this pass
+// and the pass's limits. A row this pass moves from one issue to another records that move on both
+// issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops the
+// batch and fails the pass, as every other GitHub step's does; any other per-row failure is logged
+// and leaves the row for the next pass.
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now)
+	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		err := RefreshPullRequestHead(ctx, r.pool, r.github, r.events, head.Repo, head.Number, now)
+		err := r.attributor.RefreshPullRequestHead(ctx, r.pool, r.github, r.events, head.Repo, head.Number, now)
 		if err == nil {
 			return nil
 		}
@@ -676,11 +680,12 @@ func (b *callBudget) settle(reserved, used int) {
 	b.changed.Broadcast()
 }
 
-// reconcileAttributionInputs reads, once each, the attribution inputs of complete rows stored
-// before those inputs were (ListUnreadAttributionPullRequests, newest first), within
-// attributionBackfillCalls, and stores them with the row's issue resolved from them. A rate limit
-// stops the batch and fails the pass, as for partial rows; a row the budget does not reach waits
-// for a later pass.
+// reconcileAttributionInputs reads the attribution inputs of the complete rows the backfill reads
+// (attributionInputsUnread states which: inputs or trailer keys never read, or inputs an edit made
+// stale), newest first (ListUnreadAttributionPullRequests), within attributionBackfillCalls, and
+// stores them with the row's issue resolved from them. A store an edit overtook applies nothing,
+// and the row is read again at a later pass (StoreAttributionInputs). A rate limit stops the batch
+// and fails the pass, as for partial rows; a row the budget does not reach waits for a later pass.
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
@@ -702,9 +707,11 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // readAttributionInputs is reconcileAttributionInputs' per-row body, run as its own boundedFanOut
 // goroutine: it reads only what the attribution needs (fetchAttributionFacts), since the row
 // already holds every other fact, and only when budget still covers the most that read can cost.
-// Like completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, marks
-// a row GitHub no longer has unfetchable, and logs and skips any other failure, leaving the row
-// unread for a later pass.
+// Like completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, and it
+// logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
+// the pull request or its repository gone, a row whose inputs were never read is marked
+// unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
+// with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs).
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -722,6 +729,14 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
+			// A row with stored inputs keeps them, and storing them back ends its read; a row whose
+			// inputs were never read has none to keep and is marked unfetchable.
+			if pr.Attribution != nil {
+				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, *pr.Attribution, pr.Sessions, pr.IssueKey); storeErr != nil {
+					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
+				}
+				return nil
+			}
 			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
 				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
 			}
@@ -733,13 +748,13 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
 		return nil
 	}
-	inputs := attributionInputsFrom(facts)
-	issueKey, _, err := resolveStoredIssueKey(ctx, r.pool, pr.Repo, pr.URL, inputs)
+	inputs := r.attributor.attributionInputsFrom(facts)
+	issueKey, _, err := r.attributor.resolveStoredIssueKey(ctx, r.pool, pr.Repo, pr.URL, inputs)
 	if err != nil {
 		slog.Warn("dispatch delivery: resolve the issue of a backfilled pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil
@@ -782,7 +797,7 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	if fetched.MergedAt == nil {
 		return nil
 	}
-	if err := completePullRequest(ctx, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
+	if err := r.attributor.completePullRequest(ctx, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil); err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited

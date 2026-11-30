@@ -1,5 +1,7 @@
 package claim
 
+//ci:reads packages/contracts/fixtures/project-tokens.json TestProjectTokenIsTheShippedSpelling
+
 import (
 	"encoding/json"
 	"errors"
@@ -298,6 +300,20 @@ func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	}
 	if IsController(RoleArchitect, "", "") {
 		t.Error("IsController(architect, no issue, no tree) = true, want false")
+	}
+}
+
+// The sub-owner of a task writes the task's parts on the role `sub-owner`. It is none of Roles, so
+// no pod's role list holds it, IsRole refuses it, and no NewToken builds a token of it.
+func TestTheSubOwnerRoleIsNoneOfRoles(t *testing.T) {
+	if RoleSubOwner != "sub-owner" {
+		t.Fatalf("RoleSubOwner = %q, want the wire word sub-owner", RoleSubOwner)
+	}
+	if IsRole(RoleSubOwner) {
+		t.Errorf("IsRole(RoleSubOwner) = true; Roles = %q, want none of them sub-owner", Roles)
+	}
+	if token, err := NewToken("legion", "LEGION-208", RoleSubOwner); err == nil {
+		t.Errorf("NewToken on an issue as the sub-owner = %q, want a refusal", token)
 	}
 }
 

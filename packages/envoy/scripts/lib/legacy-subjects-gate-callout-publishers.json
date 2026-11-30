@@ -1,0 +1,14 @@
+{
+  "kinds": {
+    "daemon": false,
+    "dispatch": true,
+    "edge-listener": true,
+    "jsread": false,
+    "listener": true,
+    "measure": false,
+    "operator": false,
+    "probe": false,
+    "webhook-listener": true
+  },
+  "session": false
+}

@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Tests for `edited-migrations-base.sh`: the base envoy-go-checks' edited-migrations check
+# Tests for `edited-migrations-base.sh`: the base envoy-go-build's edited-migrations check
 # compares a run's tree with, for each event the job runs on.
 #
-# Each case clones a fixture origin the way actions/checkout leaves a run's tree, one commit deep
-# at the commit the run tests (over file://, so git honours --depth), and runs the script there
-# with the event, sha, ref and migration-base Actions would hand it. The fixture's history has
-# the real shapes: a main that is one line of commits, as the queue lands them; a branch forked
-# from it 100 commits below both tips, past the script's first fetch depth; a branch that merged
-# main after it forked; a merge-group entry on top of main's tip; and a history that shares no
-# commit with main. One case breaks the checkout's object store once the fetch has written main's
-# ref, so git merge-base fails with 128 rather than answers.
+# Each case but the last three clones a fixture origin the way actions/checkout leaves a run's
+# tree, one commit deep at the commit the run tests (over file://, so git honours --depth), and
+# runs the script there with the event, sha, ref and migration-base Actions would hand it. The
+# fixture's history has the real shapes: a main that is one line of commits, as the queue lands
+# them; a branch forked from it 100 commits below both tips, past the script's first fetch depth;
+# a branch that merged main after it forked; branches that hold a newer commit of main only along
+# a path longer than the second fetch, or than the third, beside a short path to an older one; a
+# merge-group entry on top of main's tip; and a history that shares no commit with main. One case
+# breaks the checkout's object store once the fetch has written main's ref, so git merge-base
+# fails with 128 rather than answers. The last three cases run the script in a whole clone
+# instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
+# shallow: each finds the same base and leaves the clone whole.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
 # CI runs it in ci.yaml's test job.
@@ -83,15 +87,20 @@ line() {
   done
 }
 
-# Main: 200 commits in one line. The feature branch forks at its 100th and adds 100 of its own,
-# so its fork point is 100 commits below both tips.
-line 50 'main, early'
+# Main: 1000 commits in one line below every branch, then 200 more, which the comments below count
+# from 1. The 1000 keep main's root past the third fetch the script makes, 1024 commits deep, so
+# a case that settles by then settles in a checkout that is still shallow. The feature branch
+# forks at main's 100th and adds 100 of its own, so its fork point is 100 commits below both tips.
+line 1000 'main, below the branches'
+line 50 'main, early' "$mark"
 early_mark=$mark
 line 50 'main, up to the fork' "$early_mark"
 fork_mark=$mark
 line 50 'main, after the fork' "$fork_mark"
 later_mark=$mark
-line 50 'main, late' "$later_mark"
+line 25 'main, late' "$later_mark"
+newer_mark=$mark
+line 25 'main, latest' "$newer_mark"
 main_tip_mark=$mark
 line 100 'feature' "$fork_mark"
 feature_mark=$mark
@@ -100,6 +109,24 @@ line 3 'merged branch, before the merge' "$early_mark"
 commit 'Merge main into the branch' "$mark" "$later_mark"
 line 2 'merged branch, after the merge' "$mark"
 merged_mark=$mark
+# A branch that holds main's 175th commit only through 300 commits of its own, more than the
+# script's second fetch, and that then merged a branch of one commit on main's 150th: two paths
+# back to main, the short one to an older commit of main than the long one.
+line 300 'two paths, the long one' "$newer_mark"
+long_mark=$mark
+commit 'two paths, the short one' "$later_mark"
+short_mark=$mark
+commit 'Merge the short path' "$long_mark" "$short_mark"
+two_paths_mark=$mark
+# The same two paths with the merge's parents the other way round: the short branch merged the
+# long one.
+commit 'Merge the long path' "$short_mark" "$long_mark"
+mirror_mark=$mark
+# The same short branch merged into a path of 1100 commits on main's 175th, more than the script's
+# third fetch: the fetch that settles it holds the whole of both histories.
+line 1100 'two paths, the longest one' "$newer_mark"
+commit 'Merge the short path into the longest' "$mark" "$short_mark"
+whole_mark=$mark
 # The commit the queue builds for a group's first entry: the change, on main's tip.
 commit 'merge group entry' "$main_tip_mark"
 entry_mark=$mark
@@ -114,15 +141,20 @@ done < "$work/marks"
 early=${shas[$early_mark]}
 fork=${shas[$fork_mark]}
 later=${shas[$later_mark]}
+newer=${shas[$newer_mark]}
 main_tip=${shas[$main_tip_mark]}
 main_parent=$(git_fixture -C "$origin" rev-parse "$main_tip^1")
 feature=${shas[$feature_mark]}
 merged=${shas[$merged_mark]}
+two_paths=${shas[$two_paths_mark]}
+mirror=${shas[$mirror_mark]}
+whole=${shas[$whole_mark]}
 entry=${shas[$entry_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
+    two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
     "$queue_ref" "$entry" unrelated "$unrelated"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
@@ -172,6 +204,16 @@ check "100 commits of main are above the fork point" \
 check "100 commits of the feature are above it" \
   "$(is "$(git_fixture -C "$origin" rev-list --count "$fork..$feature")" 100)"
 
+echo "fixture: the two-path branch holds the newer commit of main only past the second fetch, and an older one within the first"
+check "302 commits of the branch are above the newer commit of main" \
+  "$(is "$(git_fixture -C "$origin" rev-list --count "$newer..$two_paths")" 302)"
+check "the short path reaches the older commit of main two commits below the branch's tip" \
+  "$(is "$(git_fixture -C "$origin" rev-parse "$two_paths^2^")" "$later")"
+check "50 commits of main are above the older commit, so main's first fetch holds it" \
+  "$(is "$(git_fixture -C "$origin" rev-list --count "$later..$main_tip")" 50)"
+check "the merge base of the whole histories is the newer commit" \
+  "$(is "$(git_fixture -C "$origin" merge-base "$two_paths" "$main_tip")" "$newer")"
+
 echo "case: a workflow_dispatch from a branch that names no migration-base compares with the branch's merge base with main"
 dir=$(checkout feature)
 pick "$dir" workflow_dispatch refs/heads/feature "$feature" ''
@@ -181,6 +223,8 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $fork, the merge base of HEAD $feature with main $main_tip: this workflow_dispatch run on refs/heads/feature names no migration-base, and a branch lands onto main\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error::')" false)"
 check "the base is in the checkout" "$(holds "$dir" "$fork")"
+check "it stops at the second fetch, 256 commits deep: main's 256th commit below its tip is not in the checkout" \
+  "$(is "$(holds "$dir" "$(git_fixture -C "$origin" rev-parse "$main_tip~256")")" false)"
 
 echo "case: a branch that merged main after it forked compares with the commit of main it merged, not its fork point"
 dir=$(checkout merged)
@@ -190,6 +234,35 @@ check "the base is the merged commit of main" "$(is "$out" "$later")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $later, the merge base of HEAD $merged with main $main_tip: ")"
 check "the base is in the checkout" "$(holds "$dir" "$later")"
+
+echo "case: a branch that holds a newer commit of main only past the second fetch, beside a short path to an older one, compares with the newer one"
+dir=$(checkout two-paths)
+# The CI step runs the script from packages/envoy, a directory below the checkout's root.
+mkdir -p "$dir/packages/envoy"
+pick "$dir/packages/envoy" workflow_dispatch refs/heads/two-paths "$two_paths" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the merge base of the whole histories, the newer commit of main" "$(is "$out" "$newer")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $newer, the merge base of HEAD $two_paths with main $main_tip: ")"
+check "the base is in the checkout" "$(holds "$dir" "$newer")"
+check "it settles while the checkout is still shallow, short of main's root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+echo "case: the same two paths, with the long one as the merge's second parent, compare with the newer commit too"
+dir=$(checkout two-paths-mirror)
+pick "$dir" workflow_dispatch refs/heads/two-paths-mirror "$mirror" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the newer commit of main" "$(is "$out" "$newer")"
+check "it settles while the checkout is still shallow, short of main's root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+echo "case: two paths whose long one is past the third fetch compare with the newer commit once the fetch holds both whole histories"
+dir=$(checkout two-paths-whole)
+pick "$dir" workflow_dispatch refs/heads/two-paths-whole "$whole" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the newer commit of main" "$(is "$out" "$newer")"
+check "it settles once the checkout is whole" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
 
 echo "case: a migration-base named on a branch's dispatch is the base, over the merge base"
 dir=$(checkout feature)
@@ -288,5 +361,49 @@ check "the base is the commit named" "$(is "$out" "$early")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $early, the migration-base this workflow_dispatch run on refs/heads/main names\$")"
 check "the base is in the checkout" "$(holds "$dir" "$early")"
+
+# whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
+# developer's clone, and each worktree that shares it, holds the history; prints the directory.
+whole_clone() {
+  local dir
+  dir=$(mktemp -d "$work/whole.XXXXXX")
+  git_fixture clone -q --no-tags --single-branch --branch "$1" "file://$origin" "$dir"
+  echo "$dir"
+}
+
+# stays_whole <clone> <commit>: true when the clone is not shallow and the commit's whole history,
+# as the origin counts it, still reads in the clone, for the check to read.
+stays_whole() {
+  [ "$(git -C "$1" rev-parse --is-shallow-repository)" = false ] &&
+    [ "$(git -C "$1" rev-list --count "$2")" = "$(git_fixture -C "$origin" rev-list --count "$2")" ] &&
+    echo true || echo false
+}
+
+echo "case: in a whole clone, a push compares with the tip's first parent and the clone stays whole"
+dir=$(whole_clone main)
+pick "$dir" push refs/heads/main "$main_tip" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the tip's first parent" "$(is "$out" "$main_parent")"
+check "the clone is not shallow, and main's 1200 commits all still read" "$(stays_whole "$dir" "$main_tip")"
+
+echo "case: in a whole clone, a migration-base named on a branch's dispatch is the base and the clone stays whole"
+dir=$(whole_clone feature)
+pick "$dir" workflow_dispatch refs/heads/feature "$feature" "$early"
+check "it answers" "$(is "$status" 0)"
+check "the base is the commit named" "$(is "$out" "$early")"
+check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$feature")"
+
+# The two-path branch, whose base a shallow checkout settles at the third fetch while still
+# shallow: a fetch with a depth would leave the whole clone shallow too, as a real main, far longer
+# than any of the fetches, leaves it.
+echo "case: in a whole clone, a branch's dispatch compares with the merge base of the whole histories and the clone stays whole"
+dir=$(whole_clone two-paths)
+pick "$dir" workflow_dispatch refs/heads/two-paths "$two_paths" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the newer commit of main" "$(is "$out" "$newer")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $newer, the merge base of HEAD $two_paths with main $main_tip: ")"
+check "main is fetched whole: its 1200 commits all read" "$(stays_whole "$dir" "$main_tip")"
+check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
 
 summary "the base the edited-migrations check compares each run's tree with"

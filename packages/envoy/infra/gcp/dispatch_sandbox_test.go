@@ -8,6 +8,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
@@ -198,7 +199,8 @@ func TestDispatchSandboxAdmitsOnlyTheAllowedNamespaces(t *testing.T) {
 // correct rather than having its value accepted and quietly dropped: the two inputs the mode needs
 // when they are missing, the two that size and protect a front door that is not built, and a
 // sign-in input, which needs an origin an OAuth provider takes as a redirect and so needs the
-// tailnet inputs. The resolver is what refuses, and it needs no engine.
+// tailnet inputs. An identity alone is also refused: it asks for a front door without the rest
+// of its group. The resolver is what refuses, and it needs no engine.
 func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 	type refusal struct {
 		name, input string
@@ -219,12 +221,14 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 	for _, row := range dispatchSandboxSignInGroup {
 		rows = append(rows, refusal{row.input, row.input, row.set})
 	}
+	rows = append(rows, refusal{"tailnetIdentity", "tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetIdentity = dispatchTailnetIdentity() }})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchSandboxArgs()
 			row.set(args)
 			_, err := gcp.ResolveDispatch(args)
 			require.ErrorContains(t, err, row.input)
+			requireInputError(t, err, row.input)
 		})
 	}
 	// The same inputs as a sandbox consumer sends them, which is what the mode is.
@@ -233,14 +237,15 @@ func TestDispatchSandboxRefusesWhatItDoesNotBuild(t *testing.T) {
 }
 
 // dispatchSandboxTailnetGroup is the tailnet group: the name Dispatch is served at, the tags its
-// front-door nodes carry, the key they join the tailnet with and the two images their pods run,
-// each set to a value a consumer would plausibly send. The group is written here and nowhere
-// else, dispatchClusterOnlyRefusals taking these rows into its own table, and the rows are in
-// the order the resolver's own group names them in (dispatchTailnetInputs).
+// front-door nodes carry, the two credentials they can join with and the two images their pods
+// run, each set to a value a consumer would plausibly send. The two credentials have separate
+// setters because clusterOnly refuses them separately. The tailnet group treats them as one
+// choice, which TestDispatchPartialTailnetGroupNamesEveryMissingInput checks.
 var dispatchSandboxTailnetGroup = []dispatchInput{
 	{"tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetDnsName = "example-tailnet.ts.net" }},
 	{"tags", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:example-dispatch"} }},
 	{"tailnetAuthKey", func(a *gcp.DispatchArgs) { a.TailnetAuthKey = pulumi.String("tskey-auth-example-0123456789") }},
+	{"tailnetIdentity", func(a *gcp.DispatchArgs) { a.TailnetIdentity = dispatchTailnetIdentity() }},
 	{"tailscaleImage", func(a *gcp.DispatchArgs) { a.TailscaleImage = dispatchTailscaleImage }},
 	{"frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = dispatchToolsImage }},
 }
@@ -253,10 +258,13 @@ var dispatchSandboxSignInGroup = []dispatchInput{
 	{"signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = "example.com" }},
 }
 
-// setDispatchTailnetGroup sets the whole tailnet group, the Dispatch a consumer reaches over its
-// tailnet, from the group's own list, so a tailnet input added later is set here too.
+// setDispatchTailnetGroup sets the full tailnet group with a key. The tests that only need a
+// front door do not set the alternative credential, since the two are mutually exclusive.
 func setDispatchTailnetGroup(args *gcp.DispatchArgs) {
 	for _, in := range dispatchSandboxTailnetGroup {
+		if in.input == "tailnetIdentity" {
+			continue
+		}
 		in.set(args)
 	}
 }
@@ -270,6 +278,29 @@ func setDispatchTailnetGroup(args *gcp.DispatchArgs) {
 // against a whole tailnet group, since a sign-in input with no tailnet is refused for being sent
 // at all (TestDispatchSandboxRefusesWhatItDoesNotBuild).
 func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
+	// Each credential satisfies the same row. Expect the entire unset clause so tests
+	// catch a credential incorrectly named as missing as well as a missing name.
+	missingName := func(input string) string {
+		switch input {
+		case "tailnetAuthKey", "tailnetIdentity":
+			return "tailnetAuthKey or tailnetIdentity"
+		default:
+			return input
+		}
+	}
+	requireMissing := func(t *testing.T, err error, inputs []dispatchInput, set ...string) {
+		t.Helper()
+		var missing []string
+		for _, in := range inputs {
+			name := missingName(in.input)
+			if !slices.Contains(missing, name) && !slices.ContainsFunc(set, func(input string) bool {
+				return missingName(input) == name
+			}) {
+				missing = append(missing, name)
+			}
+		}
+		require.ErrorContains(t, err, "unset: "+strings.Join(missing, ", ")+")")
+	}
 	for _, group := range []struct {
 		name   string
 		rest   func(*gcp.DispatchArgs)
@@ -287,11 +318,12 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 				in.set(args)
 				_, err := gcp.ResolveDispatch(args)
 				require.Error(t, err)
-				for _, other := range group.inputs {
-					if other.input != in.input {
-						require.ErrorContains(t, err, other.input, "the refusal names %s, which is unset too", other.input)
-					}
-				}
+				requireMissing(t, err, group.inputs, in.input)
+				var refused *core.InputError
+				require.ErrorAs(t, err, &refused)
+				require.True(t, slices.ContainsFunc(group.inputs, func(other dispatchInput) bool {
+					return other.input == refused.Input && missingName(other.input) != missingName(in.input)
+				}), "the refusal is a core.InputError naming an input of the group still unset, not %s", refused.Input)
 			})
 		}
 	}
@@ -303,6 +335,7 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 	// such a message names the inputs the group is still short.
 	for _, row := range []struct {
 		name  string
+		input string
 		group []dispatchInput
 		setup func(*gcp.DispatchArgs)
 		sets  []string
@@ -310,6 +343,7 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 	}{
 		{
 			name:  "tailnet tailnetDnsName malformed",
+			input: "tailnetDnsName",
 			group: dispatchSandboxTailnetGroup,
 			setup: func(a *gcp.DispatchArgs) { a.TailnetDnsName = "example-tailnet.example.com" },
 			sets:  []string{"tailnetDnsName"},
@@ -317,6 +351,7 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 		},
 		{
 			name:  "tailnet tags malformed",
+			input: "tags",
 			group: dispatchSandboxTailnetGroup,
 			setup: func(a *gcp.DispatchArgs) {
 				a.TailnetDnsName = "example-tailnet.ts.net"
@@ -327,6 +362,7 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 		},
 		{
 			name:  "tailnet tailscaleImage malformed",
+			input: "tailscaleImage",
 			group: dispatchSandboxTailnetGroup,
 			setup: func(a *gcp.DispatchArgs) {
 				a.TailnetDnsName = "example-tailnet.ts.net"
@@ -338,6 +374,7 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 		},
 		{
 			name:  "tailnet frontDoorToolsImage malformed",
+			input: "frontDoorToolsImage",
 			group: dispatchSandboxTailnetGroup,
 			setup: func(a *gcp.DispatchArgs) {
 				a.TailnetDnsName = "example-tailnet.ts.net"
@@ -352,6 +389,7 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 			// The whole tailnet group, since a sign-in input with no tailnet is refused for being
 			// sent at all, and the one sign-in input the resolver reads before the domain.
 			name:  "sign-in signInDomain malformed",
+			input: "signInDomain",
 			group: dispatchSandboxSignInGroup,
 			setup: func(a *gcp.DispatchArgs) {
 				setDispatchTailnetGroup(a)
@@ -367,11 +405,8 @@ func TestDispatchPartialTailnetGroupNamesEveryMissingInput(t *testing.T) {
 			row.setup(args)
 			_, err := gcp.ResolveDispatch(args)
 			require.ErrorContains(t, err, row.want, "the refusal the value earns")
-			for _, in := range row.group {
-				if !slices.Contains(row.sets, in.input) {
-					require.ErrorContains(t, err, in.input, "the refusal names %s, which is unset too", in.input)
-				}
-			}
+			requireInputError(t, err, row.input)
+			requireMissing(t, err, row.group, row.sets...)
 		})
 	}
 }

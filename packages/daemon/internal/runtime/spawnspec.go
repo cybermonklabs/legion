@@ -35,23 +35,23 @@ func SecretsDir(stateDir string) string { return filepath.Join(stateDir, "secret
 func SecretFilePath(stateDir, name string) string { return filepath.Join(SecretsDir(stateDir), name) }
 
 // GitHubCredential is the daemon's one function a runtime calls for a role's GitHub credential
-// files: a gh bundle (ghconfig.Bundle), one directory of gh files per owner account the role's
-// GitHub App is installed on, each holding that account's installation lease minted at the
-// role's own permissions — the implement App's write set, the review App's review set — and no
-// directory holding a narrower one, since a token reaches every repository its installation
-// holds and the daemon asks GitHub to narrow it no further (INFRA-2543). The bundle's default,
+// files: a gh bundle (ghconfig.Bundle), at most one directory of gh files per owner account the
+// role's GitHub App is installed on, each holding that account's installation lease asked for at
+// the role's own permissions — the implement App's write set, the review App's review set — and
+// cut to what that installation is granted; a token reaches every repository its installation
+// holds, since the daemon names it no repository (INFRA-2543). The bundle's default,
 // which GH_CONFIG_DIR names, is the directory repo routes to (ghconfig.RouteDir): its recorded
 // owner's, or, for a repository a configured rename moved, the directory of the owner it moved
-// to. That is the whole of what repo decides: a role writes in every repository its App
-// reaches, whichever owner's it is.
+// to. That is the whole of what repo decides: a role's bundle reaches every repository its App
+// reaches on each owner it holds a directory for.
 // The runtime writes the bundle under the agent's bundle root (LEGION_GH_OWNERS_DIR) and
 // rewrites it from the same function, asked for the same repository, as the leases near their
 // expiry. A call that names no repository takes the first owner the mint answered for, sorted,
 // as its default, which is what a tmux tree pane whose claim the daemon records no repository
 // for gets; its directories hold the role's own leases as any other call's do. A controller's
 // bundle is no call of this at all, at its launch as at its refresh: it comes from
-// ControllerCredential, which answers by owner and is the one bundle of reading leases. A
-// project with no GitHub owner at all to mint for is ErrNoGitHubOwner.
+// ControllerCredential, which answers by owner and is the one bundle of reading leases. A call
+// for an App installed on no account that names no repository is ErrNoGitHubOwner.
 type GitHubCredential func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
 // ControllerCredential is the daemon's one function a runtime calls for the project controller's
@@ -64,10 +64,11 @@ type GitHubCredential func(ctx context.Context, role claim.Role, repo ghrepo.Rep
 // default it then records.
 type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error)
 
-// ErrNoGitHubOwner is a GitHubCredential's refusal when there is no GitHub owner to mint for: a
-// project whose repositories none of the Apps can act on, and a caller that names no owner. A
-// controller then runs with gh acting as nobody, its gh directory empty.
-var ErrNoGitHubOwner = errors.New("no GitHub owner to mint an App lease for")
+// ErrNoGitHubOwner is the refusal of a GitHubCredential or a ControllerCredential when the App is
+// installed on no account and the call names no repository, so the bundle has no GitHub owner to
+// mint a lease for (appauth's mintBundle). A controller then runs with gh acting as nobody, its gh
+// directory empty.
+var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
 // GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`,
 // the directory holding the claim's gh bundle (ghconfig.WriteBundle), named for its claim token so

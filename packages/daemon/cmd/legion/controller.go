@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -43,14 +44,14 @@ import (
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 
 // controllerPersonTradeVar is the TypeScript broker client's setting that turns its person trade
-// off (PERSON_TRADE_VAR, packages/broker-client/src/signins.ts), which controllerEnvironment sets
+// off (PERSON_TRADE_VAR, packages/cipher-client/src/signins.ts), which controllerEnvironment sets
 // to "off" under every configuration. That client trades the controller's own Dispatch credential
 // under `dispatch_token_broker`, and its Envoy credential wherever no bearer names one, and on a
 // machine where the operator ran `agent-secrets login` it would trade that person's sign-in, which
 // the controller finds under the operator's HOME, the HOME it keeps: the controller would write
 // Dispatch and speak on Envoy in its operator's name. agent-secrets neither reads this variable
 // nor strips it (its name lies outside the AGENT_SECRETS_ prefix that the exec form drops from
-// its child: sessionIdentityVars and buildChildEnv, packages/envoy/cmd/agent-secrets/main.go), so
+// its child: sessionIdentityVars and buildChildEnv, packages/envoy/cmd/cipher/main.go), so
 // the controller's own agent-secrets reads are signed exactly as they are without it, and a
 // `dispatch` command it runs under `agent-secrets NAME --` keeps the setting.
 const controllerPersonTradeVar = "PERSON_SIGNIN_TRADE"
@@ -58,8 +59,10 @@ const controllerPersonTradeVar = "PERSON_SIGNIN_TRADE"
 // stdinIsTerminal says whether this process's stdin is a terminal; a test replaces it.
 var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
-// newControllerStartCommand is `legion controller start` (controllerStart).
-func newControllerStartCommand(stderr io.Writer) *cobra.Command {
+// newControllerStartCommand is `legion controller start` (controllerStart). stderr takes the
+// command's own lines, through the URL rule (newRoot), and attempts is the process's stderr as it
+// is, which the Oh My Pi probe hands each foreground attempt as that child's own.
+func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start --config <controller.yaml>",
 		Short: "start the operator's controller from controller.yaml",
@@ -71,9 +74,11 @@ func newControllerStartCommand(stderr io.Writer) *cobra.Command {
 		if *configPath == "" {
 			return refuse(cmd, "--config is required")
 		}
-		code, err := controllerStart(ctx, *configPath, *daemonURL, stderr)
+		code, err := controllerStart(ctx, *configPath, *daemonURL, stderr, attempts)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion controller start: %v\n", err)
+			// Through the URL rule (printRefusal): a refusal that names the daemon names daemon_url
+			// as written, and a *url.Error masks only its password.
+			printRefusal(stderr, "legion controller start", err)
 			return 1
 		}
 		return code
@@ -119,8 +124,9 @@ func newControllerStartCommand(stderr io.Writer) *cobra.Command {
 // daemon.ControllerStartMessage as LEGION_CONTROLLER_START_MESSAGE in its environment for that
 // pi-legion command to send as the first turn — in the foreground with the same environment, and
 // answer its exit code. A refusal before the secret is written removes the directories made for
-// the probe, so the state directory is as it was.
-func controllerStart(ctx context.Context, configPath, daemonURL string, stderr io.Writer) (int, error) {
+// the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
+// of the probe writes to as its own (newControllerStartCommand).
+func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
 	absolute, err := filepath.EvalSymlinks(configPath)
 	if err == nil {
 		absolute, err = filepath.Abs(absolute)
@@ -178,7 +184,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 		return 0, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file to the bearer's file, or dispatch_token_broker: true where this machine proves an identity of its own and the controller's session trades it at the secrets broker")
 	}
 	if cfg.InstructionsPath != "" {
-		if _, err := config.ReadDeploymentInstructions(cfg.InstructionsPath); err != nil {
+		if _, err := cfg.ReadInstructions(); err != nil {
 			return 0, err
 		}
 	}
@@ -203,10 +209,14 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 	// One environment, probed and then launched: the operator's own with the controller's set on
 	// top, later pairs replacing inherited values of the same name. The controller is pane-side, so
 	// the daemon's own NATS seed, which an operator shell that also runs a daemon may export, is
-	// dropped by value and by pointer; its pane seed pointer is the controller's set's. A pane's boot
-	// token, which a start from inside a Legion pane inherits, is dropped too: the plugin takes a
-	// controller carrying one for a controller the daemon launched (`controller: daemon`). So are
-	// the Slack channels the daemon tells its own controller (LEGION_SLACK_CHANNELS): only that
+	// dropped by value and by pointer, and so is the pointer to the daemon's own NATS service token
+	// (NATS_DAEMON_SERVICE_TOKEN_FILE), the daemon's credential and never a pane's; its pane seed
+	// pointer is the controller's set's. A pane's boot token, which a start from inside a Legion
+	// pane inherits, is dropped too: the plugin takes a controller carrying one for a controller the
+	// daemon launched (`controller: daemon`). So is the
+	// table of every role's identity such a start inherits (runtime.RoleIdentitiesVariable): a
+	// controller pushes nothing, and its process has no table, as the daemon's controller has none.
+	// So are the Slack channels the daemon tells its own controller (LEGION_SLACK_CHANNELS): only that
 	// controller hears a project's mentions, and an inherited list is no project's word for this
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
@@ -229,8 +239,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 	env := processEnvironment()
 	delete(env, natsauth.DaemonSeedVariable)
 	delete(env, natsauth.DaemonSeedFileVariable)
+	delete(env, natsauth.ServiceTokenFileVariable)
 	delete(env, "LEGION_BOOT_TOKEN")
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
+	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
 	if cfg.DispatchTokenBroker {
@@ -244,29 +256,29 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 	if err != nil {
 		return 0, err
 	}
-	// The project's repository mapping (GET /legion/v1/state, unauthenticated) is read and
+	// The state's repositories block (GET /legion/v1/state, unauthenticated) is read and
 	// validated before the capability mint: the mint revokes the incumbent controller's
-	// registration and grants (api.controllerSecret), so a repository-mapping failure found here
-	// must never cut a running controller off for a replacement that will not start.
+	// registration and grants (api.controllerSecret), so an unusable block found here must never
+	// cut a running controller off for a replacement that will not start.
 	if err := checkControllerRepositories(ctx, cfg.DaemonURL); err != nil {
 		removeDirs(created)
 		return 0, err
 	}
 	fmt.Fprintf(stderr, "[legion] checking the controller's Oh My Pi (%s) in %s before the daemon mints a capability\n",
-		omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), controllerDir)
-	secret, designSteps, err := probeAndMint(ctx, cfg.DaemonURL, daemon.ControllerProbe{
-		Omp: invocation, Prefix: cfg.OmpLaunchPrefix, Env: env, WorkDir: controllerDir, Stdin: os.Stdin, Stderr: stderr,
-		Contract: api.DaemonAPIVersion, Log: slog.New(slog.NewTextHandler(stderr, redact.HandlerOptions(nil))),
+		omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation), controllerDir)
+	answer, err := probeAndMint(ctx, cfg.DaemonURL, daemon.ControllerProbe{
+		Omp: invocation, Prefix: cfg.OmpLaunchPrefix, Env: env, WorkDir: controllerDir, Stdin: os.Stdin, Stderr: attempts,
+		Contract: api.DaemonAPIVersion(), Log: slog.New(slog.NewTextHandler(stderr, redact.HandlerOptions(nil))),
 	}, operatorToken)
 	if err != nil {
 		removeDirs(created)
 		return 0, err
 	}
 
-	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, secret); err != nil {
+	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
-	stopGitHubRefresh, defaultOwner, reach, err := controllerStartGitHubCredential(ctx, cfg.DaemonURL, secret, stateDir, stderr)
+	stopGitHubRefresh, defaultOwner, reach, err := controllerStartGitHubCredential(ctx, cfg.DaemonURL, answer.Secret, stateDir, stderr)
 	if err != nil {
 		return 0, err
 	}
@@ -293,7 +305,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 	}
 	instructionsFile := ""
 	if cfg.InstructionsPath != "" {
-		if instructionsFile, err = config.MaterializeDeploymentInstructions(cfg.InstructionsPath, stateDir, cfg.Project); err != nil {
+		if instructionsFile, err = cfg.MaterializeInstructions(stateDir); err != nil {
 			return 0, err
 		}
 	}
@@ -303,16 +315,24 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
-	// They are not the owners of the repositories the project is mapped
-	// (api.RepositoriesView.Owners): the mapping bounds no token's reach (INFRA-2543), so those
-	// name too few owners where the review App is installed on an account the project maps
-	// nothing of, and no owner at all where the daemon refuses every mapped repository while the
-	// controller's gh still holds its directories (daemon.RepositoriesClause). It is the sentence
+	// They are not the owners of the repositories the state lists (api.RepositoriesView.Live):
+	// the repositories the live records name bound no token's reach (INFRA-2543), so those name
+	// too few owners where the review App is installed on an account no live record names a
+	// repository of, and no owner at all where no record is live while the controller's gh still
+	// holds its directories (daemon.RepositoriesClause). It is the sentence
 	// a daemon that launches its own controller writes from its own read of the installations
 	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
+	// The project's watched workflows follow, when it names any, in the line the daemon tells its
+	// own controller (daemon.WatchedWorkflowsFragment), from the secret's answer: the system prompt
+	// is what a turn an Envoy card starts still reads after a compaction. The list this process
+	// starts with is the one its prompt names; a list changed since reaches the controller at its
+	// next start.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
-	addressing := daemon.DesignGateFragment(designSteps) + " " + daemon.RepositoriesSentence(reach)
+	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
+	if len(answer.WatchedWorkflows) > 0 {
+		addressing += " " + daemon.WatchedWorkflowsFragment(answer.WatchedWorkflows)
+	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
 		Addressing:                 addressing,
@@ -334,7 +354,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr i
 	defer func() { _ = os.Remove(promptFile) }()
 	command := omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation) + " " + omplaunch.SystemPromptArgument(promptFile) +
 		" " + shellprefix.Word(daemon.ControllerStartCommand)
-	fmt.Fprintf(stderr, "[legion] starting the controller for %s against %s; state in %s\n", cfg.Project, cfg.DaemonURL, stateDir)
+	// daemon_url without its userinfo (redact.URL, which reads it as a URL, so a "'" in a password
+	// does not end it early): the line is the operator's terminal's, and the scrollback outlives
+	// the run.
+	fmt.Fprintf(stderr, "[legion] starting the controller for %s against %s; state in %s\n", cfg.Project, redact.URL(cfg.DaemonURL), stateDir)
 	// Interactive and in the foreground: the operator's terminal is Oh My Pi's. The child is not
 	// bound to ctx — a Ctrl-C reaches Oh My Pi through the terminal's process group and is its to
 	// handle, while this process, whose signals main has already caught, waits for its exit.
@@ -469,41 +492,43 @@ func executableFile(info os.FileInfo) bool {
 // probeAndMint is the controller probe and then the one daemon call, which mints the capability:
 // the probe's refusal comes before the mint, never after it, and the call names the contract the
 // probe held the plugin to, so a daemon of another contract refuses it before minting.
-func probeAndMint(ctx context.Context, daemonURL string, probe daemon.ControllerProbe, operatorToken string) (string, []record.DesignStep, error) {
+func probeAndMint(ctx context.Context, daemonURL string, probe daemon.ControllerProbe, operatorToken string) (api.ControllerSecretResponse, error) {
 	if err := daemon.ProbeController(ctx, probe); err != nil {
-		return "", nil, err
+		return api.ControllerSecretResponse{}, err
 	}
 	return fetchControllerSecret(ctx, daemonURL, operatorToken, probe.Contract)
 }
 
-// checkControllerRepositories refuses a daemon whose repository mapping cannot be read, and
-// answers nil for one that can: it reads the one unauthenticated route that serves the mapping
-// (GET /legion/v1/state's `repositories` field, the bytes `legion state --json` prints).
-// controllerStart runs it before the capability mint, so a daemon that does not answer as a
-// conforming one does is found before the mint revokes a running controller for a replacement
+// checkControllerRepositories refuses a daemon whose repositories block cannot be read, and
+// answers nil for one that can: it reads the one unauthenticated route that serves the block
+// (GET /legion/v1/state's `repositories` field, the bytes `legion state --json` prints), which
+// this command, a caller the daemon places in no pod, is served in the shape this contract
+// writes. controllerStart runs it before the capability mint, so a daemon that does not answer as
+// a conforming one does is found before the mint revokes a running controller for a replacement
 // that will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
 // (main.go's get).
 //
-// The mapping decides nothing of the controller's addressing, which names the owners of the gh
+// The block decides nothing of the controller's addressing, which names the owners of the gh
 // bundle the daemon answers after the mint (controllerStartGitHubCredential): the review App's
-// installation, and not the mapping, bounds what the controller's gh reaches (INFRA-2543).
+// installation, and not the repositories the live records name, bounds what the controller's gh
+// reaches (INFRA-2543).
 //
-// An empty or all-refused mapping is never a refusal: this route cannot tell a daemon with no
-// workflow (which always serves that shape) from a workflow whose mapping a refresh emptied, and
-// refusing either would block the operator action that recovers the project (admitting work,
-// docs/site/src/content/docs/legion/concepts.md, "Admission and the `legion` label"). It refuses
-// only an unusable read: a body without a `repositories` object
-// (absent or null, a shape no conforming daemon serves) and a mapped entry that is not
+// An empty `live`, or one whose every repository a role App is missing from, is never a refusal:
+// this route cannot tell a daemon with no workflow (which always serves that shape) from a
+// project with no live record, and refusing either would block the operator action that recovers
+// the project (admitting work, docs/site/src/content/docs/legion/concepts.md, "Admission and the
+// `legion` label"). It refuses only an unusable read: a body without a `repositories` object
+// (absent or null, a shape no conforming daemon serves) and a `live` entry whose `repo` is not
 // `owner/name`.
 func checkControllerRepositories(ctx context.Context, daemonURL string) error {
-	timed, cancel := context.WithTimeout(ctx, requestTimeout)
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
 	status, body, err := operator{base: daemonURL}.do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
-		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", daemonURL, err)
+		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", daemonURL, status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)))
 	}
 	var state struct {
 		Repositories *api.RepositoriesView `json:"repositories"`
@@ -514,9 +539,9 @@ func checkControllerRepositories(ctx context.Context, daemonURL string) error {
 	if state.Repositories == nil {
 		return fmt.Errorf("%s/legion/v1/state's body names no repositories field (null or absent): not a shape a conforming daemon ever serves", daemonURL)
 	}
-	for _, mapped := range state.Repositories.Mapped {
-		if _, err := ghrepo.Parse("repositories.mapped", mapped.Repo); err != nil {
-			return fmt.Errorf("%s/legion/v1/state names an invalid mapped repository %q: %w", daemonURL, mapped.Repo, err)
+	for _, live := range state.Repositories.Live {
+		if _, err := ghrepo.Parse("repositories.live", live.Repo); err != nil {
+			return fmt.Errorf("%s/legion/v1/state names an invalid live repository %q: %w", daemonURL, live.Repo, err)
 		}
 	}
 	return nil
@@ -547,49 +572,55 @@ func removeDirs(created []string) {
 }
 
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
-// bearer and the plugin's daemon API contract in the body, answering the capability and the
-// design-gate steps the deployment gates. A failed request names the daemon URL and never tries
-// another address; a refusal quotes the daemon's `error`, except a daemon from before contract
-// 12, which refuses the contract field itself as unknown, so the refusal names the side to
-// upgrade instead.
+// bearer and the plugin's daemon API contract in the body, answering the capability, the
+// design-gate steps the deployment gates and the project's watched workflows. A failed request
+// names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
+// except a daemon from before contract 12, which refuses the contract field itself as unknown, so
+// the refusal names the side to upgrade instead.
 //
 // An answer that names no step list at all (`designGateSteps` absent or null) is a daemon from
 // before contract 55, and one that names a step this release does not know is a daemon beyond
 // it: both are refused rather than guessed at, since the controller would otherwise promise, or
 // withhold, a design approval on an assumption. The empty list is not that case — it is a
-// deployment that gates no step, which the daemon answers as `[]`.
-func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (string, []record.DesignStep, error) {
+// deployment that gates no step, which the daemon answers as `[]`. An answer that names no
+// workflow list at all (`watchedWorkflows` absent or null) is a daemon from before the
+// watched-workflows entry, and is refused the same way rather than read as a project that watches
+// none, since the controller would then hear nothing the project names; `[]` is that project.
+func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
 	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})
 	if err != nil {
-		return "", nil, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", daemonURL, err)
+		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
 		var refused legionclaim.Refusal
 		if status == http.StatusBadRequest && json.Unmarshal(body, &refused) == nil &&
 			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
-			return "", nil, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
+			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
 		}
 		hint := ""
 		if status == http.StatusForbidden {
 			hint = " — the operator token does not match the daemon's operator_token_file"
 		}
-		return "", nil, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return "", nil, fmt.Errorf("%s%s answered with a body that is not JSON", daemonURL, route)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered with a body that is not JSON", daemonURL, route)
 	}
 	if answer.Secret == "" {
-		return "", nil, fmt.Errorf("%s%s answered with no secret", daemonURL, route)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered with no secret", daemonURL, route)
 	}
 	if answer.DesignGateSteps == nil {
-		return "", nil, fmt.Errorf("%s%s answered no design gate steps (designGateSteps); upgrade the daemon to this legion's release", daemonURL, route)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no design gate steps (designGateSteps); upgrade the daemon to this legion's release", daemonURL, route)
 	}
 	for _, step := range answer.DesignGateSteps {
 		if !step.Valid() {
-			return "", nil, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
+			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered design gate step %q, not %s; upgrade the daemon to this legion's release", daemonURL, route, step, record.StepWords())
 		}
 	}
-	return answer.Secret, answer.DesignGateSteps, nil
+	if answer.WatchedWorkflows == nil {
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s answered no watched workflows (watchedWorkflows); upgrade the daemon to this legion's release", daemonURL, route)
+	}
+	return answer, nil
 }

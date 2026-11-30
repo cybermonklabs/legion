@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -36,7 +37,7 @@ case "$1" in
     exec sleep 300 ;;
 esac
 `
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -241,18 +242,14 @@ func TestKeygenFailureEndsTheShimBeforeAnyDial(t *testing.T) {
 	stub := listen(t, path)
 	o := newOMP(t)
 	cfg, _, _ := agentSecretsConfig(t, path, o)
-	if err := os.WriteFile(cfg.AgentSecrets.Binary, []byte("#!/bin/sh\necho 'keygen: disk full' >&2; exit 1\n"), 0o700); err != nil {
+	if err := execfile.Write(cfg.AgentSecrets.Binary, []byte("#!/bin/sh\necho 'keygen: disk full' >&2; exit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, cfg, newClock())
 	// The shim ends on its own once keygen fails, from inside connect(), before any dial: wait
 	// for that rather than cancelling, which would race the keygen subprocess and could end the
 	// shim for the wrong reason (its own signalled stop) instead of the keygen failure.
-	select {
-	case <-r.done:
-	case <-time.After(waitLimit):
-		t.Fatalf("the shim never exited; log:\n%s", r.log)
-	}
+	r.awaitExit(t)
 	if r.code != 1 || !strings.Contains(r.err(), "agent-secrets keygen") || !strings.Contains(r.err(), "disk full") {
 		t.Fatalf("exit %d, err %q; want 1 naming keygen and its stderr", r.code, r.err())
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -125,14 +127,17 @@ func (s *server) relatedAllowance() time.Duration {
 }
 
 // relatedBounds is the context a check's work runs under and the allowance it ends at: ctx
-// bounded by relatedAllowance, ending with errRelatedAllowanceEnded as its cause so that a check
-// whose context is done can tell its own deadline from the request that ran it going away
-// (runRelatedCheck's callerGone). Every site that bounds a check uses it, so a decision block's
-// per-check context inherits the edit's allowance with that same cause. The caller cancels, and
-// names the allowance in what it answers.
+// bounded by relatedAllowance on the server's clock (clock.Clock's WithTimeoutCause), ending with
+// context.DeadlineExceeded and errRelatedAllowanceEnded as its cause so that a check whose context
+// is done can tell its own deadline from the request that ran it going away (runRelatedCheck's
+// callerGone), on the real clock and a test's fake alike. Every site that bounds a check uses it,
+// so a decision block's per-check context inherits the edit's allowance with that same cause. The
+// caller cancels, and names the allowance in what it answers. An allowance already spent ends the
+// context before this returns, on either clock, which is what a case setting suggestionTimeout
+// relies on.
 func (s *server) relatedBounds(ctx context.Context) (context.Context, context.CancelFunc, time.Duration) {
 	allowance := s.relatedAllowance()
-	bounded, cancel := context.WithTimeoutCause(ctx, allowance, errRelatedAllowanceEnded)
+	bounded, cancel := s.clock().WithTimeoutCause(ctx, allowance, errRelatedAllowanceEnded)
 	return bounded, cancel, allowance
 }
 
@@ -438,7 +443,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := time.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	go func() {
+	s.goReadWorker(func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -453,7 +458,7 @@ func (s *server) runRelatedCheck(
 		}
 		stage.took = time.Since(stagesStarted)
 		keyword <- stage
-	}()
+	})
 
 	// Stage 2 runs on a context of its own ending at relatedMeaningAllowance from the check's
 	// start (server.meaningBound in a test), so the embedding and the meaning query both stop
@@ -508,11 +513,11 @@ func (s *server) runRelatedCheck(
 		// relatedMeaningStage hands the leg's answer over on the stage it answers
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
-		go func() {
+		s.goReadWorker(func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, pick, excluded, input.trees != nil)
 			stage.took = time.Since(stagesStarted)
 			meaning <- stage
-		}()
+		})
 	}
 
 	select {
@@ -633,14 +638,15 @@ func (s *server) runRelatedCheck(
 // that found nothing leaves that response whole, with no reason recorded and no cross-project
 // item.
 //
-// A meaning search this stage's own context ended, and one the server ended itself at
-// searchMeaningScan's statement bound, are the same thing to the caller: the meaning search did
-// not answer, so the check answers by keywords alone and says so (INFRA-148). Which of the two
-// clocks ran out first is not the caller's business, and only one of them shows in ctx: a
-// statement Postgres ended arrives as SQLSTATE 57014 (meaningStatementEnded) and may arrive
-// while this stage's own context is still live, so the reason is read from the error too. Were
-// it not, the bound this server holds on its own query would reach the writer as "meaning search
-// failed", which is what the check says when something broke.
+// A meaning search this stage's own context ended, and one the server ended itself at the bound
+// beginSearchScan sets on each search statement (searchStatementBound), are the same thing to
+// the caller: the meaning search did not answer, so the check answers by keywords alone and says
+// so. Which of the two clocks ran out first is not the caller's business, and only
+// one of them shows in ctx: a statement Postgres ended arrives as SQLSTATE 57014
+// (searchStatementEnded) and may arrive while this stage's own context is still live, so the
+// reason is read from the error too. Were it not, the bound this server holds on its own query
+// would reach the writer as "meaning search failed", which is what the check says when something
+// broke.
 //
 // trees says the check's caller asked for the display trees (relatedInput.trees). The leg makes
 // a reader of its own from it rather than registering with the caller's: it runs on a goroutine
@@ -652,7 +658,7 @@ func (s *server) relatedMeaningStage(
 	ctx, crossRead context.Context, project, text string, pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
-		if ctx.Err() != nil || meaningStatementEnded(err) {
+		if ctx.Err() != nil || searchStatementEnded(err) {
 			reason = relatedReasonMeaningTimeout
 		}
 		if err != nil {
@@ -670,7 +676,7 @@ func (s *server) relatedMeaningStage(
 		// its wait for the leg is over: an overrunning query then gives its pool connection
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []model.SearchResult, 1)
-		go func() {
+		s.goReadWorker(func() {
 			reader := s.readDisplayTrees(crossRead, trees)
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), reader)
 			if err != nil {
@@ -680,7 +686,7 @@ func (s *server) relatedMeaningStage(
 			// the answers by the time any other goroutine can read one.
 			reader.resolve()
 			cross <- results
-		}()
+		})
 	}
 	select {
 	case <-pick.ready:
@@ -727,9 +733,10 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []mo
 // relatedMeaningSearch runs the check's meaning statement in a read transaction of its own
 // (beginMeaningScan), so that the check's meaning query reads the index as search's own does: it
 // runs the same arms, and searchMeaningScan, which that transaction sets, is what either of them
-// needs of the index scan (searchMeaningScan says what each setting is for) - the bound the
-// server holds on the statement included, which its caller reports as the meaning search not
-// answering (relatedMeaningStage).
+// needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
+// sets the bound the server holds on the statement (searchStatementBound) ahead of those
+// settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
+// meaning search not answering.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string,
 ) (model.SearchResponse, error) {
@@ -800,6 +807,12 @@ func (s *server) relatedSearch(
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
+	// The acting credential, last of the parameters each statement declares. The check runs off
+	// the write that triggered it, on a context of its own and with no credential of that
+	// writer's to hand, so it reads as one that proves no author (graphstore.ProvesAuthor): a
+	// node reserved for its author is suggested to nobody, which is the answer that can mislead
+	// no reader.
+	args = append(args, refs.VisibilityArg(model.Actor{}))
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return model.SearchResponse{}, err
@@ -1045,8 +1058,9 @@ const relatedCheckInsert = `
 // (persistSuggestions). Every source with a project and an owner gets one related_checks row: its
 // outcome, search mode, reason, the lexemes it searched for, the stages' and the whole check's
 // times and how many items it listed. A check whose project could not be resolved has no row to
-// write, since the row belongs to a project. The rows go in one round trip (store.Pool.SendBatch),
-// so an edit's decision blocks beyond decisionBlockCheckLimit, however many, cost one.
+// write, since the row belongs to a project. The rows go in one transaction of the same few round
+// trips however many there are (insertRelatedChecks), so an edit's decision blocks beyond
+// decisionBlockCheckLimit, however many, cost no more than one.
 //
 // related_checks rows the first attempt could not write are tried once more in the background
 // (retryRecord). Each row's id is chosen here and the insert does nothing where it exists, since
@@ -1119,17 +1133,27 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 	})
 }
 
-// insertRelatedChecks writes inserts' related_checks rows in one round trip. A batch is built for
-// each attempt: pgx keeps what it learned of a statement on the batch's queued queries, which
-// belongs to the connection that sent it. The rows are no write of the request that ran the
-// check: they record a write that has already committed and marked its key, so they are made
-// outside its transaction, and a failure is only logged.
+// insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
+// round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
+// learned of a statement on the batch's queued queries, which belongs to the connection that sent
+// it. The rows are no write of the request that ran the check: they record a write that has
+// already committed and marked its key, so they are made outside its transaction, under a context
+// with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
+// marks the request's Idempotency-Key, and a failure is only logged.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("begin the related_checks rows: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
 	batch := &pgx.Batch{}
 	for _, args := range inserts {
 		batch.Queue(relatedCheckInsert, args...)
 	}
-	return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // relatedRecordRetryable says whether a related_checks insert that failed may succeed when tried

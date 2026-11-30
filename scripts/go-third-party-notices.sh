@@ -11,7 +11,9 @@
 # license file the nearest one whose license it can identify. It fails, writing nothing, when a
 # module has none, or when go-licenses classes its license as forbidden or of an unknown type. The
 # repository's own modules (every module `go list -m` names from here) are left out: they are this
-# repository's code.
+# repository's code. One package of that code is a port under another license, the hard rules of
+# ste-lint in internal/dispatch/specform/ste, so its MIT notice is written when the packages
+# compile it in.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -30,14 +32,31 @@ fi
 goroot="$(go env GOROOT)"
 export GOROOT="$goroot"
 go_cmd="$goroot/bin/go"
-go_version="$("$go_cmd" env GOVERSION)"
+# The toolchain's version and its host, from one `go env`: the script runs once per release archive
+# (18 times in lint's notices step), and each go process it starts is time on every one of them.
+# The assignment, not the read, runs go, so `set -e` stops the script when it fails; a `go env` that
+# printed fewer than three lines is refused with a message naming the three values it reads.
+go_env="$("$go_cmd" env GOVERSION GOHOSTOS GOHOSTARCH)"
+{ read -r go_version; read -r go_hostos; read -r go_hostarch; } <<EOF || {
+$go_env
+EOF
+  echo "go-third-party-notices: go env printed fewer than three lines (GOVERSION, GOHOSTOS, GOHOSTARCH)" >&2
+  exit 1
+}
 
-# go-licenses runs on this machine whatever GOOS the packages target, so it is built for the host
-# (empty GOOS and GOARCH), outside any module, once per version and toolchain.
-tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$GO_LICENSES_VERSION-$go_version"
+# go-licenses runs on this machine whatever GOOS the packages target, so it is built for the host,
+# outside any module, once per version, toolchain and host. The host is the toolchain's own
+# GOHOSTOS and GOHOSTARCH, which a GOOS or GOARCH in the environment does not change, and it is in
+# the directory's name: a cache entry that another CPU filled can bring its go-licenses here, and
+# that binary is then at another host's path, so this one is built rather than the foreign one run
+# (an x86_64 lint that ran an arm64 one failed with "Exec format error", run 44437023306). The
+# install names those two values as its GOOS and GOARCH, where an empty value would fall back to a
+# `go env -w` file's, and it builds with CGO_ENABLED=0, so whether the tool links a C library no
+# longer depends on which caller's environment builds it first.
+tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$GO_LICENSES_VERSION-$go_version-$go_hostos-$go_hostarch"
 tool="$tool_dir/go-licenses"
 if [ ! -x "$tool" ]; then
-  (cd / && GOOS='' GOARCH='' GOFLAGS='' GOBIN="$tool_dir" \
+  (cd / && GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 GOFLAGS='' GOBIN="$tool_dir" \
     "$go_cmd" install "github.com/google/go-licenses/v2@$GO_LICENSES_VERSION")
 fi
 if [ "$1" = --install ]; then
@@ -109,11 +128,21 @@ section() {
   done
 }
 
+# The port of ste-lint's hard rules (internal/dispatch/specform/ste) is code of this repository
+# under ste-lint's MIT License, which go-licenses, reading modules, does not see. Its directory,
+# when the packages compile it in, holds that license.
+# shellcheck disable=SC2086
+ste_dir="$("$go_cmd" list -deps -f '{{if eq .ImportPath "github.com/sjawhar/envoy/internal/dispatch/specform/ste"}}{{.Dir}}{{end}}' $packages | awk 'NF')"
+
 {
   echo "Third-party software compiled into the Go programs these notices ship with, with each module's license."
   echo "Each module's source is published at the version shown under its module path, or, where a"
   echo "Source line names a replacement, under that path instead."
   section "Go standard library and runtime $go_version" "BSD-3-Clause" "$goroot/LICENSE"
+  if [ -n "$ste_dir" ]; then
+    section "ste-lint hard rules, ported into internal/dispatch/specform/ste" "MIT" "$ste_dir/LICENSE" \
+      "github.com/danyuchn/asd-ste100-skill@32511c6992ecb5f1971e46a2943f2e6adceedafe"
+  fi
   while IFS="$tab" read -r name version licenses path replaced; do
     section "$name@$version" "$licenses" "$path" "$replaced"
   done <"$scratch/modules.tsv"

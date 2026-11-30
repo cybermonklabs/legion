@@ -83,6 +83,8 @@ import {
   REFUSAL,
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
+import { panelOf, pickNamed } from "../../__tests__/list-picks";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
@@ -91,6 +93,12 @@ import { AuthGate } from "../../app";
 import type { ReplyTarget } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // The composer draws the quote of the message it answers through the Markdown engine, a module
 // loaded on first use (`markdown-engine.ts`). A cell reads what the composer quotes in the commit
@@ -135,6 +143,8 @@ const coreIssue: IssueSummary = {
   blocked_by: [],
   primary_artifact_id: "artifact-1",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   route: null,
   repo: null,
@@ -157,6 +167,7 @@ function message(id: string, body: string, createdAt: string, author: string): M
     broadcast_id: null,
     created_at: createdAt,
     deliveries: [],
+    ...messageCorrectionFields(),
     id,
     in_reply_to: null,
     issue_key: null,
@@ -603,12 +614,16 @@ for (const held of HELD) {
     const page = await openAgents();
     try {
       await holdAtSession(page, held);
-      await page.user.click(within(row()).getByRole("button", { name: "Choose issue" }));
-      await page.user.selectOptions(
-        await within(row()).findByRole("combobox", { name: "Issue" }),
-        coreIssue.key
+      const trigger = within(row()).getByRole("button", { name: pickNamed("Choose issue") });
+      await page.user.click(trigger);
+      // The list is portalled out of the row, so its option is found in the panel the trigger
+      // names.
+      const option = `${coreIssue.key} · ${coreIssue.title}`;
+      await page.user.click(await within(panelOf(trigger)).findByRole("option", { name: option }));
+      // The issue's seed names Planner as the link a pick writes (`seededDraft`).
+      await waitFor(() =>
+        expect(field().value).toBe(`[@Planner](dispatch://agent/planner-session) ${BODY}`)
       );
-      await waitFor(() => expect(field().value).toBe(`@Planner ${BODY}`));
       expect({ note: note(), retry: retryOffered() }).toEqual(ownMoveToIssue[held]);
     } finally {
       page.restore();

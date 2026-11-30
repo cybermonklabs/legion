@@ -13,11 +13,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -57,6 +61,33 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 	return *latest, nil
 }
 
+// versionOfText is the version a read of a document's text names beside markdown, the text it
+// answers: the newest version whose stored markdown is markdown, with unsettled false, so a review
+// naming it approves the text the reader got. The read renders its text first and asks this after,
+// and a version another session writes in between stores other text, so it is not named over the
+// text read before it, however late this runs. Where no version stores markdown - a room holding
+// edits no version holds yet - it is the newest version, with unsettled true: the text holds edits
+// after it; nil, unsettled true, for a document with no version. The match is the markdown alone:
+// the document token is no part of it, since the token covers inline marks the markdown leaves
+// out, and a comment anchored after a version changes the document's token and writes no version,
+// which would leave that version's own text matching no version. Postgres compares two texts'
+// lengths before it reads them, so a version of another length costs the match no read of its
+// markdown. One statement, so the newest version and the match are of one snapshot.
+func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
+	var matched, latest *int
+	if err := q.QueryRow(ctx, `
+		select
+			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
+			(select max(number) from artifact_versions where artifact_id = $1)
+	`, artifactID, markdown).Scan(&matched, &latest); err != nil {
+		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
+	}
+	if matched != nil {
+		return matched, false, nil
+	}
+	return latest, true, nil
+}
+
 // loadReviews is every review of the document, newest first in the order its events committed
 // (docs.ReviewOrder).
 func (s *server) loadReviews(ctx context.Context, q queryer, artifactID string) ([]model.ArtifactReview, error) {
@@ -82,26 +113,47 @@ const latestReviewsStatement = `
 		order by artifact_id, ` + docs.ReviewOrder + `
 	`
 
+// openApprovalAsksHead is the select list, the from and the head of the lateral join that both
+// statements of the open approval requests share, so the two scan alike
+// (scanOpenApprovalRequests). Each statement goes on with the documents it joins.
+const openApprovalAsksHead = `
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `
+		from asks a` + lastReplyJoin + `
+		cross join lateral jsonb_array_elements(`
+
 // openApprovalAsksStatement reads the open approval requests naming any document in $1, with the
 // turn waitingOnExpression gives each; scanOpenApprovalRequests reads its rows. One row per
 // document of each open request naming one of these documents, so a request that covers a spec
 // and its Verification document is found by either and reported on both.
-const openApprovalAsksStatement = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `
-		from asks a` + lastReplyJoin + `
-		cross join lateral jsonb_array_elements(a.approval -> 'documents') document
+const openApprovalAsksStatement = openApprovalAsksHead + `a.approval -> 'documents') document
 		where a.kind = 'approval' and a.state = 'open'
 		  and ` + docs.ApprovalDocumentsJSONPath + ` ?| $1::text[]
 		  and document ->> 'artifact_id' = any($1::text[])
 	`
 
+// openApprovalAsksAtCutStatement is openApprovalAsksStatement for a read at a cut, where the asks
+// shadow gives the approval of each request as its newest event at the cut wrote it. A request
+// whose newest event at the cut is older than the documents of approval requests (event 186,599)
+// holds no documents there: migration 20261102110100 filled them in the row with no event. Such a
+// request named one document, its approval.artifact_id, and the statement finds the request by
+// that document, with null documents (scanOpenApprovalRequests). The shadow is a relation of its
+// own, which the index asks_open_approval_documents does not serve, so the statement does not test
+// the path of the documents.
+const openApprovalAsksAtCutStatement = openApprovalAsksHead + `coalesce(a.approval -> 'documents',
+			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
+		where a.kind = 'approval' and a.state = 'open'
+		  and document ->> 'artifact_id' = any($1::text[])
+	`
+
 // openApprovalRequest is one document's open approval request: who asked, whose turn it is, and
-// the documents the request names when it names more than this one.
+// the documents the request names when it names more than this one. documentsUnknown is set for a
+// request that a read at a cut finds with no documents (openApprovalAsksAtCutStatement).
 type openApprovalRequest struct {
-	id        string
-	author    model.Actor
-	waitingOn string
-	documents []model.AskApprovalDocument
+	id               string
+	author           model.Actor
+	waitingOn        string
+	documents        []model.AskApprovalDocument
+	documentsUnknown bool
 }
 
 // approvalTargets is the documents of artifacts, whose approval the two statements read, and the
@@ -140,7 +192,8 @@ func scanLatestReviews(rows pgx.Rows, latestReviews map[string]model.ArtifactRev
 // scanOpenApprovalRequests reads the rows openApprovalAsksStatement returns into requests, keyed
 // by document id, reaching an error the way scanLatestReviews does: the statement's own failure
 // is the last rows.Err(), unwrapped, and the leading check names the read for an error pgx
-// recorded before this callback ran.
+// recorded before this callback ran. Null documents are a request that a read at a cut finds with
+// none (openApprovalAsksAtCutStatement).
 func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalRequest) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load open approval asks: %w", err)
@@ -155,11 +208,13 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 		if err := json.Unmarshal(author, &actor); err != nil {
 			return fmt.Errorf("decode approval ask author: %w", err)
 		}
+		request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
 		var named []model.AskApprovalDocument
-		if err := json.Unmarshal(documents, &named); err != nil {
-			return fmt.Errorf("decode approval ask documents: %w", err)
+		if documents != nil {
+			if err := json.Unmarshal(documents, &named); err != nil {
+				return fmt.Errorf("decode approval ask documents: %w", err)
+			}
 		}
-		request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn}
 		// One document is the document being read, which the chip already names; two or more are
 		// what it must spell out.
 		if len(named) > 1 {
@@ -215,6 +270,7 @@ func applyApprovals(
 			approval.AskID = &id
 			approval.WaitingOn = request.waitingOn
 			approval.Documents = request.documents
+			approval.DocumentsUnknown = request.documentsUnknown
 		}
 		artifact.Approval = approval
 	}
@@ -224,8 +280,9 @@ func applyApprovals(
 // artifacts, and returns the apply that fills each document's Approval once the batch is closed.
 // The apply reads each document's Versions (applyApprovals), so a caller that queues those too
 // applies them first (queueArtifactDetails). No document queues nothing and its apply fills
-// nothing.
-func queueApprovals(b *pgx.Batch, artifacts []*model.Artifact) func() {
+// nothing. A read at the cut ctx carries finds the open requests then, with each request whose
+// documents no record at the cut gives (openApprovalAsksAtCutStatement).
+func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
 	ids, byID := approvalTargets(artifacts)
 	if len(ids) == 0 {
 		return func() {}
@@ -235,7 +292,11 @@ func queueApprovals(b *pgx.Batch, artifacts []*model.Artifact) func() {
 	b.Queue(latestReviewsStatement, ids).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, latestReviews)
 	})
-	b.Queue(openApprovalAsksStatement, ids).Query(func(rows pgx.Rows) error {
+	openRequests := openApprovalAsksStatement
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		openRequests = openApprovalAsksAtCutStatement
+	}
+	b.Queue(openRequests, ids).Query(func(rows pgx.Rows) error {
 		return scanOpenApprovalRequests(rows, requests)
 	})
 	return func() { applyApprovals(byID, latestReviews, requests) }
@@ -247,7 +308,7 @@ func queueApprovals(b *pgx.Batch, artifacts []*model.Artifact) func() {
 // queues nothing and reads nothing.
 func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
-	apply := queueApprovals(batch, artifacts)
+	apply := queueApprovals(ctx, batch, artifacts)
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -265,7 +326,7 @@ func (s *server) attachApproval(ctx context.Context, q queryer, artifact *model.
 // reviewFromAnswer maps an approval ask's answer to a review state and reason.
 func reviewFromAnswer(selected []string, text *string) (string, *string, error) {
 	if len(selected) != 1 {
-		return "", nil, errorf(http.StatusBadRequest, "INVALID_ANSWER", "an approval ask takes exactly one of Approve or Request changes")
+		return "", nil, errorf(apicode.InvalidAnswer, "an approval ask takes exactly one of Approve or Request changes")
 	}
 	reason := (*string)(nil)
 	if text != nil && strings.TrimSpace(*text) != "" {
@@ -277,11 +338,11 @@ func reviewFromAnswer(selected []string, text *string) (string, *string, error) 
 		return "approved", reason, nil
 	case docs.ApprovalOptionRequestChanges:
 		if reason == nil {
-			return "", nil, errorf(http.StatusBadRequest, "REASON_REQUIRED", "requesting changes requires a reason")
+			return "", nil, errorf(apicode.ReasonRequired, "requesting changes requires a reason")
 		}
 		return "changes_requested", reason, nil
 	default:
-		return "", nil, errorf(http.StatusBadRequest, "INVALID_ANSWER", "selected answers must be ask option labels")
+		return "", nil, errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
 	}
 }
 
@@ -292,12 +353,12 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	reviews, err := s.loadReviews(r.Context(), s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -306,8 +367,9 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-// createArtifactReviewInput is the body of both review routes, POST /api/v1/artifacts/{id}/reviews
-// and POST /api/v1/artifacts/{id}/versions/{number}/reviews.
+// createArtifactReviewInput is the body of the /api/v1 review routes, POST
+// /api/v1/artifacts/{id}/reviews and POST /api/v1/artifacts/{id}/versions/{number}/reviews, and,
+// beside the version it names, of POST /api/v2/artifacts/{id}/reviews (artifactReviewV2Input).
 type createArtifactReviewInput struct {
 	State  string  `json:"state" required:"true"`
 	Reason *string `json:"reason"`
@@ -342,7 +404,7 @@ func (s *server) createArtifactVersionReview(w http.ResponseWriter, r *http.Requ
 func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, versioned bool) {
 	var input createArtifactReviewInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor, ok := s.actingPerson(w, r)
@@ -353,14 +415,23 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if versioned {
 		number, err := strconv.Atoi(r.PathValue("number"))
 		if err != nil || number < 1 {
-			writeError(w, "INVALID_REVIEW", http.StatusBadRequest, "version must name a version of the document, 1 or more")
+			writeError(w, r, apicode.InvalidReview, "version must name a version of the document, 1 or more")
 			return
 		}
 		readVersion = &number
 	}
+	s.recordReview(w, r, actor, input, readVersion)
+}
+
+// recordReview records actor's review of the document {id} names, as input asks, once the route
+// has read its body and the version the caller read where it names one (readVersion, nil for
+// none): the work of the /api/v1 review routes (recordArtifactReview) and of POST
+// /api/v2/artifacts/{id}/reviews (createArtifactReviewV2), whose body names the version. It
+// answers the review 201.
+func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
-		writeError(w, "INVALID_REVIEW", http.StatusBadRequest, "state must be approved or changes_requested")
+		writeError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
 		return
 	}
 	var reason *string
@@ -369,20 +440,20 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		reason = &trimmed
 	}
 	if state == "changes_requested" && reason == nil {
-		writeError(w, "REASON_REQUIRED", http.StatusBadRequest, "requesting changes requires a reason")
+		writeError(w, r, apicode.ReasonRequired, "requesting changes requires a reason")
 		return
 	}
 	// Before the open approval request is looked for: a reason answers that request, so it
 	// rides the ask.answered event, and the review it writes carries it too.
 	if reason != nil {
 		if length := itemblocks.Units16(*reason); length > contracts.DispatchEventBodyMax {
-			capExceeded(w, "reason", length, contracts.DispatchEventBodyMax)
+			capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
 			return
 		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -392,56 +463,58 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if artifact.Kind != "doc" {
-		writeError(w, "NOT_DOCUMENT", http.StatusBadRequest, "only documents are reviewed")
+		writeError(w, r, apicode.NotDocument, "only documents are reviewed")
 		return
 	}
 	if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	version, err := settledVersionNumber(r.Context(), tx, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if version == 0 {
-		writeError(w, "NO_VERSION", http.StatusConflict, "the document has no settled version to review yet")
+		writeError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
 		return
 	}
 	// A moved approval ask names this latest version and is answered by this review, keeping its
 	// thread as the review's provenance.
 	open, err := docs.OpenApprovalAsk(r.Context(), tx, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Without a request open, this reviews the document at its latest settled version; with one,
 	// it answers that request, so it reviews every document the request named, each at the
-	// version the request named, and the request is answered once for both.
-	approval := &model.AskApproval{Documents: []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}}
+	// version the request named, and the request is answered once for both (approvalDocuments).
+	// The version this review records for the document is the one the open request names for it
+	// (OpenApprovalAsk finds only a request that names it, so a request with no entry for it is a
+	// fault of this server's, answered 500 before anything is written), else the latest settled
+	// version. A caller that names the version it read (readVersion) is refused here when that is
+	// not it, before the request is answered or anything is written, so no review records in a
+	// person's name a version of this document that person did not name. With a request open,
+	// every other document the request names is reviewed at the version the request names for it,
+	// which the caller does not name and this check does not compare.
+	reviewed := model.AskApprovalDocument{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}
+	var request *model.AskApproval
 	if open != nil {
-		approval = open.Approval
+		request = open.Approval
+		entry := request.Document(artifact.ID)
+		if entry == nil {
+			s.writeHandlerError(w, r, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
+			return
+		}
+		reviewed = *entry
 	}
-	// The version this review records for the document is approval's entry for it: the one the
-	// open request names for it (OpenApprovalAsk finds only a request that names it, so a request
-	// with no entry for it is a fault of this server's, answered 500 before anything is written),
-	// else the latest settled version. A caller that names the version it read (readVersion) is
-	// refused here when that is not it, before the request is answered or anything is written, so
-	// no review records in a person's name a version of this document that person did not name.
-	// With a request open, every other document the request names is reviewed at the version the
-	// request names for it, which the caller does not name and this check does not compare.
-	entry := approval.Document(artifact.ID)
-	if entry == nil {
-		s.writeHandlerError(w, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
-		return
-	}
-	recorded := entry.Version
+	recorded := reviewed.Version
 	if readVersion != nil && *readVersion != recorded {
-		writeError(w, "REVIEW_VERSION_MOVED", http.StatusConflict, fmt.Sprintf(
+		writeError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
 			"the review would record version %d of %s, not version %d: read version %d and review it",
 			recorded, artifact.Name, *readVersion, recorded))
 		return
@@ -455,20 +528,20 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		}
 		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}))
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		appended = append(appended, answeredEvents...)
 		askID = &answered.ID
 	}
-	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, approval.Documents, state, actor, reason, askID)
+	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	appended = append(appended, reviewEvents...)
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), appendedEvents(appended...)...)
@@ -481,29 +554,37 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	WriteJSON(w, http.StatusCreated, *review)
 }
 
-// queueApprovalReviews queues state on every document a review covers - the one being reviewed,
-// or every document the approval request it answers named - each at the version named for it,
-// and returns the named document's review with one event per document, all filled in once
-// Commit has run the write phase (docs.QueueReview). Each is a person's review
-// (docs.ReviewKindPerson): a plan review writes its own, on one document.
+// queueApprovalReviews queues state on every document a review of document covers
+// (approvalDocuments): document alone, or every document of request, the approval request the
+// review answers, each at the version named for it. An approval is judged for the form first,
+// each of those documents, as the carry of an approval judges them (spec_form.go). It returns the
+// named document's review with one event per document, all filled in once Commit has run the
+// write phase (docs.QueueReview). Each is a person's review (docs.ReviewKindPerson): a plan review
+// writes its own, on one document.
 //
 // A second document's row is read here, in the read phase. This transaction does write artifacts:
 // an event on a document no issue holds is owned by that document (docs.documentAskEvent), and the
 // append moves the row's last_seq (events/broker.go). What makes the read safe is that no write
-// this transaction queues changes a column artifactMetadata returns - artifactColumns, the row's
-// id, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, role, created_by
-// and created_at - so the stored row is the one a read after the write phase would return.
+// this transaction queues changes a column artifactMetadata returns - docs.ArtifactColumns, the
+// row's id, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, role,
+// created_by and created_at - so the stored row is the one a read after the write phase would
+// return.
 func (s *server) queueApprovalReviews(
 	ctx context.Context,
 	tx pgx.Tx,
 	ledger *docs.Ledger,
 	artifact model.Artifact,
-	documents []model.AskApprovalDocument,
+	request *model.AskApproval,
+	document model.AskApprovalDocument,
 	state string,
 	actor model.Actor,
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
+	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+	if err != nil {
+		return nil, nil, err
+	}
 	named := new(model.ArtifactReview)
 	appended := make([]*model.Event, 0, len(documents))
 	for _, document := range documents {
@@ -519,7 +600,7 @@ func (s *server) queueApprovalReviews(
 		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			return docs.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
+			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
 				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event
 				})
@@ -531,7 +612,8 @@ func (s *server) queueApprovalReviews(
 	return named, appended, nil
 }
 
-// approvalRequestInput is the body of POST /api/v1/artifacts/{id}/approval-requests.
+// approvalRequestInput is the body of POST /api/v1/artifacts/{id}/approval-requests and of POST
+// /api/v2/artifacts/{id}/approval-requests.
 type approvalRequestInput struct {
 	Actor   *model.Actor `json:"actor"`
 	Summary *string      `json:"summary"`
@@ -540,7 +622,10 @@ type approvalRequestInput struct {
 	IncludeVerification bool `json:"include_verification"`
 }
 
-// approvalRequestResponse is the body POST /api/v1/artifacts/{id}/approval-requests answers.
+// approvalRequestResponse is the body POST /api/v1/artifacts/{id}/approval-requests answers, and
+// what requestApproval hands POST /api/v2/artifacts/{id}/approval-requests to copy into its own
+// shape (approvalRequestV2), all but the ask, which that route answers as an /api/v2 ask read on
+// the write's transaction (writtenAskV2).
 type approvalRequestResponse struct {
 	Ask        *shapedAsk           `json:"ask"`
 	ArtifactID string               `json:"artifact_id"`
@@ -554,6 +639,9 @@ type approvalRequestResponse struct {
 	// CoverageUnread says the spec's coverage could not be read, so the empty Coverage is
 	// no answer about it. The request is recorded either way.
 	CoverageUnread bool `json:"coverage_unread,omitempty"`
+	// SpecForm is what Dispatch read of the form of The Spec in the documents this request hands
+	// the person, when the document it names is in scope (spec_form.go); absent otherwise.
+	SpecForm *specFormSummary `json:"spec_form,omitempty"`
 }
 
 // POST /api/v1/artifacts/{id}/approval-requests  {summary?, include_verification?}  (any
@@ -563,12 +651,28 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	if !s.decodeOptionalJSON(w, r, &input) {
 		return
 	}
+	if status, answer, ok := s.requestApproval(w, r, input, nil); ok {
+		WriteJSON(w, status, answer)
+	}
+}
+
+// requestApproval opens, renews or hands back the approval request of the document {id} names,
+// as input asks, once the route has read its body: the work of POST
+// /api/v1/artifacts/{id}/approval-requests (requestArtifactApproval) and of its /api/v2 route
+// (requestArtifactApprovalV2). It answers the status to answer, 201 for a request it wrote and 200
+// for one that stood, and the answer as /api/v1 writes it, for the route to write in the shape of
+// its version; readBack reads on the write's transaction, before it commits, what the /api/v2 route
+// answers of the request's ask. A request it refuses it answers itself, and reports answered
+// false.
+func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
+	status int, answer approvalRequestResponse, answered bool,
+) {
 	// A summary is trimmed and must hold text, so "" below means the request named none.
 	var summary string
 	if input.Summary != nil {
 		summary = strings.TrimSpace(*input.Summary)
 		if summary == "" {
-			writeError(w, "SUMMARY_INPUT", http.StatusBadRequest, "summary is blank; say what the human is approving, or omit it")
+			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
 			return
 		}
 	}
@@ -578,20 +682,20 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	}
 	pool, err := s.readyPool()
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The coverage is read before the transaction opens, and a read that fails leaves the
 	// request recorded all the same (approvalCoverage).
-	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, r.PathValue("id"))
+	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -603,11 +707,11 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if artifact.Kind != "doc" {
-		writeError(w, "NOT_DOCUMENT", http.StatusBadRequest, "only documents can be approved")
+		writeError(w, r, apicode.NotDocument, "only documents can be approved")
 		return
 	}
 	// A closed owner takes no approval of any kind, a plan review included (createArtifactPlanReview),
@@ -615,12 +719,13 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	// blocker rather than a command that would be refused too.
 	owner := ownerForArtifact(artifact)
 	if err := s.requireOpenOwner(r.Context(), tx, owner); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if documentPlays(artifact, model.ArtifactRolePlan) {
-		writeError(w, "PLAN_APPROVED_BY_REVIEW", http.StatusConflict,
-			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v1/artifacts/{id}/plan-reviews)")
+		writeError(w, r, apicode.PlanApprovedByReview, fmt.Sprintf(
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
+			versionPrefix(requestAPIVersion(r))))
 		return
 	}
 	// include_verification asks the human to approve the issue's spec and its Verification
@@ -628,17 +733,17 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	// document itself it would name that document twice, and the one answer would write two
 	// reviews and two artifact.approved events on it.
 	if input.IncludeVerification && !isSpecDocument(artifact) {
-		writeError(w, "NOT_SPEC_DOCUMENT", http.StatusConflict,
+		writeError(w, r, apicode.NotSpecDocument,
 			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
 		return
 	}
 	version, err := settledVersionNumber(r.Context(), tx, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if version == 0 {
-		writeError(w, "NO_VERSION", http.StatusConflict, "the document has no settled version to approve yet")
+		writeError(w, r, apicode.NoVersion, "the document has no settled version to approve yet")
 		return
 	}
 	documents := []model.AskApprovalDocument{
@@ -647,7 +752,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	if input.IncludeVerification {
 		verification, err := s.verificationDocumentFor(r.Context(), tx, *artifact.IssueKey)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		documents = append(documents, verification)
@@ -655,12 +760,12 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	// A supplied summary is validated even when this request opens no row.
 	question, err := approvalQuestion(documents, summary)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
 	if err := s.attachApproval(r.Context(), tx, &artifact); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// An approval of every document this request names, each at its current version, needs no
@@ -668,17 +773,16 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
 		artifact.Approval != nil && artifact.Approval.State == "approved")
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if settled {
 		// The approval's reason is read where it stands: this answer carries what the request
 		// has just written, and the write beside it stored the tree.
-		WriteJSON(w, http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
+		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
 			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
 			Coverage:       coverage,
-			CoverageUnread: coverageUnread})
-		return
+			CoverageUnread: coverageUnread}, true
 	}
 	// The open request is found by any document this one names, not by the named document
 	// alone: a request already open over the issue's Verification document is renewed to cover
@@ -690,11 +794,25 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	}
 	open, err := docs.OpenApprovalAskForDocuments(r.Context(), tx, named)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The person this request reaches, named on the answer as the question create names it
-	// (createAskFor in api/asks.go): read here in the read phase, under the owner's lock, through
+	// The form of The Spec, call site 1 (spec_form.go), judged at the versions this request
+	// hands the person: the documents it names, or, with a request open, every document the open
+	// request names at the version the row records, which a hand-back hands back
+	// (handBackApprovalAsk), and any document this request adds. It comes after the settled
+	// branch above, which opens nothing.
+	judged := documents
+	if open != nil {
+		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
+	}
+	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The person this request reaches, named on the answer as the /api/v1 question create names
+	// it (openAsk in api/asks.go): read here in the read phase, under the owner's lock, through
 	// the rule every read of that person shares, before the insert or the hand-back below is
 	// queued. Neither moves the person: a new request is handed to nobody, and a hand-back
 	// leaves the open request's asked_of, issue and document as they stand. The settled branch
@@ -706,7 +824,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	}
 	waitingOnPerson, err := askWaitingOnPerson(r.Context(), tx, reached, askedOf)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ask := open
@@ -714,12 +832,12 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	var opened *model.Event
 	if open != nil {
 		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	} else {
 		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		appended = []*model.Event{opened}
@@ -728,8 +846,10 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	ask.WaitingOnPerson = waitingOnPerson
 	// The approval as this request leaves it: awaiting, waiting on whom the request now waits on.
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+	// A /api/v2 route reads its answer between the write phase, which writes the request it
+	// reads, and the commit (askReadBack).
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if opened != nil {
@@ -747,7 +867,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	// (ask.follower_added, renewApprovalAsk). A rewording is never this route's only write: the
 	// hand-back that follows it appends an event of its own, which is published here, while the
 	// rewording's goes to the ledger and is published by Commit.
-	status := http.StatusOK
+	status = http.StatusOK
 	for _, event := range appended {
 		if event.Type != "ask.follower_added" {
 			status = http.StatusCreated
@@ -762,10 +882,11 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	// The reason, like the question above, is read where it stands: the write beside it stored
 	// its tree. The approval is the one this request's queued writes leave
 	// (approvalAfterRequest), which no read of this transaction could answer from the rows.
-	WriteJSON(w, status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
+	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
 		Approval:       newArtifactApprovalRead(approval, trees),
 		Coverage:       coverage,
-		CoverageUnread: coverageUnread})
+		CoverageUnread: coverageUnread,
+		SpecForm:       form.summary(artifact.ID)}, true
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval
@@ -853,16 +974,23 @@ func (s *server) openApprovalAsk(
 	if err != nil {
 		return nil, nil, err
 	}
+	// The request's node goes in before its row, in the project of the document it is asked on,
+	// which the issue that owns the request is in too (an issue's document carries its issue's
+	// project); its write is queued before the row's insert, and what it states waits for the
+	// ask.opened event below. The document is read already, so its project costs no round trip
+	// of its own.
+	project, parties := graphstore.SessionScope(artifact.Project, deref(artifact.SessionID))
+	askNode := graphstore.PlanUncaused([]graphstore.Node{graphstore.AskNode(ask.ID, project, parties, actor, ask.CreatedAt)}, nil)
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, askNode)
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
 	if err := queueExec(ledger, `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, approval, created_at)
 		values ($1, $2, $3, $4, $5, $6, false, 'high', null, 'approval', $7, $8)
 	`, ask.ID, owner.IssueKey, owner.ArtifactID, author, ask.Question, options, encodedApproval, ask.CreatedAt); err != nil {
-		return nil, nil, err
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		asks.QueueFollowAuthor(b, ask.ID, actor)
-		return nil
-	}); err != nil {
 		return nil, nil, err
 	}
 	// The request's own references and its parts - its question and its two review options -
@@ -879,6 +1007,18 @@ func (s *server) openApprovalAsk(
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
+		return nil, nil, err
+	}
+	// The request's node learns the ask.opened that records it, and the requester follows the
+	// request it opened, both right after that event, so a session requester's node is caused by
+	// that event in the follow's own statement and the request pays no second statement to move
+	// it there. Nothing before the event reads the follower row: its payload's logins are the
+	// thread's (events.ThreadLogins), and the outbox reads the followers after the commit.
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
+		_, err := asks.QueueFollowAuthor(b, ask.ID, actor, ask.CreatedAt, graphstore.LatestEvent)
+		return err
+	}); err != nil {
 		return nil, nil, err
 	}
 	return &ask, event, nil
@@ -927,12 +1067,12 @@ func (s *server) renewApprovalAsk(
 	var appended []*model.Event
 	switch {
 	case waitingOn == "human" && changed:
-		return nil, errorf(http.StatusConflict, "APPROVAL_WAITS_ON_HUMAN",
+		return nil, errorf(apicode.ApprovalWaitsOnHuman,
 			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as a decision block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
 			open.Question)
 	case waitingOn == "agent":
 		if changed {
-			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.ServerURL); err != nil {
+			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.Origins); err != nil {
 				return nil, err
 			}
 		}
@@ -942,26 +1082,48 @@ func (s *server) renewApprovalAsk(
 		}
 		appended = append(appended, handedBack)
 	}
-	// The requester follows the request. A renewal that appended no event above - an unchanged
-	// request that already waits on the human - and adds the requester as a follower records
-	// that as ask.follower_added, in this transaction, as the follower route does: a follower is a
-	// destination of the issue's later ask events, and an earlier event of the issue that now
-	// reaches it must hold a later comment's mention to it until the outbox has read the change,
-	// which a new event of the issue does (model.MentionCopyHolderSQL). Whether the follow is new
-	// is read here, in the read phase: the follower route takes the owner lock this route holds, so
-	// no other follow of this ask commits between this read and this transaction's commit.
+	// The requester follows the request again. A renewal that appended no event above - an
+	// unchanged request that already waits on the human - and adds the requester as a follower
+	// records that as ask.follower_added, in this transaction, as the follower route does: a
+	// follower is a destination of the issue's later ask events, and an earlier event of the issue
+	// that now reaches it must hold a later comment's mention to it until the outbox has read the
+	// change, which a new event of the issue does (model.MentionCopyHolderSQL). Whether the follow
+	// is new is read here, in the read phase: the follower route takes the owner lock this route
+	// holds, so no other follow of this ask commits between this read and this transaction's
+	// commit. The events are dated by the transaction's now(), their column's default.
+	//
+	// A renewal that appended events queues the follow right after them, so a session
+	// requester's node is caused by the last of them. One that appends ask.follower_added queues
+	// the follow before it, given no cause, and appends what the follow holds under it once it is
+	// appended, as the follower route does; a retry that appends neither, the requester following
+	// already, leaves the node it makes, if the store holds none yet, at the sentinel. A follow
+	// given no cause states no base attribute of its own and holds the node's two for the step
+	// after it, which appends them at the cause it is handed, the sentinel included
+	// (asks.Followed).
 	follows := true
 	if len(appended) == 0 && actor.Kind == "session" && actor.ID != "" {
 		if follows, err = asks.Follows(ctx, tx, open.ID, actor.ID); err != nil {
 			return nil, err
 		}
 	}
+	followCause, at := graphstore.NoEvent, open.CreatedAt
+	if len(appended) > 0 || !follows {
+		if at, err = ledger.Now(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if len(appended) > 0 {
+		followCause = graphstore.LatestEvent
+	}
+	var held graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		asks.QueueFollowAuthor(b, open.ID, actor)
-		return nil
+		var err error
+		held, err = asks.QueueFollowAuthor(b, open.ID, actor, at, followCause)
+		return err
 	}); err != nil {
 		return nil, err
 	}
+	heldCause := followCause
 	if !follows {
 		followed, err := s.queueEvent(ledger, ownerOf(open.IssueKey, open.ArtifactID).event(
 			"ask.follower_added", actor, model.AskFollowerEventPayload{AskID: open.ID, SessionID: actor.ID, By: actor},
@@ -970,6 +1132,13 @@ func (s *server) renewApprovalAsk(
 			return nil, err
 		}
 		appended = append(appended, followed)
+		heldCause = graphstore.LatestEvent
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, held, heldCause)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{open}); err != nil {
 		return nil, err
@@ -1057,7 +1226,7 @@ func approvalQuestion(documents []model.AskApprovalDocument, summary string) (st
 // artifactMetadata reads one document's row as QueueReview takes it, without its versions or its
 // derived approval: the reader of a second document an approval request names.
 func artifactMetadata(ctx context.Context, q queryer, id string) (model.Artifact, error) {
-	artifact, err := scanArtifact(q.QueryRow(ctx, `select `+artifactColumns+` from artifacts where id = $1`, id))
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts where id = $1`, id))
 	if err != nil {
 		return model.Artifact{}, fmt.Errorf("read the document an approval request names: %w", err)
 	}
@@ -1077,14 +1246,14 @@ func (s *server) verificationDocumentFor(ctx context.Context, q queryer, issueKe
 		return model.AskApprovalDocument{}, fmt.Errorf("read the issue's Verification document: %w", err)
 	}
 	if !held {
-		return model.AskApprovalDocument{}, errorf(http.StatusConflict, "NO_VERIFICATION_DOCUMENT", "%s", noVerification)
+		return model.AskApprovalDocument{}, errorf(apicode.NoVerificationDocument, "%s", noVerification)
 	}
 	version, err := settledVersionNumber(ctx, q, verification.ID)
 	if err != nil {
 		return model.AskApprovalDocument{}, err
 	}
 	if version == 0 {
-		return model.AskApprovalDocument{}, errorf(http.StatusConflict, "NO_VERSION",
+		return model.AskApprovalDocument{}, errorf(apicode.NoVersion,
 			"%s has no settled version to approve yet", verification.Name)
 	}
 	return model.AskApprovalDocument{
@@ -1092,7 +1261,8 @@ func (s *server) verificationDocumentFor(ctx context.Context, q queryer, issueKe
 	}, nil
 }
 
-// createPlanReviewInput is the body of POST /api/v1/artifacts/{id}/plan-reviews.
+// createPlanReviewInput is the body of POST /api/v1/artifacts/{id}/plan-reviews and of POST
+// /api/v2/artifacts/{id}/plan-reviews.
 type createPlanReviewInput struct {
 	Actor   *model.Actor `json:"actor"`
 	Version int          `json:"version" required:"true"`
@@ -1103,20 +1273,27 @@ type createPlanReviewInput struct {
 // A plan is approved by the plan review an agent runs over it, never by a person: this records
 // that approval of one plan version, as a person's answer records theirs, so every read of the
 // document shows it approved and a later version makes it stale. It is refused on any document
-// whose role is not plan, the issue's spec included.
+// whose role is not plan, the issue's spec included, and on a plan stored as a file or an image.
 func (s *server) createArtifactPlanReview(w http.ResponseWriter, r *http.Request) {
 	var input createPlanReviewInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.recordPlanReview(w, r, input)
+}
+
+// recordPlanReview records the plan review input names of the plan {id} names, once the route has
+// read its body: the work of POST /api/v1/artifacts/{id}/plan-reviews (createArtifactPlanReview)
+// and of its /api/v2 route (createArtifactPlanReviewV2). It answers the review 201.
+func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input createPlanReviewInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -1126,45 +1303,59 @@ func (s *server) createArtifactPlanReview(w http.ResponseWriter, r *http.Request
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !documentPlays(artifact, model.ArtifactRolePlan) {
-		writeError(w, "NOT_PLAN_DOCUMENT", http.StatusConflict,
+		writeError(w, r, apicode.NotPlanDocument,
 			"only an issue's plan document (plan.md) is approved by a plan review")
 		return
 	}
+	// A file or an image stored under the plan's slug reads as the plan to documentPlays, which
+	// asks the slug of a row with no role, but it is no document: its versions hold no text a
+	// plan review read, and the coverage read finds no plan task in it. A Markdown upload under
+	// its name makes it the plan (storeArtifact).
+	if artifact.Kind != "doc" {
+		stored := "a file"
+		if artifact.Kind == "image" {
+			stored = "an image"
+		}
+		writeError(w, r, apicode.NotPlanDocument, fmt.Sprintf(
+			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
+			artifact.Name, artifact.Slug, stored, artifact.Name))
+		return
+	}
 	if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	latest, err := settledVersionNumber(r.Context(), tx, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if latest == 0 {
-		writeError(w, "NO_VERSION", http.StatusConflict, "the document has no settled version to review yet")
+		writeError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
 		return
 	}
 	if input.Version < 1 || input.Version > latest {
-		writeError(w, "INVALID_REVIEW", http.StatusBadRequest,
+		writeError(w, r, apicode.InvalidReview,
 			fmt.Sprintf("version must name a settled version of the plan, between 1 and %d", latest))
 		return
 	}
 	var review model.ArtifactReview
 	reviewEvent := new(model.Event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return docs.QueueReview(b, s.deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
+		return ledger.QueueReview(b, s.deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
 			actor, nil, nil, func(written model.ArtifactReview, event model.Event) {
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), *reviewEvent)

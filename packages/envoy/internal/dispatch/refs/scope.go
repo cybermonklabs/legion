@@ -58,38 +58,61 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // is its inverse, and the two must agree on every shape above (TestScopeOfAndScopeSourcesAgree);
 // pendingScope answers the same scope before the source's row is written, and must agree with it
 // on every shape too (TestPendingScopeAgreesWithScopeOf).
-func ScopeOf(ctx context.Context, q Queryer, kind, id string) (string, error) {
+//
+// It answers for who. An ask, a comment or a message who may not see belongs to no document, as
+// one no row holds does, and so does one whose walk passes through a comment who may not see or
+// ends at a document who may not see: a document's id is answered only to who may see it. A
+// document's own id is answered as it is given, read or not, as an id no row holds is, and
+// QuestionMap answers it nothing where who may not see it.
+func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (string, error) {
+	return scopeOf(ctx, q, &who, kind, id)
+}
+
+// scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time
+// resolver's read (Reader.Questions), which answers no reader.
+func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
 		return "", nil
 	}
+	// Each statement is built before the call that sends it: the predicates append the acting
+	// credential to args as they render, and Go does not order the read of args.values among
+	// the arguments of one call against a call inside another of them.
+	var args queryArgs
+	key := args.param(id)
+	var query string
 	switch kind {
 	case "artifact":
 		return id, nil
 	case "ask":
-		return scopeRow(q.QueryRow(ctx, `
-			select `+askScope+`::text from asks k `+askScopeJoin+` where k.id = $1
-		`, id))
+		query = `
+			select ` + askScope + `::text from asks k ` + askScopeJoin + `
+			left join artifacts s on s.id = ` + askScope + `
+			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	case "comment":
-		return commentScope(ctx, q, id)
+		return commentScope(ctx, q, who, id)
 	case "message":
-		return scopeRow(q.QueryRow(ctx, `
-			select s.id::text from messages m `+messageScopeJoin+` where m.id = $1
-		`, id))
+		query = `
+			select s.id::text from messages m ` + messageScopeJoin + `
+			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
+	default:
+		return "", nil
 	}
-	return "", nil
+	return scopeRow(q.QueryRow(ctx, query, args.values...))
 }
 
 // commentScope walks a comment's chain of parents up to the first comment that names a document
-// (commentOwnScope), or to the thread's root, whose issue's spec it then is.
-func commentScope(ctx context.Context, q Queryer, id string) (string, error) {
+// (commentOwnScope), or to the thread's root, whose issue's spec it then is. A comment who may
+// not see ends the walk as a comment no row holds does, and a document who may not see is
+// answered as none.
+func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
 	seen := map[string]struct{}{}
 	for {
 		if _, loops := seen[id]; loops {
 			return "", nil
 		}
 		seen[id] = struct{}{}
-		own, parent, spec, err := commentScopeRow(ctx, q, id)
+		own, parent, spec, err := commentScopeRow(ctx, q, who, id)
 		if err != nil {
 			return "", err
 		}
@@ -102,18 +125,30 @@ func commentScope(ctx context.Context, q Queryer, id string) (string, error) {
 }
 
 // commentScopeRow is what one stored comment's row says about its scope (commentScopeSelect),
-// each of the three nil where the row holds none. A comment that does not exist reads as a row
-// naming none, which has no scope.
-func commentScopeRow(ctx context.Context, q Queryer, id string) (own, parent, spec *string, err error) {
-	err = q.QueryRow(ctx, commentScopeSelect+`
-		from comments c `+commentOwnScopeJoin+` `+commentSpecJoin+`
-		where c.id = $1
-	`, id).Scan(&own, &parent, &spec)
+// each of the three nil where the row holds none. A comment that does not exist, or that who may
+// not see, reads as a row naming none, which has no scope; a document of the row's that who may
+// not see reads as the empty document, which scopeStep answers as none.
+func commentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
+	var ownVisible, specVisible bool
+	var args queryArgs
+	key := args.param(id)
+	query := commentScopeSelect + `, ` + args.visible(who, "artifact", `own.ref_key`) + `, ` + args.visible(who, "artifact", `cs.ref_key`) + `
+		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+		left join artifacts own on own.id = ` + commentOwnScope + `
+		where c.id = ` + key + args.andVisible(who, "comment", `c.id::text`)
+	err = q.QueryRow(ctx, query, args.values...).Scan(&own, &parent, &spec, &ownVisible, &specVisible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil, nil
 	}
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read the scope of comment %s: %w", id, err)
+	}
+	none := ""
+	if own != nil && !ownVisible {
+		own = &none
+	}
+	if spec != nil && !specVisible {
+		spec = &none
 	}
 	return own, parent, spec, nil
 }
@@ -226,7 +261,7 @@ func pendingScope(ctx context.Context, q Queryer, kind string, source PendingSou
 		if resolved {
 			return scope, nil
 		}
-		return commentScope(ctx, q, next)
+		return commentScope(ctx, q, nil, next)
 	case "message":
 		return scopeRow(q.QueryRow(ctx, pendingMessageScopeQuery, source.IssueKey))
 	}
@@ -396,8 +431,8 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // its ask makes, as text.Extract reads that address, so a `#id` edge is stored as that address's
 // edge is. The ask is the row settlement made for the block on doc, or, for a copied block, the ask
 // settlement wrote into it as copied_from. A block with neither (not settled yet) is absent. It
-// reads the latest version's directive lines (sourceText), never parsing the document, and takes
-// no lock.
+// reads the latest version's directive lines (questionBlocks), never parsing the document, and
+// takes no lock.
 //
 // The map is the document's as the reading transaction leaves it: the version and the block asks
 // it has queued and not written yet are read from what those statements write (Pending), since
@@ -405,57 +440,115 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // written, or one whose ask the same transaction opens - settlement makes the ask of every new
 // question block of an edit in one transaction - resolves to the ask it will name once the write
 // phase has run.
-func QuestionMap(ctx context.Context, q Queryer, doc string) (map[string]text.Ref, error) {
+//
+// It costs one statement: whether who may see the document, its latest version and the asks of
+// its blocks are read together. A second statement reads the asks copied blocks name, and is sent
+// only when a copied block has no ask of its own. A read whose transaction has queued a text that
+// declares no question block answers no question and sends no statement.
+//
+// It answers for who. A document who may not see has no question, as one no row holds has none,
+// so not even its block ids are answered, and an ask who may not see is no question of it, nor is
+// a copied ask whose own document who may not see. The asks this transaction has queued are the
+// writer's own, read by the index for no person.
+func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (map[string]text.Ref, error) {
+	return questionMap(ctx, q, &who, doc)
+}
+
+// questionMap is QuestionMap for who, or for no person at all where who is nil: the index-time
+// resolver's read (Reader.Questions), which answers no reader. Its order:
+//
+//  1. A text this transaction queued is parsed first, and one that declares no question block is
+//     answered nil with no statement, so a write that indexes such a text with a `#` candidate
+//     sends nothing for this read.
+//  2. One statement, from a one-row values list left joined to artifacts, so a document whose
+//     row this write has only queued still gives a row: whether who may see the document, the
+//     owner columns its asks' addresses read, the markdown of its latest version that has
+//     markdown unless the text is queued, and, as three arrays, the block id, id and issue of
+//     every ask on a block of it that who may see.
+//  3. The rules each of those parts answered by, in their order, in Go: a reader is answered
+//     nothing for a document no row holds or one it may not see; a stored text is needed where
+//     none is queued; a queued block ask wins over the stored ask of its block; a block ask counts
+//     only for a block the latest version declares, and only where the artifacts row exists.
+//  4. The asks of the copied blocks with no ask of their own, read in a second statement.
+func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
 	if pending != nil {
 		markdown, queued = pending.PendingMarkdown(doc)
 	}
-	if !queued {
-		stored, _, found, err := sourceText(ctx, q, "artifact", doc)
-		if err != nil {
-			return nil, fmt.Errorf("read the latest version of document %s: %w", doc, err)
-		}
-		if !found {
+	var blocks []questionBlock
+	if queued {
+		if blocks = questionBlocks(markdown); len(blocks) == 0 {
 			return nil, nil
 		}
-		markdown = stored
 	}
-	blocks := questionBlocks(markdown)
-	if len(blocks) == 0 {
+	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
+	// block asks are ordered alike, by block id, which is unique on a document, so their entries
+	// line up.
+	var args queryArgs
+	key := args.param(doc)
+	latest := `null::text`
+	if !queued {
+		latest = `(select v.markdown from artifact_versions v
+			where v.artifact_id = d.id and v.markdown is not null order by v.number desc limit 1)`
+	}
+	query := `
+		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''), ` + latest + `,
+		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}')
+		from (values (` + key + `::uuid)) d (id)
+		left join artifacts a on a.id = d.id
+		cross join lateral (
+			select array_agg(k.block_id order by k.block_id) as block_ids,
+			       array_agg(k.id::text order by k.block_id) as ids,
+			       array_agg(k.issue_key order by k.block_id) as issue_keys
+			from asks k
+			where k.block_artifact_id = d.id and k.block_id is not null` + args.andVisible(who, "ask", `k.id::text`) + `
+		) b`
+	var (
+		visible, stored  bool
+		project          *string
+		slug             string
+		storedMarkdown   *string
+		blockIDs, askIDs []string
+		issueKeys        []*string
+	)
+	if err := q.QueryRow(ctx, query, args.values...).Scan(
+		&visible, &stored, &project, &slug, &storedMarkdown, &blockIDs, &askIDs, &issueKeys,
+	); err != nil {
+		return nil, fmt.Errorf("read the question map of document %s: %w", doc, err)
+	}
+	if who != nil && (!stored || !visible) {
 		return nil, nil
 	}
-	ids := make([]string, len(blocks))
-	for index, block := range blocks {
-		ids[index] = block.id
-	}
-	queuedBlocks, queuedAsks, queuedIssues := []string{}, []string{}, []*string{}
-	if pending != nil {
-		for _, ask := range pending.PendingBlockAsks(doc) {
-			queuedBlocks = append(queuedBlocks, ask.BlockID)
-			queuedAsks = append(queuedAsks, ask.ID)
-			queuedIssues = append(queuedIssues, ask.IssueKey)
+	if !queued {
+		if storedMarkdown == nil {
+			return nil, nil
+		}
+		if blocks = questionBlocks(*storedMarkdown); len(blocks) == 0 {
+			return nil, nil
 		}
 	}
-	// The queued rows are unioned into the one read, so a block's ask is read as the same three
-	// columns and answered as the same reference whether its row is stored or queued
-	// (scanQuestions); a block the transaction has queued a write of is read from that write
-	// alone, which is the row as it will stand.
-	questions, err := scanQuestions(q.Query(ctx, `
-		with queued (block_id, id, issue_key) as (
-			select * from unnest($3::text[], $4::uuid[], $5::text[])
-		)
-		select b.block_id, b.id::text, b.issue_key, a.project_key, a.slug
-		from (
-			select k.block_id, k.id, k.issue_key from asks k
-			where k.block_artifact_id = $1 and k.block_id = any($2::text[])
-			  and k.block_id not in (select block_id from queued)
-			union all
-			select q.block_id, q.id, q.issue_key from queued q where q.block_id = any($2::text[])
-		) b join artifacts a on a.id = $1
-	`, doc, ids, queuedBlocks, queuedAsks, queuedIssues))
-	if err != nil {
-		return nil, fmt.Errorf("read the questions of document %s: %w", doc, err)
+	questions := map[string]text.Ref{}
+	if stored {
+		declared := make(map[string]struct{}, len(blocks))
+		for _, block := range blocks {
+			declared[block.id] = struct{}{}
+		}
+		for index, blockID := range blockIDs {
+			if _, isDeclared := declared[blockID]; isDeclared {
+				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug)
+			}
+		}
+		// A block the transaction has queued a write of is read from that write alone, which is
+		// the row as it will stand: its ask is set after the stored ones, over the stored ask of
+		// its block.
+		if pending != nil {
+			for _, ask := range pending.PendingBlockAsks(doc) {
+				if _, isDeclared := declared[ask.BlockID]; isDeclared {
+					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug)
+				}
+			}
+		}
 	}
 	copiedBy := map[string][]string{}
 	sources := []string{}
@@ -471,12 +564,14 @@ func QuestionMap(ctx context.Context, q Queryer, doc string) (map[string]text.Re
 	if len(sources) == 0 {
 		return questions, nil
 	}
-	copied, err := scanQuestions(q.Query(ctx, `
+	var copiedArgs queryArgs
+	query = `
 		select k.id::text, k.id::text, k.issue_key, a.project_key, coalesce(a.slug, '')
 		from asks k
 		left join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid, k.artifact_id)
-		where k.id = any($1::uuid[])
-	`, sources))
+		where k.id = any(` + copiedArgs.param(sources) + `::uuid[])` +
+		copiedArgs.andVisible(who, "ask", `k.id::text`) + copiedArgs.andVisible(who, "artifact", `a.ref_key`)
+	copied, err := scanQuestions(q.Query(ctx, query, copiedArgs.values...))
 	if err != nil {
 		return nil, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
 	}
@@ -500,11 +595,7 @@ func AskRef(ref text.Ref) string {
 }
 
 // scanQuestions reads rows of (key, ask id, issue key, project key, document slug) into each
-// ask's reference by key: an ask on an issue as `dispatch://<KEY>/ask/<id>` reads, one on a
-// project document as `dispatch://<PROJECT>/artifact/<slug>/ask/<id>` does (itemRef writes
-// both, and the document of the second is the owner its reference names). An ask whose document
-// is an agent conversation's has no address (itemRef answers none); it is still the ask the
-// `#id` names, and the edge stored for it is the one its id makes.
+// ask's reference by key (questionRef).
 func scanQuestions(rows pgx.Rows, err error) (map[string]text.Ref, error) {
 	if err != nil {
 		return nil, err
@@ -517,15 +608,25 @@ func scanQuestions(rows pgx.Rows, err error) (map[string]text.Ref, error) {
 		if err := rows.Scan(&key, &id, &issueKey, &project, &slug); err != nil {
 			return nil, err
 		}
-		ref := text.Ref{Kind: "ask", ID: id}
-		if issueKey != nil {
-			ref.IssueKey = *issueKey
-		} else if project != nil {
-			ref.Project, ref.Document = *project, slug
-		}
-		found[key] = ref
+		found[key] = questionRef(id, issueKey, project, slug)
 	}
 	return found, rows.Err()
+}
+
+// questionRef is the reference of ask id on issue issueKey, or, where it is on none, on the
+// document of project and slug: an ask on an issue as `dispatch://<KEY>/ask/<id>` reads, one on a
+// project document as `dispatch://<PROJECT>/artifact/<slug>/ask/<id>` does (itemRef writes
+// both, and the document of the second is the owner its reference names). An ask whose document
+// is an agent conversation's has no address (itemRef answers none); it is still the ask the
+// `#id` names, and the edge stored for it is the one its id makes.
+func questionRef(id string, issueKey, project *string, slug string) text.Ref {
+	ref := text.Ref{Kind: "ask", ID: id}
+	if issueKey != nil {
+		ref.IssueKey = *issueKey
+	} else if project != nil {
+		ref.Project, ref.Document = *project, slug
+	}
+	return ref
 }
 
 // questionBlock is one question block a document's text declares: its id and, for a copy, the

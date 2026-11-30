@@ -3,7 +3,9 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -193,16 +195,26 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 // where the two render alike, which its caller compares markdown for.
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
 	parsed, read, err := pmdoc.ParseWritten(markdown, live)
-	// The ask rule reads the parse's own refusal, before uploadedInput names it the caller's
-	// (ErrInvalidMarkdown), since that naming does not carry the refusal it wraps.
-	if ask := askRefusalInstead(markdown, err); ask != err {
-		return nil, pmdoc.WrittenReadBack{}, ask
-	}
-	tree, err := uploadedInput(parsed, err)
+	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
 	}
 	return tree, read, nil
+}
+
+// writtenInput is parsed, the tree pmdoc.ParseWritten or pmdoc.ParseWrittenAsReplacement made of
+// markdown, as a write takes it, or the write's refusal of parseErr, that parse's own: the ask
+// rule's where the parse refused a rendering that does not read back and the markdown holds an
+// ask that breaks its content rule (askRefusalInstead), and otherwise uploadedInput's.
+// parseWrittenReplacing serves every write, and ReplacementRendering the most permissive
+// replacement's answer.
+func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
+	// The ask rule reads the parse's own refusal, before uploadedInput names it the caller's
+	// (ErrInvalidMarkdown), since that naming does not carry the refusal it wraps.
+	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
+		return nil, ask
+	}
+	return uploadedInput(parsed, parseErr)
 }
 
 // askRefusalInstead is err, or the refusal of an ask written with its options and no question
@@ -250,18 +262,23 @@ func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
 // encodeDocumentTree writes tree into a fresh document and returns the first durable update for
 // callers that create or rebuild a document outside a live room.
 func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
-	return encodeDocumentTreeHolding(tree, nil)
+	return encodeDocumentTreeHolding(tree, nil, nil)
 }
 
 // encodeDocumentTreeHolding is encodeDocumentTree for a tree whose content the document holds
-// already as held (pmdoc.UpdateHolding): a rebuild from the latest saved version puts back what
-// that version holds, an element this build may not create yet among it. held nil is
-// encodeDocumentTree.
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node) ([]byte, error) {
+// already as held (pmdoc.UpdateHolding), with margin, the margin records the document keeps, in
+// its marks map under their keys, in the order of the keys. A rebuild from the latest saved
+// version puts back what that version holds, an element this build may not create yet among it,
+// and an upload's rebuild (rebuildUpload) puts back the tree and the margin its fork holds. held
+// and margin nil are encodeDocumentTree.
+func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
-	doc.GetMap(marksMapName)
+	marks := doc.GetMap(marksMapName)
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+		for _, key := range slices.Sorted(maps.Keys(margin)) {
+			marks.Set(transaction, key, margin[key])
+		}
 		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {
 		return nil, err

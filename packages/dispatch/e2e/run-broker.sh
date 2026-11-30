@@ -4,10 +4,10 @@ set -euo pipefail
 # as two harness listeners (e2e/harness-listeners.ts):
 #
 #   run-broker.sh issuer   cmd/dev-oidc-issuer, always on a port the OS chooses
-#   run-broker.sh broker   cmd/broker on REAL_BROKER_PORT, or a port the OS chooses with it unset
+#   run-broker.sh broker   cmd/cipherd on REAL_BROKER_PORT, or a port the OS chooses with it unset
 #
 # The issuer stands in for two things: the cluster's ServiceAccount token issuer, whose minted
-# tokens the seeding step (packages/envoy/internal/broker/brokertest/requestseed) logs a service in
+# tokens the seeding step (packages/envoy/internal/cipher/ciphertest/requestseed) logs a service in
 # and enrolls its pods with, and the person's sign-in provider for the broker's own client, signing
 # a person in with no page to fill in. Dispatch's server never reaches this broker: it keeps
 # relaying e2e/fake-broker.ts, whose pending rows a row points at this broker's records, so only
@@ -26,8 +26,8 @@ set -euo pipefail
 # broker takes that URL as its token issuer and its sign-in provider, so a broker started with it
 # unset is refused too. The broker's public URL follows the port it binds, since the approval
 # page refuses a form post from any other origin: with REAL_BROKER_PORT set both name that port,
-# and with it unset both are port 0, which cmd/broker resolves from the address it bound
-# (packages/envoy/cmd/broker/main.go).
+# and with it unset both are port 0, which cmd/cipherd resolves from the address it bound
+# (packages/envoy/cmd/cipherd/main.go).
 #
 # DISPATCH_E2E_BROKER_BIN_DIR names a directory holding broker, dev-oidc-issuer and requestseed
 # that the caller built, which this run execs instead of building them from this checkout (the
@@ -56,9 +56,13 @@ mode="${1:-}"
 e2e_port="${DISPATCH_E2E_PORT:-8777}"
 broker_port="${REAL_BROKER_PORT:-0}"
 e2e_dir="$(cd "$(dirname "$0")" && pwd)"
+# psql is given a database URL without its password, and the password in PGPASSWORD, as
+# e2e/psql.ts gives it; packages/envoy's scripts and this one share the one shell split.
+# shellcheck source-path=SCRIPTDIR source=../../envoy/scripts/lib/pg-url.sh
+. "$e2e_dir/../../envoy/scripts/lib/pg-url.sh"
 
 # The one directory this script serves: the build below writes the three binaries into it, a
-# handed-over DISPATCH_E2E_BROKER_BIN_DIR must name it, and the fake secrets file is written in
+# handed-over DISPATCH_E2E_BROKER_BIN_DIR must name it, and the memory secrets file is written in
 # it. It is resolved to an absolute path here because the check of that variable runs before the
 # `cd` to packages/envoy below, and one name for the directory is all the script needs.
 work="$(cd "$e2e_dir/../../envoy" && pwd)/out/dispatch-e2e-broker"
@@ -126,10 +130,9 @@ launcher_account=system:serviceaccount:example-system:example-launcher
 pod_account=system:serviceaccount:example:example-worker
 dispatch_account=system:serviceaccount:example-ns:example-dispatch
 
-# The namespace and key the fake secrets sit under; the key is an example ARN in AWS's
-# documentation account, and nothing here calls AWS.
+# The namespace the memory secrets sit under; the broker reads them from the file below
+# (BROKER_SECRETS_STORE=memory), and nothing here calls a cloud.
 secrets_prefix=example/agent-secrets/
-secrets_kms_key_arn=arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
 
 case "$mode" in
   issuer | broker) ;;
@@ -160,24 +163,27 @@ cd "$e2e_dir/../../envoy"
 # listener's. One build of the three binaries per checkout, under a lock, so the two listeners
 # starting at once build them once: the second waits, and Go rewrites nothing that did not change.
 # out/ is ignored, so nothing built here is tracked. The work directory is made whether or not
-# this run builds: the fake secrets file below is written in it, and with the binaries handed
+# this run builds: the memory secrets file below is written in it, and with the binaries handed
 # over it is the only thing this script still writes there.
 mkdir -p "$work"
 if [ -z "$prebuilt_bin" ]; then
-  flock "$work/.build.lock" go build -o "$work/" ./cmd/broker ./cmd/dev-oidc-issuer ./internal/broker/brokertest/requestseed
+  flock "$work/.build.lock" go build -o "$work/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+  flock "$work/.build.lock" go build -o "$work/broker" ./cmd/cipherd
 fi
 
 if [ "$mode" = issuer ]; then
-  # One client, the broker's, whose secret the issuer reads from the file once at its start. An
-  # authorization with nobody queued signs alice in, so every sign-in that reaches the issuer ends
-  # with a person; her hd claim is signin_domain, the domain the broker requires.
+  # One client, the broker's, whose secret the issuer reads from the file once at its start, and
+  # whose one callback is the approval page's on loopback, taken at whatever port the broker row
+  # binds. An authorization with nobody queued signs alice in, so every sign-in that reaches the
+  # issuer ends with a person; her hd claim is signin_domain, the domain the broker requires.
   exec "$work/dev-oidc-issuer" \
-    --code-flow "$signin_client=$signin_secret_file" \
+    --code-flow "$signin_client=$signin_secret_file=http://127.0.0.1/signin/callback" \
     --sign-in-as "alice@$signin_domain"
 fi
 
-# The broker's database, beside DATABASE_URL's on the same server. psql runs without PGHOSTADDR,
-# as e2e/psql.ts runs it: libpq would otherwise connect to that address instead of the URL's host.
+# The broker's database, beside DATABASE_URL's on the same server. psql runs as e2e/psql.ts runs
+# it: the URL without its password and the password in PGPASSWORD (pg_url_run), and without
+# PGHOSTADDR, since libpq would otherwise connect to that address instead of the URL's host.
 if ! [[ "$DATABASE_URL" =~ ^(postgres(ql)?://[^/?]+)/([^/?]+)(\?.*)?$ ]]; then
   echo "run-broker.sh: DATABASE_URL must be postgres://<user>@<host>:<port>/<database>" >&2
   exit 2
@@ -185,37 +191,45 @@ fi
 broker_server="${BASH_REMATCH[1]}"
 broker_database="${BASH_REMATCH[3]}_broker"
 broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[4]}"
-env -u PGHOSTADDR psql "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 \
-  -c "drop database if exists \"$broker_database\" with (force)" \
+# psql_without_hostaddr ARGS...: psql with PGHOSTADDR left out of its environment. broker_psql
+# ARGS...: that psql on DATABASE_URL's database, its password in PGPASSWORD alone.
+psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
+broker_psql() { pg_url_run "$DATABASE_URL" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 "$@"; }
+broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
   -c "create database \"$broker_database\""
 
-# The fake Secrets Manager: a human-tier secret each of the suite's people owns, which a pod's
+# The memory store: a human-tier secret each of the suite's people owns, which a pod's
 # request waits on that person to approve, and a shared one anyone signed in may approve.
 #
-# The name carries this stack's own server, and the file is renamed into place rather than
-# written in place. Each stack runs a Postgres of its own and names the database in it the same
-# as every other stack does (databaseName, e2e/harness-postgres.ts), so the database alone named
-# one path for every stack of a run while the directory they write it in is shared. A plain
-# redirect truncates first, so a broker that read between one stack's truncate and its write got
-# an empty file, which is what one of four brokers died of on run 42403409126, job 128496236572.
-# The rename is atomic within the directory, and the server's host and port differ by stack, so
-# each stack now writes and reads a file of its own and a re-run overwrites it rather than
-# leaving another behind.
-fake_secrets_stack="$(printf '%s' "$broker_server" | tr -c 'A-Za-z0-9_.-' '_')"
-fake_secrets_file="$work/fake-secrets-$broker_database-$fake_secrets_stack.json"
+# The file is renamed into place rather than written in place, which is what keeps it safe. Each
+# stack runs a Postgres of its own and names the database in it the same as every other stack
+# does (databaseName, e2e/harness-postgres.ts), so the database alone named one path for every
+# stack of a run while the directory they write it in is shared. A plain redirect truncates
+# first, so a broker that read between one stack's truncate and its write got an empty file,
+# which is what one of four brokers died of on run 42403409126, job 128496236572.
+#
+# The name carries this stack's server as the URL spells it, which told the stacks apart while
+# each served on a TCP port of its own. Every stack now serves on a unix socket, and its URL's
+# authority is `postgres://postgres@` for all of them (the socket's directory is in the URL's
+# `host=` parameter, which the regex at :187 does not read), so every stack of a run writes and
+# reads one shared file again. The atomic rename is what makes that safe: a reader sees one
+# whole file or another, never a truncated one, and every stack writes the same constants, so
+# which write lands last does not matter.
+memory_secrets_stack="$(printf '%s' "$broker_server" | tr -c 'A-Za-z0-9_.-' '_')"
+memory_secrets_file="$work/memory-secrets-$broker_database-$memory_secrets_stack.json"
 (
   umask 077
-  cat >"$fake_secrets_file.$$.tmp" <<EOF
+  cat >"$memory_secrets_file.$$.tmp" <<EOF
 {"secrets": [
-  {"name": "${secrets_prefix}alice-deploy-key", "kms_key_id": "${secrets_kms_key_arn}",
+  {"name": "${secrets_prefix}alice-deploy-key",
    "tags": {"owner": "alice@${signin_domain}", "tier": "human"}, "value": "alice-deploy-value"},
-  {"name": "${secrets_prefix}bob-deploy-key", "kms_key_id": "${secrets_kms_key_arn}",
+  {"name": "${secrets_prefix}bob-deploy-key",
    "tags": {"owner": "bob@${signin_domain}", "tier": "human"}, "value": "bob-deploy-value"},
-  {"name": "${secrets_prefix}shared-deploy-key", "kms_key_id": "${secrets_kms_key_arn}",
+  {"name": "${secrets_prefix}shared-deploy-key",
    "tags": {"owner": "shared", "tier": "human"}, "value": "shared-deploy-value"}
 ]}
 EOF
-  mv -f "$fake_secrets_file.$$.tmp" "$fake_secrets_file"
+  mv -f "$memory_secrets_file.$$.tmp" "$memory_secrets_file"
 )
 
 # The broker discovers its token issuer before it listens and refuses to boot without it. The
@@ -234,34 +248,38 @@ curl -sf -o /dev/null "$issuer_url/.well-known/openid-configuration" || {
 # Playwright, and no home directory. BROKER_DRAIN_SECONDS=0 stops it at once, with no load
 # balancer to drain from. BROKER_MACHINE_LOGIN_URL is the harness Dispatch's machine-login page.
 # BROKER_METRICS_LISTEN_ADDR is a port the kernel picks, since each stack of the harness runs a
-# broker of its own and nothing here scrapes it.
+# broker of its own and nothing here scrapes it. The settings reach the broker through this
+# shell's environment, which it execs into (exec_broker), and through no process's arguments: the
+# database URL keeps DATABASE_URL's password, and env's arguments would carry it.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
     BROKER_*) unset "$name" ;;
   esac
 done
-exec env \
-  BROKER_DATABASE_URL="$broker_database_url" \
-  BROKER_LISTEN_ADDR="127.0.0.1:$broker_port" \
-  BROKER_PUBLIC_URL="http://127.0.0.1:$broker_port" \
-  BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
-  BROKER_MACHINE_LOGIN_URL="http://127.0.0.1:$e2e_port/credentials/machine" \
-  BROKER_SECRETS_PREFIX="$secrets_prefix" \
-  BROKER_SECRETS_KMS_KEY_ARN="$secrets_kms_key_arn" \
-  BROKER_FAKE_SECRETS_FILE="$fake_secrets_file" \
-  BROKER_DRAIN_SECONDS=0 \
-  BROKER_K8S_OIDC_ISSUER="$issuer_url" \
-  BROKER_K8S_OIDC_AUDIENCE="$pod_audience" \
-  BROKER_SERVICE_LOGINS="$launcher_service=$launcher_account" \
-  BROKER_SERVICES="$launcher_service=$pod_account" \
-  BROKER_API_ACCOUNTS="dispatch=$dispatch_account" \
-  BROKER_SIGNIN_ISSUER="$issuer_url" \
-  BROKER_SIGNIN_CLIENT_ID="$signin_client" \
-  BROKER_SIGNIN_CLIENT_SECRET_FILE="$signin_secret_file" \
-  BROKER_SIGNIN_DOMAIN="$signin_domain" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  "$work/broker"
+exec_broker() {
+  export BROKER_DATABASE_URL="$broker_database_url" \
+    BROKER_LISTEN_ADDR="127.0.0.1:$broker_port" \
+    BROKER_PUBLIC_URL="http://127.0.0.1:$broker_port" \
+    BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
+    BROKER_MACHINE_LOGIN_URL="http://127.0.0.1:$e2e_port/credentials/machine" \
+    BROKER_SECRETS_PREFIX="$secrets_prefix" \
+    BROKER_SECRETS_STORE=memory \
+    BROKER_MEMORY_SECRETS_FILE="$memory_secrets_file" \
+    BROKER_DRAIN_SECONDS=0 \
+    BROKER_K8S_OIDC_ISSUER="$issuer_url" \
+    BROKER_K8S_OIDC_AUDIENCE="$pod_audience" \
+    BROKER_SERVICE_LOGINS="$launcher_service=$launcher_account" \
+    BROKER_SERVICES="$launcher_service=$pod_account" \
+    BROKER_API_ACCOUNTS="dispatch=$dispatch_account" \
+    BROKER_SIGNIN_ISSUER="$issuer_url" \
+    BROKER_SIGNIN_CLIENT_ID="$signin_client" \
+    BROKER_SIGNIN_CLIENT_SECRET_FILE="$signin_secret_file" \
+    BROKER_SIGNIN_DOMAIN="$signin_domain" \
+    HOME=/nonexistent \
+    XDG_CACHE_HOME=/nonexistent \
+    XDG_CONFIG_HOME=/nonexistent \
+    XDG_DATA_HOME=/nonexistent
+  exec "$work/broker"
+}
+exec_broker

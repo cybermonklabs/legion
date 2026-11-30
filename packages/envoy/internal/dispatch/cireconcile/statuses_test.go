@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // todaysHeadsQuery is the query a pass sent every repository before it read commit statuses,
@@ -60,8 +60,9 @@ const todaysHeadsQuery = `query($owner: String!, $name: String!, $after: String)
   }
 }`
 
-// The permissions GitHub's mint answers for a token of the App's installation, written out in
-// full: one installation that granted the App Commit statuses, and one that did not.
+// The permissions the App's installation grants, written out in full: one installation that
+// granted the App Commit statuses, and one that did not. A mint asks for each of these reads, so
+// GitHub's mint answers its token with the same permissions.
 var (
 	tokenWithStatuses    = map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
 	tokenWithoutStatuses = map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
@@ -84,14 +85,14 @@ func commitStatus(id int64, context, state, createdAt string) object {
 	}
 }
 
-// headWithStatuses maps the harness's repository and gives its one head a completed check run
-// under a completed check suite and these commit statuses, and every token the stand-in mints
-// these permissions.
+// headWithStatuses makes the harness's repository a project's default and gives its one head a
+// completed check run under a completed check suite and these commit statuses, and makes the App's
+// installation grant these permissions.
 func (h *harness) headWithStatuses(permissions map[string]string, statuses ...object) {
 	h.t.Helper()
-	h.mapRepository(rowRepository)
+	h.seedProjectDefault(rowRepository)
 	h.listHead()
-	h.github.setTokenPermissions(permissions)
+	h.github.setGrant(permissions)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-17T05:00:00Z"),
 	)
@@ -116,16 +117,10 @@ func statesOf(state *cistore.State) map[string]string {
 // on the second.
 func (h *harness) settlementNaming(sub *nats.Subscription, why string, want []cistore.StatusRef) cistore.Summary {
 	h.t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	return testwait.Until(h.t, why+": the settlement naming the expected statuses", func() (cistore.Summary, bool) {
 		settled := h.settlement(sub, why)
-		if slices.Equal(settled.Statuses, want) {
-			return settled
-		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("%s: the last settlement names statuses %v, want %v", why, settled.Statuses, want)
-		}
-	}
+		return settled, slices.Equal(settled.Statuses, want)
+	})
 }
 
 // requestsFor is every request since index from whose URL names the commit sha, oldest first,
@@ -157,8 +152,10 @@ var readings = []struct {
 // answer whole. A status is an entry of its own: it is no check run, and the head's settlement
 // names it in a field of its own.
 func TestReconcileRecordsTheTerminalStatusesOfAHead(t *testing.T) {
+	t.Parallel()
 	for _, read := range readings {
 		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t, reviewerAppID)
 			h.headWithStatuses(tokenWithStatuses,
 				commitStatus(101, "ci/build", "success", "2026-11-17T05:01:00Z"),
@@ -216,8 +213,10 @@ func TestReconcileRecordsTheTerminalStatusesOfAHead(t *testing.T) {
 // while the check runs and suites answer 304. A changed state settles the head again, and a
 // pending status alone moves nothing.
 func TestReconcileRecordsAStatusThatAloneChanged(t *testing.T) {
+	t.Parallel()
 	for _, read := range readings {
 		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t, reviewerAppID)
 			h.headWithStatuses(tokenWithStatuses, commitStatus(101, "ci/build", "failure", "2026-11-17T05:01:00Z"))
 			if read.overREST {
@@ -306,11 +305,13 @@ func TestReconcileRecordsAStatusThatAloneChanged(t *testing.T) {
 // statuses. GitHub refuses a status read while the token the pass holds names Commit statuses
 // when the grant is taken away while that token lives.
 func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
+	t.Parallel()
 	// A refused status field is no refusal of the head: GitHub answers it null beside an errors
 	// entry against its path, and the head is answered whole by its check suites, as a head with
 	// no error is. It is not read over REST, so the pass sends what the same pass sends with the
 	// query of before. The refusal is named at WARN, as a refused REST status read is.
 	t.Run("a refused status field", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t, reviewerAppID)
 		h.headWithStatuses(tokenWithStatuses, commitStatus(101, "ci/build", "failure", "2026-11-17T05:01:00Z"))
 		h.github.refuseStatuses(gitHubRepository, headSHA)
@@ -351,7 +352,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 
 		// The same pass with the query of before: a Reconciler of its own, holding nothing of the
 		// head, whose token holds no Commit statuses.
-		h.github.setTokenPermissions(tokenWithoutStatuses)
+		h.github.setGrant(tokenWithoutStatuses)
 		h.github.forgetRequests()
 		h.github.forgetQueries()
 		h.replica().Pass(h.ctx)
@@ -367,6 +368,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 	// A head the query could not answer whole is read over REST for its checks, and GitHub has
 	// already refused its statuses in the query: the REST read asks for none of them.
 	t.Run("a refused status field of a head read over REST", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t, reviewerAppID)
 		h.headWithStatuses(tokenWithStatuses, commitStatus(101, "ci/build", "failure", "2026-11-17T05:01:00Z"))
 		h.github.refuseChecks(gitHubRepository, headSHA)
@@ -381,7 +383,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 		if refused[checkRunsRoute] != 1 || refused[statusRoute] != 0 {
 			t.Fatalf("the pass sent %v, want the head's check runs read over REST and no status read", refused)
 		}
-		h.github.setTokenPermissions(tokenWithoutStatuses)
+		h.github.setGrant(tokenWithoutStatuses)
 		h.github.forgetRequests()
 		h.replica().Pass(h.ctx)
 		if today := h.github.byRoute(); !maps.Equal(refused, today) {
@@ -393,11 +395,12 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 	// the pass recorded before that read, and the ETags of both: the read costs the head its
 	// statuses alone, and no request for the head follows it. The head beside it reads its own.
 	t.Run("a refused REST status read", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t, reviewerAppID)
-		h.mapRepository(rowRepository)
+		h.seedProjectDefault(rowRepository)
 		refused, read := head(7), head(8)
 		h.listHeads(refused, read)
-		h.github.setTokenPermissions(tokenWithStatuses)
+		h.github.setGrant(tokenWithStatuses)
 		for _, pull := range []fakePull{refused, read} {
 			h.github.setCheckRuns(gitHubRepository, pull.sha,
 				atHead(gitHubRepository, pull.sha, checkRun(10+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-17T05:00:00Z")),
@@ -455,6 +458,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 	// was not read whole: it is not counted among the heads the pass read, the cursor names it,
 	// and the pass after the limit's reset reads it again and records its statuses.
 	t.Run("a rate-limited REST status read", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t, reviewerAppID)
 		h.headWithStatuses(tokenWithStatuses, commitStatus(101, "ci/build", "failure", "2026-11-17T05:01:00Z"))
 		h.github.refuseChecks(gitHubRepository, headSHA)
@@ -511,6 +515,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 // entry against any other field of the node refuses the head's Checks, a status field of a check
 // suite included, and an entry that names no pull request node refuses the page whole.
 func TestARefusedStatusFieldIsToldFromTheRestOfAHead(t *testing.T) {
+	t.Parallel()
 	const commit = `"repository","pullRequests","nodes",3,"commits","nodes",0,"commit"`
 	for _, c := range []struct {
 		name                     string
@@ -553,11 +558,13 @@ func TestARefusedStatusFieldIsToldFromTheRestOfAHead(t *testing.T) {
 // at all: each repository is sent the query of before, byte for byte, no status listing is read
 // over REST, and every route is sent what it was sent before the pass read statuses.
 func TestReconcileReadsNoStatusWhereTheInstallationHoldsNone(t *testing.T) {
+	t.Parallel()
 	if headsQuery != todaysHeadsQuery {
 		t.Fatalf("the query a repository without Commit statuses is sent is no longer the query of before:\n%s", headsQuery)
 	}
 	for _, read := range readings {
 		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t, reviewerAppID)
 			// GitHub holds statuses of the head, which the token may not read.
 			h.headWithStatuses(tokenWithoutStatuses,

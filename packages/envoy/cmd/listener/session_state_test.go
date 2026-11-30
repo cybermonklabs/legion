@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -46,7 +48,14 @@ func (c *stateClock) advance(d time.Duration) {
 // where a stalled session's record still stands to be read as unresponsive.
 func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	return stalledSessionsRigOn(t, testnats.URL(t))
+}
+
+// stalledSessionsRigOn is stalledSessionsRig on the server uri names, one the test can stop
+// answering under live connections (testnats.Server.Freeze).
+func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -91,6 +100,7 @@ func register(t *testing.T, d *listenerDeps, sessionID string, entry session.Ses
 // session was simply absent, and every caller reading that absence - a Legion controller looking
 // for a worker to replace among them - read it as dead.
 func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	stalledAt := register(t, d, "ses_stalled", session.SessionEntry{MachineID: "test-machine", Dir: "/test/stalled", SelfSubscribed: true})
 	now.advance(90 * time.Second)
@@ -99,7 +109,7 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 	listed := func(query string) []listenerwire.SessionInfo {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		sessionsHandler(d.registry, d.sessions).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
+		sessionsHandler(d.registry, d.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET /v1/sessions%s: status %d, body %s", query, recorder.Code, recorder.Body.String())
 		}
@@ -133,6 +143,7 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 // that reads them can tell "stalled" from "gone". With include=unresponsive it answers the
 // session itself, which is how a caller that must still address it gets its port and its machine.
 func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	stalledAt := register(t, d, "ses_stalled", session.SessionEntry{MachineID: "test-machine", Dir: "/test/stalled", SelfSubscribed: true})
 	now.advance(90 * time.Second)
@@ -146,7 +157,7 @@ func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
 	}
-	if refusal.Error != "no live session ses_stalled" {
+	if refusal.Error != contracts.NoLiveSession+" ses_stalled" {
 		t.Fatalf("the refusal reads %q, want the kept prefix and nothing after it", refusal.Error)
 	}
 	if refusal.State != session.Unresponsive || refusal.LastSeen != stalledAt {
@@ -177,6 +188,7 @@ func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
 // lookup: one lookup used to be enough to lose the role, and a pass of the reaper used to end it
 // on the session cache's word alone.
 func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	const (
 		role   = "reviewer"
@@ -192,7 +204,7 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 
 	for attempt := range 5 {
 		recorder := httptest.NewRecorder()
-		roleGetHandler(d).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
+		roleGetHandler(d, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
 		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("lookup %d: status %d, body %s; want 404", attempt, recorder.Code, recorder.Body.String())
 		}
@@ -216,7 +228,7 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 	// A live window of zero, so the claim's own renewal keeps nothing: what must keep it here
 	// is the holder, which is unresponsive rather than gone.
 	sweep, err := d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
-		return roleHolderMayBeLive(logger, d.sessions, sessionID)
+		return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
 	}, live, 0)
 	if err != nil || sweep.Reaped != 0 {
 		t.Fatalf("the role reaper released %+v, %v; want none while the holder is only unresponsive", sweep, err)
@@ -236,6 +248,7 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 // prefix a sender routes around the pane on, and names the state and the registration the
 // refusal was decided on.
 func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
+	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	const sessionID = "ses_stalled_recipient"
 	registeredAt := register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -270,7 +283,7 @@ func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
 	}
-	if refusal.Error != "no live session "+sessionID {
+	if refusal.Error != contracts.NoLiveSession+" "+sessionID {
 		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
 	}
 	if refusal.State != session.Gone || refusal.LastSeen != registeredAt {
@@ -286,6 +299,7 @@ func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
 // A6). A session this rig holds no record and no remembered registration for is exactly the state
 // a restart leaves.
 func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
+	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	const sessionID = "ses_reaped_before_the_restart"
 
@@ -299,7 +313,7 @@ func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
 	}
-	if !strings.HasPrefix(refusal.Error, "no live session "+sessionID) {
+	if !strings.HasPrefix(refusal.Error, contracts.NoLiveSession+" "+sessionID) {
 		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
 	}
 	if refusal.LastSeen != 0 {
@@ -319,6 +333,7 @@ func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
 // restart, that the raise took. Without the field, a deployment whose bucket still drops records
 // after five minutes looks exactly like one that keeps them for ninety.
 func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *testing.T) {
+	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	maxAge := func() string {
 		t.Helper()

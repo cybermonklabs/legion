@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -26,11 +25,10 @@ const maxQueuedConditionalEdits = 32
 // admission never waits on one of those. The other first keys of the two-key space are the copy
 // locks' (copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock
 // gate's (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks'
-// (the api package's testHookLockNamespace), the issue
-// dependencies' (api's lockProjectIssueDependencies), the deployment's own issue dependencies'
-// (api's lockDeploymentIssueDependencies), one repository mapping's write (api's
-// lockRepoProjectWrite) and the rename graph's own (api's refuseRepoRenameChain), none of them
-// this one.
+// (the api package's testHookLockNamespace), a person's marks' (the api package's
+// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
+// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the boot's
+// repository rename pass's (the store package's repoRenameLockNamespace), none of them this one.
 const conditionalEditQueueLockNamespace int32 = 0x51554555
 
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
@@ -238,7 +236,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		_, err = s.store.Pool.Exec(ctx, conditionalEditQueueWrite, artifactID, s.processID, queued)
 	}
 	if err != nil {
-		slog.Warn("dispatch: write this process's queued conditional edits of a document; the other processes count the last one written until the next",
+		s.log().Warn("dispatch: write this process's queued conditional edits of a document; the other processes count the last one written until the next",
 			"artifact_id", artifactID, "queued", queued, "error", err)
 	}
 }

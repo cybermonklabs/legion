@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -36,6 +37,12 @@ import {
   thread,
 } from "./ask-card-fixture";
 import { ThreadBody } from "./ThreadBody";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 installAskCardApiMocks();
 
@@ -154,16 +161,17 @@ test("a read of the thread asked before a changed answer landed does not put bac
     // The read answers as Dispatch held the thread when it was asked: the first answer alone.
     await act(async () => {
       reads[0]?.resolve(thread(before));
-      await asked;
     });
     expect(history()).toBe("Show 1 earlier answer");
 
     // The change's read again, then its own refresh, which waits for that read: both asked after
-    // the change, so both answer the thread as it stands now.
+    // the change, so both answer the thread as it stands now. The refresh asked before the change
+    // waits for the read asked again too, as the change gave its read up (`DispatchQueryClient`).
     const now = thread(after, [firstAnswer, secondAnswer]);
     await waitFor(() => expect(reads).toHaveLength(2));
     await act(async () => {
       reads[1]?.resolve(now);
+      await asked;
     });
     await waitFor(() => expect(reads).toHaveLength(3));
     await act(async () => {
@@ -603,7 +611,7 @@ for (const variant of ["full", "compact"] as const) {
     const card = within(view.container);
     try {
       const line = card.getByText(/^Approved at version 11 on/);
-      expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice.");
+      expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice");
       const time = line.querySelector("time");
       expect(time?.getAttribute("datetime")).toBe("2026-10-05T14:30:00Z");
       expect(time?.getAttribute("title")).toBe("2026-10-05T14:30:00Z");
@@ -994,11 +1002,6 @@ function threadReplyBodies(thread: HTMLElement): (string | null | undefined)[] {
     thread.querySelectorAll("li"),
     (item) => item.querySelector(".dispatch-markdown")?.textContent
   );
-}
-
-/** Whether `first` comes before `second` in the document. */
-function precedes(first: Element, second: Element): boolean {
-  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
 const THREAD_ORDER_KEY = userPreferenceStorageKey("alice", "inbox.thread-order");

@@ -1,12 +1,23 @@
 // The stand-in Oh My Pi host `extensions/envoy.ts` is driven against off a real session: the
 // surface the extension sees (`TestPi`) and a recorder of everything it registers, sends and
-// appends. Three callers share it, which is why it is a module of its own: the package's own suite
-// (`extensions/envoy.test.ts`, through its `createPi`, which adds the clipboard the suite mocks),
+// appends. Five callers share it, which is why it is a module of its own: the package's own suite
+// (`extensions/envoy.test.ts` and `extensions/consumer-delivery.test.ts`, through `createPi` in
+// `test/extension-harness.ts`, which adds the clipboard the suite mocks),
 // `scripts/smoke-role-takeover.sh`'s client process (`scripts/role-takeover/omp-client.ts`), one
-// client instance per OS process, and `test/session-pod-process.ts`, one session of a session pod
-// in an OS process of its own. A host method the extension starts to use is added here once, so
-// neither process can drift behind the suite.
-import type { MessageRenderer, PiApi } from "@legion/pi-shared/pi-types";
+// client instance per OS process, `test/session-pod-process.ts`, one session of a session pod in
+// an OS process of its own, `test/relay-session-process.ts`, one session whose inbound is the
+// listener's relay socket in an OS process of its own, and `test/stopping-session.ts`, the
+// instance `extensions/stopping-session.test.ts` sends a SIGTERM to in an OS process of its own.
+// A host method the extension starts to use is added here once, so none of those processes can
+// drift behind the suite; a member the host's own types hold is typed from them
+// (`@legion/pi-shared/pi-types`), so the stand-in cannot drift from the host either.
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import type {
+  RegisteredTool as HostRegisteredTool,
+  SessionContext as HostSessionContext,
+  MessageRenderer,
+  PiApi,
+} from "@legion/pi-shared/pi-types";
 import { z } from "zod";
 
 export type ToolResult = {
@@ -19,6 +30,7 @@ export type RegisteredTool = {
   readonly name: string;
   readonly description: string;
   readonly parameters: unknown;
+  readonly lenientArgValidation?: HostRegisteredTool["lenientArgValidation"];
   readonly execute: (
     id: string,
     params: Record<string, unknown>,
@@ -36,6 +48,8 @@ export type RegisteredCommand = {
 
 export type SessionContext = {
   readonly cwd: string;
+  /** Whether the host has a terminal UI (`ctx.hasUI`): false for RPC and print modes. */
+  readonly hasUI: boolean;
   /** Oh My Pi's agent identity: the top-level session's runner is `main`, a `task` subagent's `sub`. */
   readonly agent?: { readonly kind: "main" | "sub" };
   readonly sessionManager: {
@@ -52,6 +66,10 @@ export type SessionContext = {
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
   /** The host's `ctx.isIdle()`: false while a turn runs. */
   readonly isIdle?: () => boolean;
+  /** The host's side turn (`ctx.runEphemeralTurn`), where it has one. */
+  readonly runEphemeralTurn?: HostSessionContext["runEphemeralTurn"];
+  /** Whether the host holds a message for the next turn (`ctx.hasPendingMessages()`). */
+  readonly hasPendingMessages?: HostSessionContext["hasPendingMessages"];
   readonly ui: {
     readonly notify: (message: string, level: "info" | "warning") => void;
     readonly onTerminalInput: (handler: (input: unknown) => void) => () => void;
@@ -63,6 +81,8 @@ export type CommandContext = {
   readonly ui: {
     readonly notify: (message: string, level: "info" | "warning" | "error") => void;
   };
+  /** A command's session, as the host hands it to a command handler. */
+  readonly sessionManager?: SessionContext["sessionManager"];
 };
 
 export type TestPi = {
@@ -165,4 +185,77 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     tools,
     userMessages,
   };
+}
+
+/**
+ * The context a script that runs one session in an OS process of its own hands `session_start`
+ * (`test/session-pod-process.ts`, `test/relay-session-process.ts`): session `sessionID`, in `cwd`,
+ * whose branch is `entries`, idle and holding no message (so the extension hands its transcript
+ * notices over, as to a real idle host), with no timers of the host's, and the UI's notices handed
+ * to `notify`.
+ */
+export function processSessionContext(options: {
+  readonly sessionID: string;
+  readonly cwd: string;
+  readonly entries: readonly unknown[];
+  readonly notify?: (message: string) => void;
+}) {
+  return {
+    cwd: options.cwd,
+    hasUI: true,
+    agent: { kind: "main" as const },
+    sessionManager: {
+      getSessionId: () => options.sessionID,
+      getSessionName: () => undefined,
+      getBranch: (): readonly unknown[] => options.entries,
+      getEntries: (): readonly unknown[] => options.entries,
+      getSessionFile: () => undefined,
+      ensureOnDisk: async (): Promise<void> => undefined,
+    },
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    setInterval: () => undefined,
+    setTimeout: () => undefined,
+    ui: {
+      notify: (message: string) => options.notify?.(message),
+      onTerminalInput: () => () => undefined,
+      getEditorText: () => "",
+    },
+  };
+}
+
+/**
+ * A listener in `globalThis.fetch` for such a script: `route` answers first where it answers at
+ * all; then every registration is accepted with the session's own consumer, a role read answers
+ * that no session holds it, and anything else answers `{}`. `route` is handed the path and the
+ * request's JSON body.
+ */
+export function standInListenerFetch(
+  route: (
+    pathname: string,
+    body: Record<string, unknown>,
+    input: Parameters<typeof fetch>[0],
+    init: RequestInit | undefined
+  ) => Response | Promise<Response> | undefined = () => undefined
+): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const { pathname } = new URL(input instanceof Request ? input.url : input.toString());
+    const body: Record<string, unknown> =
+      typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    const routed = await route(pathname, body, input, init);
+    if (routed !== undefined) return routed;
+    if (pathname === "/v1/interests/subscribe") {
+      return Response.json({
+        session_id: body.session_id,
+        machine_id: "test",
+        dir: body.dir,
+        topics: body.topics,
+        delivery: consumerDelivery(String(body.session_id)),
+      });
+    }
+    if (pathname.startsWith("/v1/roles/")) {
+      return Response.json({ error: "no holder" }, { status: 404 });
+    }
+    return Response.json({});
+  }) as typeof fetch;
 }

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -32,7 +33,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	if err != nil {
 		return nil, status, err
 	}
-	if err := CheckRepositoryResponse(status, header, body, repoFull, c.base+path, handled...); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), handled...); err != nil {
 		return nil, status, err
 	}
 	return body, status, nil
@@ -63,7 +64,7 @@ func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path,
 	if err != nil {
 		return nil, status, "", err
 	}
-	if err := CheckRepositoryResponse(status, header, body, repoFull, c.base+path, http.StatusNotModified); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), http.StatusNotModified); err != nil {
 		return nil, status, "", err
 	}
 	// GitHub repeats the ETag on a 304; when it does not, the empty value travels to the caller,
@@ -76,19 +77,26 @@ func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path,
 // installation may not read this resource, or cannot see the repository at all — which the
 // results read takes as unknown, never as a commit it placed elsewhere. A rate limit behind
 // either status is the *RateLimitError instead. Any other status is the error CheckResponse
-// makes, named by the target. repoFull is the `owner/repo` the error names.
+// makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
+// A rate limit's wait is read against time.Now; the client's own reads take it against its clock
+// (checkRepositoryResponseAt, limitNow).
 func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
+	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
+}
+
+// checkRepositoryResponseAt is CheckRepositoryResponse with a rate limit's wait read against now.
+func checkRepositoryResponseAt(status int, header http.Header, body []byte, repoFull, target string, now time.Time, handled ...int) error {
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
 	}
 	if status == http.StatusForbidden || status == http.StatusNotFound {
-		if limited := RateLimit(status, header, body); limited != nil {
+		if limited := rateLimitAt(status, header, body, now); limited != nil {
 			return limited
 		}
 		return fmt.Errorf("%w: %s", ErrRepositoryUnreadable, repoFull)
 	}
-	if err := CheckResponse(status, header, body); err != nil {
-		return fmt.Errorf("GET %s: %w", target, err)
+	if err := checkResponseAt(status, header, body, now); err != nil {
+		return fmt.Errorf("GET %s: %w", ShownBody(target), err)
 	}
 	return nil
 }
@@ -119,7 +127,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(body, &comparison); err != nil {
-		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, err)
+		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
 }
@@ -162,7 +170,7 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 	if status == http.StatusUnprocessableEntity && noCommitForSHA(body) {
 		return false, nil
 	}
-	if err := CheckRepositoryResponse(status, header, body, owner+"/"+repo, target); err != nil {
+	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -206,7 +214,7 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 		DefaultBranch string `json:"default_branch"`
 	}
 	if err := json.Unmarshal(body, &repository); err != nil {
-		return "", fmt.Errorf("decode %s/%s: %w", owner, repo, err)
+		return "", fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	if repository.DefaultBranch == "" {
 		return "", fmt.Errorf("%s/%s: GitHub named no default branch", owner, repo)
@@ -255,7 +263,7 @@ func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha st
 			CheckRuns []map[string]any `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode the check_runs of %s: %w", repoFull, err)
+			return nil, fmt.Errorf("decode the check_runs of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.CheckRuns, nil
 	})
@@ -275,7 +283,7 @@ func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha 
 			CheckSuites []map[string]any `json:"check_suites"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode the check_suites of %s: %w", repoFull, err)
+			return nil, fmt.Errorf("decode the check_suites of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.CheckSuites, nil
 	})
@@ -300,7 +308,7 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 			Statuses []map[string]any `json:"statuses"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode the statuses of %s: %w", repoFull, err)
+			return nil, fmt.Errorf("decode the statuses of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.Statuses, nil
 	})
@@ -367,7 +375,7 @@ func (c *Client) OpenPullRequests(ctx context.Context, token, owner, repo string
 		} `json:"head"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return PullRequestPage{}, fmt.Errorf("decode the open pull requests of %s/%s: %w", owner, repo, err)
+		return PullRequestPage{}, fmt.Errorf("decode the open pull requests of %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	pulls := make([]PullRequestHead, len(answer))
 	for i, pull := range answer {
@@ -404,7 +412,7 @@ func (c *Client) RepositoryIdentity(ctx context.Context, token, owner, repo, eta
 		ID       int64  `json:"id"`
 	}
 	if err := json.Unmarshal(body, &repository); err != nil {
-		return RepositoryAnswer{}, fmt.Errorf("decode %s/%s: %w", owner, repo, err)
+		return RepositoryAnswer{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	return RepositoryAnswer{FullName: repository.FullName, ID: repository.ID, ETag: answerETag}, nil
 }

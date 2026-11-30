@@ -19,9 +19,9 @@ func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	return runtime.BackendOmp
 }
 
-// Backends are the backends the daemon launches agents on, each once, in the order the workflow
-// reaches the first role on it: every issue role's (BackendFor), then the controller's when the
-// daemon launches it. Boot resolves each one's launch (readTmux).
+// Backends are the backends the daemon launches agents on, each once, in the order of the first
+// role on it in claim.Roles (the order of the default steps): every issue role's (BackendFor),
+// then the controller's when the daemon launches it. Boot resolves each one's launch (readTmux).
 func (c Config) Backends() []runtime.Backend {
 	roles := slices.Clone(claim.Roles)
 	if c.ControllerLaunch == ControllerLaunchDaemon {
@@ -38,7 +38,9 @@ func (c Config) Backends() []runtime.Backend {
 
 // readWorkerBackends is `worker_backends`: a mapping of an issue role to the backend it runs on
 // (runtime.Backends). A role named twice, a name that is not an issue role, a backend there is no
-// entry for, and a backend that does not run the role are each refused naming the entry.
+// entry for, and a backend that does not run the role are each refused naming the entry; a
+// backend of no key's shape, which no backend's name lacks, is refused by its line
+// (shapelessWord).
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -52,6 +54,9 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 		roleNode, backendNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !slices.Contains(claim.Roles, role) {
+			if !keyShape(roleNode.Value) {
+				return nil, fmt.Errorf("%s: it must be an issue role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(claim.Roles))
+			}
 			return nil, fmt.Errorf("%s names %q, which is not an issue role (%s)", key, roleNode.Value, runtime.JoinRoles(claim.Roles))
 		}
 		if _, seen := backends[role]; seen {
@@ -64,6 +69,8 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 		backend := runtime.Backend(name)
 		info, ok := runtime.Backends[backend]
 		switch {
+		case !ok && !keyShape(name):
+			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
 		case !info.Runs(role):
