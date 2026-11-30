@@ -6,7 +6,105 @@
 // and a response field it changed each stop the type checker at the call site that asks for them.
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
-import type { paths } from "@legion/contracts/dispatch-api-v2";
+import type { components, paths } from "@legion/contracts/dispatch-api-v2";
+
+type Schemas = components["schemas"];
+
+/** `Members`, each key of which must be a schema of the document and each value members of it. */
+type OfSchemas<
+  Members extends { [N in keyof Members]: N extends keyof Schemas ? keyof Schemas[N] : never },
+> = Members;
+
+/** The members of each schema that the document marks optional only because a read at a past
+ *  time (`as_of`) can leave them out, where the records at that time do not give them
+ *  (`Dispatch-As-Of-Absent`; `asof.AbsentFields` in the server): the live answer holds each. The
+ *  names are the document's own, and so are the members, so a schema or a member the document
+ *  renames stops the type checker here. */
+type AbsentAtACut = OfSchemas<{
+  AgentMessageV2: "body";
+  AnchorV2: "block_id" | "orphaned";
+  ArtifactBlockV2: "id" | "references" | "token";
+  AskApprovalV2: "documents";
+  AskThreadV2: "route_holder" | "route_status" | "route_status_reason";
+  AskV2: "multiple" | "options" | "question" | "urgency";
+  BlockTableCellV2: "id";
+  BlockTableRowV2: "id";
+  CheckV2: "compared_with" | "pass_stands" | "sha256" | "version";
+  CommentDeliveryV2:
+    | "created_at"
+    | "delivery"
+    | "envelope_id"
+    | "reply_id"
+    | "resolve_error"
+    | "session_id"
+    | "state";
+  CommentReadV2: "body";
+  CommentV2: "body";
+  ComponentsV2: "ids" | "unknown";
+  IssueReachV2:
+    | "holder_state"
+    | "last_seen"
+    | "route_holder"
+    | "route_status"
+    | "route_status_reason"
+    | "takeable_at";
+  IssueSummaryV2: "route_holder" | "route_status" | "route_status_reason";
+  MessageDeliveryV2:
+    | "created_at"
+    | "delivery"
+    | "envelope_id"
+    | "reply_id"
+    | "requested_by"
+    | "session_id"
+    | "state";
+  MessageReadV2: "body";
+  MessageThreadV2: "body";
+  MessageV2: "body";
+  ReplyBlockV2: "removed" | "text";
+  SearchQueryReadingV2: "broadened";
+  SearchResultV2: "href" | "snippet";
+}>;
+
+/** The members the document marks nullable that Dispatch never answers null: a request for an
+ *  approval names at least one document (`asks_approval_kind_check`), so the list of its
+ *  documents, which a write's answer types `| null`, is never null. */
+type NeverNull = OfSchemas<{
+  AskApproval: "documents";
+}>;
+
+/** The members of `T` that `Members` names for the schema `T` is, `never` for a type that is none
+ *  of its schemas. */
+type MembersOf<T, Members> = {
+  [N in keyof Members]: N extends keyof Schemas
+    ? T extends Schemas[N]
+      ? Members[N] & keyof T
+      : never
+    : never;
+}[keyof Members];
+
+/**
+ * What a read that names no `as_of` answers where the document says `T`: the same shape with each
+ * member that only a read at a past time leaves out (`AbsentAtACut`) present, and each member
+ * that Dispatch never answers null (`NeverNull`) not null, in every object it reaches. The web
+ * app reads the present and never names `as_of`, so none of them is ever absent from an answer it
+ * reads; a member the document marks optional for any other reason - an `include` that adds it, a
+ * record that has none - stays optional.
+ */
+export type Live<T> = 0 extends 1 & T
+  ? T
+  : T extends readonly (infer Item)[]
+    ? Live<Item>[]
+    : T extends object
+      ? {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut> | MembersOf<T, NeverNull>
+            ? never
+            : K]: Live<T[K]>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut> ? K : never]-?: Live<T[K]>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, NeverNull> ? K : never]: NonNullable<Live<T[K]>>;
+        }
+      : T;
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */
@@ -23,18 +121,18 @@ export type Op<P extends keyof paths, M extends string> = paths[P] extends { [K 
   ? O
   : never;
 
-/** The JSON body of an operation's `200`, or `never` when it answers none. */
+/** The JSON body of an operation's `200`, or `never` when it answers none, as `Live` holds it. */
 export type Json200<O> = O extends {
   responses: { 200: { content: { "application/json": infer R } } };
 }
-  ? R
+  ? Live<R>
   : never;
 
-/** The JSON body of an operation's `201`, or `never` when it answers none. */
+/** The JSON body of an operation's `201`, or `never` when it answers none, as `Live` holds it. */
 export type Json201<O> = O extends {
   responses: { 201: { content: { "application/json": infer R } } };
 }
-  ? R
+  ? Live<R>
   : never;
 
 /** What an operation answers a caller that reads its body: its `200`, its `201`, or both where it

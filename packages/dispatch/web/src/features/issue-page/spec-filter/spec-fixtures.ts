@@ -230,6 +230,8 @@ export function askRead(id: string, text: string): AskV2 {
     opened_event_id: 1,
     options: [],
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     question: "Does the built page work for you?",
     ref: `dispatch://${KEY}/ask/${id}`,
     state: "answered",

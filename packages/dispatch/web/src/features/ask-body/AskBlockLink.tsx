@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import type { AskWriteV2 } from "../../api/types";
 import { isDecisionAsk } from "../inbox/ask-decision";
-import type { OwnedAsk } from "../inbox/ask-name";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { ASK_LINK_WORDS } from "./ask-body-words";
 
-export function AskBlockLink({ ask }: { ask: OwnedAsk }): ReactNode {
+export function AskBlockLink({ ask }: { ask: AskWriteV2 }): ReactNode {
   if (!isDecisionAsk(ask)) {
     return null;
   }

@@ -2705,7 +2705,7 @@ test("a short row names its kind: a decision block, an approval request, and any
   const approval = inboxIssue("ask-approval", "CORE-3", "Approve spec.md (version 4)?", {
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [{ artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 }],
       name: "spec.md",
       requested_version: 4,
       version: 4,

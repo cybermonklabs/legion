@@ -104,6 +104,8 @@ const blockAsk: AskV2 = {
   opened_event_id: 1,
   options: [{ description: "Release it", label: "Ship" }, { label: "Hold" }],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Should we ship?",
   ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",

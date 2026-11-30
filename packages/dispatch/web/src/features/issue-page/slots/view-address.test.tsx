@@ -629,6 +629,8 @@ const APPROVAL: AskV2 & { readonly last_reply: null } = {
   opened_event_id: 1,
   options: [],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Approve spec.md (version 1)?",
   ref: `dispatch://${KEY}/ask/6a3e1f0c-2b7d-4c5e-9f18-3d4b5a6c7e80`,
   state: "open",

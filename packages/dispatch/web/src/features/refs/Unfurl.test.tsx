@@ -351,6 +351,8 @@ const blockAsk: AskV2 = {
   opened_event_id: 1,
   options: [],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Which region do we deploy to?",
   question_block_id: "q1",
   ref: "dispatch://CORE-1/ask/ask-1",

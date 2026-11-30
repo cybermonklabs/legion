@@ -7,6 +7,7 @@ import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type {
   AskV2,
   AskWithThread,
+  AskWriteV2,
   Comment,
   CommentWithTrees,
   CreateCommentInput,
@@ -197,7 +198,7 @@ export function AskReplyComposer({
   createReply: reply = createReply,
   uploadOwner,
 }: {
-  ask: AskV2;
+  ask: AskWriteV2;
   createReply?: CreateReply;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
@@ -296,7 +297,7 @@ export function AskReplyComposer({
 }
 
 export interface AskThreadProps {
-  ask: AskV2;
+  ask: AskWriteV2;
   /** The shared ask-thread query AskCard owns; this component never requests thread data itself. */
   thread: AskThreadQuery;
   createReply?: CreateReply;

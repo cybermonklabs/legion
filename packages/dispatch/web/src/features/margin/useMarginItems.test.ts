@@ -442,6 +442,8 @@ test("a document owner loads asks and comments from the artifact routes, hides p
       opened_event_id: 1,
       options: [],
       priority: null,
+      priority_from: null,
+      resolved_priority: null,
       question: "Should this ship?",
       ref: "CORE/artifact/design-notes#ask-1",
       state: "open" as const,

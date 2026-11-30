@@ -126,6 +126,8 @@ export const anchoredAsk: AskV2 = {
   opened_event_id: 1,
   options: [{ label: "Ship" }],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Should this ship?",
   ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",

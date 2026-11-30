@@ -10,7 +10,7 @@ import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-b
 // The bodies' loader of the issue's history (the plan's D13): told which handoff entries are in
 // the band (within one screen of Details' view), that the reader scrolled, that an answer was
 // drawn, that the history landed and that a Retry was pressed, it asks for the bodies by
-// `GET /api/v1/issues/{key}/handoffs/bodies`, one request out at a time. Table B is its whole
+// `GET /api/v2/issues/{key}/handoffs/bodies`, one request out at a time. Table B is its whole
 // behaviour, one row each, on a clock the row moves.
 
 const KEY = "ACME-1";

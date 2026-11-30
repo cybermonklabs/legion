@@ -367,7 +367,7 @@ function approvalAsk(
     approval: {
       approved,
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [{ artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 }],
       name: "spec.md",
       requested_version: 4,
       version: 4,
@@ -729,7 +729,9 @@ const UNREADABLE_REQUEST: Partial<InboxRow> = {
   approval: {
     approved: undefined,
     artifact_id: "artifact-2",
-    documents: null,
+    documents: [
+      { artifact_id: "artifact-2", name: "runbook.md", requested_version: 1, version: 1 },
+    ],
     name: "runbook.md",
     requested_version: 1,
     version: 1,
@@ -1190,7 +1192,7 @@ function documentApprovalAsk(
   return approvalAsk(undefined, {
     approval: {
       artifact_id: artifactId,
-      documents: null,
+      documents: [{ artifact_id: artifactId, name: named.name, requested_version: 4, version: 4 }],
       name: named.name,
       requested_version: 4,
       version: 4,

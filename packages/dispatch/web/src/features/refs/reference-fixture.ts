@@ -97,6 +97,8 @@ export function askRow(fields: Partial<AskV2> & Pick<AskV2, "id">): AskV2 {
     opened_event_id: 1,
     options: [],
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     question: "Which way round?",
     ref: `dispatch://CORE-1/ask/${fields.id}`,
     state: "open",

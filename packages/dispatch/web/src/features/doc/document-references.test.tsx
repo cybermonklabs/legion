@@ -80,6 +80,8 @@ const ask: AskV2 = {
   opened_event_id: 1,
   options: [],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Which way round?",
   question_block_id: "q2",
   ref: "dispatch://CORE-1/ask/ask-1",

@@ -72,6 +72,8 @@ function ask(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
     opened_event_id: 1,
     options: [],
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     question: "Which option should ship?",
     ref: "dispatch://CORE-1/ask/ask-1",
     state: "open",
@@ -1495,7 +1497,9 @@ for (const pressed of ["header", "card"] as const) {
     const input = ask({
       approval: {
         artifact_id: "artifact-1",
-        documents: null,
+        documents: [
+          { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+        ],
         name: "spec.md",
         requested_version: 12,
         version: 12,
@@ -1678,7 +1682,7 @@ test("a card of another request of the same document and version shows no form r
   const user = userEvent.setup();
   const approval = {
     artifact_id: "artifact-1",
-    documents: null,
+    documents: [{ artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 }],
     name: "spec.md",
     requested_version: 12,
     version: 12,
@@ -1732,7 +1736,9 @@ test("a form refusal of the header's Approve with no request open does not reach
     ask({
       approval: {
         artifact_id: "artifact-1",
-        documents: null,
+        documents: [
+          { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+        ],
         name: "spec.md",
         requested_version: 12,
         version: 12,
@@ -1842,7 +1848,9 @@ test("a form refusal of Approve that lands after the card moves to another reque
   const first = ask({
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "first.md", requested_version: 12, version: 12 },
+      ],
       name: "first.md",
       requested_version: 12,
       version: 12,
@@ -1855,7 +1863,9 @@ test("a form refusal of Approve that lands after the card moves to another reque
     ...first,
     approval: {
       artifact_id: "artifact-2",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-2", name: "second.md", requested_version: 3, version: 3 },
+      ],
       name: "second.md",
       requested_version: 3,
       version: 3,

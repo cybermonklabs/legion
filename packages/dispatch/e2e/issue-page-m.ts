@@ -373,7 +373,7 @@ export function handoffFieldsOf(page: Page, id: string): Locator {
   return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span [data-handoff-field]`);
 }
 
-/** One read of an issue's handoff bodies the page sent (`GET /api/v1/issues/<key>/handoffs/bodies`),
+/** One read of an issue's handoff bodies the page sent (`GET /api/v2/issues/<key>/handoffs/bodies`),
  *  as `holdBodiesReads` holds it. */
 export interface HeldBodiesRead {
   /** When its answer reached the page, by the row's clock, or undefined while it is held or out. */
@@ -405,7 +405,7 @@ export async function holdBodiesReads(
   const gates: (() => void)[] = [];
   const waiting: (() => void)[] = [];
   let passing = false;
-  const path = `/api/v1/issues/${key}/handoffs/bodies`;
+  const path = `/api/v2/issues/${key}/handoffs/bodies`;
   await page.route(
     (url) => url.pathname === path,
     async (route) => {

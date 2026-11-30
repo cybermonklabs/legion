@@ -54,6 +54,8 @@ const baseAsk: AskV2 = {
   multiple: false,
   options: [{ label: "Ship" }, { label: "Hold" }],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Ship it?",
   ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",

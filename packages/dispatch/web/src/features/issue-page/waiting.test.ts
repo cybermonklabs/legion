@@ -81,6 +81,8 @@ function openAsk(id: string, kind: "approval" | "question", person: string): Ope
     opened_event_id: 1,
     options: [],
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     question: `Ask ${id}?`,
     ref: `dispatch://${KEY}/ask/${id}`,
     state: "open",

@@ -101,6 +101,8 @@ export function askRecord(id: string, fields: Partial<AskV2> = {}): AskV2 {
     opened_event_id: 1,
     options: [{ label: "Yes" }, { label: "No" }],
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     question: `Question ${id}?`,
     ref: `dispatch://${KEY}/ask/${id}`,
     state: "open",

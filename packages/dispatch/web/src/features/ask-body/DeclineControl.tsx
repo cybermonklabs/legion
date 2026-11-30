@@ -4,7 +4,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { AskV2, AskWithThread } from "../../api/types";
+import type { AskWithThread, AskWriteV2 } from "../../api/types";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -256,8 +256,8 @@ export function DeclineControl({
   onDeclined,
   palette = "main",
 }: {
-  ask: AskV2;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskV2>;
+  ask: AskWriteV2;
+  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
   marks?: TextMarks;
   /** Called once the server has recorded the decline, as an answer from this card calls it. */
   onDeclined?: (id: string) => void;

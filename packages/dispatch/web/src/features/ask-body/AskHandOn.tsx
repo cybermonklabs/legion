@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
-import type { AskV2 } from "../../api/types";
+import type { AskWriteV2 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import {
@@ -75,7 +75,7 @@ export function AskHandOn({
   assignee,
   marks,
 }: {
-  ask: AskV2;
+  ask: AskWriteV2;
   assignee: string | null;
   marks?: TextMarks;
 }): ReactNode {

@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
-import type { AskV2 } from "../../api/types";
+import type { AskWriteV2 } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/classes";
 import type { DwellRef } from "../shell/useDwell";
 import { composerFirst } from "../threads/thread-layout";
@@ -17,7 +17,7 @@ import {
 } from "./AskThread";
 
 interface AskThreadDisclosureProps {
-  ask: AskV2;
+  ask: AskWriteV2;
   thread: AskThreadQuery;
   createReply?: CreateReply;
   embedded?: boolean;

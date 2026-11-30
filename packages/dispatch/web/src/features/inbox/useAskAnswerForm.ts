@@ -29,6 +29,7 @@ import type {
   AskEditWithTrees,
   AskV2,
   AskWithThread,
+  AskWriteV2,
   Comment,
   CreateCommentInput,
 } from "../../api/types";
@@ -62,7 +63,7 @@ import { isQuestionShapedAnswer } from "./question-shaped-answer";
 
 interface UseAskAnswerFormOptions {
   ask: AskV2;
-  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskV2>;
+  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
   createReply: (
     issueKey: string,
     input: CreateCommentInput,
@@ -123,7 +124,7 @@ function changesAnswer({ input }: AnswerPress): boolean {
 
 /** The versions a press of an answer to `ask` judges: each document the request names, at the
  *  version the request names (`requestVersions`). */
-function formRefusalVersionsOf(ask: AskV2): string | undefined {
+function formRefusalVersionsOf(ask: AskWriteV2): string | undefined {
   return ask.approval === undefined
     ? undefined
     : requestVersions(ask.approval.documents, {
@@ -161,17 +162,17 @@ export interface AskAnswerForm {
   readonly choiceShown: boolean;
   readonly clarification: KeyedWriteResult<Comment, ClarificationPress, unknown>;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
-  readonly completed: AskV2 | null;
+  readonly completed: AskWriteV2 | null;
   /** Outside `NoTooltips`, whether a write of the form is out, which disables its controls. */
   readonly disabledWhileOut: boolean;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
    *  closed under the reader, else the one its caller handed. */
-  readonly displayedAsk: AskV2;
+  readonly displayedAsk: AskWriteV2;
   readonly edits: AskEditWithTrees[];
   /** Dispatch's refusal of this form's Approve for the form of The Spec, kept for the ask. */
   readonly formRefusal: ApiError | null;
   readonly isApproval: boolean;
-  readonly mutation: KeyedWriteResult<AskV2, AnswerPress, unknown>;
+  readonly mutation: KeyedWriteResult<AskWriteV2, AnswerPress, unknown>;
   /** Ask back has nothing to send, read as `cannotAnswer` is. */
   readonly nothingToAskBack: boolean;
   readonly otherSelected: boolean;
@@ -296,7 +297,7 @@ export function useAskAnswerForm({
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
-  const [justAnswered, setJustAnswered] = useState<AskV2 | null>(null);
+  const [justAnswered, setJustAnswered] = useState<AskWriteV2 | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   // The reader's unsent answer, which outlives this form: the ask's own Inbox row can leave

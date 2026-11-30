@@ -3,8 +3,8 @@ import { type ReactNode, useContext, useId, useState } from "react";
 import type { AnswerAskInput, DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
   AskUrgency,
-  AskV2,
   AskWithThread,
+  AskWriteV2,
   Comment,
   CreateCommentInput,
 } from "../../api/types";
@@ -65,8 +65,8 @@ export interface AskCardProps {
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
    *  composer or the record. */
   frame?: AskFrame;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskV2>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskV2>;
+  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
+  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskWriteV2>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
   getAskThread?: (id: string) => Promise<AskWithThread>;
   /** Data the Inbox response already hydrated for the first card render. */

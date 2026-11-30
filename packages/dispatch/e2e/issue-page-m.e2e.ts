@@ -59,8 +59,8 @@ import {
   putStep,
   requestApproval,
   resolveAsk,
-  retractAsk,
   resolveComment,
+  retractAsk,
   reviewArtifact,
   setGatedSteps,
   syncArchitectureSource,
@@ -3345,9 +3345,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     );
     await handTo(handOnControl(card, issueAsk), "bob");
     await expect(card).toContainText("Asked of bob");
-    await expect
-      .poll(async () => (await getAsk(issueAsk, { login: "bob" })).asked_of)
-      .toBe("bob");
+    await expect.poll(async () => (await getAsk(issueAsk, { login: "bob" })).asked_of).toBe("bob");
 
     // 4. The same author session's listing names him from then on, with nothing else moved.
     const after = await runDispatch(["open-asks"], home);
@@ -6961,7 +6959,7 @@ test("the history says when the runs fail to read, with a Retry", async ({ brows
     const bodiesReads: number[] = [];
     let refusingBodies = true;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/handoffs/bodies`,
+      (url) => url.pathname === `/api/v2/issues/${seeded.key}/handoffs/bodies`,
       (route) => {
         bodiesReads.push(Date.now());
         if (!refusingBodies) return route.fallback();
@@ -7595,8 +7593,8 @@ test("the history is the one timeline: each run holds the handoff it reported @p
     const bodiesReads: string[] = [];
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (/^\/api\/v1\/handoffs\/[0-9a-f-]{36}$/u.test(path)) handoffReads.push(path);
-      if (path === `/api/v1/issues/${seeded.key}/handoffs/bodies`) bodiesReads.push(path);
+      if (/^\/api\/v2\/handoffs\/[0-9a-f-]{36}$/u.test(path)) handoffReads.push(path);
+      if (path === `/api/v2/issues/${seeded.key}/handoffs/bodies`) bodiesReads.push(path);
     });
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     const history = historyPanel(page);

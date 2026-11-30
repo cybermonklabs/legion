@@ -1041,6 +1041,8 @@ const PLANNERS_QUESTION: AskV2 = {
   opened_event_id: 1,
   options: null,
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Which store holds the drafts?",
   ref: `dispatch://${KEY}/ask/ask-7`,
   state: "open",

@@ -50,8 +50,6 @@ export type {
   EventType,
   GatedStep,
   GraphEdge,
-  HandoffBodies,
-  HandoffBody,
   IDCandidate,
   InboxListState,
   IssueAskThreadRow,
@@ -87,7 +85,6 @@ export type {
   ActorOrigin,
   Agent,
   AgentMarkV2Input,
-  AgentMessageV2,
   AgentToken,
   Anchor,
   AnchorInput,
@@ -107,8 +104,6 @@ export type {
   ArtifactBlock,
   ArtifactReview,
   ArtifactReviewRead,
-  ArtifactUploadV2,
-  ArtifactV2,
   ArtifactVersionText,
   AskAnchorArtifact,
   AskAnswer,
@@ -120,14 +115,11 @@ export type {
   AskEditWithTrees,
   AskFollower,
   AskLastReply,
-  AskListV2,
   AskMarkV2,
   AskOption,
   AskOptionWithTrees,
   AskResolution,
   AskResolutionWithTrees,
-  AskThread,
-  AskV2,
   BlockAttributeValue,
   BlockPath,
   BlockPin,
@@ -138,12 +130,10 @@ export type {
   BroadcastSummary,
   CheckBasis,
   CheckResult,
-  CheckV2,
   CollaboratorV2,
   Comment,
   CommentDelivery,
   CommentMention,
-  CommentReadV2,
   CommentWithTrees,
   CreateAgentMessageInput,
   CreateBroadcastV2Input,
@@ -199,13 +189,14 @@ export type {
   GraphEdgeWithTrees,
   GraphNodeRead,
   Handoff,
+  HandoffBodies,
+  HandoffBody,
   HandoffSummary,
   HandoffV2,
   InboxDocument,
   InboxIssue,
   InboxThreadFilters,
   Issue,
-  IssueChecksV2,
   IssueChild,
   IssueClaim,
   IssueCollaboratorLegion,
@@ -213,14 +204,10 @@ export type {
   IssueComponents,
   IssueComponentsInput,
   IssueCoverage,
-  IssueDecisionsV2,
   IssueDesignGate,
   IssueMarkV2Input,
   IssueProgress,
   IssueRankInput,
-  IssueReachV2,
-  IssueReadV2,
-  IssueSummary,
   ItemBlock,
   ItemBlocks,
   KnownSession,
@@ -236,8 +223,6 @@ export type {
   MarkUpdatesV2,
   MarkV2,
   MessageDelivery,
-  MessageReadV2,
-  MessageThreadV2,
   MessageWithTrees,
   MyAnswerRow,
   MyReplyRow,
@@ -260,7 +245,6 @@ export type {
   ProgressCount,
   ProjectV2,
   RecordResponse,
-  ReferenceRowV2,
   ReferencesV2,
   ReferenceTarget,
   ReplyBlockWithTrees,
@@ -269,8 +253,6 @@ export type {
   SearchArtifactRef,
   SearchAsk,
   SearchOwner,
-  SearchResult,
-  SearchResultsV2,
   StatusChangeAnswer,
   StatusChangeEntry,
   StepRecord,
@@ -285,16 +267,55 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type {
-  ArtifactV2,
+  AgentMessageV2 as AgentMessageV2Document,
+  ArtifactUploadV2 as ArtifactUploadV2Document,
+  ArtifactV2 as ArtifactV2Document,
+  AskListV2 as AskListV2Document,
   AskMarkV2,
-  AskThread,
-  AskV2,
+  AskThreadV2 as AskThreadDocument,
+  AskV2 as AskV2Document,
+  AskWriteV2 as AskWriteV2Document,
+  CheckV2 as CheckV2Document,
   CollaboratorV2,
+  CommentReadV2 as CommentReadV2Document,
+  IssueChecksV2 as IssueChecksV2Document,
   IssueCollaboratorLegion,
-  IssueReadV2,
+  IssueDecisionsV2 as IssueDecisionsV2Document,
+  IssueReachV2 as IssueReachV2Document,
+  IssueReadV2 as IssueReadV2Document,
+  IssueSummaryV2 as IssueSummaryDocument,
   MarkV2,
-  ReferenceRowV2,
+  MessageReadV2 as MessageReadV2Document,
+  MessageThreadV2 as MessageThreadV2Document,
+  ReferenceRowV2 as ReferenceRowV2Document,
+  SearchResultV2 as SearchResultDocument,
+  SearchResultsV2 as SearchResultsV2Document,
 } from "@legion/contracts/dispatch-api-v2";
+
+import type { Live } from "./paths";
+
+/** The shapes below are the document's, as a read that names no `as_of` answers them (`Live`):
+ *  the members that only a read at a past time leaves out are present. Each keeps the name the
+ *  app reads it by. */
+export type AgentMessageV2 = Live<AgentMessageV2Document>;
+export type ArtifactUploadV2 = Live<ArtifactUploadV2Document>;
+export type ArtifactV2 = Live<ArtifactV2Document>;
+export type AskListV2 = Live<AskListV2Document>;
+export type AskThread = Live<AskThreadDocument>;
+export type AskV2 = Live<AskV2Document>;
+export type AskWriteV2 = Live<AskWriteV2Document>;
+export type CheckV2 = Live<CheckV2Document>;
+export type CommentReadV2 = Live<CommentReadV2Document>;
+export type IssueChecksV2 = Live<IssueChecksV2Document>;
+export type IssueDecisionsV2 = Live<IssueDecisionsV2Document>;
+export type IssueReachV2 = Live<IssueReachV2Document>;
+export type IssueReadV2 = Live<IssueReadV2Document>;
+export type IssueSummary = Live<IssueSummaryDocument>;
+export type MessageReadV2 = Live<MessageReadV2Document>;
+export type MessageThreadV2 = Live<MessageThreadV2Document>;
+export type ReferenceRowV2 = Live<ReferenceRowV2Document>;
+export type SearchResult = Live<SearchResultDocument>;
+export type SearchResultsV2 = Live<SearchResultsV2Document>;
 
 /** One issue as the issue page reads it (`api.getIssue`): the issue's own read with every member
  *  its `include` adds - its open asks, its children, its progress, its design gates, where its

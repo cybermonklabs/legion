@@ -10391,6 +10391,8 @@ const WAITING_QUESTION = {
   opened_event_id: 1,
   options: [],
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   question: "Which flag?",
   ref: `dispatch://${KEY}/ask/ask-waiting`,
   state: "open",

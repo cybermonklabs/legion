@@ -1886,7 +1886,7 @@ export class DispatchApiClient {
     return this.read("/api/v2/handoffs/{id}", { id });
   }
 
-  /** `GET /api/v1/issues/{key}/handoffs/bodies`: the bodies of `ids`, handoffs of the issue, in one
+  /** `GET /api/v2/issues/{key}/handoffs/bodies`: the bodies of `ids`, handoffs of the issue, in one
    *  answer: one entry for each id answered, in the order asked, its `body` `null` for an id that is
    *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
    *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
@@ -1894,9 +1894,7 @@ export class DispatchApiClient {
    *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
    *  first entry whose trees would pass the limit, which this page then reads itself. */
   getHandoffBodies(key: string, ids: readonly string[]) {
-    return this.json<Json200<V1Op<"/api/v1/issues/{key}/handoffs/bodies", "get">>>(
-      routeUrl("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") })
-    );
+    return this.read("/api/v2/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
   /** An issue's documents, every page, each row with its newest version's time and size and its

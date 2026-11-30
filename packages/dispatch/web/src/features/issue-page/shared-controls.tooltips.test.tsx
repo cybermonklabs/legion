@@ -394,7 +394,9 @@ function openApprovalAsk(): AskV2 {
   return openAsk({
     approval: {
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+      ],
       name: "spec.md",
       requested_version: 12,
       version: 12,

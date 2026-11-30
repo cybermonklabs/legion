@@ -346,6 +346,8 @@ export function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
     opened_event_id: 1,
     options: [{ label: "Ship" }, { label: "Hold" }],
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     question: "Which release path?",
     ref: "dispatch://CORE-1/ask/ask-1",
     state: "open",
@@ -359,7 +361,7 @@ export function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
 export const specRequest: AskV2 = openAsk({
   approval: {
     artifact_id: SPEC_ID,
-    documents: null,
+    documents: [{ artifact_id: SPEC_ID, name: "spec.md", requested_version: 1, version: 1 }],
     name: "spec.md",
     requested_version: 1,
     version: 1,

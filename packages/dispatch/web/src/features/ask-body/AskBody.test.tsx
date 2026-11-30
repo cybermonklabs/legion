@@ -47,7 +47,9 @@ function approvalAsk(): AskV2 {
     approval: {
       approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
       artifact_id: "artifact-1",
-      documents: null,
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+      ],
       name: "spec.md",
       requested_version: 12,
       version: 12,
