@@ -66,21 +66,19 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 	if outcome == "" {
 		return
 	}
-	state, age, claimed := outcome, time.Duration(0), true
+	state, age, claimAge, claimed := outcome, time.Duration(0), time.Duration(0), true
 	switch outcome {
 	case "pending":
-		age = -stagedAhead
+		age, claimAge = -stagedAhead, -stagedAhead
 	case "resumed":
 		state, age = "pending", model.DeliveryClaimLapse+model.DeliveryClaimLapse/2
+		claimAge = age
 	case "queued":
 		state, age, claimed = "pending", -stagedAhead, false
-	case "backlogged", "abandoned", "held":
-		state, age, claimed = "pending", model.MentionSweepWindow+time.Minute, outcome == "held"
-	}
-	// The claim is as old as the attempt, but for a held attempt, which a sender claimed now.
-	claimAge := age
-	if outcome == "held" {
-		claimAge = 0
+	case "backlogged", "abandoned":
+		state, age, claimed = "pending", model.MentionSweepWindow+time.Minute, false
+	case "held":
+		state, age = "pending", model.MentionSweepWindow+time.Minute
 	}
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
