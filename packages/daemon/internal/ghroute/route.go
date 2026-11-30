@@ -51,6 +51,11 @@ import (
 // its --verbose at true, the last value given deciding as pflag reads it, under which gh prints
 // each request's HTTP exchange on standard output as the call's own output (cli/cli v2.98.0
 // pkg/cmd/api/api.go:392-405), which cmd/legion's runGh counts the call's requests from.
+// PrintsOnly is whether gh only prints for the call (printsOnly), true in no other target, by
+// which a caller leaves a print-only call's arguments as given: no other field tells such a call
+// apart, since a leaf's help call names that leaf as its Command and a leaf naming no owner,
+// outside a git repository, has no Dir and no Owner either, so cmd/legion's runGh reads it to add
+// no interval to a help call of `run watch` (ghRunWatchArgs).
 type Target struct {
 	Dir           string
 	Owner         string
@@ -59,6 +64,7 @@ type Target struct {
 	Sent          *leakguard.GhSent
 	WritesNothing bool
 	Verbose       bool
+	PrintsOnly    bool
 }
 
 // printsOnly is TargetOf's target of a command gh only prints for — `gh --version` and `gh -h`,
@@ -68,12 +74,13 @@ type Target struct {
 // sends nothing beside its argv. command is the leaf's path, as gh's own help names it, for a
 // call asking for that leaf's help, and nil for every other: a caller that refuses a command by
 // its name, or logs the command a call names, reads a leaf's help call as that leaf's
-// (Target.Command). Its Sent is the zero GhSent, so a caller's guard opens no file its options
-// name: `gh pr comment 1 --body-file <path> --help` prints the leaf's help and reads no <path>,
-// and a guard that read the leaf's options with tables of its own would refuse the call where no
-// file is at <path>.
+// (Target.Command), and a caller that changes a leaf's arguments tells the help call apart by
+// its PrintsOnly, which only this target sets. Its Sent is the zero GhSent, so a caller's guard
+// opens no file its options name: `gh pr comment 1 --body-file <path> --help` prints the leaf's
+// help and reads no <path>, and a guard that read the leaf's options with tables of its own would
+// refuse the call where no file is at <path>.
 func printsOnly(command []string) Target {
-	return Target{Command: command, Sent: &leakguard.GhSent{}}
+	return Target{Command: command, Sent: &leakguard.GhSent{}, PrintsOnly: true}
 }
 
 // sentFileOptions are the options of gh 2.98.0, by long name, whose value names a file gh

@@ -836,7 +836,7 @@ func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 			{[]string{"help", "pr"}, nil},
 		} {
 			target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
-			if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}}); err != nil || !reflect.DeepEqual(target, want) {
+			if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
 				t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
 			}
 		}
@@ -971,7 +971,7 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 				{[]string{"extension"}, nil},
 			} {
 				target, err := TargetOf(tc.argv, nil, help, unread, ghroutetest.OwnersOwnDirectories)
-				if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}}); err != nil || !reflect.DeepEqual(target, want) {
+				if want := (Target{Command: tc.command, Sent: &leakguard.GhSent{}, PrintsOnly: true}); err != nil || !reflect.DeepEqual(target, want) {
 					t.Errorf("gh %s: TargetOf(%q) = %+v, %v; want the print-only target naming the command %q", version, tc.argv, target, err, tc.command)
 				}
 			}
