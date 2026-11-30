@@ -173,9 +173,10 @@ func requireTheEntryReadToItsEnd(t *testing.T, steps <-chan deadlineStep, contro
 // awaitTerminalInput waits until the terminal holds at least n bytes unread (TIOCINQ), what names
 // them. A write to the controller has reached the terminal side only once the kernel has moved it
 // there, so a test that writes and then lets a held read go on, a read whose quiet window is on
-// the real clock, waits here first, or that window races the move. It changes no terminal setting,
-// as unread does: it is for a terminal the prompt holds in its own mode, which turns ICANON off
-// (readHiddenAtTerminal), so TIOCINQ counts every byte queued, not only whole lines.
+// the real clock, waits here first, or that window races the move. Unlike unread, which sets the
+// terminal's mode before it counts, it changes no terminal setting: it is for a terminal the prompt
+// holds in its own mode, which turns ICANON off (readHiddenAtTerminal), so TIOCINQ counts every
+// byte queued, not only whole lines.
 func awaitTerminalInput(t *testing.T, terminal, n int, what string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to reach the terminal, %d bytes (the bytes it held unread)", what, n), func() (int, bool) {

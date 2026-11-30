@@ -467,7 +467,7 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the prompt's drain of what follows the line", draining)
-	if _, err := controller.Write([]byte("\x1b[200~")); err != nil {
+	if _, err := controller.Write(pasteStart); err != nil {
 		t.Fatal(err)
 	}
 	awaitTerminalInput(t, terminal, len(pasteStart), "the paste start")
