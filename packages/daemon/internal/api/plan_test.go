@@ -161,6 +161,63 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
 }
 
+// checkerDeployment is Legion's own roles of a step and checker, a role of the deployment of the
+// type testing.
+func checkerDeployment() plan.Deployment {
+	roles := plan.BuiltinRoles()
+	roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
+	return plan.Deployment{Roles: roles}
+}
+
+// register_plan judges a plan against the deployment the server is given (Options.Deployment):
+// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
+// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
+// request before the implementer, whatever the deployment. A server given no deployment judges
+// against Legion's own roles alone, and answers what it answered before it took one: checker
+// refused, `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment
+// of the type implementation after the implementer is refused, since Legion's retro is done by
+// the implementer.
+func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
+	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
+	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	coder := plan.Deployment{Roles: plan.BuiltinRoles()}
+	coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
+	for _, tc := range []struct {
+		name       string
+		deployment plan.Deployment
+		steps      string
+		refused    []PlanReason
+	}{
+		{"checker in the deployment", checkerDeployment(), "implementer checker", nil},
+		{"checker in no deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
+		{"a review before the implementer", checkerDeployment(), "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
+		{"a coder after the implementer", coder, "implementer coder",
+			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts, statuses := planHarness(t)
+			h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
+				Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: tc.deployment}).Handler
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			statuses.givePlan(planDoc, 4, taskBlock("a", tc.steps))
+
+			answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+
+			if tc.refused != nil {
+				assertPlanRefused(t, answer, tc.refused...)
+				return
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register %s = %d %s, want 200", tc.steps, answer.Code, answer.Body)
+			}
+		})
+	}
+}
+
 // planReadFailing is the record store whose read of an issue's plan fails while fail is set, as a
 // database that refuses the read would. Every other read and write is the store's own.
 type planReadFailing struct {
