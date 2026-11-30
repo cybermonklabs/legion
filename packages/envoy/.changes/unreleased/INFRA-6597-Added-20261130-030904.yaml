@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    An issue can hold a merge order, `merge_after`, apart from `blocked_by`: the issues whose
+    merge must complete before its merge enters the merge queue. It holds no start. Dispatch
+    writes a nonempty list only for an issue whose repository `DISPATCH_MERGE_WINDOW_REPOS`
+    names and whose merge window's rules observation is enforced, else it answers 409
+    MERGE_ORDER_UNAVAILABLE; until the window's reconcile wires that observation, every nonempty
+    merge order is refused. Reads answer `merge_after`, the issue read `merge_before`, and the
+    dependency cycle check counts a parent's merge as waiting for each child's completion. Store
+    migration 20261130012639 widens `issue_links`' kind check.
+time: 2026-11-30T03:09:04Z
+custom:
+    Issue: INFRA-6597

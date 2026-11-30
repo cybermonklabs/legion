@@ -59,6 +59,7 @@ import {
   MAX_ISSUE_BLOCKERS,
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_LABELS,
+  MAX_ISSUE_MERGE_AFTER,
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
@@ -586,6 +587,11 @@ const GoingRequestTTL = ${GOING_REQUEST_TTL_MS} * time.Millisecond
 // MaxIssueBlockers bounds blocked_by input before deduplication. Generated from
 // MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
 const MaxIssueBlockers = ${MAX_ISSUE_BLOCKERS}
+
+// MaxIssueMergeAfter bounds merge_after input before deduplication, apart from blocked_by's.
+// Generated from MAX_ISSUE_MERGE_AFTER in packages/contracts so the server and tool schemas
+// share the limit.
+const MaxIssueMergeAfter = ${MAX_ISSUE_MERGE_AFTER}
 
 // MaxIssueAdvances bounds the \`advances\` input of an issue write before deduplication: the most
 // priorities one issue states it advances, its own relations alone. Generated from

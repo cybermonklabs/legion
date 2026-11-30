@@ -284,9 +284,11 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * an issue takes from the nearest issue above it and the issue it takes it from. The server writes
  * both on every issue read, null where there is none, so the document requires them; the bus
  * reads them as optional, because a Dispatch older than that walk sends neither, and a reader of
- * its answers and its retained events must still parse them.
+ * its answers and its retained events must still parse them. `Issue.merge_after` is counted for
+ * the same reason: the server writes it on every issue, [] where there is none, and a Dispatch
+ * older than merge order sends none.
  */
-const TOLERATED_ABSENCES = 24;
+const TOLERATED_ABSENCES = 25;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the

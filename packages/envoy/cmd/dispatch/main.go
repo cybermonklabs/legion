@@ -133,8 +133,13 @@ type bootConfig struct {
 	// the text of the number GitHub's own objects carry it as. The CI reconcile pass leaves that
 	// App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
 	// means the pass records every App's completed suite.
-	VerdictAppID   string
-	IdentityHeader string
+	VerdictAppID string
+	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
+	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
+	// the window off. The API writes a merge order only for an issue of one of them whose window
+	// enforces it (api.Deps.MergeWindowRepos).
+	MergeWindowRepos []string
+	IdentityHeader   string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -1939,6 +1944,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *bool
@@ -2462,6 +2470,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
+	built.MergeWindowRepos = boot.MergeWindowRepos
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow

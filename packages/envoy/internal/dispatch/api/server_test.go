@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -290,6 +291,15 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// mergeWindowRepos is Deps.MergeWindowRepos (DISPATCH_MERGE_WINDOW_REPOS): the repositories
+	// whose merge window the server runs, each lower-cased. Nil is the deployment that runs none,
+	// where every nonempty merge order is refused.
+	mergeWindowRepos []string
+	// mergeWindowRules and mergeWindowTrunks are Deps' merge window rules observation and trunks: a
+	// test's fixture of the contract (mergeOrderRules). Nil is the deployment that wires no
+	// producer, where every repository's coverage is unread.
+	mergeWindowRules  mergewindow.RulesSource
+	mergeWindowTrunks mergewindow.TrunkSource
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -472,6 +482,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		MergeWindowRepos:       options.mergeWindowRepos,
+		MergeWindowRules:       options.mergeWindowRules,
+		MergeWindowTrunks:      options.mergeWindowTrunks,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,

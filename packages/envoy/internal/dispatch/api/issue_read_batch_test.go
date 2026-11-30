@@ -150,9 +150,9 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the issue: %v", err)
 	}
-	var blocks []string
-	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
-		t.Fatalf("read the issues it blocks: %v", err)
+	var blocks, mergeBefore []string
+	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks, &mergeBefore); err != nil {
+		t.Fatalf("read the issues it blocks and those that merge after it: %v", err)
 	}
 	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
 	if err != nil {
@@ -192,6 +192,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	WriteJSON(recorder, http.StatusOK, issueDetail{
 		Issue:             issue,
 		Blocks:            blocks,
+		MergeBefore:       mergeBefore,
 		Progress:          progress,
 		CommentCount:      comments,
 		Artifacts:         artifactReads(artifacts, nil),

@@ -302,28 +302,38 @@ var (
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
 	LegionStatusScopeRequired = both("LEGION_STATUS_SCOPE_REQUIRED", http.StatusForbidden)
-	MentionInput              = both("MENTION_INPUT", http.StatusBadRequest)
-	MessageIDInput            = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
-	MessageInput              = both("MESSAGE_INPUT", http.StatusBadRequest)
-	MessageNotFound           = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
-	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
-	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
-	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NotAnIssueMessage         = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
-	NotAnswerer               = both("NOT_ANSWERER", http.StatusForbidden)
-	NotAuthor                 = both("NOT_AUTHOR", http.StatusForbidden)
-	NotDocument               = both("NOT_DOCUMENT", http.StatusBadRequest)
-	NotFound                  = both("NOT_FOUND", http.StatusNotFound)
-	NotPlanDocument           = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
-	NotRemovable              = both("NOT_REMOVABLE", http.StatusConflict)
-	NotSpecDocument           = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
-	NoVerificationDocument    = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
-	NoVersion                 = both("NO_VERSION", http.StatusConflict)
-	NULCharacter              = both("NUL_CHARACTER", http.StatusBadRequest)
-	OAuthScopeRequired        = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
-	OIDCIssuerUnavailable     = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
-	OIDCTokenInvalid          = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
-	OwnerInvalid              = both("OWNER_INVALID", http.StatusBadRequest)
+	// MergeAfterInput refuses a merge_after input no relation can be written from, as
+	// BlockedByInput refuses a blocker list: more keys than contracts.MaxIssueMergeAfter, the
+	// issue itself, and a key no issue the caller sees holds.
+	MergeAfterInput = both("MERGE_AFTER_INPUT", http.StatusBadRequest)
+	// MergeOrderUnavailable refuses a write that would leave an issue with a merge order its
+	// repository's merge window does not enforce (refuseUnenforcedMergeOrder): a nonempty
+	// merge_after, or a move of an issue holding one, where the repository is not one the window
+	// runs or the window's latest observation is stale, unread, not required, bound to another
+	// App or from a writer that reads no merge order. Neither relation list changes.
+	MergeOrderUnavailable  = both("MERGE_ORDER_UNAVAILABLE", http.StatusConflict)
+	MentionInput           = both("MENTION_INPUT", http.StatusBadRequest)
+	MessageIDInput         = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
+	MessageInput           = both("MESSAGE_INPUT", http.StatusBadRequest)
+	MessageNotFound        = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
+	MessageTargetChanged   = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
+	NearCopyCheckIDInput   = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
+	NearCopyCheckNotFound  = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
+	NotAnIssueMessage      = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
+	NotAnswerer            = both("NOT_ANSWERER", http.StatusForbidden)
+	NotAuthor              = both("NOT_AUTHOR", http.StatusForbidden)
+	NotDocument            = both("NOT_DOCUMENT", http.StatusBadRequest)
+	NotFound               = both("NOT_FOUND", http.StatusNotFound)
+	NotPlanDocument        = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
+	NotRemovable           = both("NOT_REMOVABLE", http.StatusConflict)
+	NotSpecDocument        = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
+	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
+	NoVersion              = both("NO_VERSION", http.StatusConflict)
+	NULCharacter           = both("NUL_CHARACTER", http.StatusBadRequest)
+	OAuthScopeRequired     = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
+	OIDCIssuerUnavailable  = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
+	OIDCTokenInvalid       = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
+	OwnerInvalid           = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
 	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal

@@ -107,7 +107,7 @@ type goingToolRoute struct {
 var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_issue": {{
 		Method: http.MethodPost, Pattern: "/api/v1/issues", Path: map[string]string{},
-		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
+		Relations: []string{"child_of", "blocked_by", "merge_after", "affects", "mentions"},
 	}},
 	"dispatch_issue_update": {
 		// A call that sets an option of the status change sends that route, which takes the
@@ -132,7 +132,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "blocked_by", "affects"},
+			Relations: []string{"child_of", "blocked_by", "merge_after", "affects"},
 		},
 	},
 	"dispatch_claim": {
@@ -340,12 +340,12 @@ var goingToolRoutes = map[string][]goingToolRoute{
 var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue": {{
 		Method: http.MethodPost, Pattern: "/api/v2/issues", Path: map[string]string{},
-		Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
+		Relations: []string{"child_of", "blocked_by", "merge_after", "affects", "mentions"},
 	}},
 	"dispatch_issue_update": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}",
 		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"child_of", "blocked_by", "affects"},
+		Relations: []string{"child_of", "blocked_by", "merge_after", "affects"},
 	}},
 	"dispatch_claim": {
 		{

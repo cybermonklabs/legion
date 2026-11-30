@@ -50,6 +50,10 @@ type updateIssueInput struct {
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`
 	BlockedBy     *[]string             `json:"blocked_by"`
+	// MergeAfter is the replacement list of issues whose merge must complete before this issue's
+	// merge enters the queue ([] clears it); absent leaves it as it stands. It is a relation of its
+	// own: a write of it leaves blocked_by as it stands, and a write of blocked_by leaves it.
+	MergeAfter *[]string `json:"merge_after"`
 	// Advances is the replacement list of priority ids this issue advances ([] clears it), and
 	// AdvancesRevision the revision the read this write is answering returned. A write that
 	// carries the revision is a whole-set write; one that carries none writes single acts and
@@ -232,14 +236,22 @@ type issueWriteResult struct {
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	var blockers []string
+	var blockers, mergeAfter []string
 	if input.BlockedBy != nil {
 		var err error
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
+		blockers, err = normalizeIssueLinks(blockedByLink, *input.BlockedBy)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
 	}
+	if input.MergeAfter != nil {
+		var err error
+		mergeAfter, err = normalizeIssueLinks(mergeAfterLink, *input.MergeAfter)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	links := issueLinks{blockedBy: blockers, mergeAfter: mergeAfter}
 	var advances []string
 	if input.Advances != nil {
 		var err error
@@ -345,12 +357,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// key are refused at the same step whatever else the body holds. The read takes the
 	// credential's own project as the issue's, which is not read yet: that project only decides
 	// which keys the answer calls foreign, and this call does not use the answer. The lock step
-	// asks again before any lock, against the issue's project, and writeBlockedBy or
+	// asks again before any lock, against the issue's project, and writeIssueLinks or
 	// validateIssueParent under them. A status change asks the same about each issue a step of it
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, blockers, parentKey); err != nil {
+	if callerProject != "" && (parentKey != "" || len(links.keys()) > 0) {
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, links, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -407,7 +419,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	// A write of the issue's merge order or of its repository is one too: a merge order is written
+	// only where the window of the repository its issue resolves to enforces it
+	// (refuseUnenforcedMergeOrder), so a merge order and a move of an issue holding one, or of an
+	// issue above it, run one after the other rather than each judging the other's old state.
+	dependencyWrite := input.BlockedBy != nil || input.MergeAfter != nil || repoProvided || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -417,7 +433,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, links, parentKey); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -575,7 +591,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.MergeAfter != nil || input.Advances != nil || repoProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
@@ -730,7 +746,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if repoProvided {
 		set("repo", repo)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.MergeAfter != nil || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -784,6 +800,20 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
+	// A change of the issue's repository or of its parent can carry it, and each issue under it
+	// that takes its repository from it, to a repository whose merge window does not enforce a
+	// merge order one of them holds: what each of them resolves to is read here, before the write,
+	// and again after it (refuseUnenforcedMove).
+	var moving mergeOrderMove
+	if repoProvided || parentChanged {
+		subtree, err := issueSubtree(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if moving, err = readMergeOrderMove(ctx, tx, subtree); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The write phase: the statements from here on run back to back.
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
@@ -815,7 +845,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if input.BlockedBy != nil {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
+		if err := writeIssueLinks(ctx, tx, blockedByLink, key, before.Project, callerProject, blockers); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if input.MergeAfter != nil {
+		if err := writeIssueLinks(ctx, tx, mergeAfterLink, key, before.Project, callerProject, mergeAfter); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -828,6 +863,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent); err != nil {
 			return issueWriteResult{}, err
 		}
+	}
+	// Each check of a merge order reads the issue as this write left it: its links, its parent
+	// and its repository.
+	if len(mergeAfter) > 0 {
+		if err := s.refuseUnenforcedMergeOrderOf(ctx, tx, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if err := s.refuseUnenforcedMove(ctx, tx, moving); err != nil {
+		return issueWriteResult{}, err
 	}
 
 	if input.ExternalLinks != nil {

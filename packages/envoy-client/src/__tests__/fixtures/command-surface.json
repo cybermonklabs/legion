@@ -1798,6 +1798,7 @@
         "Key: DSP-1",
         "Link: http://dispatch.test/issues/DSP-1",
         "Status: todo",
+        "Sequence: 0",
         "Assignee: person@example.com",
         "Claimed by: nobody",
         "Priority: P1",

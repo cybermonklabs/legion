@@ -12,6 +12,15 @@ import { outage } from "./http-status";
 export const MAX_ISSUE_BLOCKERS = 20;
 
 /**
+ * Maximum entries in an issue's `merge_after` input, before duplicate keys are removed: the issues
+ * whose merge must complete before the issue's merge enters the queue. It is `blocked_by`'s cap,
+ * held apart from it, since the two lists are separate relations and neither input counts the
+ * other's. Generated into Go as `contracts.MaxIssueMergeAfter`, which `POST /api/v1/issues` and
+ * `PATCH /api/v1/issues/{key}` enforce as `400 MERGE_AFTER_INPUT` naming the limit.
+ */
+export const MAX_ISSUE_MERGE_AFTER = 20;
+
+/**
  * Maximum entries in an issue's `advances` input, before duplicate ids are removed: the most
  * priorities one issue states it advances. It counts the issue's own relations alone, never what
  * a child inherits from the issues above it, which is read-side: an issue five deep would

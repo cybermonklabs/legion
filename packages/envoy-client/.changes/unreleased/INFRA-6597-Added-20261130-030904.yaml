@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `dispatch issue` and `dispatch issue-update` take `--merge-after` (repeated) and
+    `--clear-merge-after`; `dispatch issue-update` takes `--expected-sequence`, sent on the PATCH
+    and on the status-change route, and `dispatch read` prints the issue's `Sequence:`.
+time: 2026-11-30T03:09:04Z
+custom:
+    Issue: INFRA-6597

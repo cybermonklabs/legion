@@ -10,6 +10,7 @@ import {
   MAX_ISSUE_BLOCKERS,
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_LABELS,
+  MAX_ISSUE_MERGE_AFTER,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
 } from "./dispatch-api";
@@ -198,7 +199,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, merge_after, advances, components, repo, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -1173,13 +1174,19 @@ describe("dispatchToolSpecs", () => {
     expect(namesMissing(update.description, ["labels_add"])).toEqual([]);
   });
 
-  // The status change route takes the status, the options and the actor, and drops each other
-  // member of its body with no error. So every argument of the tool but issue, status, reason and
-  // the three options is a field of the PATCH that no option goes with, and an option beside
-  // labels_add is refused as an option beside any other such field is.
+  // The status change route takes the status, the options, the sequence and the actor, and drops
+  // each other member of its body with no error. So every argument of the tool but issue, status,
+  // reason, expected_sequence and the three options is a field of the PATCH that no option goes
+  // with, and an option beside labels_add is refused as an option beside any other such field is.
   test("dispatch_issue_update refuses an option beside each field the status change does not take", () => {
     const update = specFor("dispatch_issue_update").arguments(schemaApi) as Record<string, unknown>;
-    const taken: readonly string[] = ["issue", "status", "reason", ...ISSUE_STATUS_OPTIONS];
+    const taken: readonly string[] = [
+      "issue",
+      "status",
+      "reason",
+      "expected_sequence",
+      ...ISSUE_STATUS_OPTIONS,
+    ];
     expect(new Set<string>(ISSUE_UPDATE_PATCH_FIELDS)).toEqual(
       new Set(Object.keys(update).filter((field) => !taken.includes(field)))
     );
@@ -2191,6 +2198,8 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     ["dispatch_issue_update", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
     ["dispatch_issue_update", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue", "merge_after", [`Max:${MAX_ISSUE_MERGE_AFTER}`], ["Min:1"]],
+    ["dispatch_issue_update", "merge_after", [`Max:${MAX_ISSUE_MERGE_AFTER}`], ["Min:1"]],
     ["dispatch_issue", "labels", [`Max:${MAX_ISSUE_LABELS}`], ["Min:1", `Max:${ISSUE_LABEL_MAX}`]],
     [
       "dispatch_issue_update",

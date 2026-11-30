@@ -26948,6 +26948,15 @@
           "legion_managed_status": {
             "type": "boolean"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -27032,6 +27041,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -28631,6 +28641,15 @@
             "type": "boolean"
           },
           "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },
@@ -32546,6 +32565,15 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -32630,6 +32658,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -32726,6 +32755,12 @@
           },
           "key": {
             "type": "string"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "needs": {
             "items": {
@@ -33394,6 +33429,15 @@
           "legion": {
             "$ref": "#/components/schemas/LegionIssueResponse"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -33493,6 +33537,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -33682,6 +33727,15 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "moved_at": {
             "format": "date-time",
             "type": "string"
@@ -33783,6 +33837,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -33900,6 +33955,15 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -33984,6 +34048,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -34107,6 +34172,15 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -34191,6 +34265,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -38315,6 +38390,15 @@
             ]
           },
           "labels_add": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },
@@ -42854,6 +42938,8 @@
       "MACHINE_LOGIN_NOT_FOUND": 404,
       "MEMBER_KIND_UNCHECKABLE": 503,
       "MENTION_INPUT": 400,
+      "MERGE_AFTER_INPUT": 400,
+      "MERGE_ORDER_UNAVAILABLE": 409,
       "MESSAGE_ID_INPUT": 400,
       "MESSAGE_INPUT": 400,
       "MESSAGE_NOT_FOUND": 404,

@@ -437,6 +437,9 @@ var backlinkArms = map[string][]backlinkArm{
 		// issue_links_target (target_key, kind).
 		{kind: "blocked_by", from: `issue_links l`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
 			fromKind: "issue", fromID: `l.issue_key`},
+		// issue_links_target (target_key, kind).
+		{kind: "merge_after", from: `issue_links l`, where: `l.kind = 'merge_after'`, toID: `l.target_key`,
+			fromKind: "issue", fromID: `l.issue_key`},
 		// artifacts_issue_key, partial on issue_key is not null.
 		{kind: "attached_to", from: `artifacts a`, where: `a.issue_key is not null`, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},

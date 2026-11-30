@@ -18831,6 +18831,15 @@
           "legion_managed_status": {
             "type": "boolean"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -18915,6 +18924,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -20148,6 +20158,15 @@
             "type": "boolean"
           },
           "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },
@@ -24461,6 +24480,15 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "number": {
             "type": "integer"
           },
@@ -24545,6 +24573,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -24811,6 +24840,12 @@
           },
           "key": {
             "type": "string"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "needs": {
             "items": {
@@ -25457,6 +25492,21 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "merge_before": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "number": {
             "type": "integer"
           },
@@ -25584,6 +25634,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -26202,6 +26253,15 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "moved_at": {
             "format": "date-time",
             "type": "string"
@@ -26303,6 +26363,7 @@
           "labels",
           "parent",
           "blocked_by",
+          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -33247,6 +33308,15 @@
             ]
           },
           "labels_add": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },

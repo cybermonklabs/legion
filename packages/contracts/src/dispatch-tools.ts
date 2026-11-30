@@ -9,6 +9,7 @@ import {
   MAX_ISSUE_BLOCKERS,
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_LABELS,
+  MAX_ISSUE_MERGE_AFTER,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
   SPEC_CHECK_OBSERVED_MAX,
@@ -633,7 +634,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, merge_after, advances, components, repo, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -671,6 +672,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "route",
   "parent",
   "blocked_by",
+  "merge_after",
   "advances",
   "advances_revision",
   "components",
@@ -758,6 +760,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly route?: unknown;
     readonly parent?: unknown;
     readonly blocked_by?: unknown;
+    readonly merge_after?: unknown;
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
@@ -786,6 +789,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     typeof input.parent === "string" ||
     input.parent === null ||
     Array.isArray(input.blocked_by) ||
+    Array.isArray(input.merge_after) ||
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
@@ -1568,7 +1572,13 @@ export const dispatchToolSpecs = [
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(
-          "Issue keys this issue waits on; a key of any project, so work tracked elsewhere can be named. Dispatch refuses a dependency cycle."
+          "Issue keys this issue waits on before it can start, each until it is done; a key of any project, so work tracked elsewhere can be named. Use it only when this issue needs their finished work to start; an order that only holds the merge is merge_after. Dispatch refuses a dependency cycle."
+        )
+        .optional(),
+      merge_after: z
+        .array(z.string({ min: 1 }), { max: MAX_ISSUE_MERGE_AFTER })
+        .describe(
+          "Issue keys whose merge must complete before this issue's merge enters the merge queue; a key of any project. It holds no start: the issue starts while they are open, and only blocked_by holds a start. Use it when this issue needs nothing of theirs to start and must only land after them. Dispatch refuses a nonempty list with 409 MERGE_ORDER_UNAVAILABLE unless the issue's repository runs a merge window whose required check enforces merge order, and refuses a cycle through blocked_by, merge_after and parent links."
         )
         .optional(),
       advances: z
@@ -1768,7 +1778,19 @@ export const dispatchToolSpecs = [
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
         .describe(
-          "Replacement list of issue keys this issue waits on, of any project; [] clears it. Dispatch refuses a dependency cycle."
+          "Replacement list of issue keys this issue waits on before it can start, each until it is done, of any project; [] clears it and leaves merge_after as it stands. Dispatch refuses a dependency cycle."
+        )
+        .optional(),
+      merge_after: z
+        .array(z.string({ min: 1 }), { max: MAX_ISSUE_MERGE_AFTER })
+        .describe(
+          "Replacement list of issue keys whose merge must complete before this issue's merge enters the merge queue, of any project; [] clears it and leaves blocked_by as it stands. It holds no start. Dispatch refuses a nonempty list with 409 MERGE_ORDER_UNAVAILABLE unless the issue's repository runs a merge window whose required check enforces merge order, and refuses a cycle through blocked_by, merge_after and parent links. To turn a blocked_by link into a merge order, send both lists with expected_sequence in one call."
+        )
+        .optional(),
+      expected_sequence: z
+        .number({ int: true, min: 0 })
+        .describe(
+          "The issue's sequence from the read this write answers: the Sequence line of dispatch read --issue <KEY>. Dispatch refuses the whole write with 409 ISSUE_CHANGED when the issue changed after that read, so nothing of it lands on a newer state. Alone it changes nothing."
         )
         .optional(),
       advances: z

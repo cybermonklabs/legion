@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The issue tools take `merge_after` (at most `MAX_ISSUE_MERGE_AFTER`, 20, entries) and
+    `dispatch_issue_update` takes `expected_sequence`, the issue's sequence a write is fenced on.
+    `Issue.merge_after` is optional to the bus, so an answer of an older Dispatch still parses.
+time: 2026-11-30T03:09:04Z
+custom:
+    Issue: INFRA-6597

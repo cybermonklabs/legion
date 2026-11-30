@@ -34,6 +34,7 @@ export type GraphEdgeKind =
   | "mentions"
   | "child_of"
   | "blocked_by"
+  | "merge_after"
   | "attached_to"
   | "anchored_to"
   | "owned_by"

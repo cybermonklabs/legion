@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -175,6 +176,18 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
+	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the owner/name repositories, lower-cased,
+	// whose merge window Dispatch runs. A nonempty merge order (merge_after) is written only for an
+	// issue whose repository is one of them and whose window's rules observation enforces the
+	// order (refuseUnenforcedMergeOrder); nil names none, so every such write is refused.
+	MergeWindowRepos []string
+	// MergeWindowRules and MergeWindowTrunks are the merge window's rules observation of each of
+	// its repositories and that repository's window trunk, which the window's Dispatch reconcile
+	// produces (mergewindow.RulesObservation; INFRA-6534). Nil is a deployment whose window wires
+	// no producer, where every repository's coverage is unread and every nonempty merge order is
+	// refused.
+	MergeWindowRules  mergewindow.RulesSource
+	MergeWindowTrunks mergewindow.TrunkSource
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -361,6 +374,11 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS. See Deps.MergeWindowRepos.
+	MergeWindowRepos []string
+	// MergeWindowRules and MergeWindowTrunks: see Deps.
+	MergeWindowRules  mergewindow.RulesSource
+	MergeWindowTrunks mergewindow.TrunkSource
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -492,6 +510,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
+		MergeWindowRepos:       input.MergeWindowRepos,
+		MergeWindowRules:       input.MergeWindowRules,
+		MergeWindowTrunks:      input.MergeWindowTrunks,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,

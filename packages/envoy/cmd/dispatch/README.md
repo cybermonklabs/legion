@@ -2653,6 +2653,16 @@ Migration `0094_issue_links` creates `issue_links`, the issues each issue waits 
 The table's two foreign keys take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 It touches no row; its census answers `0`.
 
+Migration `20261130012639_issue_merge_order` widens `issue_links`' kind check to take `merge_after` beside `blocked_by`, and re-states `graph_edges` with the `merge_after` arm (dispatch://INFRA-6597).
+A `merge_after` link names an issue whose merge must complete before the dependent's merge enters the merge queue; it holds no start, which `blocked_by` alone holds, and the Legion daemon admits an issue on its `blocked_by` alone.
+Every stored row is `blocked_by`, which the wider check takes, and the release before this one reads and writes `blocked_by` alone, naming the kind in each statement, so the two run against it at once.
+Replacing the check holds `issue_links` `ACCESS EXCLUSIVE` while it reads the table's rows once, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits behind it.
+Its census answers `0`.
+
+A nonempty `merge_after` is written only for an issue whose repository `DISPATCH_MERGE_WINDOW_REPOS` names and whose merge window's rules observation is enforced (`mergewindow.CoverageOf`): a known read of the window's exact trunk, at most 15 minutes old, requiring `merge-window` bound to the App the window's active check writer posts as.
+Anything less is `409 MERGE_ORDER_UNAVAILABLE`, which changes neither list; a change of an issue's repository or parent, or of its project's default repository, that moves an issue holding an order to such a repository is refused the same way.
+The observation comes from the window's Dispatch reconcile through `mergewindow.RulesSource` and `mergewindow.TrunkSource` (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`); until a build wires them, every repository reads unread and every nonempty merge order is refused.
+
 Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the table behind the Inbox's Reply rows, which `20261105093500` through `20261105093503` give its dismissal mark and the two indexes the Inbox list and the Dismissed view read.
 `0095` creates the table, its partial index `user_threads_unread` and its `(thread_id)` index, the functions `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`, and the trigger on `comments`;
 `0096` adds the trigger on `asks` (`insert or update of answer`); `0097` attaches `user_threads_message` to `messages`.

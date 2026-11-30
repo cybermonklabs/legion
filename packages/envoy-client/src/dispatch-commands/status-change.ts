@@ -90,11 +90,15 @@ export async function statusChangeCommand(
   };
   let answer: StatusChangeAnswer;
   try {
+    // The route takes the caller's sequence as the PATCH does, and refuses the whole call when
+    // the issue changed after that read, so the precondition is never dropped on this route.
+    const expectedSequence = args.expected_sequence;
     answer = await client.changeIssueStatus(issue(), {
       status,
       ...(options.includes("include_children") ? { include_children: true } : {}),
       ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
       ...(options.includes("include_parent") ? { include_parent: true } : {}),
+      ...(typeof expectedSequence === "number" ? { expected_sequence: expectedSequence } : {}),
       actor,
     });
   } catch (error) {

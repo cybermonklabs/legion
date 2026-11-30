@@ -173,21 +173,28 @@ func issuesShadow(cut string) string {
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }
 
-// issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
-// table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
-// inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
-// present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// issueLinksShadow is each blocked_by and merge_after link the issue's newest payload at the cut
+// names (the table's two kinds, issue_links_kind_check). A write of either list deletes the
+// issue's links of that kind and inserts the new set (writeIssueLinks, api/issue_parent.go), each
+// with the write's now(); so a present row whose created_at is at or before the cut is the row as
+// it stood, and a link whose row was written again since takes the time of the payload's own
+// event, at which it stood. A payload written before merge_after existed names none, which is what
+// the issue held then.
 func issueLinksShadow(cut string) string {
-	return `select i.key as issue_key,
-		'blocked_by'::text as kind,
+	arm := func(kind string) string {
+		return `select i.key as issue_key,
+		'` + kind + `'::text as kind,
 		b.target_key as target_key,
 		coalesce(l.created_at, s.created_at) as created_at
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
-	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
+	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'`+kind+`'`) + `) as b(target_key)
+	left join public.issue_links l on l.issue_key = i.key and l.kind = '` + kind + `'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
+	}
+	return arm("blocked_by") + `
+	union all
+	` + arm("merge_after")
 }
 
 // issueExternalLinksShadow is each external link the issue's newest payload at the cut names. A

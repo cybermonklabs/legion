@@ -125,8 +125,12 @@ export const issueFields = {
   rank: z.string(),
   labels: z.array(z.string()),
   parent: z.string().nullable(),
-  /** Issue keys this issue waits on, of any project, sorted. */
+  /** Issue keys this issue waits on, of any project, sorted: the issue starts once each is done. */
   blocked_by: z.array(z.string()),
+  /** Issue keys whose merge must complete before this issue's merge enters the merge queue, of any
+   *  project, sorted. It holds no start, which `blocked_by` alone holds; a write of either list
+   *  leaves the other. Absent from a Dispatch older than merge order. */
+  merge_after: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -219,7 +223,7 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `components`, `advances`, `blocked_by` and `external_links`; for
+   *  `labels`, `route`, `repo`, `components`, `advances`, `blocked_by`, `merge_after` and `external_links`; for
    *  `issue.created`, every field the new issue holds a value in. `resolved_priority` and
    *  `priority_from` move with the priority the issue takes and the issue it takes it from, which
    *  a write of its own priority or of its parent can move, together or either alone. A write that

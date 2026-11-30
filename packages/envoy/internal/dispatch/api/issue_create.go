@@ -58,6 +58,11 @@ type createIssueInput struct {
 	Title     string   `json:"title"`
 	Parent    *string  `json:"parent"`
 	BlockedBy []string `json:"blocked_by"`
+	// MergeAfter is the issues whose merge must complete before the new issue's merge enters the
+	// queue (issue_links kind merge_after). It holds no start: Legion admits the issue on its
+	// blocked_by alone. A nonempty list needs the merge window of the issue's repository to
+	// enforce it (refuseUnenforcedMergeOrder).
+	MergeAfter []string `json:"merge_after"`
 	// Advances is the priorities the new issue advances, a list of priority ids. A create
 	// carries the whole list and no revision, and is never refused for it: the issue holds no
 	// relation yet, so there is no read to be answering (refuseAdvancesRevision).
@@ -96,11 +101,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	actor := caller.actor
-	blockers, err := normalizeIssueBlockers(input.BlockedBy)
+	blockers, err := normalizeIssueLinks(blockedByLink, input.BlockedBy)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	mergeAfter, err := normalizeIssueLinks(mergeAfterLink, input.MergeAfter)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	links := issueLinks{blockedBy: blockers, mergeAfter: mergeAfter}
 	advances, err := normalizeIssueAdvances(input.Advances)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -142,8 +153,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
 	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
-	// the parent's is part of this address.
+	// and writeIssueLinks below read it again, because neither a link target's project nor the
+	// parent's is part of this address.
 	callerProject := caller.callerProject
 	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
@@ -156,14 +167,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A scoped caller is asked here too about a parent or a blocked_by target
+	// A scoped caller is asked here too about a parent or a blocked_by or merge_after target
 	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
 	// write before the transaction, so a create it may not make records no near-copy check. A
 	// parent or a target that no issue holds, or of a private project that the credential does
 	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
 	// the reads under the locks ask again, the final check.
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, blockers, parentKey); err != nil {
+	if callerProject != "" && (parentKey != "" || len(links.keys()) > 0) {
+		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, links, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -342,13 +353,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
-	if len(blockers) > 0 || parentKey != "" {
-		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, blockers, parentKey); err != nil {
+	// A create with links can close a wait cycle, and a create with a parent adds a link the depth
+	// cap counts (refuseParentTooDeep): both take the dependency locks before the project's owner
+	// lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither takes
+	// none. The targets and the parent may each be an issue of another project, whose dependency
+	// lock the write takes too.
+	if len(links.keys()) > 0 || parentKey != "" {
+		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, links, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -576,9 +587,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
+	if err := writeIssueLinks(r.Context(), tx, blockedByLink, key, input.Project, callerProject, blockers); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	// A new issue holds no merge order, so one with none to write runs no statement for it.
+	if len(mergeAfter) > 0 {
+		if err := writeIssueLinks(r.Context(), tx, mergeAfterLink, key, input.Project, callerProject, mergeAfter); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := s.refuseUnenforcedMergeOrderOf(r.Context(), tx, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {

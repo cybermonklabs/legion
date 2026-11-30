@@ -17769,7 +17769,8 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("References:\n- CORE/runbook-md · depth 1 via comment comment-1");
     expect(result.text).toContain("Labels: frontend, urgent");
     expect(result.text).toContain("Priority: P1");
-    expect(result.text).toContain("Status: open\nAssignee: alice\n");
+    // The sequence a write sends as --expected-sequence stands beside the status it fences.
+    expect(result.text).toContain("Status: open\nSequence: 0\nAssignee: alice\n");
     expect(result.text).toContain("Claimed by: Implementer since 2026-09-13T01:00:00Z");
     // The priorities the issue serves stand between what it touches and where it is routed,
     // each marked own where the issue states it and inherited where an issue above it does, then

@@ -211,6 +211,7 @@ const updatedIssue = z.looseObject({
   resolved_repo: issueFields.resolved_repo.optional(),
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
+  merge_after: issueFields.merge_after.unwrap().nullish(),
   advances: z.array(advance).nullable().optional(),
   external_links: z.array(externalLink).nullish(),
   advice,

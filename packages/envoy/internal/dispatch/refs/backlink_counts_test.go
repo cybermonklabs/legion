@@ -84,9 +84,12 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			values ($1, 'CORE', $2, 'Backlink fixture', $3, '{"kind":"user","id":"alice"}', 'U')
 		`, issue.key, number+1, issue.parent)
 	}
-	// issues.parent_key: child_of. issue_links: blocked_by.
+	// issues.parent_key: child_of. issue_links: blocked_by and merge_after.
 	execFixture(t, tx, "block CORE-1", `
 		insert into issue_links (issue_key, kind, target_key) values ('CORE-3', 'blocked_by', 'CORE-1')
+	`)
+	execFixture(t, tx, "order a merge after CORE-1", `
+		insert into issue_links (issue_key, kind, target_key) values ('CORE-2', 'merge_after', 'CORE-1')
 	`)
 
 	// artifacts.issue_key: attached_to.
@@ -657,6 +660,7 @@ var graphViewArms = []graphViewArm{
 	{table: "refs"},
 	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
 	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
+	{table: "issue_links", fromKind: "issue", kind: "merge_after", toKind: "issue"},
 	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
 	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},

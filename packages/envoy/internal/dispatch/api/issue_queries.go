@@ -645,7 +645,7 @@ var (
 // issue resolves to and its source (refs.IssuePriorityColumns) behind those.
 func issueSummaryColumns(advances string) string {
 	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-	       coalesce(blockers.keys, '{}'),
+	       coalesce(blockers.keys, '{}'), coalesce(blockers.merge_after, '{}'),
 	       ` + advances + `,
 	       ` + issueMovedColumns + `,
 	       ` + refs.IssuePriorityColumns + `,
@@ -681,9 +681,11 @@ var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+sq
 // text may leave out (issueSummaryQuery's readAdvances), since nothing else reads its terms.
 func issueSummaryJoins(readAdvances bool) string {
 	joins := `left join (
-		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
+		select l.issue_key,
+		       array_agg(l.target_key order by l.target_key) filter (where l.kind = 'blocked_by') as keys,
+		       array_agg(l.target_key order by l.target_key) filter (where l.kind = 'merge_after') as merge_after
 		from issue_links l
-		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
+		where l.kind in ('blocked_by', 'merge_after') and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
 	left join (
@@ -1209,7 +1211,7 @@ type issueSummaryRow struct {
 // targets are the row's scan targets, after leading, which a paged read fills with the columns
 // it carries ahead of the issue's own.
 func (r *issueSummaryRow) targets(leading ...any) []any {
-	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
+	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy, &r.issue.MergeAfter)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.issue.MovedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
 	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.CreatedBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
@@ -1370,6 +1372,11 @@ type issueDetail struct {
 	// always writes it; omitzero leaves out only a nil list, and makes the field optional in the
 	// generated types, so a value typed before the field still type-checks.
 	Blocks []string `json:"blocks,omitzero"`
+	// MergeBefore is the keys of the issues whose merge_after names this one, sorted, [] when
+	// none: the issue_links rows merge_after reads, read by their target in the statement that
+	// reads Blocks (issueBlocksStatement). Those issues' merges wait for this one's; none of their
+	// starts does, which is why they are not in Blocks.
+	MergeBefore []string `json:"merge_before,omitzero"`
 	model.IssueRouteReach
 	// IssueClaimLiveness sits beside the issue rather than inside its claim: model.IssueClaim
 	// is the payload of issue.claimed and issue.released, and a state read at this moment
@@ -1444,6 +1451,7 @@ type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
 	blocks            []string
+	mergeBefore       []string
 	artifacts         []model.Artifact
 	asks              []model.Ask
 	replies           map[string]model.AskLastReply
@@ -1473,7 +1481,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		return issueDetail{}, err
 	}
 	read := issueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
+		Issue: parts.issue, Blocks: parts.blocks, MergeBefore: parts.mergeBefore, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ReferencedByCount: parts.referencedByCount,
 	}
@@ -1517,7 +1525,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	})
 	if parts.blocks {
 		first.Queue(issueBlocksStatement, key).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&read.blocks)
+			return row.Scan(&read.blocks, &read.mergeBefore)
 		})
 	}
 	first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
@@ -1715,6 +1723,7 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 		` + refs.IssuePriorityTerms + `
 		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
+		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'merge_after'), '{}'),
 		       ` + issueAdvancesColumns + `,
 		       ` + refs.IssuePriorityColumns + `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
@@ -1740,12 +1749,14 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 // response lists them; scanExternalLinks decodes them.
 const issueExternalLinksStatement = `select url, kind from issue_external_links where issue_key = $1 order by url`
 
-// issueBlocksStatement reads the keys of the issues an issue blocks, $1 its key: those whose
-// blocked_by names it, sorted as blocked_by is. It answers one row for any key, '{}' for none. Its
-// filter is the one issue_links_target (target_key, kind) indexes.
+// issueBlocksStatement reads the keys of the issues an issue blocks and of those that merge after
+// it, $1 its key: those whose blocked_by names it, and those whose merge_after names it, each
+// sorted as its own list is. It answers one row for any key, '{}' for none. Its filter is the one
+// issue_links_target (target_key, kind) indexes.
 const issueBlocksStatement = `
-		select coalesce(array_agg(issue_key order by issue_key), '{}')
-		from issue_links where target_key = $1 and kind = 'blocked_by'
+		select coalesce(array_agg(issue_key order by issue_key) filter (where kind = 'blocked_by'), '{}'),
+		       coalesce(array_agg(issue_key order by issue_key) filter (where kind = 'merge_after'), '{}')
+		from issue_links where target_key = $1 and kind in ('blocked_by', 'merge_after')
 	`
 
 // issueCommentCountStatement counts an issue's comments, $1 its key: every comment its comment
@@ -1801,7 +1812,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	var advances advancesScan
 	targets := []any{
 		&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Priority, &issue.Rank, &issue.Labels,
-		&issue.Parent, &issue.BlockedBy,
+		&issue.Parent, &issue.BlockedBy, &issue.MergeAfter,
 	}
 	targets = append(targets, advances.targets()...)
 	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
@@ -1911,19 +1922,24 @@ var issueChildrenStatement = `
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
 		       ` + issueRowLinksColumn + `,
-		       blockers.keys,
+		       blockers.keys, merge_after.keys,
 		       ` + issueClaimColumns + `
 		from issues i join rollup r on r.root = i.key
 		left join lateral (
 			select array_agg(l.target_key order by l.target_key) as keys
 			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
+		left join lateral (
+			select array_agg(l.target_key order by l.target_key) as keys
+			from issue_links l where l.issue_key = i.key and l.kind = 'merge_after'
+		) merge_after on true
 		where i.parent_key = $1 order by i.key
 	`
 
 // scanIssueChildren reads the rows issueChildrenStatement returns. An issue with no child keeps
 // a non-nil empty list, which the response carries as []. A child waiting on nothing scans a null
-// array, so its Needs stays nil and the answer leaves it out, as it does a claim nobody holds.
+// array, so its Needs stays nil and the answer leaves it out, as it does a claim nobody holds;
+// a child that merges after nothing leaves out MergeAfter the same way.
 func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
@@ -1931,7 +1947,7 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 		var links []byte
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &child.MergeAfter}
 		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
 			return nil, err
 		}

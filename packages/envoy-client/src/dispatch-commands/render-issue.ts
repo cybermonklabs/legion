@@ -373,11 +373,11 @@ export function olderServerWarnings(issue: {
 }
 
 /** The edges into an issue node that `Referenced by:` prints from the graph read beside the rows
- *  of `linked_from`: a child's `child_of` and the `blocked_by` of an issue that waits on it. The
- *  graph read's other edges into the issue node are mentions, each of which `linked_from` holds
- *  too, and the `attached_to` of the issue's own documents, which are part of the issue and not
- *  nodes related to it. */
-const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+ *  of `linked_from`: a child's `child_of`, the `blocked_by` of an issue that waits on it to start,
+ *  and the `merge_after` of an issue whose merge waits on its merge. The graph read's other edges
+ *  into the issue node are mentions, each of which `linked_from` holds too, and the `attached_to`
+ *  of the issue's own documents, which are part of the issue and not nodes related to it. */
+const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by", "merge_after"];
 
 /** One row of the references read: the kinds of its links, the node at the far end, and the
  *  issue's node at the near end, which a row of `links` links from (`via`) and a row of
@@ -504,6 +504,9 @@ export function issueSummary(
     // prints (`linkFor`).
     `Link: ${linkFor(`/issues/${encodeURIComponent(issue.key)}`, linkBase)}`,
     `Status: ${issue.status}`,
+    // The sequence of the issue's newest event, which a write sends as `--expected-sequence` so
+    // Dispatch refuses it whole when the issue changed after this read.
+    `Sequence: ${issue.last_seq}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
     `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
     ...(priority === undefined ? [] : [`Priority: ${priority}`]),

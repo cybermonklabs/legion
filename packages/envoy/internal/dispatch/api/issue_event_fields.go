@@ -45,6 +45,7 @@ func issueChangedFields(before, after model.Issue) []string {
 	add("components", !issueComponentsEqual(before.Components, after.Components))
 	add("advances", !slices.Equal(before.Advances, after.Advances))
 	add("blocked_by", !slices.Equal(before.BlockedBy, after.BlockedBy))
+	add("merge_after", !slices.Equal(before.MergeAfter, after.MergeAfter))
 	add("external_links", !slices.Equal(before.ExternalLinks, after.ExternalLinks))
 	return changed
 }
@@ -91,33 +92,31 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 }
 
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own
-// child_of and blocked_by edges. A retitle (retitled) names its parent and the issues it is blocked
-// by: the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an issue's
-// title) moves. Every issue the write added to or removed from blocked_by is named too, since its
-// referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
-// blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
-// name appears once.
+// child_of, blocked_by and merge_after edges. A retitle (retitled) names its parent and the issues
+// it links to: the graph keeps those edges, but the excerpt they show (refs.Edges cuts it from an
+// issue's title) moves. Every issue the write added to or removed from either list is named too,
+// since its referenced_by_count counts the edge. A create passes unsetIssue as before, which names
+// every target the new issue holds. CountedChanges names each target once, so a target several
+// reasons name appears once.
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
-	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
+	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+len(before.MergeAfter)+2*len(after.MergeAfter)+1)
 	name := func(key string) {
 		targets = append(targets, refs.Target{Kind: "issue", ID: key})
 	}
-	if retitled {
-		if after.Parent != nil {
-			name(*after.Parent)
-		}
-		for _, blocker := range after.BlockedBy {
-			name(blocker)
-		}
+	if retitled && after.Parent != nil {
+		name(*after.Parent)
 	}
-	for _, blocker := range before.BlockedBy {
-		if !slices.Contains(after.BlockedBy, blocker) {
-			name(blocker)
+	for _, lists := range [][2][]string{{before.BlockedBy, after.BlockedBy}, {before.MergeAfter, after.MergeAfter}} {
+		was, is := lists[0], lists[1]
+		for _, target := range is {
+			if retitled || !slices.Contains(was, target) {
+				name(target)
+			}
 		}
-	}
-	for _, blocker := range after.BlockedBy {
-		if !slices.Contains(before.BlockedBy, blocker) {
-			name(blocker)
+		for _, target := range was {
+			if !slices.Contains(is, target) {
+				name(target)
+			}
 		}
 	}
 	return refs.CountedChanges(ctx, tx, targets)
