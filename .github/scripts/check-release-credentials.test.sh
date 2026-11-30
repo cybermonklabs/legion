@@ -11,7 +11,7 @@
 # release_publish stays in its concurrency group; a job condition downstream of a skippable job
 # calls `always()` and tests the result of every job whose outputs it reads; and a job of the
 # workflow_run promoter checks out nothing and admits only another branch's run of this repository
-# from a pull request or a dispatch. The check is a tripwire over named patterns (the commands,
+# from a dispatch. The check is a tripwire over named patterns (the commands,
 # actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
 # those patterns, on each side of each line.
 #
@@ -103,7 +103,7 @@ CANDIDATE=.github/workflows/image-candidate.yaml
 # package get-schema`, tripwire) and a publish job. The notes names workflow: one job that checks
 # out and runs check-private-names.sh from the checkout with the term list, and no dependency code.
 # The promoter: one workflow_run job holding `packages: write` that checks out nothing, whose
-# `if:` admits only another branch's run of this repository from a pull request or a dispatch,
+# `if:` admits only another branch's run of this repository from a dispatch,
 # and that downloads that run's archive, logs in, and pushes it with skopeo and imagetools.
 write_green() {
   local dir=$1
@@ -450,7 +450,7 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&
-      (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'workflow_dispatch')
+      github.event.workflow_run.event == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -946,7 +946,8 @@ check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of 
 
 # The promoter's green `if:` lines, for the cases below to replace.
 candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
-candidate_events=$'      (github.event.workflow_run.event == \'pull_request\' || github.event.workflow_run.event == \'workflow_dispatch\')\n'
+candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
+candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
 
 echo "case: the promoter, which holds packages: write, runs bun"
 # The control that this check reads the promoter at all: a dependency command in its job is caught
@@ -974,13 +975,20 @@ check "exits 1" "$(is "$status" 1)"
 check "names the term it lacks at the if: line" \
   "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.head_branch != github.event.repository.default_branch' as a conjunct of its top level: a run of the default branch publishes through its own release, never as a candidate")"
 
-echo "case: the promoter's if: admits a merge group's run"
-root=$(fixture candidate-merge-group)
-mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'pull_request\' || github.event.workflow_run.event == \'merge_group\')\n'
+echo "case: the promoter's if: admits a pull request's run, which builds the merge ref and not the head its tag names"
+root=$(fixture candidate-pull-request)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'pull_request\' || github.event.workflow_run.event == \'workflow_dispatch\')\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the event term it lacks" \
-  "$(contains "$out" "job 'listener' runs on workflow_run, so its if: must hold github.event.workflow_run.event == 'pull_request' or == 'workflow_dispatch', one term or both joined by ||, as a conjunct of its top level: no other event's run is a candidate")"
+check "names the event term it lacks at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_event_message")"
+
+echo "case: the promoter's if: admits a merge group's run"
+root=$(fixture candidate-merge-group)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'workflow_dispatch\' || github.event.workflow_run.event == \'merge_group\')\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the event term it lacks" "$(contains "$out" "$candidate_event_message")"
 
 echo "case: the promoter's if: joins a term with || at its top level"
 root=$(fixture candidate-top-level-or)
@@ -990,9 +998,9 @@ check "exits 1" "$(is "$status" 1)"
 check "names the ||" \
   "$(contains "$out" "job 'listener' runs on workflow_run, but its if: joins terms with || at its top level, so either side admits a run alone")"
 
-echo "case: the promoter's if: with its terms in another order, admitting dispatches alone, in an expression"
-# The rule reads the top level's conjuncts as a set, so their order, one admitted event, a \${{ }}
-# wrapper and the line breaks of a folded scalar decide nothing.
+echo "case: the promoter's if: with its terms in another order, in an expression"
+# The rule reads the top level's conjuncts as a set, so their order, a \${{ }} wrapper and the line
+# breaks of a folded scalar decide nothing.
 root=$(fixture candidate-reordered)
 mutate "$root/$CANDIDATE" "$candidate_branch" ''
 mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.event == \'workflow_dispatch\' &&\n'"${candidate_branch%' &&'$'\n'}"$' }}\n'

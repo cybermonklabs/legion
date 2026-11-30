@@ -90,9 +90,10 @@
 #    no `||` at that level: `github.event.workflow_run.head_repository.full_name ==
 #    github.repository` (a fork's run is never pushed),
 #    `github.event.workflow_run.head_branch != github.event.repository.default_branch` (the default
-#    branch publishes through its release, never as a candidate), and a term admitting only
-#    `github.event.workflow_run.event == 'pull_request'` or `== 'workflow_dispatch'`, one or both
-#    joined by `||` (a merge group's or a push's run is no candidate). The terms are compared as
+#    branch publishes through its release, never as a candidate), and
+#    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
+#    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
+#    group's or a push's run is no candidate). The terms are compared as
 #    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around a
 #    conjunct dropped; their order and any other conjunct decide nothing.
 #
@@ -896,8 +897,7 @@ def check_names_gates(path: Path, jobs: Mapping) -> None:
 
 
 # 9. A job of a workflow_run workflow pushes another run's output as data: it checks out nothing,
-# and its `if:` admits only another branch's run of this repository, from a pull request or a
-# dispatch.
+# and its `if:` admits only another branch's run of this repository, from a dispatch.
 WORKFLOW_RUN_TERMS = (
     (
         "github.event.workflow_run.head_repository.full_name == github.repository",
@@ -907,9 +907,12 @@ WORKFLOW_RUN_TERMS = (
         "github.event.workflow_run.head_branch != github.event.repository.default_branch",
         "a run of the default branch publishes through its own release, never as a candidate",
     ),
+    (
+        "github.event.workflow_run.event == 'workflow_dispatch'",
+        "only a dispatch's run builds the branch head its tag names (a pull request's run builds "
+        "the merge ref), and no other event's run is a candidate",
+    ),
 )
-CANDIDATE_EVENTS = {"pull_request", "workflow_dispatch"}
-EVENT_TERM = re.compile(r"github\.event\.workflow_run\.event == '([^']*)'")
 EXPRESSION = re.compile(r"\$\{\{(.*)\}\}", re.DOTALL)
 
 
@@ -970,16 +973,6 @@ def triggers_of(doc: Mapping) -> list[str]:
     return []
 
 
-def admits_only_candidate_events(conjunct: str) -> bool:
-    """Whether the conjunct is one event term, or several joined by ||, each admitting a pull
-    request's run or a dispatch's."""
-    for term in operands(conjunct, "||"):
-        match = EVENT_TERM.fullmatch(term)
-        if not match or match.group(1) not in CANDIDATE_EVENTS:
-            return False
-    return True
-
-
 def check_workflow_run(path: Path, jobs: Mapping) -> None:
     for name, job in jobs.items():
         if not isinstance(job, Mapping):
@@ -1011,13 +1004,6 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
         for term, why in WORKFLOW_RUN_TERMS:
             if term not in conjuncts:
                 problem(path, line, f"{must} '{term}' as a conjunct of its top level: {why}")
-        if not any(admits_only_candidate_events(conjunct) for conjunct in conjuncts):
-            problem(
-                path, line,
-                f"{must} github.event.workflow_run.event == 'pull_request' or == "
-                f"'workflow_dispatch', one term or both joined by ||, as a conjunct of its top "
-                f"level: no other event's run is a candidate",
-            )
 
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
