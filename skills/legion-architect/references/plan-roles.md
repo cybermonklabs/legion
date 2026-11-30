@@ -23,7 +23,6 @@ What the task must deliver.
 
 - `type` is the type of the role's step, as in the table of `plan.md`'s roles section; a role with no `type` is taken too.
   A role of the type implementation acts as the implement App, and a role of any other type, or of none, as the review App.
-  No role but `implementer` of the type implementation stands after the first `implementer` step, since the implementer also works the retro.
 
 - `model` is the model the role's agent starts on, one your addressing lists among the models of this deployment.
   A role with no `model` starts on the default model, and where the deployment lists no model, a role of your plan names none.
