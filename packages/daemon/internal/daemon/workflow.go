@@ -325,8 +325,8 @@ type workflowRuntime struct {
 	launched      map[string]ghbranch.Repository
 	workspaceHeld func(issue string, repo ghrepo.Repository) bool
 	// reviewAppLogin is the review App's bot login from its boot lease, as the engine holds it: a
-	// review it submits decides a round by that login and the reviewer's recorded session
-	// (workflow's DecidesRound), so reviewerCanWrite asks GitHub nothing about it.
+	// review it submits decides no round (workflow's RefusesRound), so reviewerCanWrite asks GitHub
+	// nothing about it.
 	reviewAppLogin string
 	// verdicts is the writer of the required check legion-verdict (verdictWriter): the
 	// repositories `verdict_repositories` names, the writes the verdict facts, the merge groups and
@@ -663,11 +663,10 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // refused at once. An attempt after one App's login was read reads only the other's, as the key
 // proof skips an App it proved (proveAppKeys): in token mode each read of an App is a run of its
 // token_command, which may wait on a person's approval of a grant. It returns the review App's
-// login: the engine tells the review App's reviews from every other account's by the login that
-// authored them, and the reviewer's own among those by the session their Legion footer names,
-// which must be the one the reviewer's claim records (workflow's byReviewer), so one App
-// configured for both roles would submit every role's review under the one login, and is
-// refused, as is a review App that names no login.
+// login: the engine tells the review App's reviews, which decide no round, from every other
+// account's by the login that authored them (workflow's RefusesRound), so one App configured for
+// both roles would submit every role's review under the one login, and is refused, as is a review
+// App that names no login.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
@@ -1594,7 +1593,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody, VerdictRepositories: w.verdicts.repositories(),
+		ReviewPermission: w.reviewerCanWrite, VerdictRepositories: w.verdicts.repositories(),
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 	})

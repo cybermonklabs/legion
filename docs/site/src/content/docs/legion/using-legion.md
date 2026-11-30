@@ -135,16 +135,18 @@ template, and the later phases fill in their own lines:
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
 
-Legion's reviewer posts its review as the review App. A review from anyone with write access to the
-repository, submitted on GitHub while the issue is in `needs_review`, counts the same way:
-**Request changes** sends the work back to the implementer with your comments, and an approval of
-the head can end the round once Legion's reviewer has completed its round at that head. Until then
-your approval waits: a review the reviewer submits after it decides the round instead, and the
-reviewer's completion at the approved head with no review of its own ends the round on your
-approval. A completion at another head leaves the round stuck until the reviewer reviews the head
-you approved. An agent can approve on a
-person's account, and nothing in the approval says so. A review from an account without write
-access decides nothing, since any GitHub account can review a public repository's pull request,
+Legion's reviewer decides its review round by its verdict, approve or changes on the head it
+reviewed, which it sends to the Legion daemon when it completes; it also posts its findings on
+GitHub as the review App, and that review decides nothing. On a pull request Legion owns, your
+review counts in one way only: **Request changes**, from an account with write access, submitted
+while the issue is in `needs_review`, sends the work back to the implementer with your comments
+and refuses that head. Your approval of such a pull request ends no round and passes no head: a
+pull request running through the Legion workflow takes Legion's reviewer's verdict, never someone
+else's review in its place. An agent can approve on a person's account, and nothing in the
+approval says so. On a pull request Legion does not own, one you opened yourself outside Legion,
+your approval is a verdict as before, and no Legion reviewer is asked for. A review from an
+account without write access decides nothing, since any GitHub account can review a public
+repository's pull request,
 and a plain comment moves nothing. Legion's handoffs are records on the Dispatch issue, never
 commits, so the pull request's file list shows only the change and the merge brings no handoff
 onto the default branch.
@@ -166,7 +168,7 @@ The merge closes the issue: it moves to `done` the moment GitHub reports the pul
 A root with work still running beneath it is the exception: its merge is recorded and the issue
 waits until the last other issue of its tree is done or parked, so no child's finished work is cut
 off, and then it closes. Where the issue's task has the architect's acceptance step, the architect
-accepted the change before that (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of
+accepted the change before that (on the default steps, once the reviewer's verdict approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of
 its spec among it; the daemon refuses that acceptance while an issue beneath it is still being
 worked, so a parent is accepted after its children. After the close the role your project's
 `production_check` names — the tester, unless the setting is `off` — checks the change in
@@ -223,6 +225,6 @@ of the phase the issue stands in, at each boot and then every `controller_wake_i
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner or implementer is working. Work sent back by a failed test or a review returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. |
-| `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
+| `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub request for changes counts now; your approval decides nothing on a pull request Legion owns. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through retro and the merge — and, for a root whose tree still runs, through the wait between its merge and its close. |
 | `done` | the daemon at the merge, a person, or the architect that owns a child | Finished: the pull request merged, or, for a child, the architect that owns it closed it because its work is done, folded into another issue or no longer needed. A root whose tree is still running waits in `retro` until the last of it is done or out of the workflow, then closes. The production check that your project's `production_check` opens after a merge — the tester's, unless the setting is `off` — follows on the pull request; the tree lingers, then closes. |
