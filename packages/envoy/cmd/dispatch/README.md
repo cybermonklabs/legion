@@ -5742,16 +5742,37 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/github/rest/...` (GET; cookie or trusted header)
 
   Read GitHub as the GitHub App installation that covers the repository:
-  a pull request (`repos/{o}/{r}/pulls/{n}`), an issue (`repos/{o}/{r}/issues/{n}`), a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
+  a pull request (`repos/{o}/{r}/pulls/{n}`) or an issue (`repos/{o}/{r}/issues/{n}`), with no query, a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`, the query at most a numeric `per_page` and `page`, each once) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
   the checks pill joins each check run to its workflow run for the workflow name and event, keeping the newest run of each check as GitHub's merge does and dropping the runs of an event GitHub does not evaluate for a pull request (only `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` and `deployment_status` count).
-  A workflow-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser;
-  a body that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through unchanged.
   The pill needs the App's Actions: read, which the delivery reconcile already needs: without it `actions/runs` answers `403` and the pill disappears.
   Every person shares the App's credential, which reads far more of a repository than that, so any other method is `405 METHOD_NOT_ALLOWED`;
-  any other path, a workflow-runs read with any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
+  any other path, any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  A failed token mint or read is logged at WARN, but not for a reader that closed its request first: its request line says `499` and one debug line stands for it, and it is answered as any failure is, since a client that only half-closed its side reads the answer.
+
+  - A check-runs or workflow-runs answer of `200` keeps only the members the web app reads.
+    A workflow-runs answer keeps `total_count` and, per run in GitHub's order, `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser.
+    A check-runs answer keeps, per run in GitHub's order, `id`, `name`, `status`, `conclusion`, `app` and `check_suite`, each of the last two only its `id` (or `null`), so a page of 100 runs is about 15 KB rather than the about 350 KB GitHub sends.
+    Such a read may be up to 16 MiB as GitHub sends it, and any other read 1 MiB;
+    a body of either that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through as GitHub sent it.
+
+  - Each process keeps successful answers for every signed-in person, by GitHub path and query, since every person reads the same App data, and starts with none.
+    An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
+    After that window, the next read sends the kept ETag in `If-None-Match`; a `304 Not Modified` renews the kept answer and costs no rate-limit point, while a `200` replaces it.
+    Concurrent reads of the same path share one upstream request, and a fresh kept answer is served without asking GitHub; an answer the cache does not keep is asked of GitHub again by the next read that finds no request out.
+    The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request answers the others and the cache.
+    It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
+    A `200` that changes a commit's check runs makes the kept workflow runs of that commit stale, and a read of them still out keeps its answer stale too, so their next read asks GitHub, with their ETag, rather than answering runs older than the checks the pill joins them to.
+    The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and keeps at most 256 KiB of a body; a larger answer passes through without being kept.
+    It keeps the trimmed check-runs and workflow-runs JSON, and never keeps a refusal, a rate limit or a failed read.
+    A repository whose installation lookup finds no installation is answered `503 GITHUB_TOKEN_UNAVAILABLE` for a minute with no other lookup, since each lookup spends the App's own rate limit; at most 256 such repositories are remembered.
+    The method, path and repository token checks run before any kept answer is served.
+
+  - The web app keeps these GitHub answers fresh for 30 seconds, the page's default, and leaves them out of the whole-cache refresh after a reconnect whose replay is incomplete, since no Dispatch event changes GitHub's answer; a window focus reads a stale one again.
+    A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
+    A link or card of a repository the App is not installed on (`503 GITHUB_TOKEN_UNAVAILABLE`) reads once: neither its interval nor a retry asks again.
 
 - `/healthz` (GET; none)
 
@@ -5960,6 +5981,12 @@ Each item below names a path with its method and identity, then its purpose.
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+
+  - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
+    When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
+    An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
+    Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
+    Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
 
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -6237,8 +6264,12 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
   Which dashboard builds are served: `{serving, live}`, `serving` the entry chunk (`/assets/index-*.js`) of the build this process serves (`""` when it serves none), `live` the distinct entry chunks of the builds the live server processes serve (the registry of live server processes joined to `dashboard_builds` on the build id), sorted.
-  The dashboard offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so no tab is told to reload while a rolling update or a rollback still runs two builds.
+  The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
+  An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
+  Dismissing the notice keeps later unknown events from opening it again in that page.
+  The tab never reloads automatically for an unknown event and keeps unsent work.
+  While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 

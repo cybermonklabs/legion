@@ -3,6 +3,8 @@ package accesslog
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -199,6 +201,44 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			carries(t, line(t, logged), " "+want)
 			if response.Code != http.StatusInternalServerError {
 				t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
+			}
+		})
+	}
+}
+
+// ClosedByClient takes a failure as the client's closing only when the failure is the request's
+// own cancel and the client ended the request: its line then reads 499 and one debug line stands
+// for it. Any other failure that reaches a request its client also ended - a dependency's answer
+// that landed with the close - keeps the status its handler writes, and no debug line.
+func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		closed bool
+	}{
+		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", errors.New("the store answered 500"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := &lockedBuffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ended, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			closed := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				closed = ClosedByClient(w, test.err)
+				w.WriteHeader(http.StatusBadGateway)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			want, debug := "status=502 ", 0
+			if test.closed {
+				want, debug = "status=499 ", 1
+			}
+			if closed != test.closed {
+				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
+			}
+			carries(t, line(t, logged), " "+want)
+			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
+				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
 			}
 		})
 	}
