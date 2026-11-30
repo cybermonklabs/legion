@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `worker_stall_backstop_hours` takes a role of `roles` as `worker_backends` does, and the loader
-  refuses that role's bound below its own stall ladder as it refuses one of Legion's roles.
-time: 2026-11-30T15:44:07Z
-custom:
-    Issue: prNEW

@@ -6,6 +6,8 @@ body: |-
   so a name such as `checker2025` or `codereviewer2` is refused. `role_types` adds types to
   Legion's five.
   `worker_backends` takes such a role, and `legion config check` prints one line for each.
+  `worker_stall_backstop_hours` takes a role of `roles` as `worker_backends` does, and the loader
+  refuses that role's bound below its own stall ladder as it refuses one of Legion's roles.
 time: 2026-11-30T13:16:42Z
 custom:
-    Issue: prNEW
+    Issue: pr6513
