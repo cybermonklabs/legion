@@ -53,10 +53,9 @@ type baseRead struct {
 // which failed and so read nothing (startReadFailed). It is in a climb, so the batch reads it at
 // its next read, and it leaves the batch after that read whatever it came to: a state, an
 // `unknown`, a `blocked` answer missing part of what the round decides it on (answerIncomplete),
-// an answer the record did not take, or an answer that left it out (readChunk, missed); so does
-// one whose record could not be read (readBase). A query that failed, or that a rate limit or a
-// token the implement App could not mint stopped, read nothing of it: it keeps its one read and
-// goes on along its climb, and then its ladder, until a query of the batch is answered (missed).
+// an answer the record did not take, or an answer that left it out (readChunk, missed). A failed
+// query, a rate limit, or a token the implement App could not mint leaves that read owed. The
+// place goes on along its climb and then its ladder until a query of the batch is answered (missed).
 // A climb or a follow outranks it (queueBaseReads).
 type baseOwed struct {
 	head    string
@@ -93,13 +92,11 @@ func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workfl
 			"repo", repo, "base", base, "reads", reads, "error", err)
 		return
 	}
-	w.queueBaseReads(w.repositories.serving(repository), base, reads, nil, true)
-}
-
-// queueBaseRead is queueBaseReads of each issue of owed with the head its reads follow ("" for
-// none named), none of them owed one read alone.
-func (w *workflowRuntime) queueBaseRead(repo ghrepo.Repository, base string, owed map[string]string, climb bool) {
-	w.queueBaseReads(repo, base, nil, owed, climb)
+	requests := make([]baseRequest, len(reads))
+	for i, read := range reads {
+		requests[i] = baseRequest{issue: read.Issue, once: read.Once}
+	}
+	w.queueBaseReads(w.repositories.serving(repository), base, requests, true)
 }
 
 // baseRequest is one issue a request puts in the batch of its base's reads (queueBaseReads): the
@@ -110,8 +107,8 @@ type baseRequest struct {
 	once        bool
 }
 
-// queueBaseReads puts each issue in reads or owed in the batch for base of repo, removing it
-// from any other batch. reads supplies the one-read flags, and owed names the heads to follow.
+// queueBaseReads puts each requested issue in the batch for base of repo, removing it from any
+// other batch.
 // It asks that batch's ladder for a climb or a follow. A follow starts the head's own ladder,
 // then, its first read two of the ladder's waits on, whatever the other owed pull requests' ladders
 // stand at (baseOwed). A climb asked for an issue the batch already follows keeps the head it
@@ -127,15 +124,15 @@ type baseRequest struct {
 // follows leaves it as it stands, under a new request, so that a read already in flight, made
 // before the request, does not take it out of the batch, and a read made after the request
 // answers it (leaveBase, setOwed).
-func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, reads []workflow.BaseRead, owed map[string]string, climb bool) {
-	if w.baseWake == nil || len(reads)+len(owed) == 0 {
+func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, requests []baseRequest, climb bool) {
+	if w.baseWake == nil || len(requests) == 0 {
 		return
 	}
 	key := baseReadKey(repo, base)
 	now, first := time.Now().UTC(), 2*w.mergeStateWait()
 	starts := false
 	w.mergeStateMu.Lock()
-	add := func(request baseRequest) {
+	for _, request := range requests {
 		issue, head := request.issue, request.head
 		var place baseOwed
 		held := false
@@ -143,7 +140,7 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 			place, held = read.owed[issue], true
 		}
 		switch {
-		case climb && request.once:
+		case request.once:
 			if !held || place.once {
 				place = baseOwed{climb: true, once: true}
 			}
@@ -166,12 +163,6 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 		_, start := w.putLocked(repo, base, issue, place)
 		starts = starts || start
 	}
-	for _, read := range reads {
-		add(baseRequest{issue: read.Issue, once: read.Once})
-	}
-	for issue, head := range owed {
-		add(baseRequest{issue: issue, head: head})
-	}
 	w.mergeStateMu.Unlock()
 	if starts {
 		w.baseWake.add(key)
@@ -182,7 +173,7 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 // under a new request (workflowRuntime.baseAsks), which place then names, and asks the batch's
 // ladder for a climb when place is in one. A ladder that runs is woken; one that does not is to be
 // started, which putLocked answers with the batch's key, and which the caller does once it has
-// let the lock go (baseWake.add). Under mergeStateMu, so that each caller (queueBaseRead,
+// let the lock go (baseWake.add). Under mergeStateMu, so that each caller (queueBaseReads,
 // moveBase) makes its own check and this placement in one step.
 func (w *workflowRuntime) putLocked(repo ghrepo.Repository, base, issue string, place baseOwed) (string, bool) {
 	key := baseReadKey(repo, base)
@@ -307,7 +298,7 @@ func (w *workflowRuntime) setOwed(key, issue string, asked uint64, place baseOwe
 	}
 }
 
-// readBaseMergeStates runs a ladder for each base queueBaseRead started one for, until ctx ends,
+// readBaseMergeStates runs a ladder for each base queueBaseReads started one for, until ctx ends,
 // each on a goroutine of its own, so one base's waits hold up no other's. Every GitHub call a
 // ladder makes counts as callerMergeStateReads', as the per-issue ladder's do (readMergeState).
 func (w *workflowRuntime) readBaseMergeStates(ctx context.Context) {
@@ -346,7 +337,7 @@ func (w *workflowRuntime) baseLadder(ctx context.Context, key string) {
 // asked, or a pull request is still in one - and whether the ladder goes on. It ends the ladder -
 // takes the batch out of baseReads - only when nothing is owed or ctx has ended: an owed pull
 // request is read until it is answered or leaves, and no wake, timely or late, ends its reads. It
-// is read under the lock queueBaseRead records under, so a request is either taken up by this
+// is read under the lock queueBaseReads records under, so a request is either taken up by this
 // ladder or starts a ladder of its own.
 func (w *workflowRuntime) baseLadderNext(ctx context.Context, key string) (climb, ok bool) {
 	w.mergeStateMu.Lock()
@@ -386,7 +377,7 @@ func anyClimbing(read *baseRead) bool {
 // its climb's last read (nextPlace). A read that fails counts as a read that answered nothing:
 // every owed pull request stays owed, those requested while it ran among them. The same reads take
 // the other owed pull requests already due on their ladders, and no others. Whether a pull request
-// is still in a climb is read under the lock queueBaseRead records under, so a climb asked while
+// is still in a climb is read under the lock queueBaseReads records under, so a climb asked while
 // the read ran is read at the next step.
 func (w *workflowRuntime) climbBase(ctx context.Context, key string) {
 	for {
@@ -499,8 +490,7 @@ type baseReading struct {
 // It first reads each issue's record. One whose record no longer holds its pull request open, or
 // holds it at another head than the one its reads follow with no climb asked since, leaves the
 // batch unread, logged as the end of its reads when it was on its ladder. One whose record read
-// fails stays owed, and is read at its next turn, except a pull request owed one read, which
-// leaves (baseOwed.once, missed).
+// fails stays owed and is read at its next turn.
 //
 // It then asks GitHub's GraphQL API for the rest by number, one query at a time from one queue:
 // each one a query that asked for it alone failed for in a query of its own, until GitHub answers
@@ -532,7 +522,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 			if ctx.Err() == nil {
 				w.log.Warn("github: read the record of a pull request owed a merge-state read", "issue", issue, "error", err)
 			}
-			w.missed(key, issue, place, 0, place.alone, false)
+			w.missed(key, issue, place, 0, place.alone, true)
 			continue
 		}
 		if pr == nil || pr.State != record.PullRequestOpen || (place.head != "" && pr.HeadSHA != place.head && !place.climb) {
@@ -598,12 +588,12 @@ func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [
 // sendBack is the one way a base's read sends back a pull request it read no answer for: it goes
 // on along its ladder, due no sooner than after on, read alone or in a batch as alone says, and its
 // round is asked again (readFailed), once, so a run of null `mergeable` reads is told at the time
-// bound though no read answers and a failure that repeats asks no round twice. queryFailed says
-// that the query that was to read it failed or never ran (readBase, readStopped), which keeps a
-// pull request owed one read where an answer GitHub left out does not (missed).
-func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, after time.Duration, alone, queryFailed bool) {
+// bound though no read answers and a failure that repeats asks no round twice. unread is true
+// when no GitHub read of the pull request was made (readBase, readStopped). A successful query
+// that leaves out the pull request spends its one read (missed).
+func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, after time.Duration, alone, unread bool) {
 	w.readFailed(ctx, r.pr)
-	w.missed(key, r.issue, r.owed, after, alone, queryFailed)
+	w.missed(key, r.issue, r.owed, after, alone, unread)
 }
 
 // chunkOutcome is what one query of a batch came to when it answered nothing: failed, it failed;
@@ -741,12 +731,11 @@ func (w *workflowRuntime) nextPlace(place baseOwed, head string, at time.Time, a
 // answered nothing for it, or whose answer the record did not take, asked for alone from then on
 // when alone says so, and logs that read when it was on its ladder. A place owed one read
 // (baseOwed.once) leaves the batch instead, logged: that read was its one, and the record stands as
-// it was until the issue's next read. Only where queryFailed says the query that was to read it
-// failed, or never ran since a rate limit or a token the implement App could not mint stopped the
-// read (readBase, readStopped), was no read of it made: it keeps its one read and goes on along
-// its climb or its ladder as any place does, until a query of the batch is answered.
-func (w *workflowRuntime) missed(key, issue string, place baseOwed, after time.Duration, alone, queryFailed bool) {
-	if place.once && !queryFailed {
+// it was until the issue's next read. If unread is true, no GitHub read was made. The place
+// keeps its one read and goes on along its climb or its ladder until a query of the batch is
+// answered.
+func (w *workflowRuntime) missed(key, issue string, place baseOwed, after time.Duration, alone, unread bool) {
+	if place.once && !unread {
 		w.log.Warn(onceMissedLine, "issue", issue)
 		w.leaveBase(key, issue, place.asked)
 		return
@@ -761,6 +750,5 @@ func (w *workflowRuntime) missed(key, issue string, place baseOwed, after time.D
 }
 
 // onceMissedLine is the line of a pull request owed one read (baseOwed.once) that leaves the batch
-// with no answer applied - GitHub's answer left it out, the record did not take it, or its record
-// could not be read (missed) - at Warn.
+// with no answer applied because GitHub's answer left it out or the record did not take it.
 const onceMissedLine = "end the one merge-state read without applying an answer; the record stands as it was until the next read"

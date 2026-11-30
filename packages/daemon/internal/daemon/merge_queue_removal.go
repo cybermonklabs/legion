@@ -174,10 +174,9 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // sets creditUnnamedHolder to credit the launch read before a publish whose answer names no
 // holder. A conflict notice leaves it unset so that an unconfirmed recipient can still be told.
 // A nil end leaves the row's end to its settle.
-// toldThrough, where m has an end, is the last launch of the claim that was told the message
-// already (the launch before the one a merge-forward ask's row was sent at,
-// record.MergeForwardMessage.SentLaunch), 0 for none: at or below that launch the row ends
-// undelivered without publishing, logging toldAlready.
+// A held message tells no launch below sentLaunch, the launch the row was sent at
+// (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
+// Zero sets no minimum.
 type heldMessage struct {
 	issue               record.Issue
 	token               claim.Token
@@ -189,7 +188,7 @@ type heldMessage struct {
 	delivered           string
 	end                 func(ctx context.Context, delivered bool, told uint64) error
 	creditUnnamedHolder bool
-	toldThrough         uint64
+	sentLaunch          uint64
 	toldAlready         string
 }
 
@@ -236,8 +235,7 @@ type heldMessage struct {
 // after the publish. The delivery credits the launch read before the publish if the listener
 // named that launch's session, or if it named no holder and m.creditUnnamedHolder is set.
 // A failed end leaves the row to retry, including the publish if the row was delivered.
-// A registered launch at or below m.toldThrough was told already, so the row ends undelivered
-// without a publish (endUndelivered).
+// A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	held := r.supervisedClaim(m.token)
 	if supervise.FailedOrRetired(held.State) {
@@ -279,11 +277,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
-	if m.end != nil && launch.Generation <= m.toldThrough {
+	if launch.Generation < m.sentLaunch {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}
-		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "toldThrough", m.toldThrough)...)
+		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
 		return nil
 	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
@@ -313,7 +311,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 // that ends it and the end (beforeUndeliveredEnd), then end, where the message has one (a
 // merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Every way a held message
 // ends undelivered takes it: the workflow's rule of a merge-forward message (mergeForwardMessage),
-// a claim that failed or retired, and a launch that was told the message already (deliverHeld).
+// a claim that failed or retired, and a launch below the one the row was sent at (deliverHeld).
 func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)

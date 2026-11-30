@@ -300,7 +300,7 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, issue string) {
 		}
 		return
 	}
-	if recorded != nil && classify.MergeStateReadOnce(*recorded) {
+	if classify.MergeStateReadOnce(*recorded) {
 		w.readOnceOnBase(issue, *pr)
 	} else {
 		w.followOnBase(issue, *pr)
@@ -316,15 +316,15 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, issue string) {
 // which holds for an issue that stands in merging, whose head sits in the merge queue. For such an
 // issue the start read is its one read whichever of those answers it found. The decision is that
 // one rule's, which a base push of the same issue asks as well, so the daemon tests no phase of
-// its own. A failed read of the record is logged and queues nothing, as startReadFailed queues
-// nothing for a record it cannot read: the issue's next fact or handoff reads it again.
+// its own. If the record read fails, queue the ladder so the pull request is still read again.
 func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string) {
 	recorded, err := w.recordedIssue(ctx, issue)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
-			w.log.Warn("read the record of an issue whose start read found GitHub still computing its merge state; no ladder reads it", "issue", issue, "error", err)
+			w.log.Warn("read the record of an issue whose start read found GitHub still computing its merge state; a ladder reads the pull request again", "issue", issue, "error", err)
 		}
+		w.queueMergeState(issue)
 	case recorded != nil && classify.MergeStateReadOnce(*recorded):
 		w.log.Info("github: the start read found GitHub still computing the merge state of an issue in merging, whose head sits in the merge queue; that read was its one read", "issue", issue)
 	default:

@@ -114,35 +114,39 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 	const declared = MaxFrameBytes
 	const chunks = declared / ChunkPayloadBytes
 	for _, tc := range []struct {
-		name    string
-		prelude []RPCChunk
-		last    RPCChunk
-		want    error
+		name          string
+		prelude       []RPCChunk
+		last          RPCChunk
+		want          error
+		skipRemainder bool
 	}{
-		{"empty chunk id", nil, RPCChunk{Index: 0, Count: chunks, ByteLength: declared, Data: payload}, ErrChunkMetadata},
+		{"empty chunk id", nil, RPCChunk{Index: 0, Count: chunks, ByteLength: declared, Data: payload}, ErrChunkMetadata, false},
 		{
 			"chunk id over 128 bytes",
 			nil,
 			RPCChunk{ChunkID: strings.Repeat("c", 129), Index: 0, Count: chunks, ByteLength: declared, Data: payload},
 			ErrChunkMetadata,
+			false,
 		},
-		{"negative index", nil, chunk(-1, chunks, declared), ErrChunkMetadata},
-		{"index at count", nil, chunk(chunks, chunks, declared), ErrChunkMetadata},
-		{"a count of one is a plain frame", nil, chunk(0, 1, declared), ErrChunkMetadata},
+		{"negative index", nil, chunk(-1, chunks, declared), ErrChunkMetadata, false},
+		{"index at count", nil, chunk(chunks, chunks, declared), ErrChunkMetadata, false},
+		{"a count of one is a plain frame", nil, chunk(0, 1, declared), ErrChunkMetadata, false},
 		{
 			"count over the 64 MiB ceiling",
 			nil,
 			chunk(0, MaxReassembledBytes/ChunkPayloadBytes+1, declared),
 			ErrChunkMetadata,
+			false,
 		},
-		{"declared length under the plain-frame limit", nil, chunk(0, chunks, MaxFrameBytes-1), ErrChunkMetadata},
-		{"declared length over 64 MiB", nil, chunk(0, chunks, MaxReassembledBytes+1), ErrChunkMetadata},
-		{"empty payload", nil, RPCChunk{ChunkID: "c1", Index: 0, Count: chunks, ByteLength: declared}, ErrChunkData},
+		{"declared length under the plain-frame limit", nil, chunk(0, chunks, MaxFrameBytes-1), ErrChunkMetadata, false},
+		{"declared length over 64 MiB", nil, chunk(0, chunks, MaxReassembledBytes+1), ErrChunkMetadata, false},
+		{"empty payload", nil, RPCChunk{ChunkID: "c1", Index: 0, Count: chunks, ByteLength: declared}, ErrChunkData, false},
 		{
 			"payload that is not canonical base64",
 			nil,
 			RPCChunk{ChunkID: "c1", Index: 0, Count: chunks, ByteLength: declared, Data: "not base64!"},
 			ErrChunkData,
+			false,
 		},
 		{
 			"payload over the transport limit",
@@ -155,34 +159,39 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 				Data:       base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), ChunkPayloadBytes+1)),
 			},
 			ErrChunkData,
+			false,
 		},
 		// Of another id than the chunk the case sends next: the later chunks of a sequence joined
 		// after its start are passed over quietly, which
 		// TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce holds.
-		{"a sequence that does not start at index 0", nil, RPCChunk{ChunkID: "c0", Index: 1, Count: chunks, ByteLength: declared, Data: payload}, ErrChunkSequence},
+		{"a sequence that does not start at index 0", nil, RPCChunk{ChunkID: "c0", Index: 1, Count: chunks, ByteLength: declared, Data: payload}, ErrChunkSequence, false},
 		{
 			"a chunk id that changes mid-sequence",
 			[]RPCChunk{chunk(0, chunks, declared)},
 			RPCChunk{ChunkID: "c2", Index: 1, Count: chunks, ByteLength: declared, Data: payload},
 			ErrChunkSequence,
+			false,
 		},
 		{
 			"a count that changes mid-sequence",
 			[]RPCChunk{chunk(0, chunks, declared)},
 			chunk(1, chunks+1, declared),
 			ErrChunkSequence,
+			true,
 		},
 		{
 			"a declared length that changes mid-sequence",
 			[]RPCChunk{chunk(0, chunks, declared)},
 			chunk(1, chunks, declared+1),
 			ErrChunkSequence,
+			true,
 		},
 		{
 			"an index out of order",
 			[]RPCChunk{chunk(0, chunks, declared)},
 			chunk(2, chunks, declared),
 			ErrChunkSequence,
+			true,
 		},
 		{
 			// The declared length is reached at chunk 3 of 8: the sequence is still expecting
@@ -196,6 +205,7 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 			},
 			chunk(4, 2*chunks, declared),
 			ErrChunkSequence,
+			true,
 		},
 		{
 			"fewer bytes than the sequence declared",
@@ -208,6 +218,7 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 				Data:       base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), ChunkPayloadBytes-1)),
 			},
 			ErrChunkSequence,
+			false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,10 +231,16 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 			if _, err := reassembler.Push(tc.last); !errors.Is(err, tc.want) {
 				t.Fatalf("Push = %v, want %v", err, tc.want)
 			}
-			// A refused sequence is dropped, never continued: the next chunk starts over, and a
-			// chunk that is not an index 0 has nothing to join.
-			if _, again := reassembler.Push(chunk(1, chunks, declared)); !errors.Is(again, ErrChunkSequence) {
-				t.Fatalf("the sequence survived its own refusal: %v", again)
+			if reassembler.Building() {
+				t.Fatal("the sequence survived its own refusal")
+			}
+			// A noninitial chunk either belongs to a sequence already dropped or has no start.
+			want := ErrChunkSequence
+			if tc.skipRemainder {
+				want = nil
+			}
+			if frame, err := reassembler.Push(chunk(1, chunks, declared)); frame != nil || !errors.Is(err, want) {
+				t.Fatalf("Push after refusal = %d bytes, %v, want nil, %v", len(frame), err, want)
 			}
 		})
 	}
@@ -315,6 +332,31 @@ func TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce(t *testing.T) {
 	if frame, err := reassembler.Push(other[8]); frame != nil || err != nil {
 		t.Fatalf("Push(chunk 8 of agent-end-2) = %d bytes, %v; want it passed over quietly", len(frame), err)
 	}
+	if got := pushSequence(t, &reassembler, following); !bytes.Equal(got, next) {
+		t.Fatalf("the sequence after the skip reassembled to %d bytes, want the %d sent", len(got), len(next))
+	}
+}
+
+// A missing chunk drops the sequence once. Its remaining chunks must not report a missing start.
+func TestASequenceWithAMissingMiddleChunkIsDroppedOnce(t *testing.T) {
+	chunks := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
+	var reassembler Reassembler
+	for _, chunk := range chunks[:5] {
+		if frame, err := reassembler.Push(chunk); frame != nil || err != nil {
+			t.Fatalf("Push(chunk %d) = %d bytes, %v, want nil, nil", chunk.Index, len(frame), err)
+		}
+	}
+	if frame, err := reassembler.Push(chunks[6]); frame != nil || !errors.Is(err, ErrChunkSequence) ||
+		!strings.Contains(err.Error(), `expected chunk 5 of "agent-end-1"`) {
+		t.Fatalf("Push(chunk 6) = %d bytes, %v, want ErrChunkSequence naming the missing chunk 5", len(frame), err)
+	}
+	for _, chunk := range chunks[7:] {
+		if frame, err := reassembler.Push(chunk); frame != nil || err != nil {
+			t.Fatalf("Push(chunk %d of the dropped sequence) = %d bytes, %v, want nil, nil", chunk.Index, len(frame), err)
+		}
+	}
+	next := agentEnd(t, MaxFrameBytes+5)
+	following := mustSplit(t, "agent-end-2", next)
 	if got := pushSequence(t, &reassembler, following); !bytes.Equal(got, next) {
 		t.Fatalf("the sequence after the skip reassembled to %d bytes, want the %d sent", len(got), len(next))
 	}

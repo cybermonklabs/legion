@@ -203,9 +203,8 @@ func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 	askToldOnce(t, pool, publisher, owedAsk, launch)
 }
 
-// A listener that answers a publish 200 and names no holder - an older listener, or the stand-in
-// of the live proofs (scripts/e2e/conflict-merger.sh, conflict-no-takeover.sh) - gives no word of
-// which session took the ask. The daemon publishes only once the launch it reads has registered
+// An older listener can answer a publish with 200 without naming the session that took the ask.
+// The daemon publishes only once the launch it reads has registered
 // its session, so the delivery is credited to that launch: the act's own ask carries no launch it
 // was sent at, and a delivery credited to no launch had the end send the ask to the same launch
 // again, and the ready of that launch after the delivery send it a second time too. Each way, the

@@ -137,7 +137,7 @@ func (rig *readRig) endedWithNoRead(t *testing.T) {
 
 // GitHub computes a pull request's merge state lazily, and it can go on answering `unknown` for a
 // head long after it holds it CONFLICTING: INFRA-4391's record read `unknown` for over an hour
-// while GitHub answered CONFLICTING and DIRTY (dispatch://INFRA-4374 R4). So a ladder whose fifth
+// while GitHub answered CONFLICTING and DIRTY. So a ladder whose fifth
 // read still answers `unknown` is followed by more reads of the same head - the base's batch, one
 // GraphQL query of the open pull requests on main, which the rig answers as it answers a read of
 // pull request 86 - each after twice the wait of the one before up to twenty of the ladder's waits,
@@ -345,8 +345,8 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 }
 
 // The reads that follow GitHub's merge state are held in memory, so a restart ends them, and the
-// daemon's start read of every issue's pull request is what takes them up again (dispatch://
-// INFRA-4374 R4): a start read that finds GitHub still computing the head's merge - merge state
+// daemon's start read of every issue's pull request is what takes them up again. A start read that
+// finds GitHub still computing the head's merge - merge state
 // `unknown`, or `mergeable` null - queues a ladder for the issue, which reads GitHub again and
 // records the state it answers then. A start read that answers a state queues none. The issue
 // stands in testing, where these merge-state answers queue no additional read. Only the start
@@ -402,6 +402,37 @@ func TestTheMergeStateFollowsGitHubAcrossARestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A failed record read after an incomplete start read still queues the next merge-state read.
+// The negative control logs the record error without queuing a ladder.
+func TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails(t *testing.T) {
+	t.Parallel()
+	rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
+		if read == 1 {
+			return unknownPull
+		}
+		return cleanPull
+	})
+	armed := &armedFailure{}
+	rig.w.records = failingIssueRecords{Store: rig.w.records, armed: armed}
+	ctx := context.Background()
+	if computing, err := rig.w.readIssuePullRequest(ctx, "CAPTURE-1"); !computing || err != nil {
+		t.Fatalf("start read reports computing %t with error %v, want an incomplete merge state", computing, err)
+	}
+	armed.on.Store(true)
+	rig.w.ladderAtStart(ctx, "CAPTURE-1")
+	if armed.on.Load() {
+		t.Fatal("the issue record read did not encounter the injected error")
+	}
+	if _, waiting := ladders(rig.w); waiting != 1 {
+		t.Fatalf("the start read left %d ladders queued after the record error, want one", waiting)
+	}
+
+	rig.reading(t)
+	testwait.Eventually(t, "the queued read to record GitHub's clean merge state", func() bool {
+		return recordedPull(t, rig.pool, "CAPTURE-1").MergeState == record.MergeStateClean
+	})
 }
 
 // The read the ladder makes is the one that moves an approved issue on: GitHub answers the state
@@ -613,7 +644,7 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 // read's answer is applied as every read's is - the record holds GitHub's `unknown`, against the
 // push where a push asked it - and asks for nothing more: no climb, no follow, and the issue moves
 // nowhere. The same push or start over an issue in reviewing climbs and follows the head while
-// GitHub answers `unknown` (dispatch://INFRA-4374 R4), so the one read is the merging phase's rule,
+// GitHub answers `unknown`, so the one read is the merging phase's rule,
 // not the push's or the start read's.
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
@@ -706,13 +737,13 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 // A start read that fails - GitHub's 502, or its rate limit, which ends the start read - hands the
 // pull request the record holds to the reads of its base (startReadFailed), and what those reads do
 // with it depends on the phase the issue stands in. In reviewing they follow the head while GitHub
-// answers `unknown` (followOnBase, dispatch://INFRA-4374 R4), as the round that waits on it needs. In
+// answers `unknown` (followOnBase), as the round that waits on it needs. In
 // merging the start read was to be the issue's one read (classify.MergeStateReadOnce): its head sits
 // in GitHub's merge queue, where GitHub answers `unknown`, so the base's batch makes that one read
 // (readOnceOnBase) and no more, and the issue moves nowhere. The reads here are the failed one and
-// the base's one, which answers `unknown`. The negative control is startReadFailed as main had it,
-// which hands every issue to followOnBase: the merging issue is then read again on the follow's
-// waits, which the reviewing case holds is what a follow does.
+// the base's one, which answers `unknown`. The negative control is a startReadFailed that gives
+// every issue to followOnBase. The merging issue is then read again on the follow's waits, as the
+// reviewing case expects.
 func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -767,7 +798,9 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 	climb := func(rig *readRig) {
 		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1"}})
 	}
-	follow := func(rig *readRig) { rig.w.queueBaseRead(acme, "main", map[string]string{"CAPTURE-1": "code"}, false) }
+	follow := func(rig *readRig) {
+		rig.w.queueBaseReads(acme, "main", []baseRequest{{issue: "CAPTURE-1", head: "code"}}, false)
+	}
 	// placed waits until CAPTURE-1's place in its base's batch holds what holds reads.
 	placed := func(t *testing.T, rig *readRig, what string, holds func(baseOwed) bool) {
 		t.Helper()

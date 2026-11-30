@@ -2679,13 +2679,14 @@ func MergeForwardWorker(step MergeForwardStep, at phase.Phase) (claim.Role, bool
 // stands at - an ask of that head that has not landed (MergeForward.Landed), on a pull request
 // that is open - and whether it is. A close keeps the record's ask (workflow's Engine.closed), and
 // so does a reopen (pullRequestOpened). While the pull request is closed, the record retains the
-// ask but treats no merge as owed, and no worker is told to wait. Sends wait for the pull request
-// to be open again. Every reader of the record's open ask reads this one rule, including the
-// workflow's drop of it on a move into awaiting_children.
+// ask but treats no merge as owed, and no worker is told to wait. A delivery attempt while the
+// pull request is closed ends the row undelivered. When the pull request reopens, the workflow
+// queues the ask again if the merge is still owed (askAtReopen). Every reader of the record's open
+// ask reads this one rule, including the workflow's drop of it on a move into awaiting_children.
 // Two checks of the state stand apart, on purpose, since neither reads the record's ask: the
-// workflow's mergeForward guards the writing of a new ask, so a closed pull request is asked
-// nothing, and its leftMergeForwardAt ends every queued row of a pull request that is not open,
-// the landed among them.
+// workflow's mergeForward refuses to write a new ask for a closed pull request. Its
+// leftMergeForwardAt tells the daemon to end a queued row undelivered if the pull request is not
+// open, even for a message that says the merge forward landed.
 func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 	asked := pr.MergeForward
 	if pr.State != PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
@@ -2792,7 +2793,7 @@ func ConflictNotice(pr *PullRequest) string {
 // (workflow's askAgain): that launch. An ask queued at a reopen carries the launch after the
 // one the record's ask was last told (workflow's askAtReopen). The daemon ends the row undelivered
 // rather than telling a launch below SentLaunch (the daemon's mergeForwardMessage and
-// heldMessage.toldThrough). When a delivered row still belongs to the record's ask, the record
+// heldMessage.sentLaunch). When a delivered row still belongs to the record's ask, the record
 // keeps the latest of SentLaunch, the launch the row reached, and the launch the record's ask was
 // last told (workflow's MergeForwardAskEnded). If the listener names no holder, the delivery is
 // credited to the launch the daemon read before the publish. Every other row carries none.

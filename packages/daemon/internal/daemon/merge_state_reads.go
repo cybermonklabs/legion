@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // mergeStateLadderReads is how many times one climb of the ladder reads GitHub's merge state for a
@@ -307,7 +306,7 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 
 // followOnBase hands pr, issue's pull request as the read before it held it - a climb whose last
 // read GitHub answered `unknown` for, or a second read of a conflict that read no answer - to the
-// reads of the base it is on (queueBaseRead, as a follow): those reads read its head again on the
+// reads of the base it is on (queueBaseReads, as a follow): those reads read its head again on the
 // follow's waits, in one query with every other pull request of that base GitHub still answers
 // `unknown` for, until GitHub answers a state (dispatch://INFRA-4374 R4). It reads no record of
 // its own, since the read before it has just read one: a failed read here would leave the head
@@ -322,7 +321,7 @@ func (w *workflowRuntime) followOnBase(issue string, pr record.PullRequest) {
 			"issue", issue, "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseRead(repository, pr.Base, map[string]string{issue: pr.HeadSHA}, false)
+	w.queueBaseReads(repository, pr.Base, []baseRequest{{issue: issue, head: pr.HeadSHA}}, false)
 }
 
 // readOnceOnBase puts pr, the open pull request the record holds for issue, in the batch of the
@@ -336,7 +335,7 @@ func (w *workflowRuntime) readOnceOnBase(issue string, pr record.PullRequest) {
 			"issue", issue, "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseReads(repository, pr.Base, []workflow.BaseRead{{Issue: issue, Once: true}}, nil, true)
+	w.queueBaseReads(repository, pr.Base, []baseRequest{{issue: issue, once: true}}, true)
 }
 
 // baseRepository returns the serving repository for a pull request with a named base.
