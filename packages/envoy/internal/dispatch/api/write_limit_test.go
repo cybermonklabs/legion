@@ -3,23 +3,27 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dispatch://INFRA-179. The server bounds what a caller's request spends WAITING for a slot of the
+// The server bounds what a caller's request spends WAITING for a slot of the
 // write limit (docs.WriteWaitBound, measured from the request's start), and a slot that is free is
 // no wait at all. A bound wrapped around every acquire would refuse a request's second
 // transaction SERVICE_BUSY once the request had been alive fifteen seconds, though all 48 slots
@@ -59,7 +63,7 @@ func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) 
 	}
 }
 
-// dispatch://INFRA-179. The deadline a body is read under is an idle one: a body that is slow but
+// The deadline a body is read under is an idle one: a body that is slow but
 // always arriving is read to its end, however long the whole of it takes, while a body that stops
 // arriving is cut. One absolute deadline at the first read would cut this write - 41 bytes, three
 // at a time every 150 ms, 2.0 s in all against a 1 s drain bound - and answer it 400 INVALID_JSON,
@@ -135,7 +139,7 @@ func (b *stoppingBody) Read(p []byte) (int, error) {
 
 func (b *stoppingBody) Close() error { return nil }
 
-// dispatch://INFRA-179. At the bounds the deployment runs with - no drainReadLimit - a write's body
+// At the bounds the deployment runs with - no drainReadLimit - a write's body
 // is read under an idle deadline bodyIdleLimit after its last bytes, which every read that brings
 // more moves on, beneath a ceiling bodyDrainLimit after its first read: a body that stops arriving
 // is refused BODY_STALLED, and one never silent for bodyIdleLimit is read on to the ceiling, past
@@ -229,7 +233,7 @@ func sinceEach(since time.Time, instants []time.Time) []time.Duration {
 	return after
 }
 
-// dispatch://INFRA-179. A request holds a slot of the write limit while it has a transaction open
+// A request holds a slot of the write limit while it has a transaction open
 // and at no other time, so a body still arriving holds nothing: 48 signed-in callers whose bodies
 // stop after the headers - the whole of the limit - leave every slot free, and a further signed-in
 // write lands while they stall. A slot taken at the request's entry would let those 48 hold all 48
@@ -342,7 +346,7 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-179. The refusal put in place of the 400 a write's decode makes of a body a
+// The refusal put in place of the 400 a write's decode makes of a body a
 // deadline cut (drainingWriter) keeps the headers every answer of this server carries: the nosniff,
 // both Vary values and, on /api/v1, the version's own (versionHeaders). A replacement that emptied
 // the whole header before it wrote would answer a caller whose body stopped arriving with neither
@@ -367,7 +371,7 @@ func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
 	requireEveryAnswersHeaders(t, response.Header, "the 503 of a body that stopped arriving")
 }
 
-// dispatch://INFRA-179. The slot a write holds is the one its transaction takes: server.begin takes
+// The slot a write holds is the one its transaction takes: server.begin takes
 // one for every transaction it opens, and limitedTx gives it back as that transaction ends, so a
 // request that opens two in turn holds one at a time and never none while one of them is open. A
 // release kept in the request's context would be spent by the first transaction's commit and leave
@@ -442,4 +446,121 @@ func freeWriteSlots(limiter *writeLimiter) int {
 	}
 	free.Release(int64(taken))
 	return taken
+}
+
+// A caller whose request ends while its transaction waits for a slot of the write limit, every
+// slot held, is answered the 503 SERVICE_BUSY the server's own wait bound answers, and its request
+// line reads 499 where that one's reads 503: the caller gave up, and the server shed nothing.
+// writeLimiter.take joins the request's own end to the refusal, which accesslog.ClosedByClient
+// reads, and the refusal it joins is still the one writeHandlerError answers. Each row is a read
+// whose handler opens a transaction through server.begin, as boundedClosure does: a GET passes no
+// entry probe (holdWriteLimit), so it meets the limit at its transaction alone.
+//
+// The caller closes its request once the handler is about to open the transaction, so the close
+// lands while the transaction waits for a slot or as it starts to wait, and either way the
+// semaphore's Acquire answers the request's end. The server's bound is met by the transaction's
+// context, marked as begun docs.WriteWaitBound ago (docs.CallerRequestSinceForTest), so no row
+// waits it out.
+func TestACallerThatGivesUpWaitingForASlotIsLoggedAs499(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	const readRoute = "GET /api/v1/projects"
+	var route apiRoute
+	for _, row := range served.routes() {
+		if row.Method+" "+row.Pattern == readRoute {
+			route = row
+		}
+	}
+	if route.Pattern == "" {
+		t.Fatalf("the server serves no %s", readRoute)
+	}
+	slots := served.writes.semaphore()
+	if !slots.TryAcquire(apiWriteLimit) {
+		t.Fatalf("the test could not hold all %d slots of the write limit", apiWriteLimit)
+	}
+	t.Cleanup(func() { slots.Release(apiWriteLimit) })
+	for _, row := range []struct {
+		name string
+		// gaveUp is whether the caller closes its request while the transaction waits; the
+		// server's bound ends the wait of a caller that does not.
+		gaveUp bool
+		// line is the status the request's access-log line reads.
+		line int
+	}{
+		{name: "the caller gave up waiting", gaveUp: true, line: accesslog.StatusClientClosed},
+		{name: "the server's wait bound ended the wait", line: http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			opening := make(chan struct{})
+			route.Handler = func(w http.ResponseWriter, r *http.Request) {
+				ctx := r.Context()
+				if !row.gaveUp {
+					ctx = docs.CallerRequestSinceForTest(ctx, docs.WriteWaitBound)
+				}
+				close(opening)
+				tx, err := served.begin(ctx)
+				if err != nil {
+					served.writeHandlerError(w, r, err)
+					return
+				}
+				_ = tx.Rollback(context.Background())
+				w.WriteHeader(http.StatusNoContent)
+			}
+			handler := served.routeHandler(route)
+			request, closeRequest := context.WithCancel(context.Background())
+			defer closeRequest()
+			response := httptest.NewRecorder()
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				read := httptest.NewRequestWithContext(request, http.MethodGet, "/api/v1/projects", nil)
+				read.Header.Set("X-Dispatch-User", "alice")
+				handler.ServeHTTP(response, read)
+			}()
+			testwait.Receive(t, "the read's handler to open its transaction", opening)
+			if row.gaveUp {
+				closeRequest()
+			}
+			testwait.Receive(t, "the answer to a read whose transaction found every slot held", answered)
+			if response.Code != http.StatusServiceUnavailable || refusalCode(response.Body.Bytes()) != apicode.ServiceBusy.V1Name() {
+				t.Fatalf("a read whose transaction found every slot held was answered %d %s, want 503 %s",
+					response.Code, response.Body.String(), apicode.ServiceBusy.V1Name())
+			}
+			if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", row.line)) {
+				t.Fatalf("request lines %q, want one with status=%d", lines, row.line)
+			}
+			if faults := errorLines(logged); len(faults) != 0 {
+				t.Fatalf("a read refused for a full write limit wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
+			}
+		})
+	}
+}
+
+// refusingSignIn is a sign-in that resolves nobody, counting each lookup made of it.
+type refusingSignIn struct{ lookups atomic.Int32 }
+
+func (s *refusingSignIn) Login(*http.Request) (string, error) {
+	s.lookups.Add(1)
+	return "", identity.ErrNoIdentity
+}
+
+// A write's caller is resolved once a request, a caller that does not resolve among them: the
+// write limit's layer, the first to resolve it, carries the resolution on the request's context,
+// its refusal included (holdWriteLimit, withResolvedCaller), and every layer after it and the
+// handler read that. A layer that resolved such a caller again would cost each of a flood of
+// writes whose credentials do not resolve one lookup more, for no other answer: the write is
+// still answered the 401 its handler's own authentication gives.
+func TestAWriteWhoseCallerDoesNotResolveIsResolvedOnce(t *testing.T) {
+	t.Parallel()
+	signIn := &refusingSignIn{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{identity: signIn})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, newDispatchRequest(t, http.MethodPost, "/api/v1/issues/TEST-1/messages", map[string]string{"body": "x"}, ""))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("a write whose sign-in resolves nobody was answered %d %s, want its own 401", response.Code, response.Body.String())
+	}
+	if lookups := signIn.lookups.Load(); lookups != 1 {
+		t.Fatalf("a write whose sign-in resolves nobody looked its caller up %d times, want once", lookups)
+	}
 }

@@ -1329,8 +1329,8 @@ func flushCapture(flush *RoomFlush) roomCapture {
 // twice. pgx ends a commit whose context is already done, but the window it leaves is the whole
 // of the transaction's work before it, which under a loaded pod is where the time goes: measured
 // on a burst of 320 concurrent writes, the slowest applied write took 1 m 6.362 s against its
-// caller's 1 m deadline, and that caller read an error while the server answered 200
-// (INFRA-179). So the context is read here, once, immediately before the commit, where
+// caller's 1 m deadline, and that caller read an error while the server answered 200. So the
+// context is read here, once, immediately before the commit, where
 // everything the transaction waited for is behind it. ctx is the context the caller passed to
 // Commit: on most routes the request's own, which ends when its client goes and carries no
 // WriteRequestBound; a caller that commits on the context Join returned has that bound read here

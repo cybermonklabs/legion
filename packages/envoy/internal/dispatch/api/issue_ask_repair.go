@@ -235,11 +235,12 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // pass's own bound. The pass is the server's own work, which carries no caller's mark, so Join
 // puts no bound on it (docs' boundCallerWrite), and a transaction waiting on a lock another writer
 // holds - the issue's owner lock, or a lock of one of its documents - would hold its connection
-// and its slot of the write limit (apiWriteLimit) until the pass's own bound ended it, if the pass
-// has one: 30 s at boot (cmd/dispatch), 5 minutes for an interval pass (issueAskRepairTimeout),
-// spending the time of every issue after it. A transaction the bound ends rolls back, and the next
-// pass repairs the issue (repairIssueAsks). The publish after the commit runs under the pass's
-// context, which the transaction's bound does not end.
+// until the pass's own bound ended it, if the pass has one: 30 s at boot (cmd/dispatch), 5
+// minutes for an interval pass (issueAskRepairTimeout), spending the time of every issue after it.
+// It would hold no slot of the serving server's write limit: the pass runs on a server of its own
+// (RepairIssueAsks, RunIssueAskRepair), whose limiter is its own. A transaction the bound ends
+// rolls back, and the next pass repairs the issue (repairIssueAsks). The publish after the commit
+// runs under the pass's context, which the transaction's bound does not end.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	pass := ctx

@@ -205,8 +205,8 @@ func keepOnlyEveryAnswersHeaders(header http.Header) {
 //
 // The cut is answered by this writer rather than by a second one around it. A second writer would
 // forward every byte of the handler's answer as this one does, and CodeQL reads each such forward
-// as go/reflected-xss: a false positive, as its alert on this writer's own forward (alert 19,
-// dismissed) is. One writer leaves one forward.
+// as go/reflected-xss: a false positive, as its alert on this writer's own forward is. One writer
+// leaves one forward.
 type drainingWriter struct {
 	http.ResponseWriter
 	version       apiVersion

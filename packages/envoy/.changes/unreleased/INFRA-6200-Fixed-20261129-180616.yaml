@@ -7,16 +7,27 @@ body: |-
   Dispatch reads and sets no `GOGC`. The cold reads' cache is a fixed 256 MiB in every process
   and no longer follows the Go memory limit.
 
-  What a caller's write may spend is now bounded: a write waits at most 15 seconds from its
-  request's arrival for one of the API's write slots, and its document work is ended 45 seconds
-  after its request arrived; either is answered `503`, so a caller is refused with time left in its
-  `dispatch` call's minute to retry rather than left unanswered. At most 48 of the shared pool's
-  64 connections carry the API's open transactions at once; a write is shed `503 SERVICE_BUSY` at
-  its entry when none is free, and a request whose caller does not resolve takes nothing. A body
-  that stops arriving for 20 seconds is answered `503 BODY_STALLED`, and one still arriving a
-  minute after the server began reading it `503 BODY_TOO_SLOW`, in place of the `400` that blamed
-  the caller's input. A call whose own context ended, or whose document work its 45 s bound ended,
-  is answered `503 DOC_SERVICE_UNAVAILABLE` rather than `500`.
+  What a caller's request may spend is now bounded: a transaction taken under the API's write
+  limit - every write's, and a read's whose handler opens one there - waits at most 15 seconds
+  from its request's arrival for one of the serving server's 48 write slots, and a caller's
+  document work is ended 45 seconds after its request arrived; either is answered `503`, so a
+  caller is refused with time left in its `dispatch` call's minute to retry rather than left
+  unanswered. At most 48 of the shared pool's 64 connections carry those transactions at once; a
+  search's scan, the related-item check's record and four read-only reads open theirs outside the
+  limit, and the ask repair and the boot's parent-status fix run on servers with limits of their
+  own, so none of those holds one of the 48. A write is shed `503 SERVICE_BUSY` at its entry when
+  no slot is free, and a read that opens a transaction under the limit can be refused it at that
+  transaction; a request whose caller does not resolve takes nothing and is resolved once, and a
+  caller that closes its request while it waits for a slot is logged `499`, not `503`. A body that
+  stops arriving for 20 seconds is answered `503 BODY_STALLED`, and one still arriving a minute
+  after the server began reading it `503 BODY_TOO_SLOW`, in place of the `400` that blamed the
+  caller's input; the credential relay routes (`approve`, `deny`, `machine-lookup`) answer them
+  too, since a body they could not read is now `400 REQUEST_BODY_UNREADABLE`, not the
+  `413 REQUEST_TOO_LARGE` they answered every failed read. A call whose own context ended, or
+  whose document work its 45 s bound ended, is answered `503 DOC_SERVICE_UNAVAILABLE` rather than
+  `500`, and where a bound of the server's own ended it - the shutdown, a keyed run's limit, the
+  45 s bound - one `WARN` line, `dispatch: API call ended by a bound of the server's`, names the
+  bound.
 time: 2026-11-29T18:06:16Z
 custom:
     Issue: INFRA-6200

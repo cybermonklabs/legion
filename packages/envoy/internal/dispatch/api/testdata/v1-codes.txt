@@ -282,8 +282,8 @@ ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
 AS_OF_TOKEN_NOT_SERVED 403 # #4557, a read at a cut is not served by this build
-BODY_STALLED 503 # dispatch://INFRA-179, a write's body that stops arriving is cut at its idle deadline and refused for a retry
-BODY_TOO_SLOW 503 # dispatch://INFRA-179, a write's body still arriving a minute after its first read is cut and refused for a retry
+BODY_STALLED 503 # #6404, a write's body that stops arriving is cut at its idle deadline and refused for a retry
+BODY_TOO_SLOW 503 # #6404, a write's body still arriving a minute after its first read is cut and refused for a retry
 BROWSER_SIGN_IN_REQUIRED 403 # #4631, closing descendants needs a browser sign-in
 CHECK_CONTENDED 409 # #2468, a write holds its transaction id only for its database statements
 CHECK_NOT_IN_FILES 409 # #4184, a CI run's token writes its project's results and nothing else
@@ -328,7 +328,7 @@ SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
-SERVICE_BUSY 503 # dispatch://INFRA-179, a write the API's write limit has no slot for is refused for a retry
+SERVICE_BUSY 503 # #6404, a request the API's write limit has no slot for is refused for a retry
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request

@@ -570,7 +570,7 @@ func requireEveryAnswersHeaders(t *testing.T, header http.Header, what string) {
 	}
 }
 
-// dispatch://INFRA-179. The limit's 413, put in place of an early answer to a body that runs past
+// The limit's 413, put in place of an early answer to a body that runs past
 // its route's limit (drainingWriter), keeps the headers every answer of this server carries: the
 // nosniff, both Vary values and the version's own. A replacement that emptied the header of all
 // but the version's would answer a caller whose body ran past the limit with neither the sniffing

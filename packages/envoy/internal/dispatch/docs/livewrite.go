@@ -1080,8 +1080,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // write's wait ended only when the client gave up and its connection closed. Under a burst of 320
 // concurrent writes, most callers reached the 60-second deadline of the client every agent's
 // `dispatch` command goes through with no answer from the server, and their retries amplified the
-// load while the server was still working through the writes they had already given up on
-// (dispatch://INFRA-179).
+// load while the server was still working through the writes they had already given up on.
 //
 // Fifteen seconds is a quarter of that client deadline, so a refused caller has three quarters of
 // its patience left to retry with, and the figure is held against the whole request rather than
@@ -1090,8 +1089,8 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // the request's arrival, and a wait that starts past the bound is refused at once where every slot
 // is held. A free slot is no wait at all: the API's limiter takes one without waiting before it
 // reads this bound, so a request's later transaction is served while slots are free however long
-// the request has run, which is what a bound on waiting means (api's writeLimiter.take,
-// dispatch://INFRA-179). It bounds the WAITS alone: once the write holds what it waited for, this
+// the request has run, which is what a bound on waiting means (api's writeLimiter.take). It
+// bounds the WAITS alone: once the write holds what it waited for, this
 // bound is done with it, so no apply and no commit is cut short by this; what bounds its document
 // work is WriteRequestBound (below).
 //
@@ -1133,8 +1132,8 @@ func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 // The wait bound above answers a write the server has no free write slot for. It does not answer
 // a write the server admitted and cannot finish in time: under a burst of 320 concurrent writes,
 // admitted writes sharing the pod's processors still ran past the 60 s every agent's `dispatch`
-// command allows a call, leaving callers answered nothing and retrying into the load
-// (dispatch://INFRA-179). Forty-five seconds is three quarters of that minute, so a write refused
+// command allows a call, leaving callers answered nothing and retrying into the load.
+// Forty-five seconds is three quarters of that minute, so a write refused
 // here is refused with a quarter of that minute left for the caller to read the refusal and retry.
 //
 // It ends the document work and not one wait alone: Service.Join puts it on the context the

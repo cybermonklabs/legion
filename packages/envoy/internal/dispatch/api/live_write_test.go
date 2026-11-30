@@ -36,7 +36,7 @@ import (
 // and the reads. The handler commits the write before it answers, so a caller that sends its next
 // read the instant the 200 lands reads the write. Any move of work from before the answer to
 // after it must keep that true: under a burst of concurrent writes a write answered 200 reached
-// its caller after the caller's own one-minute deadline (INFRA-179), and the work after the
+// its caller after the caller's own one-minute deadline, and the work after the
 // commit is what such a move would take out of the answer's way. That a browser already in the
 // room is told is the room publish's own work and is driven by the peer tests of this package.
 func TestAWriteIsReadableTheMomentItIsAnswered(t *testing.T) {

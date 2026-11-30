@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,11 +22,11 @@ import (
 // anything, and the document's history is as it was. Once the slots are given back the same
 // rebuild reaches the document service, which refuses a history that loads 409 DOCUMENT_LOADS.
 //
-// The entry is told from the transaction by when the refusal comes. A route mounted outside the
-// limit reaches its transaction (server.begin), which waits for a slot until the server's bound
-// on a caller's waits (docs.WriteWaitBound) and is then refused the same 503; the entry refuses
-// at once. So the request carries a context that ends, as a caller's does, which is what that
-// bound is measured on, and the refusal must come before it.
+// The entry is told from the transaction by what the request reached before its answer, not by
+// how long it took. A route mounted outside the limit resolves its artifact first and opens its
+// transaction (server.begin) only then, so a rebuild of an id that names no artifact would be
+// answered that artifact's 404, whatever the slots; the entry refuses it 503 SERVICE_BUSY before
+// it reads anything.
 func TestARebuildIsShedAtItsEntryWhileEveryWriteSlotIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -40,22 +42,21 @@ func TestARebuildIsShedAtItsEntryWhileEveryWriteSlotIsHeld(t *testing.T) {
 	release := sync.OnceFunc(func() { slots.Release(apiWriteLimit) })
 	t.Cleanup(release)
 
-	started := time.Now()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- serveRebuild(t, handler, artifact.ID) }()
-	// A rebuild that waited at its transaction instead is answered too, once docs.WriteWaitBound
-	// has passed, and fails on its time below.
-	busy := testwait.Receive(t, "the rebuild's answer with every slot of the write limit held", answered)
-	elapsed := time.Since(started)
-	t.Logf("with all %d slots held, the rebuild was answered %d %s after %s",
-		apiWriteLimit, busy.Code, strings.TrimSpace(busy.Body.String()), elapsed.Round(time.Millisecond))
-	if busy.Code != http.StatusServiceUnavailable || refusalCode(busy.Body.Bytes()) != apicode.ServiceBusy.V1Name() {
-		t.Fatalf("the rebuild with every slot held was answered %d %s, want 503 %s", busy.Code, busy.Body.String(), apicode.ServiceBusy.V1Name())
+	// A rebuild met by the limit only at its transaction waits there until docs.WriteWaitBound
+	// and is answered then, so the answer is waited for on the test's own deadline alone.
+	requireShed := func(what, artifactID string) {
+		t.Helper()
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- serveRebuild(t, handler, artifactID) }()
+		response := testwait.Receive(t, what, answered)
+		t.Logf("with all %d slots held, %s was answered %d %s",
+			apiWriteLimit, what, response.Code, strings.TrimSpace(response.Body.String()))
+		if response.Code != http.StatusServiceUnavailable || refusalCode(response.Body.Bytes()) != apicode.ServiceBusy.V1Name() {
+			t.Fatalf("%s with every slot held was answered %d %s, want 503 %s", what, response.Code, response.Body.String(), apicode.ServiceBusy.V1Name())
+		}
 	}
-	if elapsed >= docs.WriteWaitBound {
-		t.Fatalf("the rebuild was refused %s in, past the %s a caller's wait for a slot is bounded by: it waited at its transaction, where the entry sheds it at once",
-			elapsed.Round(time.Millisecond), docs.WriteWaitBound)
-	}
+	requireShed("the rebuild of an id that names no artifact", uuid.NewString())
+	requireShed("the rebuild of the document", artifact.ID)
 	if after := updates(); after != before {
 		t.Fatalf("the refused rebuild changed the document's updates from %d to %d", before, after)
 	}

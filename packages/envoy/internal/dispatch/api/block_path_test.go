@@ -200,7 +200,7 @@ func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) 
 // differs. A read that fails because its own request ended is answered 503
 // DOC_SERVICE_UNAVAILABLE rather than 500: a call the server could not serve in time may be made
 // again, where a 500 names a fault of the server's and tells its caller not to
-// (dispatch://INFRA-179, endedWithACancelledContext). The 200 above is unchanged, since the room's
+// (endedWithACancelledContext). The 200 above is unchanged, since the room's
 // own state decides it whatever cancelled anything.
 func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 	t.Parallel()

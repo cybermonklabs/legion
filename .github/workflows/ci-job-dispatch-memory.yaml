@@ -33,9 +33,8 @@ jobs:
   dispatch-memory:
     runs-on: ubuntu-24.04-arm
     # The Dispatch memory step's 90-minute package timeout and the two minutes or so the job's own
-    # setup and the test binary's build took before that step (run 44333064387), with three
-    # minutes to spare. It does not add the CI store's memory step's own 40-minute timeout, as the
-    # 75 minutes before it did not add it to the 60.
+    # setup and the test binary's build take before that step, with three minutes to spare. It
+    # does not add the CI store's memory step's own 40-minute timeout.
     timeout-minutes: 95
     services:
       postgres:
@@ -89,9 +88,8 @@ jobs:
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
       - name: Memory tests of the Dispatch server
-        # -timeout 90m holds the package's run as INFRA-179's branch measured it, 3,578 s at
-        # 7e798f23 and about 3,750 s at 55efde4b (run 44333064387 met the 60-minute limit there),
-        # with about 27 minutes to spare.
+        # -timeout 90m holds the package's run as it was measured, 3,578 s and about 3,750 s, with
+        # about 27 minutes to spare.
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
         run: |

@@ -124,10 +124,21 @@ func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor
 // body holds that carries U+0000 is refused as decodeJSON refuses one: the broker reads these
 // strings against PostgreSQL too (a machine login's typed code is a query's parameter there), and
 // Dispatch is these routes' only caller.
+//
+// A body past the cap is 413 REQUEST_TOO_LARGE, and any other read that fails is 400
+// REQUEST_BODY_UNREADABLE, as decodeJSON answers it: a read the write limit's deadline cut
+// (deadlinedBody) is then answered by the drain with the cut's own 503 BODY_STALLED or
+// BODY_TOO_SLOW in place of that 400 (drainingWriter), which tells the caller to send it again,
+// where a 413 would tell it the body was too large.
 func (s *server) readRelayBody(w http.ResponseWriter, r *http.Request) (json.RawMessage, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
-	if err != nil {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
 		writeError(w, r, apicode.RequestTooLarge, "request body exceeds the size limit")
+		return nil, false
+	case err != nil:
+		writeError(w, r, apicode.RequestBodyUnreadable, "could not read the request body")
 		return nil, false
 	}
 	if refusal := unstorableJSON("", body); refusal != nil {

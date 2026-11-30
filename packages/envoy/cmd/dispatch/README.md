@@ -5093,7 +5093,8 @@ Its handler runs with the client's cancellation taken off, bounded at ten minute
 one still running past that dies with the process, and the lease handover below takes its key over once its lease lapses.
 While it runs it renews its key's 60 s lease every 20 s, until its ten minutes are up, so a client that gave up and asks again is answered `409 KEY_IN_FLIGHT` for as long as the first run lives, then that run's stored answer;
 only a run whose process died is taken over, once its lease lapses.
-A write Dispatch takes longer to finish than its client waits still lands once.
+A write Dispatch takes longer to finish than its client waits still lands once, within one bound the run keeps:
+its document work, what the write does through the document service, still ends 45 seconds after its request arrived (`docs.WriteRequestBound`), and a retry's 45 seconds after the retry arrived, since the run keeps its request's start.
 A repeat while the first still runs is never spooled, so a retried upload is never written to disk while its first attempt runs:
 its body is read off the connection and discarded, hashed on the way, and once it has arrived the key is read again and judged by that digest.
 The first still running is `KEY_IN_FLIGHT`;
@@ -5265,8 +5266,9 @@ Each item below names a field of the line, then what it holds.
   A handler that panicked before writing is logged as `500`; the client gets a closed connection, not a status.
   A request that its client closed before the answer (a page that navigated away, a search the bar replaced) and that failed for that reason is logged as `499`, nginx's status for it, and no `ERROR` line calls it a server fault; it is still answered the error it met, which reaches the client only where the client half-closed and still reads.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
-  A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line.
-  A keyed write (`Idempotency-Key`, Keyed writes above) runs to its end whatever its client does, so its line keeps the status the write answered.
+  A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line, unless one of the server's own bounds on the call made it: the shutdown, a keyed run's ten minutes, or the 45 seconds a caller's document write has from its request's arrival (`docs.WriteRequestBound`).
+  Such a call is answered `503 DOC_SERVICE_UNAVAILABLE` and logged `503`, with one `WARN` line, `msg="dispatch: API call ended by a bound of the server's"`, whose `bound` names which: `the shutdown`, `the keyed run's limit` or `the whole-write bound`, and `the request's end` for a deadline's error on a request that its client also ended.
+  A keyed write (`Idempotency-Key`, Keyed writes above) runs on whatever its client does, so its line keeps the status the write answered, but its document work still ends 45 seconds after its request arrived (`docs.WriteRequestBound`).
 
 - `elapsed_ms`
 
@@ -8175,11 +8177,13 @@ Each item below names a status and code, then its meaning.
 
 - `503 SERVICE_BUSY`
 
-  A write (a request on any route but a `GET`) found none of the API's write slots free: at most 48 of the API's transactions are open at once, of the shared pool's 64 connections, so the other 16 stay free for the work that takes a connection without such a transaction, the document rooms' appends among it.
-  A write whose caller Dispatch resolves is refused at its entry, before its body is read or anything is opened, when no slot is free;
+  The request found none of the API's write slots free: at most 48 of the transactions the serving API opens through its one door for them (`server.begin`) are open at once, of the shared pool's 64 connections, so the other 16 stay free for the work that takes a connection without such a transaction, the document rooms' appends among it.
+  The slots do not count every transaction: a search's scan, the related-item check's record, the read-only reads of a handoff's bodies, an issue's Legion state, a person's nodes and a person's replies open theirs on the pool itself, and the ask repair and the boot's parent-status fix each run on a server of their own, whose 48 slots are their own.
+  A write (a request on any route but a `GET`) whose caller Dispatch resolves is refused at its entry, before its body is read or anything is opened, when no slot is free;
   a request whose caller does not resolve takes nothing and is answered its own refusal.
-  A transaction a request opens while every slot is held waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that; a free slot is taken without a wait however long the request has run.
-  Nothing was written, and the caller sends the write again.
+  A transaction a request opens while every slot is held, a write's or a `GET`'s whose handler opens one there, waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that, unless a deadline of the handler's own ends the wait first, which the handler answers as its own (the reference closure's `503 REFERENCES_TIMEOUT`); a free slot is taken without a wait however long the request has run.
+  A caller that closes its request while it waits is answered this code too, and its line reads `499`, as for any request its client closed.
+  Nothing was written, and the caller sends the request again.
 
 - `503 BODY_STALLED`
 

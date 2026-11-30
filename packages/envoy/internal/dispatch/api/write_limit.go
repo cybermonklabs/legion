@@ -16,15 +16,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// This file holds the limiter every transaction the API opens waits at, and the transaction it
-// wraps so that the limit is given back exactly when the connection is (server.begin).
+// This file holds the limiter every transaction server.begin opens waits at, and the transaction
+// it wraps so that the limit is given back exactly when the connection is (server.begin).
 
-// apiWriteLimit is how many of the API's transactions may be open at once, out of the
-// store.sharedPoolSize connections every request reads and writes through. A caller over it
-// waits here, before it has taken a connection or any lock, and the pool keeps the rest of its
-// connections for callers that take one without a transaction: the room workers' durable
-// appends (docs' PgVersioned.withRoomLock), the pooled reads a document's text and version are
-// answered from (getArtifactText, latestVersionNumber), and every other request.
+// apiWriteLimit is how many of the transactions server.begin opens on one server may be open at
+// once, out of the store.sharedPoolSize connections every request reads and writes through. A
+// caller over it waits here, before it has taken a connection or any lock, and the pool keeps the
+// rest of its connections for callers that take one without such a transaction: the room workers'
+// durable appends (docs' PgVersioned.withRoomLock), the pooled reads a document's text and version
+// are answered from (getArtifactText, latestVersionNumber), and every other request.
+//
+// It holds those transactions and no others. A transaction opened on the pool itself takes no
+// slot: the search's scan (beginSearchScan), the related-item check's rows
+// (insertRelatedChecks), and the read-only transactions of a handoff's bodies (readHandoffBodies),
+// an issue's Legion state (readLegionIssue), a person's nodes (readPersonNodes) and a person's
+// replies (readMyReplies). And the limit is one server's: a pass that builds a server of its own
+// (RepairIssueAsks, RunIssueAskRepair, RunParentStatusFixAtBoot) holds a limiter of its own, of
+// as many slots, apart from the serving server's. So the 48 bound the serving server's
+// transactions that server.begin opens - a write's, and a read's that opens one there,
+// boundedClosure's among them - and not every connection a request or a pass takes.
 //
 // It is 48 of the pool's 64, leaving 16. The figure is measured rather than apportioned.
 // Instrumented over a burst of 320 concurrent API writes to documents of a mebibyte on the
@@ -32,8 +42,7 @@ import (
 // with no connection idle, its waiting acquires climbing past a thousand, and the room worker's
 // own append of a person's keystroke waited 58,217 ms of its 58,557 for a connection. Behind
 // that wait ygo's 256-deep hand-off channel for the room filled, and the keystroke's apply
-// blocked on the hand-off for 9,908 ms - which is the whole of the worst keystroke
-// (dispatch://INFRA-179, the keystroke measurement).
+// blocked on the hand-off for 9,908 ms - which is the whole of the worst keystroke.
 //
 // What the 16 have to carry is small and short: one append at a time per resident room, each a
 // transaction of a few statements under the document's advisory lock; the two pooled reads a
@@ -66,24 +75,34 @@ func (l *writeLimiter) semaphore() *semaphore.Weighted {
 // and no caller is queued ahead of this one, so it refuses nobody the pod has room for and jumps
 // no queue. What the server bounds is waiting, not asking: docs.BoundWriteWait runs from the
 // request's start, so a bound around every acquire would refuse a request's second transaction
-// SERVICE_BUSY once the request is past it, with all 48 slots free (dispatch://INFRA-179,
-// TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound).
+// SERVICE_BUSY once the request is past it, with all 48 slots free
+// (TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound).
 //
 // A wait, when the slot is not free, runs within ctx and within the server's own bound on what a
 // caller's request spends waiting for a slot (docs.BoundWriteWait: docs.WriteWaitBound from the
-// request's start). A wait the caller's request ends is answered 503, which is what every other
-// wait a request outlives is answered: the caller has gone or run out of time, and nothing of its
-// write has been opened, read or locked. A wait that reaches the server's bound first is answered
-// the same 503, with the caller's patience left for the retry rather than spent waiting here - a
-// write left unanswered until its caller gives up is resent, which is worse for the pod than a
-// refusal it can act on (dispatch://INFRA-179). A write of the server's own, which carries no
-// caller's request, waits on its own context alone (docs.BoundWriteWait).
+// request's start). Either end is answered 503 SERVICE_BUSY (errWriteLimitFull), which is what
+// every other wait a request outlives is answered, and nothing of its write has been opened, read
+// or locked. A wait that reaches the server's bound first leaves the caller its patience for the
+// retry rather than spending it waiting here - a write left unanswered until its caller gives up
+// is resent, which is worse for the pod than a refusal it can act on - and is refused with
+// errWriteLimitFull alone. A wait whose ctx ended - its caller gone, or a deadline of ctx's own
+// passed - is refused with errWriteLimitFull joined to ctx's error: writeHandlerError still
+// answers it the 503 (it finds the *apiError first), and the request line of a caller that closed
+// its request while it waited reads 499, since accesslog.ClosedByClient finds the
+// context.Canceled it reads that by (TestACallerThatGivesUpWaitingForASlotIsLoggedAs499). A
+// handler that reads its own deadline in its error answers that deadline as its own: the
+// reference closure's REFERENCES_TIMEOUT (closureBoundHit) for a wait its bound ended. A write of
+// the server's own, which carries no caller's request, waits on its own context alone
+// (docs.BoundWriteWait).
 func (l *writeLimiter) take(ctx context.Context) (func(), error) {
 	free := l.semaphore()
 	if !free.TryAcquire(1) {
 		waiting, cancel := docs.BoundWriteWait(ctx)
 		defer cancel()
 		if err := free.Acquire(waiting, 1); err != nil {
+			if ctx.Err() != nil {
+				return nil, errors.Join(errWriteLimitFull, ctx.Err())
+			}
 			return nil, errWriteLimitFull
 		}
 	}
@@ -111,43 +130,46 @@ var errWriteLimitFull = errorf(apicode.ServiceBusy,
 
 // holdWriteLimit sheds, at a request's entry, a write the pod has no room for - before the
 // handler resolves its artifact or opens anything - and bounds the arrival of the body the
-// handler reads. routeHandler wraps every route that is not a GET in it.
+// handler reads. routeHandler wraps every route that is not a GET in it. It probes the serving
+// server's limit, the one server.begin's transactions hold (apiWriteLimit): a read that opens a
+// transaction there passes no entry probe, and meets the limit at its transaction alone.
 //
 // The entry is where shedding is cheap. Met only at server.begin, the limit refuses a write after
 // its handler has read the request's artifact, and that read is not free: measured over 320
 // concurrent writes to documents of a mebibyte on the two-processor pod, with the limit taken
 // there, every one of the 320 paid 1.34 s at the median for its artifact read before 305 of them
 // were refused at the limit, so the writes that would be refused burned the processors the
-// admitted ones needed (dispatch://INFRA-179). Refused here, a write the pod has no room for
-// costs the caller's own resolution and nothing else: no artifact read, no lock, no copy.
+// admitted ones needed. Refused here, a write the pod has no room for costs the caller's own
+// resolution and nothing else: no artifact read, no lock, no copy.
 //
 // It takes no slot, it only probes for one. A slot taken here would be held for the whole
 // handler, the body read included, so 48 signed-in callers whose bodies stopped after a byte
 // would hold every one of the 48, and every other write, signed in or not, would be refused 503
-// SERVICE_BUSY until those bodies' deadlines ran out (dispatch://INFRA-179). So the slot a write
-// holds is the one its transaction takes (server.begin): a request holds a slot while it has a
-// transaction open, and at no other time.
+// SERVICE_BUSY until those bodies' deadlines ran out. So the slot a write holds is the one its
+// transaction takes (server.begin): a request holds a slot while it has a transaction open, and
+// at no other time.
 //
 // Two rules keep the entry from refusing writes it should not:
 //
 //   - A request whose caller does not resolve is probed against nothing. It is refused by the
-//     handler's own authentication a moment later, and until then it holds nothing. A caller
-//     that resolves is resolved once a request: this layer carries it on the request's context
-//     (resolvedCallerKey), and every layer after it and the handler read that rather than
-//     resolve it again.
+//     handler's own authentication a moment later, and until then it holds nothing. Its caller
+//     is resolved once a request all the same, as one that resolves is: this layer carries the
+//     resolution on the request's context, its refusal included (withResolvedCaller), and every
+//     layer after it and the handler read that rather than resolve it again, so a flood of writes
+//     with credentials that do not resolve costs one lookup each.
 //   - A body is read under a deadline of its own (deadlinedBody), so a client that sends headers
 //     and stalls holds its connection and its handler for that deadline and not for as long as it
 //     keeps the connection open. The server sets no ReadTimeout of its own, deliberately, because
 //     its event stream is long-lived (cmd/dispatch's newHTTPServer).
 func (s *server) holdWriteLimit(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
+		// The caller is resolved once a request: every layer below and the handler read this, and
+		// optionalActor answers this layer's own question from it.
+		r = s.withResolvedCaller(r)
+		if _, _, err := s.optionalActor(r); err != nil {
 			handler(w, r)
 			return
 		}
-		// The caller is resolved once a request: every layer below and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		if !s.writes.probe() {
 			s.writeHandlerError(w, r, errWriteLimitFull)
 			return
@@ -201,8 +223,7 @@ func (s *server) idleBound() time.Duration {
 // deadline at the first read would cut a body still arriving steadily - 41 bytes sent three at a
 // time every 150 ms, 2.0 s in all against a drain bound of 1 s - and the decode would answer it
 // 400 INVALID_JSON with net's "i/o timeout" behind it, which blames the caller's JSON for a read
-// the server itself ended (dispatch://INFRA-179,
-// TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd).
+// the server itself ended (TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd).
 //
 // Over the idle deadline stands an absolute ceiling, bodyDrainLimit from the first read, so a
 // trickle that sends a byte just inside each idle deadline cannot hold a connection for hours. It
@@ -219,7 +240,7 @@ func (s *server) idleBound() time.Duration {
 // start whatever its body did (docs' Service.Join). That holds for a document write and for
 // nothing else: a message joins no document and meets no such bound, and under a 45 s ceiling its
 // body - 64 bytes sent a byte every 800 ms, never silent past 0.8 s - would be cut at 45 s and
-// refused BODY_TOO_SLOW (dispatch://INFRA-179).
+// refused BODY_TOO_SLOW.
 //
 // The idle deadline is a bound only while it falls before the ceiling: an idle deadline at or
 // past the ceiling leaves the ceiling the only deadline a read meets, so a body that stopped and a

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,8 +149,8 @@ func requireRetryEditsOnce(t *testing.T, handler http.Handler, artifactID string
 //
 // A burst of concurrent API writes to large documents meets this wherever a request waits: 247 of
 // 320 writes of one drive were answered 500, with `begin transaction: context canceled`, bare
-// `context canceled` and `begin document load` (dispatch://INFRA-179), each write under the 60
-// seconds the `dispatch` command gives a call.
+// `context canceled` and `begin document load`, each write under the 60 seconds the `dispatch`
+// command gives a call.
 func TestAWriteWhoseRequestEndsWhileItWaitsForAConnectionIsDocServiceUnavailable(t *testing.T) {
 	t.Parallel()
 	watch := &acquireWatch{}
@@ -234,14 +235,16 @@ func TestAWriteWhoseRequestEndsWhileItWaitsForTheOwnersRowIsDocServiceUnavailabl
 // end cuts short is. The error the bound leaves carries context.DeadlineExceeded and nothing that
 // says whose deadline it was, as a bound a handler puts on one of its own waits would leave, which
 // stays a 500; what makes this one the call's is the bound passed on the call the request runs on
-// (docs.WriteRequestBoundPassed, endedWithACancelledContext).
+// (docs.WriteRequestBoundPassed, endedWithACancelledContext). The refusal writes one WARN line
+// naming that bound, since nothing else an operator reads tells it from a failed room: its
+// request line reads 503 as the room's does.
 //
 // The request is taken past the bound by its mark rather than by the clock, as the write-bound
 // tests take theirs (docs.CallerRequestSinceForTest): the edit route's handler runs inside
 // compressAnswers, on the request's context marked as begun docs.WriteRequestBound ago where
 // routeContext would mark it begun now.
 func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailable(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	_, artifactID := seedCancelledWriteIssue(t, handler, served)
 	before := databaseFingerprint(t, database)
@@ -261,6 +264,7 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 	if !mounted {
 		t.Fatalf("the server serves no %s", editRoute)
 	}
+	logged := captureLog(t)
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
 	response := httptest.NewRecorder()
@@ -269,6 +273,9 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 		t.Fatalf("the request ended (%v): the refusal must be the server's own bound", request.Err())
 	}
 	requireDocServiceUnavailable(t, "a write whose request had spent the whole-write bound", response)
+	if warned := boundEndedLines(logged); len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf(" bound=%q", callWriteBound)) {
+		t.Fatalf("logged %q for a write the whole-write bound ended, want one WARN line naming %q", warned, callWriteBound)
+	}
 	assertUnchanged(t, "a write whose request had spent the whole-write bound", before, databaseFingerprint(t, database))
 
 	requireRetryEditsOnce(t, handler, artifactID)

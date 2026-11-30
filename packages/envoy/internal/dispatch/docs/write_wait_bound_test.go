@@ -52,7 +52,7 @@ func readDocumentWriteCounts(t *testing.T, service *Service, artifactID string) 
 
 // A caller's write that has spent the server's whole-write bound is refused by the server rather
 // than by the caller's own context ending, and leaves the stored document untouched. Once a fresh
-// caller request arrives, the same write commits once (WriteRequestBound, dispatch://INFRA-179).
+// caller request arrives, the same write commits once (WriteRequestBound).
 func TestACallersWriteIsRefusedOnceItHasSpentTheServersWholeWriteBound(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

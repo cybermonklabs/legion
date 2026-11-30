@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -280,6 +281,37 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 	if rig.lastBody != `{"code":"ABCD-1234"}` {
 		t.Fatalf("broker saw body %q, want the request body byte-identical", rig.lastBody)
+	}
+}
+
+// A relay's body is read under the write limit's deadline as every write's is (holdWriteLimit,
+// deadlinedBody), and a read that deadline cut is answered as the drain answers it on every route,
+// 503 BODY_STALLED in place of the 400 the read's failure makes (drainingWriter), which tells the
+// caller to send the body again. A relay that answered every failed read 413 REQUEST_TOO_LARGE
+// would tell a caller whose link stalled that its few bytes were too many, and leave the drain
+// nothing to replace. The broker is never asked. The stall is waited out under an idle deadline of
+// a second, as the other stalled bodies' tests wait theirs out
+// (TestARebuildWhoseBodyStallsIsAnsweredBodyStalledAtItsIdleDeadline).
+func TestACredentialRelayWhoseBodyStallsIsAnsweredBodyStalled(t *testing.T) {
+	t.Parallel()
+	rig := newFakeBrokerRig(t)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentSecretsURL: rig.server.URL})
+	served.drainReadLimit = time.Second
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	header.Set("X-Dispatch-User", "alice")
+	body := []byte(`{"code":"ABCD-1234"}`)
+	const part = 4
+	stalled := sendPartOfBody(t, server.Listener.Addr().String(), "/api/v1/credential-requests/machine-lookup", header, len(body), body[:part])
+	refused, refusal := stalled.answer()
+	if refused.StatusCode != http.StatusServiceUnavailable || refusalCode(refusal) != apicode.BodyStalled.V1Name() {
+		t.Fatalf("a relay whose %d-byte body stopped after %d bytes was answered %d %s, want 503 %s",
+			len(body), part, refused.StatusCode, refusal, apicode.BodyStalled.V1Name())
+	}
+	if rig.calls != 0 {
+		t.Fatalf("the broker was asked %d times for a relay whose body never arrived, want none", rig.calls)
 	}
 }
 

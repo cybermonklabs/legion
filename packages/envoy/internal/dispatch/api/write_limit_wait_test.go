@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dispatch://INFRA-6200. With every slot of the write limit held, three callers meet it three
+// With every slot of the write limit held, three callers meet it three
 // ways. A write whose caller does not resolve takes nothing and is answered its own 401
 // (holdWriteLimit). A transaction of a caller's request waits for a slot only while the request
 // is inside docs.WriteWaitBound from its start, and is then refused 503 SERVICE_BUSY
