@@ -101,16 +101,17 @@ function keysOf<T extends object>(value: T): readonly (keyof T)[] {
 
 /**
  * A plain name for every kind of node the page draws, which is every kind the model holds: the
- * issue, the documents and images it carries, the five typed blocks of those documents, the
+ * issue, the documents and images it carries, the seven typed blocks of those documents, the
  * decisions and asks, the conversation, the results recorded against a check, and the child
  * issues.
  *
  * A key is the model's own token for the kind, so the page needs no second table to read a
- * node: `callout`, `ask`, `requirement`, `plan_task` and `check` are the block type names in
- * `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json`, and `ask`, `comment` and
- * `message` are the item kinds of a `dispatch://` reference. A name is lowercase because the
- * page draws it inside its own sentences and rows, where a capital would read as a proper noun;
- * `sentenceCase` supplies the capital where a name opens a sentence or a heading.
+ * node: `callout`, `ask`, `requirement`, `plan_task`, `check`, `component` and `conclusion` are
+ * the block type names in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json`, and
+ * `ask`, `comment` and `message` are the item kinds of a `dispatch://` reference. A name is
+ * lowercase because the page draws it inside its own sentences and rows, where a capital would
+ * read as a proper noun; `sentenceCase` supplies the capital where a name opens a sentence or a
+ * heading.
  */
 export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
   /** An `ask`: the word the approved pictures draw on its tag, "question" (R34). */
@@ -121,6 +122,13 @@ export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
   check: "check",
   child_issue: "child issue",
   comment: "comment",
+  /** A `component` block: a part of the software, or an interface between two parts, that
+   *  statements of The Spec are about. The schema's own word is a plain one, so the page draws
+   *  it. */
+  component: "component",
+  /** A `conclusion` block: what a change found where its files, its code or its checks differ
+   *  from the approved spec, with its evidence and its outcomes. */
+  conclusion: "conclusion",
   decision: "decision",
   document: "document",
   handoff: "handoff",
@@ -1241,39 +1249,71 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
 export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
+  /** The components and interfaces a statement of The Spec is about. */
+  about: "about",
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  /** The approved version of the node its writer read, which a change request is written
+   *  against. */
+  base: "written against version",
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
   copied_from: "copied from",
   copied_from_document: "copied from document",
+  /** Which of the four kinds of difference a conclusion found. */
+  difference: "difference",
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
   invalid: "problem",
+  /** The CI job a check's test runs in. */
+  job: "job",
+  /** The components an interface joins. */
+  joins: "joins",
   kind: "kind",
   merges: "merges",
   /** Whether the reader may choose more than one option. */
   multiple: "more than one answer",
+  /** The name of a component or an interface. */
+  name: "name",
   needs: "needs",
   negative_control: "negative control",
+  /** Whether a conclusion names no approved statement. */
+  no_statement: "no statement",
   /** The role a plan task names as its sub-owner (`owner`, read from block schema version 8),
    *  which writes and changes the task's parts. The issue has an owner of its own, so "owner" alone
    *  would read as that one, and a label holds no hyphenated word. */
   owner: "task owner",
   /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
+  /** How a check of The Spec is run: a program, a query or an agent. */
+  procedure: "procedure",
   program: "program",
+  /** Whether the change request removes the node from the approved spec. */
+  removes: "removes",
   run: "run",
+  /** The test runner of a check's test. */
+  runner: "runner",
   selected: "selected",
+  /** The test of a check, as its runner selects it. */
+  selector: "selector",
   /** The requirements a check or a plan task is there for; the spec's own verb for the edge. */
   serves: "serves",
   state: "state",
+  /** The approved statement a check of The Spec or a conclusion is about. */
+  statement: "statement",
   /** The steps of Legion a plan task runs, in their order. */
   steps: "steps",
+  /** What a check of The Spec reads: the code, production or The Spec's graph. */
   subject: "subject",
+  /** The statements of The Spec a statement supports. */
+  supports: "supports",
   surface: "surface",
+  /** How long a check of The Spec may run. */
+  time_limit: "time limit",
   title: "title",
+  /** The statement, or the component, a node of The Spec stands under. */
+  under: "under",
   urgency: "urgency",
   when: "when",
 } as const);
@@ -1427,6 +1467,8 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     check: "check",
     child_issue: "child-issue",
     comment: "comment",
+    component: "component",
+    conclusion: "conclusion",
     decision: "decision",
     document: "document",
     handoff: "handoff",
