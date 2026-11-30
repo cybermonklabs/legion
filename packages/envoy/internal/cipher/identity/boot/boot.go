@@ -371,10 +371,6 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 		return k, nil
 	}
 	var b Boot
-	// The providers are opened, and handed to the registry, in the order their listed identities
-	// join the exchange's policy (listingRank): a pod's entries, then a workflow's, then a
-	// machine's. A provider refuses an entry it cannot serve as it is built, so this is also the
-	// order of those refusals.
 	byListing := append([]entry(nil), entries...)
 	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
 	providers := make([]identity.Provider, 0, len(entries))
