@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
 )
@@ -303,12 +302,13 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // head where nothing is owed costs no REST call. A legion/<KEY> head is swept too, of this project's
 // issue or another's, as a head no success stands at (spec R4, R19). A head the list shows no other
 // open pull request at is written alone, with no read of the pull requests at its commit (atHead).
-// Last, it reads the merge queue's group branches (gh-readonly-queue/) and queues a write on each
-// group's commit (queueMergeGroupWrite); a branch whose name gives no pull request
-// (intake.MergeGroupNumber) is logged and written on by nobody, since no pull request's verdict can
-// decide its group. Every write is made by the writer's one goroutine (writeVerdicts), so a write
-// the sweep queues runs beside no other write, and decides its head from the record as it stands
-// when the write is made. It logs what the pass read and queued, and what its queries cost
+// Last, it reads the merge queue's group branches (gh-readonly-queue/) and queues a write on the
+// commit of each that a merge_group event recorded (recordMergeGroup), for the pull request that
+// event named (queueMergeGroupWrite). A writer of the repository can push such a branch at any
+// commit under any name, so a branch whose commit no event recorded is logged and written on by
+// nobody (recordedGroups). Every write is made by the writer's one goroutine (writeVerdicts), so a
+// write the sweep queues runs beside no other write, and decides its head from the record as it
+// stands when the write is made. It logs what the pass read and queued, and what its queries cost
 // (verdictSwept).
 //
 // A daemon whose token source mints no verdict token, as one in token mode does, reads nothing,
@@ -375,18 +375,15 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	if err != nil {
 		return fmt.Errorf("list the merge queue's group branches of %s: %w", serving, err)
 	}
-	groups := 0
-	for _, ref := range refs {
-		number, named := intake.MergeGroupNumber(ref.Ref)
-		if !named {
-			w.log.Warn(unnamedGroupBranch, "repository", entry.Repository.String(), "ref", ref.Ref, "group", ref.Object.SHA)
-			continue
-		}
-		groups++
-		w.queueMergeGroupWrite(entry.Repository, number, ref.Object.SHA, true)
+	groups, err := w.recordedGroups(ctx, entry, refs)
+	if err != nil {
+		return err
+	}
+	for _, group := range groups {
+		w.queueMergeGroupWrite(entry.Repository, group.Number, group.Head, true)
 	}
 	w.log.Info(verdictSwept, "repository", entry.Repository.String(), "pull_requests", len(listed.pulls), "queries", listed.queries,
-		"graphql_points", listed.points, "queued", queued, "groups", groups)
+		"graphql_points", listed.points, "queued", queued, "groups", len(groups))
 	return nil
 }
 
@@ -444,11 +441,39 @@ func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.Verdic
 	return status != nil && (status.Creator.DatabaseID != bot || !recorded.statusNodes[status.ID] || !strings.EqualFold(status.State, string(over))), nil
 }
 
-// unnamedGroupBranch is what the sweep logs of a gh-readonly-queue/ branch whose name is not a
-// group's of one pull request (intake.MergeGroupNumber): no pull request's verdict decides its
-// group, so no legion-verdict is written on its commit, and the queue holds that group until its
-// timeout.
-const unnamedGroupBranch = "verdict: a merge queue's group branch names no pull request, so legion-verdict is not written on its commit"
+// unrecordedGroupBranch is what the sweep logs of a gh-readonly-queue/ branch whose commit no
+// merge_group event recorded (recordedGroups): it is no group GitHub's queue asked legion-verdict
+// of, so nothing is written on its commit.
+const unrecordedGroupBranch = "verdict: no merge_group event recorded the commit of a merge queue's group branch, so legion-verdict is not written on it"
+
+// recordedGroups is the merge group recorded at the commit of each of refs, the gh-readonly-queue/
+// branches of entry's repository, read in one transaction; a branch whose commit no merge_group
+// event recorded (store.MergeGroupTx) is logged (unrecordedGroupBranch) and left out.
+func (w *workflowRuntime) recordedGroups(ctx context.Context, entry config.VerdictRepository, refs []groupRef) ([]store.MergeGroup, error) {
+	var groups []store.MergeGroup
+	var unrecorded []groupRef
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		groups, unrecorded = nil, nil
+		for _, ref := range refs {
+			group, found, err := store.MergeGroupTx(ctx, tx, entry.Repository, ref.Object.SHA)
+			switch {
+			case err != nil:
+				return err
+			case found:
+				groups = append(groups, group)
+			default:
+				unrecorded = append(unrecorded, ref)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, ref := range unrecorded {
+		w.log.Warn(unrecordedGroupBranch, "repository", entry.Repository.String(), "ref", ref.Ref, "group", ref.Object.SHA)
+	}
+	return groups, nil
+}
 
 // openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page
 // (openPullRequestsQuery) with token, with each author's last opinionated review where reviews is

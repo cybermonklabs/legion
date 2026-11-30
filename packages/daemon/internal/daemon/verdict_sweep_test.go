@@ -311,6 +311,18 @@ func (g *sweepGitHub) queued(number int, group string) {
 	g.groups["refs/heads/gh-readonly-queue/main/pr-"+strconv.Itoa(number)+"-7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d"] = group
 }
 
+// queuedEarlier is queued for a group whose merge_group event the daemon recorded before the write
+// it asked for was lost, as a restart loses it: the group's branch, and the store's record of the
+// event (store.MergeGroup).
+func (rig *sweepRig) queuedEarlier(t *testing.T, number int, group string) {
+	t.Helper()
+	rig.sweep.queued(number, group)
+	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := store.RecordMergeGroupTx(ctx, tx, store.MergeGroup{Repository: widgets, Head: group, Number: number, RecordedAt: recordedAt})
+		return err
+	})
+}
+
 // pages is how many GraphQL pages of open pull requests GitHub answered.
 func (g *sweepGitHub) pages() int {
 	g.mu.Lock()
@@ -588,7 +600,7 @@ func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 	})
 	t.Run("a run on a merge group's commit turns to the group's conclusion", func(t *testing.T) {
 		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(false), openOutside)
-		rig.sweep.queued(90, "group-90")
+		rig.queuedEarlier(t, 90, "group-90")
 		rig.foreign([]fakeRun{{ID: 800, Head: "group-90", Name: verdict.CheckName, Conclusion: "success", App: verdictAppSlug}}, nil)
 		rig.swept(t)
 		if runs := rig.github.legionRuns("group-90"); len(runs) != 1 || runs[0].ID != 800 || runs[0].Conclusion != "failure" {
@@ -687,30 +699,51 @@ func TestLegionVerdictSweepReadsAReviewsFullDatabaseID(t *testing.T) {
 	}
 }
 
-// unnamedGroupLine is what the sweep logs of a merge queue's group branch whose name gives no pull
-// request.
-const unnamedGroupLine = "verdict: a merge queue's group branch names no pull request, so legion-verdict is not written on its commit"
+// unrecordedGroupLine is what the sweep logs of a merge queue's group branch whose commit no
+// merge_group event recorded.
+const unrecordedGroupLine = "verdict: no merge_group event recorded the commit of a merge queue's group branch, so legion-verdict is not written on it"
 
-// A gh-readonly-queue/ branch whose name is not a group's of a pull request (as GitHub names it
-// today, gh-readonly-queue/<base>/pr-<number>-<base sha>) gives the sweep no pull request to
-// decide, so it writes nothing on its commit, and says so, naming the branch and its commit, each
-// pass; a branch of the usual shape is written on.
-func TestLegionVerdictSweepLogsAGroupBranchThatNamesNoPullRequest(t *testing.T) {
+// A gh-readonly-queue/ branch proves no group: a writer of the repository can push one at any
+// commit, under any name. So the sweep writes legion-verdict again only on the commit of a group
+// GitHub's merge_group event recorded, for the pull request that event named. Group-90's event was
+// recorded and its write failed, so the sweep writes it; a branch named for pull request 90, whose
+// verdict stands, at forged-1, a commit no event named, gets nothing, and neither does a branch
+// whose name is no group's. Each of those two is logged, naming the branch and its commit.
+func TestLegionVerdictSweepWritesOnlyOnAGroupAMergeGroupEventRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
+	rig.github.mu.Lock()
+	rig.github.failCreates = 1
+	rig.github.mu.Unlock()
+	rig.apply(t, mergeGroup("checks_requested", 90, "group-90"))
+	rig.written(t)
+	if runs := rig.github.legionRuns("group-90"); len(runs) != 0 {
+		t.Fatalf("legion-verdict runs on group-90 = %+v before the sweep, want none: GitHub refused the event's write", runs)
+	}
 	rig.sweep.queued(90, "group-90")
+	const forged = "refs/heads/gh-readonly-queue/main/pr-90-0123456789abcdef0123456789abcdef01234567"
+	const odd = "refs/heads/gh-readonly-queue/main/entry-90-7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d"
 	rig.sweep.mu.Lock()
-	rig.sweep.groups["refs/heads/gh-readonly-queue/main/entry-90-7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d"] = "group-odd"
+	rig.sweep.groups[forged] = "forged-1"
+	rig.sweep.groups[odd] = "group-odd"
 	rig.sweep.mu.Unlock()
 	rig.swept(t)
-	if runs := rig.github.legionRuns("group-odd"); len(runs) != 0 {
-		t.Fatalf("legion-verdict runs on group-odd = %+v, want none: its branch names no pull request", runs)
-	}
 	groupConcluded(t, rig.github, rig.pool, "group-90", "success")
-	lines := loggedMessages(t, rig.logs.String(), unnamedGroupLine)
-	if len(lines) != 1 || lines[0]["ref"] != "refs/heads/gh-readonly-queue/main/entry-90-7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d" ||
-		lines[0]["group"] != "group-odd" || lines[0]["repository"] != "acme/widgets" {
-		t.Fatalf("%q lines = %v, want one naming the branch, its commit and acme/widgets", unnamedGroupLine, lines)
+	for _, commit := range []string{"forged-1", "group-odd"} {
+		if runs := rig.github.legionRuns(commit); len(runs) != 0 {
+			t.Fatalf("legion-verdict runs on %s = %+v, want none: no merge_group event recorded it", commit, runs)
+		}
+	}
+	lines := loggedMessages(t, rig.logs.String(), unrecordedGroupLine)
+	logged := map[string]any{}
+	for _, line := range lines {
+		if line["repository"] != "acme/widgets" {
+			t.Fatalf("%q line %v, want it to name acme/widgets", unrecordedGroupLine, line)
+		}
+		logged[fmt.Sprint(line["ref"])] = line["group"]
+	}
+	if len(lines) != 2 || logged[forged] != "forged-1" || logged[odd] != "group-odd" {
+		t.Fatalf("%q lines = %v, want one naming each unrecorded branch and its commit", unrecordedGroupLine, lines)
 	}
 }
 
@@ -753,13 +786,13 @@ func TestTheBootSweepTakesItsOwnUnrecordedRunToTheRightConclusion(t *testing.T) 
 }
 
 // C4's restart case: a merge group of pull request 90 stands in the queue with no legion-verdict
-// run on its commit, as after a restart lost the write its event asked for, while the record holds
-// the CI reviewer's approval at the pull request's head. The sweep the runtime runs at boot writes
-// the missing check on the gh-readonly-queue/ branch's commit, without waiting out its 10 minutes.
+// run on its commit, as after a restart lost the write its recorded event asked for, while the
+// record holds the CI reviewer's approval at the pull request's head. The sweep the runtime runs at
+// boot writes the missing check on the group's commit, without waiting out its 10 minutes.
 func TestLegionVerdictMergeGroupAfterARestartTheBootSweepWritesTheMissingCheck(t *testing.T) {
 	t.Parallel()
 	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
-	rig.sweep.queued(90, "group-90")
+	rig.queuedEarlier(t, 90, "group-90")
 	rig.booted(t)
 	testwait.Eventually(t, "the boot sweep to write legion-verdict on the merge group's commit", func() bool {
 		return len(rig.github.legionRuns("group-90")) > 0
@@ -776,7 +809,7 @@ func TestLegionVerdictSweepWritesNoSuccessOnAnotherProjectsIssueHead(t *testing.
 	t.Parallel()
 	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded,
 		sweptPull{number: 91, ref: "legion/OTHER-1", head: "other-1"})
-	rig.sweep.queued(91, "group-91")
+	rig.queuedEarlier(t, 91, "group-91")
 	rig.swept(t)
 	rig.swept(t)
 	if runs := rig.github.legionRuns("other-1"); len(runs) != 0 {

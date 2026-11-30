@@ -1,9 +1,9 @@
 -- 20261129230834_verdicts.up.sql — the records of the daemon's writes of the required check
 -- legion-verdict: the pull requests of a verdict repository that no Legion issue owns, with their
 -- heads; the reviews of a verdict repository's pull requests; the reviewer session a controller
--- names for such a pull request at a head; the verdicts given on a head; and each check run and
--- commit status named legion-verdict that the daemon writes. store/verdicts.go reads and writes
--- each table.
+-- names for such a pull request at a head; the verdicts given on a head; the merge queue's groups
+-- GitHub's merge_group events named; and each check run and commit status named legion-verdict
+-- that the daemon writes. store/verdicts.go reads and writes each table.
 --
 -- outside_pull_requests records each sighting of such a pull request at a head, from webhook
 -- events and the writers' sweep, with GitHub's updated_at of the pull request the sighting carried
@@ -19,7 +19,10 @@
 -- check_run) and commit status (kind status) the daemon wrote on a head: GitHub's id of it, the
 -- global node id GitHub gives a status (node_id, empty for a check run), which is all GitHub's
 -- GraphQL API names a status by, its conclusion, the id of the run or status of another writer it
--- went over (foreign_id, 0 for none) and when it was written.
+-- went over (foreign_id, 0 for none) and when it was written. verdict_merge_groups records each
+-- merge queue's group a merge_group event asked legion-verdict of: the group's commit (head) and
+-- the pull request the event named, so the writers' sweep writes again only on a group GitHub's
+-- queue made, never on a gh-readonly-queue/ branch a writer pushed.
 --
 -- A row is a record that nothing changes after its insert, and a read of the newest row of a key
 -- takes the highest id, of the newest updated_at first for outside_pull_requests. So no table has a
@@ -91,3 +94,11 @@ create table verdict_writes (
   foreign_id bigint not null default 0,
   written_at timestamptz not null default now());
 create index verdict_writes_head on verdict_writes (lower(repository), head, id);
+
+create table verdict_merge_groups (
+  id bigserial,
+  repository text not null default '',
+  head text not null default '',
+  number integer not null default 0,
+  recorded_at timestamptz not null default now());
+create index verdict_merge_groups_head on verdict_merge_groups (lower(repository), head, id);

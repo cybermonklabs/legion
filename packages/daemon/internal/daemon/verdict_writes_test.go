@@ -778,7 +778,7 @@ func TestALegionHeadGetsNoSuccessBeforeTheStepVerdicts(t *testing.T) {
 		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview, openCapture)
 		rig.review(t, captureReview(1, "a-writer", "approved"))
 		rig.foreign([]fakeRun{{ID: 700, Head: "code", Name: verdict.CheckName, Conclusion: "success", App: verdictAppSlug}}, nil)
-		rig.sweep.queued(86, "group-86")
+		rig.queuedEarlier(t, 86, "group-86")
 		rig.swept(t)
 		if runs := rig.github.legionRuns("code"); len(runs) != 1 || runs[0].ID != 700 || runs[0].Conclusion != "failure" {
 			t.Fatalf("legion-verdict runs on code = %+v, want the App's run 700 turned to failure", runs)

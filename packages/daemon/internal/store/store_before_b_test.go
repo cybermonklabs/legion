@@ -80,13 +80,13 @@ func beforeBDatabase(t *testing.T, dsn string) (database, url string) {
 	return database, url
 }
 
-// beforeBTables are the five tables B's migration 20261129230834_verdicts adds, which no build
+// beforeBTables are the six tables B's migration 20261129230834_verdicts adds, which no build
 // before B names in any statement. The test reads them only to know that the database is the one
 // TestRowsForTheBuildBeforeB wrote.
-var beforeBTables = []string{"outside_pull_requests", "verdict_reviews", "side_reviewers", "verdicts", "verdict_writes"}
+var beforeBTables = []string{"outside_pull_requests", "verdict_reviews", "side_reviewers", "verdicts", "verdict_writes", "verdict_merge_groups"}
 
 // A build before B boots on the database B migrated and wrote, and reads and writes it (spec R15).
-// The database must be one TestRowsForTheBuildBeforeB wrote: each of B's five tables holds a
+// The database must be one TestRowsForTheBuildBeforeB wrote: each of B's six tables holds a
 // row, or the test fails rather than passing over a store that holds nothing of B's. Then:
 //
 //   - Store.Migrate applies nothing and returns no error: the database records every migration
