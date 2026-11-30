@@ -1,49 +1,56 @@
 #!/usr/bin/env bash
-# Starts .github/workflows/private-names.yaml on every open pull request into main whose head
-# carries no `private-names` check run, so none is held out of the merge queue once main's ruleset
-# requires that check. Only a pull_request_target event posts the check on a head (opened,
-# synchronize, reopened, ready_for_review, edited), so a pull request that saw none of those since
-# the workflow merged has no `private-names` row, and a required check with no row never passes.
+# Starts .github/workflows/private-names.yaml on every open pull request into main that no Legion
+# daemon tracks and whose head carries no `private-names` check run, so none is held out of the
+# merge queue once main's ruleset requires that check. Only a pull_request_target event posts the
+# check on a head (opened, synchronize, reopened, ready_for_review, edited), so a pull request that
+# saw none of those since the workflow merged has no `private-names` row, and a required check with
+# no row never passes.
 #
 # The start is a body edit, the cheapest event the workflow takes: an `edited` event runs that
-# workflow and pr-title.yaml, and not ci.yaml, so no suite runs again and no pull request leaves the
-# queue. Each edit changes the body exactly once: it appends MARKER, an HTML comment a reader of the
-# rendered page does not see, after a blank line, or removes it where the body already ends with
-# it, so a second sweep of a pull request whose run never started changes its body back. The body
-# is read again just before its edit, so an edit a person made since the listing is kept.
+# workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), three check suites, and not
+# ci.yaml, so no suite runs again and no pull request leaves the queue. Each edit changes the body
+# exactly once: it appends MARKER, an HTML comment a reader of the rendered page does not see, after
+# a blank line, or removes it where the body already ends with it, so a second sweep of a pull
+# request whose run never started changes its body back. The body is read again just before its
+# edit, so an edit a person made since the listing is kept.
 #
 # It passes over a pull request from a fork, whose head the workflow skips (it posts no
-# `private-names` there, so the ruleset keeps a fork's change out of the queue until its branch is
-# in this repository), and a draft, which `ready_for_review` starts the workflow for. A head that
-# carries a `private-names` check run of any state is passed over too: a failed one is a finding,
-# not a missing row.
+# `private-names` there), a draft, which `ready_for_review` starts the workflow for, and one on a
+# `legion/<KEY>` branch, the one shape of branch a Legion daemon tracks
+# (`packages/daemon/internal/claim/branch.go#BranchIssue`): a new check run on such a head wakes or
+# messages that issue's Legion roles, so it takes the check at its next push or edit instead. A head
+# that carries a `private-names` check run of any state is passed over too: a failed one is a
+# finding, not a missing row. The check runs read are those of the head's GitHub Actions check
+# suites (app 15368), at most SUITES of them; a head with more whose first SUITES hold none is
+# edited, which at worst starts one more run.
 #
-# The listing is GraphQL, PAGE (10) pull requests a call with each head's check runs of that name,
-# so a sweep of 450 open pull requests reads them in 45 calls. A larger page is refused live: on
-# 2026-11-30, 50 pull requests with 50 check suites each failed with "Resource limits for this
-# query exceeded" on every try, and pages of 25 failed on the 13th page, where pages of 10 read
-# every pull request. A page that fails with that answer or a server error (HTTP 5xx) is asked
-# again after SWEEP_RETRY_SECONDS (default 20), up to RETRIES times in all, before it is UNKNOWN.
+# The listing is GraphQL, PAGE (10) pull requests a call, so a sweep of 480 open pull requests reads
+# them in 48 calls. A larger page is refused live: 50 pull requests with 50 check suites each failed
+# with "Resource limits for this query exceeded" on every try, and pages of 25 failed on the 13th
+# page, where pages of 10 read every pull request. A page that fails with that answer or a server
+# error (HTTP 5xx) is asked again after SWEEP_RETRY_SECONDS (default 20), up to RETRIES times in
+# all, before it is UNKNOWN.
 #
 # Each edit costs two REST calls. The sweep reads X-RateLimit-Remaining and X-RateLimit-Limit off
 # each edit's own answer and stops, naming what it left, when fewer than SWEEP_KEEP_CALLS remain
-# (default a third of the limit): the REST budget is shared by every session the token serves. A
-# read or an edit GitHub refuses with 403 or 429, a spent budget or a secondary limit, stops it the
-# same way. SWEEP_PAUSE_SECONDS (default 1) is the wait after each edit, which keeps the run under
-# GitHub's secondary limit on requests that create content (80 a minute).
+# (a whole number; default a third of the limit): the REST budget is shared by every session the
+# token serves. A read or an edit GitHub refuses with 403 or 429, a spent budget or a secondary
+# limit, stops it the same way. SWEEP_PAUSE_SECONDS (default 1) is the wait after each edit, which
+# keeps the run under GitHub's secondary limit on requests that create content (80 a minute).
 #
 # Usage: GH_REPO=<owner>/<repo> .github/scripts/private-names-sweep.sh [--dry-run]
 # --dry-run lists the pull requests it would edit and edits none. gh needs a token that can read
 # pull requests and checks and, without --dry-run, write pull requests.
 #
-# A read that fails, a page that holds no list, a head whose check suites the listing could not
-# see whole, or a listing short of the total GitHub reports is UNKNOWN, never passed over as
-# carrying the check: the first three stop the sweep, the last is named at the end with exit 1. Any
-# other failed edit is named, the sweep goes on, and it exits 1 at the end. The last line counts
-# what it listed and what it did with each, so a listing of none says 0.
+# A read that fails, a page that holds no list or that says more follow and names no cursor, a head
+# whose last commit is not the head, an edit whose answer carries no budget, or a listing short of
+# the total GitHub reports is UNKNOWN, never passed over as carrying the check: all but the last
+# stop the sweep, the last is named at the end with exit 1. Any other failed edit is named, the
+# sweep goes on, and it exits 1 at the end. The last line counts what it listed and what it did with
+# each, so a listing of none says 0.
 #
-# Run it with --dry-run before main's ruleset requires `private-names`, and without it right after
-# (dispatch://INFRA-6739's plan, administrator step 6). Its tests are private-names-sweep.test.sh.
+# Run it with --dry-run before main's ruleset requires `private-names`, and without it right after.
+# Its tests are private-names-sweep.test.sh.
 set -euo pipefail
 
 repo=${GH_REPO:?GH_REPO must name the repository as owner/repo}
@@ -57,8 +64,14 @@ fi
 pause=${SWEEP_PAUSE_SECONDS:-1}
 retry_wait=${SWEEP_RETRY_SECONDS:-20}
 keep=${SWEEP_KEEP_CALLS:-}
+if [ -n "$keep" ] && ! [[ $keep =~ ^[0-9]+$ ]]; then
+  echo "private-names-sweep: SWEEP_KEEP_CALLS must be a whole number of REST calls, not '$keep'" >&2
+  exit 2
+fi
 MARKER='<!-- private-names: a sweep edited this body to start the private-names check -->'
 CHECK=private-names
+ACTIONS_APP=15368
+TRACKED='^legion/[A-Z][A-Z0-9]*-[0-9]+$'
 SUITES=50
 PAGE=10
 RETRIES=3
@@ -87,9 +100,9 @@ query(\$owner: String!, \$repo: String!, \$after: String) {
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
-        number isDraft isCrossRepository headRefOid
+        number isDraft isCrossRepository headRefName headRefOid
         commits(last: 1) { nodes { commit { oid
-          checkSuites(first: $SUITES) { totalCount nodes { checkRuns(filterBy: {checkName: "$CHECK"}, first: 1) { totalCount } } }
+          checkSuites(first: $SUITES, filterBy: {appId: $ACTIONS_APP}) { nodes { checkRuns(filterBy: {checkName: "$CHECK"}, first: 1) { totalCount } } }
         } } }
       }
     }
@@ -97,9 +110,9 @@ query(\$owner: String!, \$repo: String!, \$after: String) {
 }
 GRAPHQL
 
-# One line a pull request: its number, its head sha, `same` or `fork`, `draft` or `ready`, the
-# sha its last commit holds, how many check suites that commit has, and how many of their check
-# runs are named CHECK.
+# One line a pull request: its number, its head sha, `same` or `fork`, `draft` or `ready`, its head
+# branch, the sha its last commit holds, and how many of the check runs of its first SUITES Actions
+# check suites are named CHECK.
 : > "$work/pulls"
 after=() total=''
 while :; do
@@ -121,7 +134,7 @@ while :; do
   fi
   jq -r '.data.repository.pullRequests.nodes[] | [.number, .headRefOid,
     (if .isCrossRepository then "fork" else "same" end), (if .isDraft then "draft" else "ready" end),
-    (.commits.nodes[0].commit.oid // ""), (.commits.nodes[0].commit.checkSuites.totalCount // 0),
+    .headRefName, (.commits.nodes[0].commit.oid // ""),
     ([.commits.nodes[0].commit.checkSuites.nodes[]?.checkRuns.totalCount] | add // 0)] | @tsv' \
     "$work/page.json" >> "$work/pulls"
   total=$(jq -r '.data.repository.pullRequests.totalCount' "$work/page.json")
@@ -131,9 +144,9 @@ while :; do
   after=(-f after="$cursor")
 done
 
-listed=0 forks=0 drafts=0 carried=0 edited=0
+listed=0 forks=0 drafts=0 tracked=0 carried=0 edited=0
 failed=()
-while IFS=$'\t' read -r number sha origin state oid suites runs; do
+while IFS=$'\t' read -r number sha origin state branch oid runs; do
   listed=$((listed + 1))
   if [ "$origin" = fork ]; then
     forks=$((forks + 1))
@@ -143,12 +156,15 @@ while IFS=$'\t' read -r number sha origin state oid suites runs; do
     drafts=$((drafts + 1))
     continue
   fi
-  [ "$oid" = "$sha" ] || unknown "#$number's last commit read ${oid:-none}, not its head $sha, so the sweep stopped there"
-  [ "$suites" -le "$SUITES" ] || unknown "#$number's head $sha has $suites check suites, more than the $SUITES the listing reads, so the sweep stopped there"
+  if [[ $branch =~ $TRACKED ]]; then
+    tracked=$((tracked + 1))
+    continue
+  fi
   if [ "$runs" -gt 0 ]; then
     carried=$((carried + 1))
     continue
   fi
+  [ "$oid" = "$sha" ] || unknown "#$number's last commit read ${oid:-none}, not its head $sha, so the sweep stopped there"
   if [ "$dry_run" = yes ]; then
     echo "private-names-sweep: would edit #$number (head $sha carries no $CHECK check run)"
     edited=$((edited + 1))
@@ -185,8 +201,9 @@ while IFS=$'\t' read -r number sha origin state oid suites runs; do
 done < "$work/pulls"
 
 if [ "$dry_run" = yes ]; then did="would edit"; else did="edited"; fi
-summary="$listed open pull requests into main listed: $forks from forks and $drafts drafts passed over,"
-summary+=" $carried already carry a $CHECK check run, $edited $did"
+summary="$listed open pull requests into main listed: $forks from forks, $drafts drafts and $tracked on a"
+summary+=" legion/<KEY> branch a Legion daemon tracks passed over, $carried already carry a $CHECK check run,"
+summary+=" $edited $did"
 status=0
 if [ ${#failed[@]} -gt 0 ]; then
   summary+=", ${#failed[@]} could not be edited (${failed[*]})"

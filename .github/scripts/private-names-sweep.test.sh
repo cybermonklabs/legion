@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Tests for `private-names-sweep.sh`: of the open pull requests into main, it edits the body of each
-# same-repository, ready one whose head carries no `private-names` check run, appending the marker
-# or removing it where the body already ends with it, and passes over a fork's, a draft's and one
-# that carries the check; it lists 10 pull requests a page and asks a page again after a resource
-# limit or a server error, up to three tries; --dry-run edits nothing; a listing, a page or a head
-# it cannot read whole is UNKNOWN and edits nothing past it; a failed edit is named while the
-# others go on; a budget under a third of the limit, or under the floor set, stops it, and so does
-# a 403 or 429; and a listing of none says 0.
+# same-repository, ready one that is on no `legion/<KEY>` branch and whose head's Actions check
+# suites hold no `private-names` check run, appending the marker or removing it where the body
+# already ends with it, and passes over a fork's, a draft's, a daemon-tracked one and one that
+# carries the check, however many suites its head has; it lists 10 pull requests a page and asks a
+# page again after a resource limit or a server error, up to three tries; --dry-run edits nothing;
+# a listing, a page, a cursor, a head or a budget it cannot read is UNKNOWN and edits nothing past
+# it; a failed edit is named while the others go on; a budget under a third of the limit, or under
+# the floor set, stops it, and so does a 403 or 429; a floor that is no whole number is refused;
+# and a listing of none says 0.
 #
 # A stand-in `gh` on PATH answers the script's three calls from files a case writes: the GraphQL
 # listing (`api graphql`, one page a file, `page.<cursor or first>`; each line of `list-failures`
@@ -69,6 +71,10 @@ if [ "$1 $2 $3 $4" = "api --include --method PATCH" ] && [[ $5 =~ ^repos/acme/wi
   number=${BASH_REMATCH[1]}
   [ ! -e "$dir/fail-edit.$number" ] || { cat "$dir/fail-edit.$number" >&2; exit 1; }
   cp "$7" "$dir/edited.$number"
+  if [ "$(cat "$dir/budget" 2> /dev/null)" = none ]; then
+    printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}\n'
+    exit 0
+  fi
   read -r remaining limit < <(cat "$dir/budget" 2> /dev/null || echo 9000 15000)
   printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: %s\r\nX-Ratelimit-Remaining: %s\r\n\r\n{}\n' "$limit" "$remaining"
   exit 0
@@ -78,16 +84,18 @@ exit 64
 GH
 chmod +x "$work/bin/gh"
 
-# pr <number> <same|fork> <draft: true|false> <private-names runs on its head> [suites]: one node of
-# a listing page, its head sha derived from its number.
+# pr <number> <same|fork> <draft: true|false> <private-names runs on its head> [suites] [branch]
+# [last commit's sha]: one node of a listing page, its head sha derived from its number. The runs
+# sit in the last of its Actions check suites (two by default); its branch is `topic-<number>`.
 pr() {
   local sha
   sha=$(printf '%040d' "$1")
   jq -n --argjson n "$1" --arg sha "$sha" --argjson fork "$([ "$2" = fork ] && echo true || echo false)" \
-    --argjson draft "$3" --argjson runs "$4" --argjson suites "${5:-2}" \
-    '{number: $n, isDraft: $draft, isCrossRepository: $fork, headRefOid: $sha,
-      commits: {nodes: [{commit: {oid: $sha, checkSuites: {totalCount: $suites,
-        nodes: ([{checkRuns: {totalCount: $runs}}] + [range(1; [$suites, 1] | max) | {checkRuns: {totalCount: 0}}])}}}]}}'
+    --argjson draft "$3" --argjson runs "$4" --argjson suites "${5:-2}" --arg branch "${6:-topic-$1}" \
+    --arg oid "${7:-$sha}" \
+    '{number: $n, isDraft: $draft, isCrossRepository: $fork, headRefName: $branch, headRefOid: $sha,
+      commits: {nodes: [{commit: {oid: $oid, checkSuites: {
+        nodes: ([range(1; [$suites, 1] | max) | {checkRuns: {totalCount: 0}}] + [{checkRuns: {totalCount: $runs}}])}}}]}}'
 }
 
 # page <dir> <name> <total> <next cursor or ''> <node...>: one listing page.
@@ -128,17 +136,23 @@ run_sweep() {
 
 edited_body() { jq -r '.body' "$1/edited.$2"; }
 
-echo "case: a sweep of two pages edits the ready same-repository heads with no private-names run, and only those"
+echo "case: a sweep of two pages edits the ready same-repository heads no daemon tracks with no private-names run, and only those"
 dir=$(stub mixed)
-page "$dir" first 6 c1 "$(pr 1 same false 0)" "$(pr 2 same false 1)" "$(pr 3 fork false 0)"
-page "$dir" c1 6 "" "$(pr 4 same true 0)" "$(pr 5 same false 0)" "$(pr 6 same false 0)"
+page "$dir" first 8 c1 "$(pr 1 same false 0)" "$(pr 2 same false 1)" "$(pr 3 fork false 0)" \
+  "$(pr 7 same false 0 2 legion/INFRA-7)"
+page "$dir" c1 8 "" "$(pr 4 same true 0)" "$(pr 5 same false 0)" "$(pr 6 same false 0)" \
+  "$(pr 8 same false 0 2 legion/not-a-key)"
 body "$dir" 1 '"Fixes the order.\n\nRefs LEGION-7"'
 body "$dir" 5 'null'
 body "$dir" 6 "$(jq -n --arg m "$marker" '"Some text.\n\n" + $m')"
+body "$dir" 8 '"eight"'
 run_sweep "$dir"
 check "exits 0" "$(is "$status" 0)"
 check "asks for the head's check runs named private-names alone" \
   "$(contains "$(cat "$dir/query")" 'checkRuns(filterBy: {checkName: "private-names"}, first: 1)')"
+check "reads them from the head's GitHub Actions check suites alone" \
+  "$(contains "$(cat "$dir/query")" 'checkSuites(first: 50, filterBy: {appId: 15368})')"
+check "asks for each head's branch" "$(contains "$(cat "$dir/query")" 'headRefName headRefOid')"
 check "asks for 10 pull requests a page, the size GitHub answers" \
   "$(contains "$(cat "$dir/query")" 'pullRequests(states: OPEN, baseRefName: "main", first: 10, after: \$after)')"
 check "reads the second page by the first page's cursor" "$(contains "$(cat "$dir/calls")" '^api graphql .* -f after=c1$')"
@@ -147,12 +161,23 @@ check "appends the marker after a blank line" \
 check "writes the marker alone into an empty body" "$(is "$(edited_body "$dir" 5)" "$marker")"
 check "removes the marker where the body ends with it, so the body changes once more" \
   "$(is "$(edited_body "$dir" 6)" 'Some text.')"
-for number in 2 3 4; do
+check "edits a legion/ branch that names no issue key, which no daemon tracks" \
+  "$(is "$(edited_body "$dir" 8)" "$(printf 'eight\n\n%s' "$marker")")"
+for number in 2 3 4 7; do
   check "edits nothing of #$number" "$(is "$([ -e "$dir/edited.$number" ] && echo edited || echo untouched)" untouched)"
 done
-check "reads no body it does not edit" "$(is "$(grep -c -E '^api repos/acme/widgets/pulls/(2|3|4)$' "$dir/calls" || true)" 0)"
+check "reads no body it does not edit" "$(is "$(grep -c -E '^api repos/acme/widgets/pulls/(2|3|4|7)$' "$dir/calls" || true)" 0)"
 check "counts what it did with each" \
-  "$(contains "$out" '^private-names-sweep: 6 open pull requests into main listed: 1 from forks and 1 drafts passed over, 1 already carry a private-names check run, 3 edited$')"
+  "$(contains "$out" '^private-names-sweep: 8 open pull requests into main listed: 1 from forks, 1 drafts and 1 on a legion/<KEY> branch a Legion daemon tracks passed over, 1 already carry a private-names check run, 4 edited$')"
+
+echo "case: a head with more Actions check suites than the listing reads, one of them carrying the check"
+dir=$(stub many-suites)
+page "$dir" first 2 "" "$(pr 1 same false 1 51)" "$(pr 2 same false 0)"
+body "$dir" 2 '"two"'
+run_sweep "$dir"
+check "is passed over as carrying it, and the sweep goes on: exits 0" "$(is "$status" 0)"
+check "edits the next" "$(is "$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" edited)"
+check "counts the first as carrying the check" "$(contains "$out" ' 1 already carry a private-names check run, 1 edited$')"
 
 echo "case: --dry-run names what it would edit and edits nothing"
 dir=$(stub dry-run)
@@ -191,15 +216,39 @@ dir=$(stub list-not-a-list)
 printf '{"data":{"repository":{"pullRequests":null}}}\n' > "$dir/page.first"
 run_sweep "$dir"
 check "a page with no list: exits 1, UNKNOWN" "$(is "$status:$(contains "$out" 'UNKNOWN: GitHub answered the listing')" 1:true)"
-
-echo "case: a head the listing cannot see whole stops the sweep there"
-dir=$(stub too-many-suites)
-page "$dir" first 2 "" "$(pr 1 same false 0 51)" "$(pr 2 same false 0)"
-body "$dir" 2 '"x"'
+dir=$(stub list-no-cursor)
+page "$dir" first 2 "" "$(pr 1 same false 0)"
+jq '.data.repository.pullRequests.pageInfo.hasNextPage = true' "$dir/page.first" > "$dir/page.json"
+mv "$dir/page.json" "$dir/page.first"
 run_sweep "$dir"
-check "more check suites than the listing reads: exits 1" "$(is "$status" 1)"
-check "names the head" "$(contains "$out" 'UNKNOWN: #1.s head 0*1 has 51 check suites, more than the 50 the listing reads')"
+check "a page that says more follow and names no cursor: exits 1, UNKNOWN, and edits nothing" \
+  "$(is "$status:$(contains "$out" 'UNKNOWN: a page of acme/widgets.s open pull requests says more follow and names no cursor'):$(grep -c PATCH "$dir/calls" || true)" 1:true:0)"
+
+echo "case: a head whose last commit is not the head stops the sweep there"
+dir=$(stub not-the-head)
+page "$dir" first 2 "" "$(pr 1 same false 0 2 topic-1 "$(printf '%040d' 99)")" "$(pr 2 same false 0)"
+body "$dir" 2 '"two"'
+run_sweep "$dir"
+check "exits 1" "$(is "$status" 1)"
+check "names the head and the commit it read" "$(contains "$out" 'UNKNOWN: #1.s last commit read 0*99, not its head 0*1, so the sweep stopped there')"
 check "edits nothing past it" "$(is "$(grep -c PATCH "$dir/calls" || true)" 0)"
+
+echo "case: an edit whose answer carries no budget stops the sweep after it"
+dir=$(stub no-budget)
+page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
+body "$dir" 1 '"one"'
+body "$dir" 2 '"two"'
+echo none > "$dir/budget"
+run_sweep "$dir"
+check "exits 1" "$(is "$status" 1)"
+check "says the budget left is unknown" "$(contains "$out" 'UNKNOWN: the edit of #1 answered no X-RateLimit-Remaining or X-RateLimit-Limit')"
+check "edits nothing after it" "$(is "$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" untouched)"
+
+echo "case: a floor that is no whole number is refused before anything is read"
+dir=$(stub floor-not-a-number)
+SWEEP_KEEP_CALLS=lots run_sweep "$dir"
+check "exits 2, names the variable, and calls nothing" \
+  "$(is "$status:$(contains "$out" "SWEEP_KEEP_CALLS must be a whole number of REST calls, not 'lots'"):$(wc -l < "$dir/calls")" 2:true:0)"
 
 echo "case: a failed edit is named, and the others are still edited"
 dir=$(stub edit-fails)

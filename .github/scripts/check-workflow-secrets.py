@@ -19,7 +19,8 @@ What it refuses, reporting every fault of every file in one run:
      (`toJSON(secrets)`, `secrets[inputs.name]`), in the job or in the workflow's own `env:` and
      other top-level keys, which reach every job. A reusable workflow that no local workflow calls
      has callers this check cannot read, so it counts as one those events start. The one exception
-     is private-names.yaml's job in its fixed shape (trusted_scanner below): it reads
+     is private-names.yaml's job in its fixed shape (trusted_gap below, which names the first
+     requirement such a job does not meet): it reads
      PRIVATE_NAME_TERMS and runs only the base branch's two scripts, over the pull request's head
      checked out beside them as data;
   2. a job of any other event that names a stored secret outside ALLOWED, or one of ALLOWED while
@@ -37,8 +38,7 @@ expression without `${{ }}`, cannot read the secrets context at all.
 
 This is a check on the workflow files main carries, and on a pull request's: what makes a stored
 secret unreadable from a pull request's own workflow files is that no repository secret exists and
-each Environment admits main alone, which the repository's settings hold (dispatch://INFRA-6739's
-plan names the calls that set them).
+each Environment admits main alone, which the repository's settings hold.
 
 Run from anywhere: .github/scripts/check-workflow-secrets.py [repository root]
 CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml, and its tests
@@ -50,6 +50,8 @@ import re
 import sys
 
 import yaml
+
+from workflow_paths import events as workflow_events
 
 # The events on which a job runs code its pull request can change, as the module docstring says.
 UNTRUSTED_EVENTS = {
@@ -76,6 +78,21 @@ TERMS = "${{ secrets.PRIVATE_NAME_TERMS }}"
 TREE_RUN = '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"'
 TEXT_RUN = '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"'
 HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
+TRUSTED_WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs"}
+TRUSTED_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
+READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
+# The four steps, each as: what it is, the keys it may carry, the action it uses or the command it
+# runs, and the `with:` or `env:` it must carry exactly.
+TRUSTED_STEPS = (
+    ("step 1, the checkout of main's commit at trusted/", {"name", "uses", "with"}, "uses", CHECKOUT,
+     "with", {"path": "trusted", "persist-credentials": False}),
+    ("step 2, the checkout of the head at candidate/", {"name", "uses", "with"}, "uses", CHECKOUT,
+     "with", {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}),
+    ("step 3, the scan of candidate/", {"name", "env", "run"}, "run", re.compile(re.escape(TREE_RUN)),
+     "env", {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}),
+    ("step 4, the check of the pull request's text", {"name", "if", "env", "run"}, "run", re.compile(re.escape(TEXT_RUN)),
+     "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}),
+)
 
 
 def texts(value):
@@ -120,14 +137,13 @@ def stored_names(value):
                 yield name.upper() if name else WHOLE
 
 
-def events(document):
-    """The workflow's own trigger events."""
-    value = document.get("on", document.get(True))
-    if isinstance(value, str):
-        return {value}
-    if isinstance(value, (list, dict)) and value:
-        return {str(event) for event in value}
-    raise ValueError("the workflow has no readable on: trigger")
+def trigger_names(document):
+    """The workflow's own trigger events, as workflow_paths.events reads `on:`."""
+    return {str(event) for event in workflow_events(document)}
+
+
+def shown(keys):
+    return ", ".join(sorted(str(key) for key in keys))
 
 
 def environment_name(job):
@@ -140,41 +156,46 @@ def environment_name(job):
     return None
 
 
-def trusted_scanner(path, name, document, job):
-    """private-names.yaml's job as it must stay to read the term list on a pull request's event.
+def trusted_gap(document, job):
+    """The first requirement private-names.yaml's job does not meet, or None where it meets them all.
 
     It runs on pull_request_target alone, so GitHub takes the workflow from main; skips a fork's
     pull request, whose head it would refuse to check out and whose author could probe the list
     through its verdict; reads the list from the private-names Environment; holds read scopes only;
     and runs four steps: main's commit checked out at trusted/, the head at candidate/ with no
     credential left behind, and trusted/'s private-name check over candidate/ and trusted/'s
-    pull-request text check, each by its fixed path. No workflow or job default, container, service
-    or extra step may change what those run, so the head's files are only ever read."""
-    if path != TRUSTED_PATH or name != TRUSTED_JOB or events(document) != {"pull_request_target"}:
-        return False
-    if set(document) - {"name", "on", True, "concurrency", "permissions", "jobs"} or document.get("permissions") != {}:
-        return False
-    if set(job) - {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}:
-        return False
-    if (job.get("if") != SAME_REPOSITORY or job.get("runs-on") not in HOSTED
-            or environment_name(job) != "private-names" or set(job.get("env") or {}) - {"JOB_TIMEOUT_MINUTES"}
-            or job.get("permissions") != {"contents": "read", "issues": "read", "pull-requests": "read"}):
-        return False
+    pull-request text check, each by its fixed path. No workflow or job default, container, service,
+    shell, working directory, environment variable or extra step may change what those run, so the
+    head's files are only ever read."""
+    if trigger_names(document) != {"pull_request_target"}:
+        return f"its workflow runs on {shown(trigger_names(document))}, not on pull_request_target alone"
+    if set(document) - TRUSTED_WORKFLOW_KEYS:
+        return f"its workflow carries {shown(set(document) - TRUSTED_WORKFLOW_KEYS)}, which can change what its steps run"
+    if document.get("permissions") != {}:
+        return "its workflow's permissions are not {}"
+    if set(job) - TRUSTED_JOB_KEYS:
+        return f"the job carries {shown(set(job) - TRUSTED_JOB_KEYS)}, which can change what its steps run"
+    if job.get("if") != SAME_REPOSITORY:
+        return f"its if: is not `{SAME_REPOSITORY}`, which keeps a fork's pull request out"
+    if job.get("runs-on") not in HOSTED:
+        return f"it runs on {job.get('runs-on')}, not a GitHub-hosted runner ({shown(HOSTED)})"
+    if environment_name(job) != "private-names":
+        return "its environment is not private-names"
+    if set(job.get("env") or {}) - {"JOB_TIMEOUT_MINUTES"}:
+        return f"the job's env sets {shown(set(job.get('env') or {}) - {'JOB_TIMEOUT_MINUTES'})}, which reaches every step"
+    if job.get("permissions") != READ_SCOPES:
+        return "its permissions are not contents, issues and pull-requests read alone"
     steps = job.get("steps")
-    if not isinstance(steps, list) or len(steps) != 4 or not all(isinstance(step, dict) for step in steps):
-        return False
-    trusted, candidate, tree, text = steps
-    return (
-        set(trusted) <= {"name", "uses", "with"} and bool(CHECKOUT.fullmatch(str(trusted.get("uses"))))
-        and trusted.get("with") == {"path": "trusted", "persist-credentials": False}
-        and set(candidate) <= {"name", "uses", "with"} and bool(CHECKOUT.fullmatch(str(candidate.get("uses"))))
-        and candidate.get("with") == {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate",
-                                      "persist-credentials": False}
-        and set(tree) <= {"name", "env", "run"} and str(tree.get("run", "")).strip() == TREE_RUN
-        and tree.get("env") == {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}
-        and set(text) <= {"name", "if", "env", "run"} and str(text.get("run", "")).strip() == TEXT_RUN
-        and text.get("env") == {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}
-    )
+    if not isinstance(steps, list) or len(steps) != len(TRUSTED_STEPS) or not all(isinstance(s, dict) for s in steps):
+        return f"it does not run exactly its {len(TRUSTED_STEPS)} steps"
+    for step, (what, keys, does, pattern, given, wanted) in zip(steps, TRUSTED_STEPS):
+        if set(step) - keys:
+            return f"{what} carries {shown(set(step) - keys)}, which can change what it runs"
+        if not pattern.fullmatch(str(step.get(does, "")).strip()):
+            return f"{what} {does} `{str(step.get(does, '')).strip()}`, not its fixed {does}"
+        if step.get(given) != wanted:
+            return f"{what} carries another {given}: than {wanted}"
+    return None
 
 
 def load(root):
@@ -192,6 +213,8 @@ def load(root):
             raise ValueError(f"UNKNOWN: {relative} is not YAML ({error}), so its jobs were not checked") from error
         if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
             raise ValueError(f"UNKNOWN: {relative} holds no jobs mapping, so its jobs were not checked")
+        if not trigger_names(document):
+            raise ValueError(f"UNKNOWN: {relative} has no readable on: trigger, so its jobs were not checked")
         documents[relative] = document
     return documents
 
@@ -199,12 +222,7 @@ def load(root):
 def triggers_of(documents):
     """Each workflow's events: its own, and every event of each local workflow that calls it, at any
     depth. A workflow_call file no local workflow calls gets UNKNOWN_CALLER."""
-    triggers = {}
-    for path, document in documents.items():
-        try:
-            triggers[path] = events(document) - {"workflow_call"}
-        except ValueError as error:
-            raise ValueError(f"UNKNOWN: {path}: {error}, so its jobs were not checked") from error
+    triggers = {path: trigger_names(document) - {"workflow_call"} for path, document in documents.items()}
     called = set()
     changed = True
     while changed:
@@ -218,7 +236,7 @@ def triggers_of(documents):
                         triggers[target] |= triggers[path]
                         changed = True
     for path, document in documents.items():
-        if "workflow_call" in events(document) and path not in called:
+        if "workflow_call" in trigger_names(document) and path not in called:
             triggers[path].add(UNKNOWN_CALLER)
     return triggers
 
@@ -239,16 +257,21 @@ def check(root):
             names = set(stored_names([shared, job])) - {"GITHUB_TOKEN"}
             if not names:
                 continue
-            shown = ", ".join(sorted(names))
+            listed = ", ".join(sorted(names))
             if untrusted:
-                if names <= {"PRIVATE_NAME_TERMS"} and trusted_scanner(path, name, document, job):
+                if path == TRUSTED_PATH and name == TRUSTED_JOB and names <= {"PRIVATE_NAME_TERMS"}:
+                    gap = trusted_gap(document, job)
+                    if gap is None:
+                        continue
+                    problems.append(f"{where}: names stored secret {listed}, and only this job in its fixed shape "
+                                    f"may read it on {', '.join(untrusted)}, but {gap}")
                     continue
-                problems.append(f"{where}: names stored secret {shown}, but {', '.join(untrusted)} can start it, "
+                problems.append(f"{where}: names stored secret {listed}, but {', '.join(untrusted)} can start it, "
                                 f"and there a pull request can change the code; only GITHUB_TOKEN, and "
                                 f"private-names.yaml's job in its fixed shape, are allowed")
                 continue
             if "uses" in job:
-                problems.append(f"{where}: forwards stored secret {shown} to {job['uses']}; the called workflow's "
+                problems.append(f"{where}: forwards stored secret {listed} to {job['uses']}; the called workflow's "
                                 f"job reads it from its own Environment")
                 continue
             environment = environment_name(job)

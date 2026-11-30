@@ -343,8 +343,8 @@ release-envoy-listener.yaml's release_names), the listener's release_publish and
 publish each name `environment: release`, with `deployment: false`, which reads the
 Environment's secrets and records no deployment. A caller passes no secret to the called
 workflow: `on.workflow_call` cannot pass an Environment's secret, and the called job reads it
-itself. .github/scripts/check-workflow-secrets.py holds every workflow to this, and
-dispatch://INFRA-6739's plan lists the repository settings that create the Environment.
+itself. .github/scripts/check-workflow-secrets.py holds every workflow to this; the Environment and
+its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages
 

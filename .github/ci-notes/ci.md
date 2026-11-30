@@ -1244,9 +1244,9 @@ dispatch-references and worker-image), which never runs there
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 ci-ok condenses every job's result into one check: it fails when a job `changes` selected did
 not succeed.
-Main's ruleset requires ci-ok, pr-title and private-names; private-names joins it once
-.github/workflows/private-names.yaml reports it after the merge of dispatch://INFRA-6739, and this
-file posts it on a merge group alone (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
+Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
+.github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
+alone (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
 at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
 and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
 verdict rides on that job's own check run — a job's check run is in its run's own check suite,
@@ -1262,7 +1262,7 @@ holds a failing verdict of such a group until the group is the front
 (.github/scripts/ci-ok-hold.sh), so the queue builds nothing on a failed entry; on every other
 run the ci-ok job's last step then
 sets every ci-ok check run on the head that is not its own to its own conclusion, so one
-verdict stands at the end of every attempt. pr-title, the other check that ruleset requires, is
+verdict stands at the end of every attempt. pr-title, another check that ruleset requires, is
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
 check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
@@ -1699,7 +1699,7 @@ only to stop a merge-group run the queue has already thrown away, so it runs onl
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
 and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but the exempt jobs. `pr-title` is the other check main's ruleset requires, carried by that
+file but the exempt jobs. `pr-title` is another check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -3816,8 +3816,8 @@ header describes has a pull request's run push the image the rows then pin
 
 ## The pr-title job: what it checks, and why it posts nothing
 
-pr-title, the other check main's ruleset requires of this router, and with `ci-ok` one of the
-two jobs of this file named for a required check. A pull request's title, body and commit
+pr-title, another check main's ruleset requires of this router, and with `ci-ok` and
+`private-names` one of the jobs of this file named for a required check. A pull request's title, body and commit
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
 conventional commit subject, at every push to a pull request that is not a draft, when a
@@ -3964,9 +3964,9 @@ ladder, and a read still refused there ends its job red with nothing cancelled.
 The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
 merge-group-cancels.sh it runs, so the .github cone is the whole checkout it needs.
 
-## The verdict, and one of the two checks main's ruleset requires of
+## The verdict, one of the checks main's ruleset requires of this router
 
-The verdict, and one of the two checks main's ruleset requires of this router. It needs every
+The verdict, one of the checks main's ruleset requires of this router. It needs every
 job of this file but the jobs outside its accounting
 (.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
 skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
@@ -4032,7 +4032,7 @@ it needs.
 A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
 each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
 judge it. The refusal is a step and not a term of this job's
-`if:`, as .github/ci-notes/ci.md#the-verdict-and-one-of-the-two-checks-mains-ruleset-requires-of
+`if:`, as .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
 says: the `if:` would skip the job, and a skipped
 job's check run is a passing required check, so the draft would carry a green ci-ok
 nothing judged.

@@ -2652,13 +2652,9 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 
 
 def dispatch_name(job_id: str) -> str:
-    """The one `name:` a REQUIRED_CHECKS job carries: for ci-ok and pr-title, `<job id> (dispatch)`
-    on a dispatch of any ref but exactly refs/heads/main, and the job id on every other run that
-    evaluates it; for a MERGE_GROUP_CHECKS job, the job id on a merge group's first attempt, the one
-    run that evaluates it. A run that skips the job evaluates no name, and its check run carries
-    this expression's text."""
-    if job_id in MERGE_GROUP_CHECKS:
-        return merge_group_check_name(job_id)
+    """The one `name:` a REQUIRED_CHECKS job carries: `<job id> (dispatch)` on a dispatch of any
+    ref but exactly refs/heads/main, and the job id on every other run that evaluates it. A run
+    that skips the job evaluates no name, and its check run carries this expression's text."""
     return DISPATCH_NAMES[job_id]
 
 
@@ -2763,31 +2759,20 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                             f"in CI_OK_SELECTED_BY instead"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
-        if job_id in MERGE_GROUP_CHECKS:
-            want_name = dispatch_name(job_id)
+        if job_id in REQUIRED_CHECKS:
+            merge_group = job_id in MERGE_GROUP_CHECKS
+            want_name = merge_group_check_name(job_id) if merge_group else dispatch_name(job_id)
             if named != want_name:
                 carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
+                kind = " that another workflow posts on a pull request's head" if merge_group else ""
+                why = (f"it reports {job_id} on a merge group's first attempt alone and every run that skips it "
+                       f"posts the expression's text, never a passing {job_id}" if merge_group else
+                       f"a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's tree "
+                       f"rather than a merge with the base, reports under a name of its own and never sits beside "
+                       f"the pull request's {job_id} on the branch's head, while every other run that runs the job "
+                       f"reports {job_id}")
                 problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
-                                                f"ruleset requires that another workflow posts on a pull request's "
-                                                f"head: give it `name: {want_name}`, so that it reports {job_id} on a "
-                                                f"merge group's first attempt alone and every run that skips it posts "
-                                                f"the expression's text, never a passing {job_id}"))
-            if str((job or {}).get("if", "")).strip() != MERGE_GROUP_CHECK_IF:
-                problems.append(error(WORKFLOW, f"job {job_id} carries `if: {squash(str((job or {}).get('if', '')))}`: "
-                                                f"give it `if: {MERGE_GROUP_CHECK_IF}`, the condition its name holds, "
-                                                f"so it runs on a merge group's first attempt and nowhere else"))
-            continue
-        if job_id in REQUIRED_CHECKS:
-            want_name = dispatch_name(job_id)
-            if named != want_name:
-                carried = "carries no `name:`" if named == job_id else f"carries `name: {named}`"
-                problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
-                                                f"ruleset requires: give it `name: {want_name}`, so that a "
-                                                f"workflow_dispatch run of any ref but exactly refs/heads/main, which "
-                                                f"tests that ref's tree rather than a merge with the base, reports "
-                                                f"under a name of its own and never sits beside the pull request's "
-                                                f"{job_id} on the branch's head, while every other run that runs the job "
-                                                f"reports {job_id}"))
+                                                f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
             continue
         if named in REQUIRED_CHECKS:
             problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a check main's ruleset "
@@ -2827,7 +2812,12 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                         f"must hold exactly one, named \"{REF_STEP_NAME}\", with no `if:` and `run: "
                                         f"{REF_STEP_RUN}`: it is what writes {REF_OUTPUT}, and {why_shell}"))
     for check in REQUIRED_CHECKS:
-        if check != VERDICT_JOB and check not in jobs:
+        if check in MERGE_GROUP_CHECKS and check not in jobs:
+            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset requires "
+                                            f"that another workflow posts on a pull request's head: its own check run "
+                                            f"is that check on a merge group, and the queue cannot merge a group nothing "
+                                            f"reports it on"))
+        elif check != VERDICT_JOB and check not in jobs:
             problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset "
                                             f"requires: its own check run is that check on a pull request and on a merge group, "
                                             f"and the queue cannot merge a group nothing reports it on"))
@@ -2837,6 +2827,12 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                         f"`if: {PR_TITLE_IF}`, so that it runs on a dispatch too and its check run is "
                                         f"named pr-title (dispatch), not the name expression's literal text, which "
                                         f"GitHub writes for a job it skips"))
+    for check in MERGE_GROUP_CHECKS:
+        merge_job = jobs.get(check)
+        if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_IF:
+            problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
+                                            f"give it `if: {MERGE_GROUP_CHECK_IF}`, the condition its name holds, "
+                                            f"so it runs on a merge group's first attempt and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "

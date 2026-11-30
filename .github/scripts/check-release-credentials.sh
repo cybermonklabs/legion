@@ -65,14 +65,9 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 7. A job that calls a reusable workflow (`uses:` and no `steps:`) names no secret but
-#    GITHUB_TOKEN in its text, and carries no `secrets: inherit`, which hands it every secret,
-#    unless its `uses:` is `./` and the path of a workflow on WORKFLOWS: the called workflow's jobs
-#    are what run the secret, and this check reads only those. So a names job pointed at
-#    worker-image.yaml, which runs a docker build, or a `secrets:` block added to worker_image, is
-#    refused here rather than passing unread. A call to a listed workflow carries no
-#    `secrets: inherit` either: it would hide from rule 8 which secret the call passes. The notes
-#    names workflow's job reads the term list from its own Environment, so its callers pass none.
+# 7. (A job that calls a reusable workflow and forwards it a secret, or hands it every secret with
+#    `secrets: inherit`, is refused by .github/scripts/check-workflow-secrets.py's rule 3, for every
+#    workflow; the notes names workflow's job reads the term list from its own Environment.)
 # 8. A step that starts publishing a build job's output waits for that output's private-name check.
 #    A names job is a job whose text names secrets.PRIVATE_NAME_TERMS, or a job that calls the
 #    notes names workflow (`uses: ./.github/workflows/release-notes-names.yaml`), whose job reads
@@ -140,9 +135,8 @@
 # and 6 read every job that has `steps:`; a job that calls a reusable workflow (`uses:` and no
 # steps: those names jobs, and release.yaml's worker_image) is out of their scope, since what it
 # runs is that workflow's own jobs, which this check reads when the workflow is on WORKFLOWS
-# (release-notes-names.yaml is; worker-image.yaml, which builds the worker image, is not). Rule 7
-# reads every such job. Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or
-# not.
+# (release-notes-names.yaml is; worker-image.yaml, which builds the worker image, is not). Rule 4
+# reads the job it names. Rule 5 reads every job's `if:`, steps or not.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
@@ -811,39 +805,6 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
                 f"job it reads",
             )
 
-# 7. A job that calls a reusable workflow hands a secret only to one this check reads.
-LOCAL_CALLS = {f"./{workflow}" for workflow in WORKFLOWS}
-
-
-def check_call(path: Path, name: str, job: Mapping, job_line: int) -> None:
-    uses = job.get("uses")
-    if not isinstance(uses, str):
-        return
-    if uses in LOCAL_CALLS:
-        # A listed workflow's own jobs are read, but `secrets: inherit` hands it every secret and
-        # hides from rule 8 which one the call passes: a names job called so stops counting as one.
-        if job.get("secrets") == "inherit":
-            problem(
-                path, job.lines.get("secrets", job_line),
-                f"job '{name}' calls {uses} with 'secrets: inherit', which hands it every secret "
-                f"and hides from rule 8 the one it needs; the called workflow's job reads its "
-                f"secret from its own Environment, so the call passes none",
-            )
-        return
-    named = [
-        (line, secret.group(0))
-        for _, line, text in texts_of(job, line=job_line)
-        if (secret := OTHER_SECRET.search(text))
-    ]
-    if job.get("secrets") == "inherit":
-        named.append((job.lines.get("secrets", job_line), "every secret ('secrets: inherit')"))
-    for line, secret in named:
-        problem(
-            path, line,
-            f"job '{name}' calls {uses}, a workflow this check does not read, but its text names "
-            f"{secret}; a job that calls a reusable workflow hands a secret but GITHUB_TOKEN only "
-            f"to a workflow on WORKFLOWS, called as './' and its path",
-        )
 
 # 8. A step that starts publishing a build's output waits for the names job that checks it.
 NAMES_SECRET = re.compile(
@@ -911,7 +872,6 @@ for path in WORKFLOWS:
         if not isinstance(job, Mapping):
             continue
         if not isinstance(job.get("steps"), list):
-            check_call(path, str(name), job, jobs.lines.get(name, 1))
             continue
         check_job(path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc)
 

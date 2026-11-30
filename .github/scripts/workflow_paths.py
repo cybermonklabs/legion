@@ -28,8 +28,8 @@ import yaml
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
 # from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
-# sentence "Main's ruleset requires ci-ok, pr-title and private-names"). private-names joins the
-# ruleset once its pull_request_target workflow reports it (dispatch://INFRA-6739's plan, step 6).
+# sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
+# pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks ci.yaml posts on a merge group alone, since another workflow posts each on a
 # pull request's head (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's
@@ -39,6 +39,13 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # hands no event a passing required check.
 MERGE_GROUP_CHECKS = ("private-names",)
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
+# The jobs, as (workflow path, job id), that may carry each MERGE_GROUP_CHECKS name: the workflow
+# that posts it on a pull request's head and ci.yaml's merge-group job. A job of any other workflow
+# a pull request runs that carried it would post a passing check of a required name.
+CHECK_POSTERS = {
+    "private-names": ((".github/workflows/private-names.yaml", "private-names"),
+                      (".github/workflows/ci.yaml", "private-names")),
+}
 
 
 def merge_group_check_name(check: str) -> str:

@@ -450,24 +450,6 @@ run_check "$root"
 check "exits 1, so the release workflows' calls cannot reach a workflow this check never read" \
   "$(is "$status:$(contains "$out" "^::error::$NOTES_NAMES is missing\$")" 1:true)"
 
-echo "case: a names job pointed at a workflow this check does not read, handed the term list"
-# The job has no steps, so rules 1-3 and 6 never read it; rule 7 is what sees where the list goes.
-root=$(fixture names-call-elsewhere)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/release-notes-names.yaml\n    with:\n      artifact: pi-envoy-notes\n' \
-  $'    uses: ./.github/workflows/worker-image.yaml\n    with:\n      artifact: pi-envoy-notes\n    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the call and the secret at the secret's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      PRIVATE_NAME_TERMS:'): job 'notes_names' calls ./.github/workflows/worker-image.yaml, a workflow this check does not read, but its text names secrets.PRIVATE_NAME_TERMS")"
-
-echo "case: a call to the names workflow with secrets: inherit, which hides from rule 8 which secret it passes"
-root=$(fixture names-call-inherit)
-mutate "$root/$RELEASE" $'      artifact: pi-envoy-notes\n' $'      artifact: pi-envoy-notes\n    secrets: inherit\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the call at its secrets line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    secrets: inherit'): job 'notes_names' calls ./.github/workflows/release-notes-names.yaml with 'secrets: inherit'")"
-
 echo "case: a names job uses only the allow-listed actions, through its local composite actions too"
 third_party=$'      - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n'
 root=$(fixture names-third-party)
@@ -492,23 +474,6 @@ printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: actions/dow
 mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
-
-echo "case: worker_image, which calls a workflow this check does not read, is handed a secret"
-root=$(fixture worker-image-secret)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets:\n      DEPLOY_TOKEN: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names worker_image and the secret" \
-  "$(contains "$out" "job 'worker_image' calls ./.github/workflows/worker-image.yaml, a workflow this check does not read, but its text names secrets.PRIVATE_NAME_TERMS")"
-root=$(fixture worker-image-inherit)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets: inherit\n'
-run_check "$root"
-check "secrets: inherit, which hands it every secret, is refused too" \
-  "$(is "$status:$(contains "$out" "job 'worker_image' calls .*, but its text names every secret ('secrets: inherit')")" 1:true)"
-root=$(fixture worker-image-github-token)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/worker-image.yaml\n' $'    uses: ./.github/workflows/worker-image.yaml\n    secrets:\n      TOKEN: ${{ secrets.GITHUB_TOKEN }}\n'
-run_check "$root"
-check "GITHUB_TOKEN alone, which every job holds, passes" "$(is "$status" 0)"
 
 echo "case: a step that starts publishing a build's output waits for the names job that checks it"
 # gated_fixture <name>: the green fixture with notes_names checking pi_envoy_build's output (it

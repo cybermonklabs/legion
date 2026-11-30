@@ -15,10 +15,11 @@ host, term of the deployment's own list or issue key of its projects
 The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print any secret a job
 it can change reads. On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
-branch's, so every such job of this repository holds no secret
-(.github/scripts/check-workflow-secrets.py refuses one that names any but GITHUB_TOKEN). The jobs
-that ran the check with the list there before (ci-job-lint.yaml's, docs-site.yaml's and
-ci-job-claude-envoy.yaml's private-names jobs, and both pr-title jobs) now run it public-only
+branch's, so no job a pull request can change holds a secret, and every other job reads one only
+from a GitHub Environment that admits main alone (.github/scripts/check-workflow-secrets.py
+refuses any other job that names a secret but GITHUB_TOKEN). The jobs a pull request's own
+workflow files run that check private names (ci-job-lint.yaml's, docs-site.yaml's and
+ci-job-claude-envoy.yaml's private-names jobs, and both pr-title jobs) run the check public-only
 (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
@@ -47,17 +48,23 @@ other reason (a disabled workflow, a changed policy), lets the pull request merg
 
 ## What a newer event cancels
 
-Nothing. The job reports `private-names`, which main's ruleset is to require, and a cancelled
-check run of a required name is no pass (pr-title.yaml's concurrency comment holds the
-measurement). A run here is seconds long and reads the head and the text as they are when it
-runs, so letting two finish costs a runner for those seconds. The one event family carries the
-pull request, so its number is the whole key.
+No run of this workflow cancels a run of it that is in progress: the job reports
+`private-names`, which main's ruleset is to require, and a cancelled check run of a required name
+is no pass (pr-title.yaml's concurrency comment holds the measurement). A run here is seconds
+long, so letting two finish costs a runner for those seconds. A run that has not started is
+GitHub's to drop: of the runs waiting on the group's running one it keeps the newest pending and
+cancels the one before it, which costs nothing here, since the newer run checks the head its own
+event names and the text as it now is. The one event family carries the pull request, so its
+number is the whole key.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
-The job's check run is named `private-names`, and nothing else reports that name on a pull
-request's head: ci.yaml's job of that name runs on a merge group alone, and on every other run
-GitHub skips it and its check run carries its name expression's text
+The job's check run is named `private-names`, and no other job may carry that name: rule 9 of
+.github/scripts/check-workflow-files.sh refuses every job but this one and ci.yaml's merge-group
+job that can carry it (a job of a workflow that runs only when another calls it posts its check
+under the caller job's name, so it carries none), and that check fails a pull request's ci-ok.
+ci.yaml's job of that name runs on a merge group alone, and on every other run GitHub skips it and
+its check run carries its name expression's text
 (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
@@ -71,22 +78,26 @@ job has checked.
 The same rule holds back every open pull request whose head saw none of this workflow's events
 since it merged: such a head has no `private-names` row, and a required check with no row never
 passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ruleset requires the
-name and without it right after,
-lists the open pull requests into main whose ready, same-repository head carries no
-`private-names` check run and edits each body once (an HTML comment appended, or removed where the
-body ends with it). That `edited` event runs this workflow and pr-title.yaml, not ci.yaml, so no
-suite runs again and no pull request leaves the queue; its header says what it reads and when it
-stops.
+name and without it right after, lists the open pull requests into main whose ready,
+same-repository head carries no `private-names` check run and edits each body once (an HTML
+comment appended, or removed where the body ends with it). That `edited` event runs this
+workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, so no suite runs
+again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
+branch, the one a Legion daemon tracks: a new check run there wakes or messages that issue's
+Legion roles, so it takes the check at its next push or edit instead. Its header says what it
+reads and when it stops.
 
 A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
 actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let
 a fork's author probe the list one guess at a time. The name is an expression whose condition is
 the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
-head carries no `private-names` check, which a ruleset that requires the name holds out of the
-queue. Nothing else holds a fork's pull request back: until the ruleset requires the name, a
-fork's change gets the public rules alone before it merges (its own pull-request jobs and the
-merge group's), and no term of the list is checked against it.
+head carries no `private-names` check from this workflow. Once the ruleset requires the name, a
+fork's pull request therefore waits out of the queue until its branch is taken into this
+repository, unless a job of its own workflow files carries the name, which rule 9 refuses in its
+ci-ok. Until the ruleset requires the name, a fork's change gets the public rules alone before it
+merges (its own pull-request jobs and the merge group's), and no term of the list is checked
+against it.
 
 ## What is checked when
 
@@ -105,7 +116,7 @@ and creates no deployment, so a pull request's timeline shows none. An Environme
 that does not exist yet GitHub creates on first use, with no branch policy and no secret, and the
 job then reads the repository secret of the same name while one exists. So the Environments,
 their policies and their secrets come first, and the repository secrets are deleted last, once
-main's runs read the Environment copies. dispatch://INFRA-6739's plan lists those settings.
+main's runs read the Environment copies.
 
 ## The four steps, and why the head's files are only read
 
@@ -118,5 +129,5 @@ main's runs read the Environment copies. dispatch://INFRA-6739's plan lists thos
 
 No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
 .github/scripts/check-workflow-secrets.py holds this job to that shape, step by step (its
-trusted_scanner), so a change that would run the head's code, or read the list in another job,
+trusted_gap, which names the first requirement a changed job does not meet), so a change that would run the head's code, or read the list in another job,
 is refused before it can merge.

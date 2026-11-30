@@ -206,31 +206,58 @@ trusted() {
 check "the repository holds .github/workflows/private-names.yaml" "$(is "$([ -f "$trusted_file" ] && echo yes)" yes)"
 trusted trusted-as-is
 check "the repository's private-names.yaml as it is: exits 0" "$(is "$status" 0)"
-trusted trusted-runs-candidate '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' \
-  '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
-check "the tree scan runs the head's copy of the script: exits 1" "$(is "$status" 1)"
-trusted trusted-text-candidate '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"' \
-  '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-pr-text.sh"'
-check "the text scan runs the head's copy of its script: exits 1" "$(is "$status" 1)"
-trusted trusted-head-scripts $'          path: trusted\n' $'          ref: ${{ github.event.pull_request.head.sha }}\n          path: trusted\n'
-check "the scripts' checkout takes the head: exits 1" "$(is "$status" 1)"
-trusted trusted-extra-step $'    steps:\n' $'    steps:\n      - run: bun install\n'
-check "a step of its own beside the four: exits 1" "$(is "$status" 1)"
-trusted trusted-defaults $'permissions: {}\n' $'permissions: {}\n\ndefaults:\n  run:\n    working-directory: candidate\n'
-check "a workflow default that moves every run into the head: exits 1" "$(is "$status" 1)"
-trusted trusted-persist $'          path: candidate\n          persist-credentials: false\n' $'          path: candidate\n          persist-credentials: true\n'
-check "the head's checkout keeps its credential: exits 1" "$(is "$status" 1)"
-trusted trusted-no-environment $'    environment:\n      name: private-names\n      deployment: false\n' ''
-check "no Environment: exits 1" "$(is "$status" 1)"
-trusted trusted-push-too $'  pull_request_target:\n' $'  push:\n  pull_request_target:\n'
-check "a second trigger: exits 1" "$(is "$status" 1)"
-trusted trusted-deploy-key $'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n' \
-  $'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n          KEY: ${{ secrets.DEPLOY_KEY }}\n'
-check "the job reads DEPLOY_KEY too: exits 1" "$(is "$status" 1)"
-trusted trusted-write $'      pull-requests: read\n' $'      pull-requests: write\n'
-check "a write scope: exits 1" "$(is "$status" 1)"
-trusted trusted-forks $'    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id\n' ''
-check "no if: that keeps a fork's pull request out: exits 1" "$(is "$status" 1)"
+# refuses <label> <the reason, a regex> <old> <new>: one change of private-names.yaml, which the
+# check refuses naming that reason as the job's first unmet requirement.
+n=0
+refuses() {
+  n=$((n + 1))
+  trusted "trusted-$n" "$3" "$4"
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: says why" "$(contains "$out" "job private-names: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but $2")"
+}
+tree_env=$'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n'
+text_env=$'          GH_TOKEN: ${{ github.token }}\n'
+refuses "the tree scan runs the head's copy of the script" "step 3, the scan of candidate/ run " \
+  '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
+refuses "the text scan runs the head's copy of its script" "step 4, the check of the pull request.s text run " \
+  '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-pr-text.sh"'
+refuses "the scripts' checkout takes the head" "step 1, the checkout of main.s commit at trusted/ carries another with:" \
+  $'          path: trusted\n' $'          ref: ${{ github.event.pull_request.head.sha }}\n          path: trusted\n'
+refuses "the scripts' checkout carries a key of its own" "step 1, the checkout of main.s commit at trusted/ carries env, which" \
+  $'          path: trusted\n' $'          path: trusted\n        env:\n          BASH_ENV: x\n'
+refuses "the head's checkout keeps its credential" "step 2, the checkout of the head at candidate/ carries another with:" \
+  $'          path: candidate\n          persist-credentials: false\n' $'          path: candidate\n          persist-credentials: true\n'
+refuses "a step of its own beside the four" "it does not run exactly its 4 steps" $'    steps:\n' $'    steps:\n      - run: bun install\n'
+refuses "the tree scan's working-directory" "step 3, the scan of candidate/ carries working-directory, which" \
+  "$tree_env" "$tree_env"$'        working-directory: candidate\n'
+refuses "the text check's shell" "step 4, the check of the pull request.s text carries shell, which" \
+  $'        if: ${{ !cancelled() }}\n' $'        if: ${{ !cancelled() }}\n        shell: sh\n'
+refuses "BASH_ENV in the tree scan's env" "step 3, the scan of candidate/ carries another env:" \
+  "$tree_env" "$tree_env"$'          BASH_ENV: candidate/x\n'
+refuses "BASH_ENV in the text check's env" "step 4, the check of the pull request.s text carries another env:" \
+  "$text_env" "$text_env"$'          BASH_ENV: candidate/x\n'
+refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
+  $'      JOB_TIMEOUT_MINUTES: 10' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 10'
+refuses "job defaults" "the job carries defaults, which can change what its steps run" \
+  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    defaults:\n      run:\n        working-directory: candidate\n'
+refuses "a job container" "the job carries container, which can change what its steps run" \
+  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    container: node:24\n'
+refuses "a runner of its own" "it runs on self-hosted, not a GitHub-hosted runner" \
+  $'    runs-on: ubuntu-24.04\n' $'    runs-on: self-hosted\n'
+refuses "the workflow's permissions" "its workflow.s permissions are not {}" $'permissions: {}\n' $'permissions:\n  contents: read\n'
+refuses "a workflow default that moves every run into the head" "its workflow carries defaults, which can change" \
+  $'permissions: {}\n' $'permissions: {}\n\ndefaults:\n  run:\n    working-directory: candidate\n'
+refuses "no Environment" "its environment is not private-names" $'    environment:\n      name: private-names\n      deployment: false\n' ''
+refuses "another Environment" "its environment is not private-names" $'      name: private-names\n' $'      name: release\n'
+refuses "a second trigger" "its workflow runs on pull_request_target, push, not on pull_request_target alone" \
+  $'  pull_request_target:\n' $'  push:\n  pull_request_target:\n'
+refuses "a write scope" "its permissions are not contents, issues and pull-requests read alone" \
+  $'      pull-requests: read\n' $'      pull-requests: write\n'
+refuses "no if: that keeps a fork's pull request out" "its if: is not " \
+  $'    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id\n' ''
+trusted trusted-deploy-key "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
+check "the job reads DEPLOY_KEY too: exits 1, as any pull request's job reading it does" \
+  "$(is "$status:$(contains "$out" 'names stored secret DEPLOY_KEY, PRIVATE_NAME_TERMS, but pull_request_target can start it')" 1:true)"
 root=$(fixture trusted-elsewhere)
 status=missing
 if [ -f "$trusted_file" ]; then

@@ -141,7 +141,7 @@
 #      since a pull request's head gets the check from .github/workflows/private-names.yaml and
 #      nothing else may post it there; a
 #      ci-ok job — the verdict, whose own
-#      check run is the other check that ruleset requires — that is missing, that CI_OK_EXEMPT
+#      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
 #      that list ends after a verdict that says nothing about it; and a job of the file that is

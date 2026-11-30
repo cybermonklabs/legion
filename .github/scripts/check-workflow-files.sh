@@ -81,7 +81,12 @@
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
 #      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF,
 #      `.github/workflows/ci.yaml#private-names`) is held to its own `if:` but sets no condition for the other jobs of its
-#      file, since such a check holds no pull request out of the queue. And a workflow
+#      file, since such a check holds no pull request out of the queue. A job that can carry such a
+#      check's name, plainly or as a literal of its name expression, is refused unless it is one
+#      workflow_paths.CHECK_POSTERS names (for private-names, private-names.yaml's job and
+#      ci.yaml's merge-group job) or its workflow runs only when another calls it, whose check runs
+#      carry the caller job's name in front: any other job a pull request runs, if: or none, would
+#      post a passing check of that name. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.
 #      .github/workflows/large-pr-lanes.yaml is the file this was written for, where a `lead` that
@@ -137,8 +142,8 @@ from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
-from workflow_paths import (MERGE_GROUP_CHECK_IF, REQUIRED_CHECKS, mapping_get, one_line, repeated_keys,
-                            scalar)
+from workflow_paths import (CHECK_POSTERS, MERGE_GROUP_CHECK_IF, REQUIRED_CHECKS, events, mapping_get, one_line,
+                            repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -355,7 +360,7 @@ def unquote(literal: str) -> str:
     return literal.replace("''", "'")
 
 
-def check_one_condition(path: Path, jobs: dict) -> None:
+def check_one_condition(path: Path, jobs: dict, called_only: bool = False) -> None:
     """Rule 9, which the header says in full. Every job is read: its name is its `name:`, or its job
     id where it has none, as GitHub names it; a plain name that is a required check, or an
     expression any literal of which is one, selects the job. The first selected job's own `if:`
@@ -369,6 +374,16 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         own = condition_text(job.get("if", ""))
         name = str(job.get("name", job_id)).strip()
         given = "its `name:`" if "name" in job else "its job id, which GitHub names a job by when it has no `name:`"
+        carried = {unquote(q) for q in QUOTED_LITERAL.findall(name)} if "${{" in name else {name}
+        # A job of a workflow that runs only when another calls it posts `<caller job> / <name>`, so
+        # it carries no check of a required name.
+        for check in sorted(carried & set(CHECK_POSTERS)) if not called_only else ():
+            posters = CHECK_POSTERS[check]
+            if (path.as_posix(), str(job_id)) not in posters:
+                allowed = " and ".join(f"{file}'s job {poster}" for file, poster in posters)
+                problem(path, f"{path}: job '{job_id}' can carry the name {check}, which only {allowed} may "
+                              f"post: a job of any other workflow a pull request runs would post a passing "
+                              f"check of that name, which main's ruleset requires." + limits(path))
         if "${{" not in name:
             if name in REQUIRED_CHECKS and own:
                 problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
@@ -764,7 +779,7 @@ for path in targets:
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if isinstance(jobs, dict):
         check_call_permissions(path, document, jobs)
-        check_one_condition(path, jobs)
+        check_one_condition(path, jobs, set(map(str, events(document))) == {"workflow_call"})
 
 # Rule 10's last refusal, once: the action every such job keeps its reports with.
 if census.jobs:
