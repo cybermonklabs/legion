@@ -460,6 +460,14 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 			Nodes: []Target{{Kind: BlockNodeKind, ID: "CORE-1/spec#r1"}}})
 		return err
 	})
+	record("QueueHeadIssueChildren", "QueueHeadIssueChildren of CORE-1", func() error {
+		batch := &pgx.Batch{}
+		QueueHeadIssueChildren(batch, who, "CORE-1", func([]HeadChild) {})
+		for _, queued := range batch.QueuedQueries {
+			recorder.statements = append(recorder.statements, queued.SQL)
+		}
+		return database.Pool.SendBatch(ctx, batch).Close()
+	})
 	record("TargetNames", "TargetNames of every kind at once", func() error {
 		_, err := TargetNames(ctx, recorder, who, everyKind, "")
 		return err
