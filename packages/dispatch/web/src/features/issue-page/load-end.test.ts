@@ -97,6 +97,11 @@ function pendingLoad(longTasks: boolean) {
         for (const drop of drops) drop();
       };
     },
+    /** Writes `count` queries' answers in one task, each one a query the cache adds and then
+     *  updates (`setQueryData`), as a read's answer fans out into the queries of its records. */
+    writeAnswers(count: number) {
+      for (let at = 0; at < count; at += 1) client.setQueryData(["answer", at], at);
+    },
   };
 }
 
@@ -237,18 +242,17 @@ test("a timer that runs before the page's clock reads the end waits on and still
     startedOnce(f);
   }));
 
-// A view's rows going off the page drop thousands of the queries' observers in one task, and the
-// cache tells its listeners of each one (`observerRemoved`): the wait reads whether a query
-// fetches once for that task, not once for each observer.
-test("rows dropping their observers in one task have the queries read once, not once each", () =>
+// The cache tells its listeners of each change of a query, and many come in one task: a read's
+// answer fans out into the queries of its records. The wait reads whether a query fetches once
+// for that task, not once for each change.
+test("many changes of the queries in one task have the queries read once, not once each", () =>
   onLoad(async (f) => {
     f.rowsDrawn();
     f.fontsLoaded();
     const answer = f.fetch();
-    const dropAll = f.rowObservers(200);
     await settle();
     const before = f.reads();
-    dropAll();
+    f.writeAnswers(200);
     await settle();
     expect(f.reads() - before).toBe(1);
     await answer();
@@ -256,6 +260,28 @@ test("rows dropping their observers in one task have the queries read once, not 
     neverStarted(f);
     await tick(10);
     startedOnce(f);
+  }));
+
+// A view's rows going off the page drop thousands of the queries' observers in one task (1,942 in
+// the leave of a press on Spec at 390 px), and the cache tells its listeners of each one
+// (`observerRemoved`). No observer added or dropped changes whether a query fetches, so none runs
+// the wait's check; a fetch that starts or ends still runs it.
+test("the observers rows add and drop run no check, and a fetch that starts or ends still does", () =>
+  onLoad(async (f) => {
+    f.rowsDrawn();
+    f.fontsLoaded();
+    const dropAll = f.rowObservers(1_942);
+    await settle();
+    const before = f.reads();
+    dropAll();
+    await settle();
+    expect(f.reads() - before).toBe(0);
+    const answer = f.fetch();
+    await settle();
+    expect(f.reads() - before).toBe(1);
+    await answer();
+    await settle();
+    expect(f.reads() - before).toBe(2);
   }));
 
 // The quiet second starts at the last answer, read in the task that brings it, however many
