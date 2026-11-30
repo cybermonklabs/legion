@@ -138,8 +138,8 @@ export function MentionField({
   readonly held?: boolean;
   /** A one-line field that grows with what is typed, as a reply's does. */
   readonly inline?: boolean;
-  /** The issue this box writes on, where it has one: the picker offers that issue's people. A
-   *  box with none offers everyone who has signed in (`DISPATCH_WRITING_BOXES`'s `issueRows`). */
+  /** The issue provides collaborators and the project for bare issue numbers.
+   *  Every box can find a person who has signed in. */
   readonly issueKey?: string;
   /** The field's accessible name, shown above it unless `labelHidden`. */
   readonly label: string;

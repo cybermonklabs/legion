@@ -1,8 +1,4 @@
-import {
-  type DispatchWriting,
-  type DispatchWritingBox,
-  dispatchWritingBox,
-} from "@legion/contracts";
+import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
@@ -72,9 +68,8 @@ import {
  * the list gains with no way to drive it fails a row of its own and a driver for a box the list
  * no longer holds fails every row. In each box the three doors open over the same rows in each
  * door's own order, the words of a list with no rows are the same, and Enter takes the
- * highlighted row and the pick lands at the caret with the words after it untouched. Which
- * people a box lists is the one thing its own row decides (`issueRows`), and each box is held to
- * its row's answer.
+ * highlighted row and the pick lands at the caret with the words after it untouched.
+ * Each box can find a person outside the issue.
  *
  * The check that delivery is unchanged is held in the same rows: each box whose write delivers is
  * sent through its own send control, which its driver hands to `expectRow`, and the fake Envoy
@@ -108,7 +103,7 @@ async function expectRow(
   send?: SendBox
 ): Promise<void> {
   await expectDescription(page, field, box, write);
-  await expectIssueRows(field, dispatchWritingBox(box, write).issueRows);
+  await expectIssueRows(field);
   await expectDeliveryClaim(field, box, write, send);
 }
 
@@ -269,8 +264,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
       // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws.
       await expectRow(page, field, "ask-answer", "ask-answer");
-      // The `ask-back` row's own people, which the same field draws under that write.
-      await expectIssueRows(field, dispatchWritingBox("ask-answer", "ask-back").issueRows);
+      await expectIssueRows(field);
       // And that row's `delivers`, which no state of the field draws, is driven instead: a
       // question back with a party picked in it is a comment on the ask, so the party is told,
       // and the fake listener takes one frame for it carrying the body the reader wrote.

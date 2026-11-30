@@ -60,8 +60,7 @@ export interface RefPickerOptions {
   readonly caret: number;
   /** A new comment that delivers can pick only parties the server can route. */
   readonly delivers?: boolean;
-  /** The issue the box writes on, when it has one: its collaborators are the people this box
-   *  offers. A box with none offers everyone who has signed in. */
+  /** The issue supplies its collaborators, before people outside the issue. */
   readonly issueKey?: string;
   /** The project whose components the picker offers; taken from the issue's key when the box
    *  names an issue and no project of its own. */
@@ -72,9 +71,7 @@ export interface RefPickerOptions {
    *  ProseMirror document, whose links are marks, so its text holds no address a door could
    *  stand in and a party's pick is its mention wherever the caret is. */
   readonly links?: RefPickerLinks;
-  /** The words the picker draws (`RefPickerWords`): the hook puts its headings on the groups,
-   *  and says its instruction, the line under an opened row with no parts and a role's state
-   *  in them. A host with none draws the picker's own (`REF_PICKER_DEFAULT_WORDS`). */
+  /** Words to use for row kinds, notices and controls. Hosts otherwise use the defaults. */
   readonly words?: RefPickerWords;
 }
 
@@ -91,10 +88,9 @@ export interface RefPicker {
   readonly state: RefPickerState;
   /** Why a meaning search was refused, while the keyword rows stay available. */
   readonly searchFailure?: string;
-  /** Earlier rows may still be visible, but cannot replace the current draft. */
-  readonly selectionPending?: boolean;
-  /** What the live registry read behind the agent and role rows is, so the reader is never
-   *  left reading a missing Agents group as an absence. */
+  /** Search is pending and no current row can be picked. Held rows may still be visible. */
+  readonly selectionPending: boolean;
+  /** Whether the lookup of live agents and roles finished. */
   readonly parties: RefPickerParties;
   /** The one instruction row, while the query is too short for the search route to answer. */
   readonly instruction: string | undefined;

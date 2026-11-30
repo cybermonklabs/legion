@@ -294,7 +294,7 @@ async function expectDoors(field: Locator): Promise<void> {
 }
 
 /** Both issue and project boxes can find a person outside the issue. */
-export async function expectIssueRows(field: Locator, _issueRows: boolean): Promise<void> {
+export async function expectIssueRows(field: Locator): Promise<void> {
   const list = await openRefPicker(field, `@${OFF_ISSUE_PERSON}`);
   await expect(
     list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON })

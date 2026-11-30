@@ -30,7 +30,7 @@ import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../r
 import {
   insertionText,
   isCompositionKey,
-  REF_PICKER_KIND_NAMES,
+  REF_PICKER_DEFAULT_WORDS,
   REF_PICKER_TRIGGERS,
   type RefPickerDoor,
   type RefPickerRow,
@@ -42,10 +42,10 @@ import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
  * The three reference doors in an agent's live composer: `[[`, `@` and `#`, drawing the one
  * picker every other box draws (`features/refs/useRefPicker.ts`) over every kind it reaches,
  * beside the `/` that lists the session's own commands. The four are triggers of one input:
- * assistant-ui owns the detection, the highlight and the keyboard, so Enter takes the highlighted
- * row while a list is open and sends the message while none is, and a pick replaces the trigger
- * the reader typed with the row's text. A row that holds parts - a node's blocks, an agent's
- * documents - carries the control every other box draws for them (`RefPartsControl`);
+ * assistant-ui detects the trigger and navigates its rows. Enter picks a current row.
+ * While a new search is pending with no selectable row, Enter sends the draft and Tab
+ * keeps focus in the input. A pick replaces the query with the row's text. Rows that hold
+ * blocks or agent documents use the same parts control as other boxes (`RefPartsControl`).
  * ArrowRight opens the highlighted row's and ArrowLeft closes them again, two keys assistant-ui
  * leaves to the input: the composer hands them here first (`ReferenceKeys`).
  *
@@ -176,7 +176,7 @@ function RefRow({
           )}
         </span>
         <RefPartsControl picker={picker} row={row} />
-        <span className="sr-only"> {REF_PICKER_KIND_NAMES[row.kind]}</span>
+        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
       </div>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
