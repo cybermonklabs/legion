@@ -113,7 +113,7 @@ import { treeRead } from "./tree-read";
 const NOTHING = (): void => {};
 
 /** The rows of this body whose words a press puts the caret in: each statement, and each row an
- *  address keeps that takes a caret (`OtherRow`), as a statement takes one (R8). */
+ *  address keeps that takes a caret (`OtherRow`), as a statement takes one. */
 const PRESSED_ROWS = "[data-spec-statement], [data-spec-other][data-editable]";
 
 /**
@@ -695,6 +695,7 @@ export function SpecFilterBody({
       ...(report?.row === node.id ? { report: report.line } : {}),
       rowKey,
       tabStop: tabStop === node.id,
+      wordsPress: wordsPressRow === node.id,
     };
   };
   const drawnBody = (
@@ -793,6 +794,9 @@ export function SpecFilterBody({
             window.setTimeout(() => {
               if (!item.contains(document.activeElement) || !item.contains(words)) return;
               reportHere("");
+              // A code block or a table the press focused leaves the page as the editor's stage
+              // draws: the row takes the focus, which the editing holds (`holdsRowsFocus`).
+              item.focus({ preventScroll: true });
               edit(rowKey, node, at);
             }, 0);
             return;
@@ -878,7 +882,6 @@ export function SpecFilterBody({
                 key={statement.node.id}
                 marked={marked}
                 statement={statement}
-                wordsPress={wordsPressRow === statement.node.id}
               />
             )}
             group={group}
@@ -1457,6 +1460,8 @@ interface SpecRowProps {
   report?: string;
   rowKey: string | undefined;
   tabStop: boolean;
+  /** Whether a press on the row's words gives it focus without placing it. */
+  wordsPress: boolean;
 }
 
 /**
@@ -1486,8 +1491,6 @@ function Statement({
   decision: SpecDecision | undefined;
   /** Whether the reads its mark comes from hold an answer. */
   marked: boolean;
-  /** Whether a press on the statement's words gives it focus without placing it. */
-  wordsPress: boolean;
   statement: SpecStatement;
 }): ReactNode {
   const node = statement.node;
@@ -1633,7 +1636,8 @@ function verificationPath(node: Pick<TreeNode, "reference">): string | undefined
 /** A row the filter kept that is no statement: a node an address named, which outranks the
  *  filter (R20). It is drawn by its kind and its words in the statements' column, with no mark
  *  and no decision beside it. Its words are whole, with the focus or without it, and their links
- *  stay out of the tab order. A key with nowhere to go says so under its words, as on a statement. */
+ *  stay out of the tab order. A key with nowhere to go says so under its words, and a press on
+ *  them gives it the focus without placing it, as on a statement. */
 function OtherRow({
   editable,
   editing,
@@ -1643,11 +1647,12 @@ function OtherRow({
   report,
   rowKey,
   tabStop,
+  wordsPress,
 }: SpecRowProps & { node: TreeNode }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
-  const press = useOnScreenUnderHeads(row, focused, editing === undefined);
+  const press = useOnScreenUnderHeads(row, focused, editing === undefined && !wordsPress);
   useOutOfTabOrder(words, editing === undefined);
   return (
     <div

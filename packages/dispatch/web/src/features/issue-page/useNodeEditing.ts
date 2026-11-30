@@ -942,6 +942,8 @@ export function useNodeEditing({
         if (at === undefined || row === null || rowKey === undefined || id === undefined) return;
         window.setTimeout(() => {
           if (row.contains(document.activeElement) && row.contains(words)) {
+            // A code block or a table the press focused leaves the page as the stage draws.
+            row.focus({ preventScroll: true });
             pressReads.current.edit(rowKey, { id }, at);
           }
         }, 0);
