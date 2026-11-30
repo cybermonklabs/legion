@@ -2885,8 +2885,12 @@ Each daemon serves one project, so a credential of it reads that project's state
 Three credentials are admitted:
 
 - the operator's bearer, the value of `operator_token_file`, which `legion state` and `legion controller start` present (`legion state --operator-token-file <file>`, else the `operator_token_file` of the `legion.yaml` it reads);
+
 - the read-only bearer of `state_token_file`, which Dispatch's whole read presents and which opens no other route;
-- the secret a registration of the daemon issued, as the bearer, with the claim it was issued for in the `Legion-Claim` header: a role's own claim token, or the project's controller token for the controller. The `legion` tool's `read_state` and `read_record` present the session's own; a secret a later registration replaced is refused.
+
+- the secret a registration of the daemon issued, as the bearer, with the claim it was issued for in the `Legion-Claim` header:
+  a role's own claim token, or the project's controller token for the controller.
+  The `legion` tool's `read_state` and `read_record` present the session's own; a secret a later registration replaced is refused.
 
 A caller's address and the contract it states still choose the shape it is served, never whether it is served.
 
@@ -2898,9 +2902,11 @@ Roll it out in this order:
    Make one long random string per project (`openssl rand -hex 32`), never the operator's, and keep it in Secret Manager.
    Mount it into that project's daemon pod and name the file as `state_token_file` in its `legion.yaml`.
    A daemon of an earlier release refuses the unknown key, so write the key with the daemon release (step 3), and mount the file first.
+
 2. **The Dispatch release, with `legionStateTokens`.**
    The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
    A daemon of an earlier release ignores the header, so this release reads it as before.
+
 3. **The daemon release.**
    It refuses a state read without a credential from its first request.
    Its contract number is one above the release before, so every role running an earlier plugin is relaunched onto this one's (an Oh My Pi role through the stale-plugin lane, a Claude Code role at its pod's update round); until then, that role's `read_state` and `read_record` answer the 403.
