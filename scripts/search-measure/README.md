@@ -147,7 +147,11 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
 
 The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judgments-<model>-<prompt-hash>.jsonl` for each judge.
 `run` saves answers to the local path given by `--out`.
-`score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
+`score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue.
+`production` also saves its runs there.
+`gate` and its dry run validate all runs they will score, then upload each input file before grading or scoring.
+The gate uses the saved run's label for the artifact name and writes a new version for each upload.
+It does not upload any runs if an input run has missing queries or an invalid final request status.
 The set's issue also holds `baseline-answers.jsonl.gz`.
 
 Each saved run and each baseline mode must have one answer line per query in the scored set.
@@ -163,6 +167,12 @@ Each measure line gives the failed-query count for its group.
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
+The class minimum is 20 held-out agent queries in the set version, even if fewer have a paired nDCG@10.
+The report and record show both the class size and the number of scored pairs.
+
+`gate` and `outcome` print the fallback count and judge agreement for each side in each mode.
+Agreement gives the number of opened or named items graded 2 or 3, out of the number graded.
+The gate stores these counts with the whole-change and step comparisons.
 
 The judge records a `content_filter` response as a refusal and never asks the same model and prompt for that pair again.
 A refusal counts as grade 0 in the ranking and the pool.

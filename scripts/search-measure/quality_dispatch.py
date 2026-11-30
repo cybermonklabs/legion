@@ -25,27 +25,35 @@ class SetArtifacts:
         artifacts = self.client.get(self.path)
         self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
         self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
-        self.versions = {
-            row["slug"]: max(row["versions"], key=lambda version: version["number"])
+        self._histories = {
+            row["slug"]: sorted(row["versions"], key=lambda version: version["number"])
             for row in artifacts if row["kind"] == "file" and row.get("versions")
         }
+        self.versions = {slug: versions[-1] for slug, versions in self._histories.items()}
         self._downloads = {}
 
-    def _download(self, slug):
-        if slug not in self._downloads:
-            version = self.versions[slug]["number"]
-            self._downloads[slug] = self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{version}")
-        return self._downloads[slug]
+    def file_versions(self, name):
+        """Return the listed versions of a file in oldest-first order."""
+        return self._histories.get(self.files.get(name), ())
 
-    def read_file(self, slug):
-        """Read the newest listed version of a required file."""
+    def _download(self, slug, version=None):
+        if version is None:
+            version = self.versions[slug]["number"]
+        key = slug, version
+        if key not in self._downloads:
+            self._downloads[key] = self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{version}")
+        return self._downloads[key]
+
+    def read_file(self, slug, version=None):
+        """Read a listed file, using its newest version unless specified."""
         if slug not in self.versions:
             raise SetRefused(f"{self.issue}: no {slug} file")
-        return self._download(slug)
+        return self._download(slug, version)
 
     def file_token(self, name):
         """Return the token an upload must replace, if the file exists."""
-        return self.versions.get(self.files.get(name), {}).get("token")
+        versions = self.file_versions(name)
+        return versions[-1].get("token") if versions else None
 
     def read_document(self, name):
         if name not in self.documents:
@@ -56,7 +64,7 @@ class SetArtifacts:
         slug = self.files.get(name)
         if slug not in self.versions:
             return b"", None
-        return self._download(slug), self.versions[slug].get("token")
+        return self._download(slug), self.file_token(name)
 
     def _newest_frozen(self, min_version):
         candidates = []
@@ -154,6 +162,12 @@ def read_seeded_items(path):
     return items
 
 
+def item_owner(key, lookup):
+    """An issue owns itself. Resolve every other item's owner through lookup."""
+    kind, _, identifier = key.partition(":")
+    return identifier if kind == "issue" else lookup(key)
+
+
 @dataclass(frozen=True)
 class ItemMetadata:
     owner: str | None
@@ -177,8 +191,9 @@ class ItemReads:
         self.owner_unknown = set()
 
     def owner(self, key):
-        if key.startswith("issue:"):
-            return key.split(":", 1)[1]
+        return item_owner(key, self._read_owner)
+
+    def _read_owner(self, key):
         owner = self.metadata(key).owner
         if owner is None:
             self.owner_unknown.add(key)

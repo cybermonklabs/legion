@@ -123,6 +123,21 @@ class OutcomeTest(unittest.TestCase):
         self.assertIn(f"{BAR} first later full-search result: 2", keywords)
         self.assertIn(f"Judge {SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", keywords)
 
+    def test_outcome_prints_fallbacks_and_agreement_for_each_side_and_mode(self):
+        self.rows[3] = {**self.rows[3], "named": [GOOD, BAD[0]], "pool": {GOOD: 2, BAD[0]: 1}}
+        self.set_file.write_bytes(data(*self.rows, meta=self.meta))
+        baseline = [{**row, "degraded": "meaning unavailable"} if row["mode"] == "full_rerun" else row
+                    for row in self.base_rows]
+        write_rows(self.baseline, *baseline)
+        later = [{**line, "requests": [request(degraded="meaning unavailable")]} if line["id"] in self.abc[:2]
+                 else line for line in self.clean]
+        full, keywords = self.outcome(later).split("Mode: keywords_only")
+        for block, counts in ((full, (1, 2)), (keywords, (0, 0))):
+            for side, count in zip(("baseline", "later"), counts, strict=True):
+                self.assertIn(f"{side}: degraded {count}\n", block)
+                self.assertIn(f"{side} opened items graded 2 or 3: 3 of 4 graded", block)
+                self.assertIn(f"{side} named items graded 2 or 3: 9 of 10 graded", block)
+
     def test_outcome_refuses_a_later_run_with_missing_queries(self):
         missing = {"A02", "C01"}
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1},
@@ -137,9 +152,7 @@ class OutcomeTest(unittest.TestCase):
             self.assertRegex(err, rf"\b{qid}\b")
 
     def test_a_later_query_that_failed_on_both_tries_is_named_with_its_error_and_counted(self):
-        # SC2 and SC4 of INFRA-6680's spec v11 and cs-production of its Verification v10: a later
-        # search that answered 503 on both tries is scored as an empty answer, named with the error
-        # production gave, and the number of such queries is printed beside each measure.
+        # A final HTTP 503 is scored as a miss and reported with both attempts and the count.
         failed = [answer("A02", requests=[request(503), request(503)]) if line["id"] == "A02" else line
                   for line in self.clean]
         full, _ = self.outcome(failed).split("Mode: keywords_only")
@@ -162,6 +175,26 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(self.client.paths.count("/api/v1/issues/ACME-1"), 1)
         self.assertEqual(self.client.paths.count("/api/v1/artifacts/parcel-late"), 1)
         self.assertEqual(excluded, self.outcome(modified))
+        self.assertEqual(self.client.paths.count("/api/v1/artifacts/parcel-late"), 1)
+
+    def test_date_scan_uses_the_same_owner_hint_as_scoring_to_reach_rank_eleven(self):
+        tree_doc = "doc:parcel-tree"
+        fillers = [f"issue:ACME-{n}" for n in range(10, 18)]
+        self.rows[1]["pool"].update(dict.fromkeys(fillers, 0))
+        self.set_file.write_bytes(data(*self.rows, meta=self.meta))
+        self.client.routes.update({f"/api/v1/issues/{key.split(':')[1]}": {"created_at": CUT} for key in fillers})
+        self.client.routes["/api/v1/artifacts/parcel-tree"] = {"created_at": CUT}
+        # Only the baseline gives this document's owner. The later ranking has an
+        # ownerless hit for the same document, followed by nine old items and one late item.
+        before = [{**row, "results": [*row["results"], (tree_doc, "ACME-72")]}
+                  if row["id"] == "A02" and row["mode"] == "full" else row for row in self.base_rows]
+        write_rows(self.baseline, *before)
+        clean = self.outcome(self.clean)
+        modified = [answer("A02", tree_doc, GOOD, *fillers, LATE) if line["id"] == "A02" else line
+                    for line in self.clean]
+        out = self.outcome(modified)
+        self.assertEqual(out, clean.replace("removed from later answers: 0", "removed from later answers: 1"))
+        self.assertNotIn("/api/v1/artifacts/parcel-tree", self.client.paths)
         self.assertEqual(self.client.paths.count("/api/v1/artifacts/parcel-late"), 1)
 
     def test_post_cut_filter_does_not_remove_a_baseline_hit(self):

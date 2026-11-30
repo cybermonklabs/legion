@@ -162,7 +162,7 @@ class ScoreTest(unittest.TestCase):
             score_runs(query_set, {"a": a, "b": b}, "judge", judgments(query_set))
         self.assertEqual(str(refusal.exception), "Ungraded items (2):\nQ1 issue:ACME-2\nQ2 issue:ACME-3")
 
-    def test_tree_and_explicit_items_removed_from_rankings_and_pools(self):
+    def test_tree_items_removed_from_rankings_and_pools(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         seeds = directory / "items.jsonl"
         seeds.write_text(json.dumps({"item": f"doc:{POOLED}", "kind": "document", "id": POOLED,
@@ -180,7 +180,7 @@ class ScoreTest(unittest.TestCase):
                                                                    f"doc:{POOLED}": 3, "issue:ACME-9": 3})])
         a = run(answer("Q1", "issue:ACME-1"))
         grade_map = judgments(query_set)
-        # After dropping the explicit rank-one and pooled grades 3, 3/3 = 1.
+        # After dropping hits and pooled items from excluded owners, the score is 3/3.
         # If the unreturned seeded item stays, the ideal is 7 + 3/log2(3), so 3/ideal is ~.337.
         for key in ("issue:ACME-40", "issue:ACME-42", "issue:ACME-9", f"doc:{DOC}"):
             with self.subTest(key=key):
@@ -188,11 +188,11 @@ class ScoreTest(unittest.TestCase):
                 if key == f"doc:{DOC}":
                     first["results"][0]["owner"] = "ACME-42"
                 scored = score_runs(query_set, {"a": a, "b": run(first)}, "judge", grade_map,
-                                    removed_owners=excluded, remove_items={"issue:ACME-9"}, owner_of=items.owner)
+                                    removed_owners=excluded | {"ACME-9"}, owner_of=items.owner)
                 self.assertEqual(scored["a"].per_query, scored["b"].per_query)
                 self.assertEqual(scored["b"].per_query["Q1"]["nDCG@10"], 1.0)
                 self.assertEqual(scored["b"].per_query["Q1"]["nDCG@10 (stored)"], 1.0)
-        without_tree = score_runs(query_set, {"a": a}, "judge", grade_map, remove_items={"issue:ACME-9"})["a"]
+        without_tree = score_runs(query_set, {"a": a}, "judge", grade_map, removed_owners={"ACME-9"})["a"]
         self.assertAlmostEqual(without_tree.per_query["Q1"]["nDCG@10"], .337351973)
         self.assertEqual(client.paths.count(f"/api/v1/artifacts/{POOLED}"), 1)
 
@@ -200,10 +200,22 @@ class ScoreTest(unittest.TestCase):
         query_set = QuerySet({"version": 1}, [query("Q1", pool={})])
         line = answer("Q1", *(f"issue:ACME-{n}" for n in range(1, 12)))
         grades = {("Q1", f"issue:ACME-{n}"): 0 for n in range(1, 11)} | {("Q1", "issue:ACME-11"): 2}
-        side = score_runs(query_set, {"r": run(line)}, "judge", grades, remove_items={"issue:ACME-1"})["r"]
+        side = score_runs(query_set, {"r": run(line)}, "judge", grades, removed_owners={"ACME-1"})["r"]
         # Rank 11 becomes rank 10, so the sole relevant result gives MRR 1/10.
         self.assertEqual(side.first_relevant_rank, {"Q1": 10})
         self.assertEqual(side.per_query["Q1"]["MRR@10"], .1)
+
+    def test_run_removals_only_filter_the_named_run_and_refuse_a_list(self):
+        excluded = "issue:ACME-9"
+        query_set = QuerySet({"version": 1}, [query("Q1", pool={"issue:ACME-1": 2, excluded: 3})])
+        same = run(answer("Q1", excluded, "issue:ACME-1"))
+        runs = {"baseline": same, "later": same}
+        side = score_runs(query_set, runs, "judge", judgments(query_set), run_removals={"later": {excluded}})
+        self.assertEqual(side["baseline"].per_query["Q1"]["nDCG@10"], 1.0)
+        self.assertAlmostEqual(side["later"].per_query["Q1"]["nDCG@10"], .337351973)
+        self.assertAlmostEqual(side["later"].per_query["Q1"]["nDCG@10 (stored)"], .337351973)
+        with self.assertRaisesRegex(TypeError, "run_removals must map run labels"):
+            score_runs(query_set, runs, "judge", judgments(query_set), run_removals=[excluded])
 
 
 class FixtureReads:

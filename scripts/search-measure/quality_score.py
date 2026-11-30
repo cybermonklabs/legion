@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import islice
 
+from quality_dispatch import item_owner
 from quality_run import standing_request
 from quality_set import CLASSES, item_key
 
@@ -14,6 +15,7 @@ TOP = 10
 GAINS = (0, 1, 3, 7)
 MEASURES = ("success@1", "success@3", "success@10", "MRR@10", "nDCG@10", "nDCG@10 (stored)")
 HALVES = (("held-out", True), ("tuning", False), ("whole", None))
+BOOTSTRAP_RESAMPLES = 2000
 
 
 class ScoreRefused(ValueError):
@@ -80,6 +82,12 @@ def format_failed_counts(counts):
     return ", ".join(f"{label + ' ' if label else ''}failed {count}" for label, count in counts)
 
 
+def print_run_details(label, degraded, agreement):
+    print(f"  {label}: degraded {degraded}")
+    for field, (relevant, total) in agreement.items():
+        print(f"  {label} {field} items graded 2 or 3: {relevant} of {total} graded")
+
+
 def weighted_kappa(a, b):
     """Return linear weighted kappa, or None when expected disagreement is zero."""
     if len(a) != len(b):
@@ -93,11 +101,16 @@ def weighted_kappa(a, b):
     return 1 - observed * len(a) / expected if expected else None
 
 
-def boot_ci(values, n=2000, seed=7):
+def bootstrap_summary(version, seed):
+    return f"Set version {version}, bootstrap seed {seed}, {BOOTSTRAP_RESAMPLES} resamples"
+
+
+def boot_ci(values, n=None, seed=7):
     """Return the mean and the 95% percentile interval over query resamples."""
     values = [value for value in values if value is not None]
     if not values:
         return None, None, None
+    n = BOOTSTRAP_RESAMPLES if n is None else n
     rng = random.Random(seed)
     size = len(values)
     means = sorted(sum(values[rng.randrange(size)] for _ in values) / size for _ in range(n))
@@ -152,39 +165,41 @@ def validate_run_queries(query_set, runs):
         raise ScoreRefused("\n".join(errors))
 
 
-def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), owner_of=None):
-    """Apply exclusions before selecting the exact result rows to grade and score.
+def keep_items(runs, removed_owners, owner_of=None):
+    """Make one owner cache and keep rule for all uses of a group of runs."""
+    removed_owners = set(removed_owners)
+    if not removed_owners:
+        return lambda key: True
 
-    A mapping in remove_items filters only the named runs, not the stored pool.
-    An iterable filters every run and the stored pool.
-    """
-    validate_run_queries(query_set, runs)
-    if isinstance(remove_items, Mapping):
-        run_removals, remove_items = remove_items, ()
-    else:
-        run_removals = {}
-    removed_owners, remove_items = set(removed_owners), set(remove_items)
-    lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
-    queries = {query.id: query for query in query_set.queries}
     owners = {}
-    for by_id in lines.values():
-        for line in by_id.values():
+    for run in runs:
+        for line in run.lines:
             for result in line["results"]:
                 if result.get("owner"):
                     owners[item_key(result["kind"], result["id"])] = result["owner"]
 
+    def lookup(key):
+        if key not in owners:
+            owners[key] = owner_of(key) if owner_of else None
+        return owners[key]
+
     def kept(key):
-        if key in remove_items:
-            return False
-        if not removed_owners:
-            return True
-        if key.startswith("issue:"):
-            owner = key.split(":", 1)[1]
-        else:
-            if key not in owners:
-                owners[key] = owner_of(key) if owner_of else None
-            owner = owners[key]
-        return owner not in removed_owners
+        return item_owner(key, lookup) not in removed_owners
+
+    return kept
+
+
+def prepare_rankings(query_set, runs, *, removed_owners=(), run_removals: Mapping[str, set[str]] | None = None,
+                     owner_of=None, keep_item=None):
+    """Apply owner and run-specific exclusions before taking each ranking's top ten."""
+    validate_run_queries(query_set, runs)
+    if run_removals is None:
+        run_removals = {}
+    elif not isinstance(run_removals, Mapping):
+        raise TypeError("run_removals must map run labels to sets of item keys")
+    kept = keep_item if keep_item is not None else keep_items(runs.values(), removed_owners, owner_of)
+    lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
+    queries = {query.id: query for query in query_set.queries}
 
     # Remove first, then take the top 10, so an item at rank 11 can move into the pool.
     stored = {}
@@ -200,11 +215,11 @@ def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), own
     return PreparedRankings(lines, stored, ranked, kept)
 
 
-def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remove_items=(),
-               owner_of=None, seed=7):
+def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(),
+               run_removals: Mapping[str, set[str]] | None = None, owner_of=None, keep_item=None, seed=7):
     """Score saved runs on one shared pool using only this judge's grades."""
     prepared = prepare_rankings(query_set, runs, removed_owners=removed_owners,
-                                remove_items=remove_items, owner_of=owner_of)
+                                run_removals=run_removals, owner_of=owner_of, keep_item=keep_item)
     lines, ranked = prepared.lines, prepared.ranked
     queries = {query.id: query for query in query_set.queries}
     pools, stored = {}, {}

@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from statistics import mean
 
 from quality_run import MODES, standing_request
-from quality_score import TOP, boot_ci, format_failed_counts, prepare_rankings, score_runs
+from quality_score import (TOP, boot_ci, bootstrap_summary, format_failed_counts, prepare_rankings,
+                           print_run_details, score_runs)
 from quality_set import item_key
 
 BASELINE_CUT = datetime(2026, 11, 23, 20, 57, tzinfo=timezone.utc)
@@ -19,7 +20,7 @@ def baseline_label(mode):
     return f"baseline-{mode}"
 
 
-def date_exclusions(later, items, removed_owners):
+def date_exclusions(later, items, keep_item):
     """Find post-baseline items before taking the first ten retained results."""
     late, unknown = set(), set()
     dates = {}
@@ -28,8 +29,7 @@ def date_exclusions(later, items, removed_owners):
             kept = 0
             for hit in line["results"]:
                 key = item_key(hit["kind"], hit["id"])
-                owner = hit["id"] if hit["kind"] == "issue" else hit.get("owner") or items.owner(key)
-                if owner in removed_owners:
+                if not keep_item(key):
                     continue
                 if key not in dates:
                     dates[key] = items.created_at(key)
@@ -100,8 +100,8 @@ def _print_failed_queries(label, failed_queries):
         print(f"  {label} failed query {qid}: {attempts}")
 
 
-def report_outcome(query_set, version_one, runs, judge_id, grades, *, removed_owners, remove_items, owner_of, seed):
-    options = dict(removed_owners=removed_owners, remove_items=remove_items, owner_of=owner_of)
+def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_removals, keep_item, seed):
+    options = dict(run_removals=run_removals, keep_item=keep_item)
     rankings = prepare_rankings(query_set, runs, **options)
     eligible = {
         query.id for query in version_one.queries if query.part == "a" and any(
@@ -118,12 +118,13 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, removed_ow
     reruns = sorted(line["id"] for line in runs[baseline_label("full")].lines
                     if len(line["requests"]) == 2 and standing_request(line) is not None)
     print(f"Baseline full_rerun used: {', '.join(reruns) or 'none'}")
-    print(f"Set version {query_set.version}, bootstrap seed {seed}, 2000 resamples, 95% paired intervals")
+    print(f"{bootstrap_summary(query_set.version, seed)}, 95% paired intervals")
     for mode in MODES:
         sides = {"baseline": scored[baseline_label(mode)], "later": scored[later_label(mode)]}
         before, after = (side.per_query for side in sides.values())
         print(f"Mode: {mode}")
         for label, side in sides.items():
+            print_run_details(label, side.degraded, side.agreement)
             _print_failed_queries(label, side.failed_queries)
         for part in "abc":
             rows = [query for query in query_set.queries if query.part == part]
