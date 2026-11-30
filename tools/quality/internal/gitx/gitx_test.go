@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -133,6 +134,16 @@ func TestRunPassesStdinAndNamesAFailure(t *testing.T) {
 	_, err = Run(context.Background(), repo, nil, "cat-file", "-e", "no-such-object")
 	if err == nil || !strings.Contains(err.Error(), "git cat-file -e no-such-object") {
 		t.Fatalf("err = %v, want one naming the git command", err)
+	}
+}
+
+func TestRunNamesTheCauseOfAnEndedContext(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{"a.sh": "echo\n"})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errors.New("the report's deadline passed"))
+	_, err := Run(ctx, repo, nil, "status")
+	if err == nil || !strings.Contains(err.Error(), "git status") || !strings.Contains(err.Error(), "the report's deadline passed") {
+		t.Fatalf("Run with an ended context = %v, want an error naming git status and the context's cause", err)
 	}
 }
 

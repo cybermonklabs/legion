@@ -1,5 +1,6 @@
 // Package gitx runs git for the quality command: the one runner every package calls, the change
-// between two commits, the content of paths at a commit and the base side's worktree.
+// between two commits, the content of paths at a commit, the base side's worktree and the fixed
+// execution tree a prepush check builds the merge of a branch into its target in.
 package gitx
 
 import (
@@ -7,23 +8,71 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
+	"log"
+	"os"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 )
 
 // Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
 // returns its standard output. A failure names the command, its error and its standard error.
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
-	cmd.Stdin = stdin
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	return output(ctx, repo, nil, stdin, args...)
+}
+
+// output is Run with env as git's whole environment (nil for this process's own): its standard
+// output, or an error for any exit status but 0.
+func output(ctx context.Context, repo string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	r, err := run(ctx, repo, env, stdin, args...)
+	if err != nil {
+		return nil, err
 	}
-	return stdout.Bytes(), nil
+	if r.ExitCode != 0 {
+		return nil, fmt.Errorf("git %s: exit status %d: %s", strings.Join(args, " "), r.ExitCode, strings.TrimSpace(r.Stderr))
+	}
+	return []byte(r.Stdout), nil
+}
+
+// run runs git with args in repo through proc.RunCommand, the quality command's one process
+// runner, and returns what it did. An error is for a git that did not run to its end (it could
+// not start, ctx ended it, or its output could not be read), naming the command and the reason;
+// any exit status of a git that ran is the result's.
+//
+// proc.Command has no standard input, so stdin goes to a file of its own, and sh runs git with
+// its input read from that file: `sh -c <script> <file> git -C <repo> <args>...` hands the file
+// to the script as $0 and git's argv as "$@", so no argument is ever quoted into a script.
+func run(ctx context.Context, repo string, env []string, stdin io.Reader, args ...string) (proc.CommandResult, error) {
+	name := "git " + strings.Join(args, " ")
+	argv := append([]string{"git", "-C", repo}, args...)
+	if stdin != nil {
+		file, err := os.CreateTemp("", "quality-git-stdin-*")
+		if err != nil {
+			return proc.CommandResult{}, fmt.Errorf("%s: write its standard input: %w", name, err)
+		}
+		defer func() {
+			if err := os.Remove(file.Name()); err != nil {
+				log.Printf("quality: remove %s: %v", file.Name(), err)
+			}
+		}()
+		_, err = io.Copy(file, stdin)
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return proc.CommandResult{}, fmt.Errorf("%s: write its standard input to %s: %w", name, file.Name(), err)
+		}
+		argv = append([]string{"sh", "-c", `exec "$@" <"$0"`, file.Name()}, argv...)
+	}
+	r, err := proc.RunCommand(ctx, proc.Command{ID: name, Args: argv, Env: env})
+	if err != nil {
+		return r, fmt.Errorf("%s: %w", name, err)
+	}
+	if r.Incomplete != "" {
+		return r, fmt.Errorf("%s: %s: %s", name, r.Incomplete, strings.TrimSpace(r.Stderr))
+	}
+	return r, nil
 }
 
 // Change is one path a change adds, modifies, deletes or renames.

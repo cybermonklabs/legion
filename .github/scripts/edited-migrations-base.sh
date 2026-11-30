@@ -13,7 +13,11 @@
 #   * any event but workflow_dispatch (a pull request, a merge group, a push): the first parent
 #     of the commit the run checked out. That is the base of a pull request's merge commit, and
 #     of a merge-group entry's commit (main, or the entry before it, whose own run checks its
-#     change).
+#     change). When HEAD is that commit and its first parent is already in the checkout, the
+#     script reads it there and fetches nothing: the prepush command's execution tree
+#     (tools/quality) runs CI's steps at a merge commit it built itself, which origin does not
+#     hold, so a fetch of it with a depth fails. Otherwise, as in CI's checkout one commit deep,
+#     it fetches the commit two deep first.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -53,7 +57,9 @@ event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 if [ "$event" != workflow_dispatch ]; then
-  "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
+  if [ "$(git rev-parse HEAD)" != "$sha" ] || ! git cat-file -e 'HEAD^1^{commit}' 2> /dev/null; then
+    "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
+  fi
   base=$(git rev-parse HEAD^1)
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
   echo "$base"

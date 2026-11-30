@@ -1,0 +1,355 @@
+package gitx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Tree is the command-owned execution tree of one caller checkout and its lock. Dir is a
+// repository of its own, at <CommonDir>/quality-prepush/<Registration>/tree, whose object store
+// borrows the caller's through objects/info/alternates and whose origin is the caller's origin
+// URL: nothing run in it (a check's own fetch, or a CI step's `git fetch --depth=1 origin <sha>`)
+// can write a ref, the shallow file or the configuration of the caller's clone.
+type Tree struct {
+	// Caller is the checkout the tree checks: a clone or one of its worktrees.
+	Caller string
+	// CommonDir is the caller's absolute common git directory, the clone's own .git.
+	CommonDir string
+	// Registration is "main" for the clone's own checkout, else the caller's worktree
+	// registration below CommonDir (worktrees/<name>).
+	Registration string
+	// Dir is the execution tree's work tree.
+	Dir string
+
+	lock *os.File
+}
+
+// Checked is one checked merge: Head the caller's HEAD, TargetRef the fetched branch name,
+// Target its fetched tip, MergeBase their merge base, Merge the merge commit (first parent
+// Target, second Head) and TreeID Merge's tree.
+type Checked struct {
+	Head, TargetRef, Target, MergeBase, Merge, TreeID string
+}
+
+// ConflictError is a merge of the caller's HEAD into the target that git cannot build without a
+// conflict in Paths: there is no merged tree to run the checks on, so the check is incomplete.
+type ConflictError struct {
+	Head, Target string
+	Paths        []string
+}
+
+// Error names the two commits and every conflicting path.
+func (e *ConflictError) Error() string {
+	return fmt.Sprintf("merging HEAD %s into the target %s conflicts in %s, so there is no merged tree to check and the check is incomplete",
+		e.Head, e.Target, strings.Join(e.Paths, ", "))
+}
+
+// lockPoll is how often OpenTree tries again a lock another run holds.
+const lockPoll = 50 * time.Millisecond
+
+// treeOptions go before every git command a Tree runs, so that no hook of the user's
+// configuration fires on the command's own fetches, checkouts and ref updates. git commit-tree
+// has signed only with -S since Git 2.9.1, whatever commit.gpgSign says; commit.gpgSign=false
+// keeps an older git from signing the merge commit too.
+var treeOptions = []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgSign=false"}
+
+// repositoryVariables point git at a repository, work tree, index or object store other than the
+// one -C finds: the variables git itself clears before it runs a command in another repository
+// (local_repo_env in git's environment.c), but for those that carry configuration. A git hook
+// runs with GIT_DIR set, and a pre-commit hook with GIT_INDEX_FILE too: kept, they would aim a
+// command meant for the execution tree at the caller's own repository, index and work tree.
+var repositoryVariables = map[string]bool{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_DIR":                          true,
+	"GIT_GRAFT_FILE":                   true,
+	"GIT_IMPLICIT_WORK_TREE":           true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_NO_REPLACE_OBJECTS":           true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_PREFIX":                       true,
+	"GIT_REPLACE_REF_BASE":             true,
+	"GIT_SHALLOW_FILE":                 true,
+	"GIT_WORK_TREE":                    true,
+}
+
+// OpenTree resolves caller's absolute git directory and common directory, takes the exclusive
+// lock of caller's execution tree, and makes the execution repository at its fixed path, or
+// brings the one there up to date. The path and the lock are the caller checkout's own: the
+// clone's checkout and each of its worktrees have one each. A second OpenTree of the same
+// checkout waits until the first's Close, or until ctx ends, and then fails naming the pid that
+// holds the lock.
+func OpenTree(ctx context.Context, caller string) (*Tree, error) {
+	out, err := treeGit(ctx, caller, nil, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
+	if err != nil {
+		return nil, fmt.Errorf("%s is no git checkout: %w", caller, err)
+	}
+	dirs := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(dirs) != 2 {
+		return nil, fmt.Errorf("git rev-parse in %s printed %q, not a git directory and a common directory", caller, out)
+	}
+	gitDir, commonDir := filepath.Clean(dirs[0]), filepath.Clean(dirs[1])
+	registration := "main"
+	if gitDir != commonDir {
+		rel, err := filepath.Rel(commonDir, gitDir)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("the git directory %s of %s is not below its common directory %s", gitDir, caller, commonDir)
+		}
+		registration = rel
+	}
+	home := filepath.Join(commonDir, "quality-prepush", registration)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		return nil, fmt.Errorf("make the execution tree's directory: %w", err)
+	}
+	lock, err := takeLock(ctx, filepath.Join(home, "lock"))
+	if err != nil {
+		return nil, err
+	}
+	t := &Tree{Caller: caller, CommonDir: commonDir, Registration: registration, Dir: filepath.Join(home, "tree"), lock: lock}
+	if err := t.prepare(ctx); err != nil {
+		return nil, errors.Join(err, t.Close())
+	}
+	return t, nil
+}
+
+// takeLock opens the lock file at path and takes its exclusive flock, trying again every
+// lockPoll until ctx ends, and writes this process's pid into it for a run that waits on it to
+// name. The kernel releases the lock when its holder ends, so a run that died holds none.
+func takeLock(ctx context.Context, path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open the execution tree's lock: %w", err)
+	}
+	ticker := time.NewTicker(lockPoll)
+	defer ticker.Stop()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, errors.Join(fmt.Errorf("lock %s: %w", path, err), f.Close())
+		}
+		select {
+		case <-ctx.Done():
+			holder, readErr := os.ReadFile(path)
+			pid := strings.TrimSpace(string(holder))
+			if readErr != nil || pid == "" {
+				pid = "unknown"
+			}
+			return nil, errors.Join(fmt.Errorf("the execution tree's lock %s is held by pid %s, another check of the same checkout: %w", path, pid, context.Cause(ctx)), f.Close())
+		case <-ticker.C:
+		}
+	}
+	if err := f.Truncate(0); err != nil {
+		return nil, errors.Join(fmt.Errorf("write the pid into the lock %s: %w", path, err), f.Close())
+	}
+	if _, err := f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0); err != nil {
+		return nil, errors.Join(fmt.Errorf("write the pid into the lock %s: %w", path, err), f.Close())
+	}
+	return f, nil
+}
+
+// Close releases the tree's lock. A second Close does nothing.
+func (t *Tree) Close() error {
+	if t.lock == nil {
+		return nil
+	}
+	lock := t.lock
+	t.lock = nil
+	if err := lock.Close(); err != nil {
+		return fmt.Errorf("release the execution tree's lock %s: %w", lock.Name(), err)
+	}
+	return nil
+}
+
+// prepare makes the execution repository at Dir, or brings the one there up to date: git init
+// (which changes nothing of a repository already there), the caller's object store as its one
+// alternate, and the caller's origin URL as its origin, with the refspec git clone writes.
+func (t *Tree) prepare(ctx context.Context) error {
+	url, err := treeGit(ctx, t.Caller, nil, "config", "--get", "remote.origin.url")
+	if err != nil {
+		return fmt.Errorf("%s has no origin URL to fetch the target from: %w", t.Caller, err)
+	}
+	if _, err := treeGit(ctx, t.Caller, nil, "init", "--quiet", t.Dir); err != nil {
+		return err
+	}
+	alternates := filepath.Join(t.Dir, ".git", "objects", "info", "alternates")
+	if err := os.WriteFile(alternates, []byte(filepath.Join(t.CommonDir, "objects")+"\n"), 0o644); err != nil {
+		return fmt.Errorf("point the execution repository at the caller's objects: %w", err)
+	}
+	for _, setting := range [][2]string{
+		{"remote.origin.url", strings.TrimSpace(string(url))},
+		{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+	} {
+		if _, err := treeGit(ctx, t.Dir, nil, "config", "--replace-all", setting[0], setting[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Check records H, the caller's HEAD; fetches targetRef, a branch name, from origin into the
+// execution repository and records its tip T and the merge base M of T and H; builds the merge
+// commit C (first parent T, second H) of git merge-tree --write-tree's tree; and resets the
+// execution tree, and only it, to C. A conflict is a *ConflictError, and leaves the execution
+// tree as it was.
+//
+// C is a function of T and H alone: its author and committer are fixed, both dated the later
+// committer date of T and H, and its message names H and T, so the same T and H build the same
+// C in any execution tree. The reset is git checkout --force --detach C, then git clean -ffd
+// without -x: untracked residue goes, and ignored files (node_modules, build caches) stay.
+//
+// A step that ran in the tree may have left it shallow (CI steps fetch with --depth=1): the
+// fetch then takes --unshallow, so the merge base and the merge read the whole history.
+func (t *Tree) Check(ctx context.Context, targetRef string) (Checked, error) {
+	if t.lock == nil {
+		return Checked{}, fmt.Errorf("the execution tree %s is closed: Check runs only under the lock OpenTree takes", t.Dir)
+	}
+	if _, err := treeGit(ctx, t.Dir, nil, "check-ref-format", "refs/heads/"+targetRef); err != nil {
+		return Checked{}, fmt.Errorf("the target %q is no branch name: %w", targetRef, err)
+	}
+	head, err := t.CallerHead(ctx)
+	if err != nil {
+		return Checked{}, err
+	}
+	shallow, err := treeGit(ctx, t.Dir, nil, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return Checked{}, err
+	}
+	remote := "refs/remotes/origin/" + targetRef
+	fetch := []string{"fetch", "--quiet", "--no-tags"}
+	if strings.TrimSpace(string(shallow)) == "true" {
+		fetch = append(fetch, "--unshallow")
+	}
+	if _, err := treeGit(ctx, t.Dir, nil, append(fetch, "origin", "+refs/heads/"+targetRef+":"+remote)...); err != nil {
+		return Checked{}, fmt.Errorf("fetch the target %s from origin: %w", targetRef, err)
+	}
+	target, err := commitOf(ctx, t.Dir, remote)
+	if err != nil {
+		return Checked{}, err
+	}
+	base, err := t.mergeBase(ctx, target, head)
+	if err != nil {
+		return Checked{}, err
+	}
+	tree, err := t.mergeTree(ctx, target, head)
+	if err != nil {
+		return Checked{}, err
+	}
+	merge, err := t.commitMerge(ctx, tree, target, head)
+	if err != nil {
+		return Checked{}, err
+	}
+	if _, err := treeGit(ctx, t.Dir, nil, "checkout", "--quiet", "--force", "--detach", merge); err != nil {
+		return Checked{}, err
+	}
+	if _, err := treeGit(ctx, t.Dir, nil, "clean", "-ffd", "--quiet"); err != nil {
+		return Checked{}, err
+	}
+	return Checked{Head: head, TargetRef: targetRef, Target: target, MergeBase: base, Merge: merge, TreeID: tree}, nil
+}
+
+// CallerHead re-reads the caller's HEAD, for the check before success that the caller did not
+// move while the checks ran.
+func (t *Tree) CallerHead(ctx context.Context) (string, error) {
+	return commitOf(ctx, t.Caller, "HEAD")
+}
+
+// mergeBase is git merge-base of target and head in the execution repository.
+func (t *Tree) mergeBase(ctx context.Context, target, head string) (string, error) {
+	r, err := run(ctx, t.Dir, treeEnv(), nil, append(treeOptions, "merge-base", target, head)...)
+	if err != nil {
+		return "", err
+	}
+	switch r.ExitCode {
+	case 0:
+		return strings.TrimSpace(r.Stdout), nil
+	case 1:
+		return "", fmt.Errorf("HEAD %s and the target %s share no commit, so there is no merge to check", head, target)
+	default:
+		return "", fmt.Errorf("git merge-base %s %s: exit status %d: %s", target, head, r.ExitCode, strings.TrimSpace(r.Stderr))
+	}
+}
+
+// mergeTree is the tree git merge-tree --write-tree writes for the merge of head into target. Its
+// -z --name-only --no-messages output is the tree, a NUL, and on a conflict (exit 1) each
+// conflicting path once, each followed by a NUL.
+func (t *Tree) mergeTree(ctx context.Context, target, head string) (string, error) {
+	args := append(treeOptions, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", target, head)
+	r, err := run(ctx, t.Dir, treeEnv(), nil, args...)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Split(r.Stdout, "\x00")
+	if r.ExitCode > 1 || len(fields) < 2 || fields[len(fields)-1] != "" {
+		return "", fmt.Errorf("git merge-tree --write-tree %s %s: exit status %d, output %q: %s", target, head, r.ExitCode, r.Stdout, strings.TrimSpace(r.Stderr))
+	}
+	if r.ExitCode == 1 {
+		return "", &ConflictError{Head: head, Target: target, Paths: fields[1 : len(fields)-1]}
+	}
+	return fields[0], nil
+}
+
+// commitMerge writes the merge commit of tree with parents target and head: a fixed author and
+// committer, both dated the later committer date of the two parents, and a message naming them.
+func (t *Tree) commitMerge(ctx context.Context, tree, target, head string) (string, error) {
+	out, err := treeGit(ctx, t.Dir, nil, "rev-list", "--no-walk=unsorted", "--no-commit-header", "--format=%ct", target, head)
+	if err != nil {
+		return "", err
+	}
+	var date int64
+	for _, field := range strings.Fields(string(out)) {
+		seconds, err := strconv.ParseInt(field, 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("git rev-list printed the committer date %q for %s and %s: %w", field, target, head, err)
+		}
+		date = max(date, seconds)
+	}
+	stamp := "@" + strconv.FormatInt(date, 10) + " +0000"
+	identity := []string{
+		"GIT_AUTHOR_NAME=legion prepush", "GIT_AUTHOR_EMAIL=prepush@example.invalid", "GIT_AUTHOR_DATE=" + stamp,
+		"GIT_COMMITTER_NAME=legion prepush", "GIT_COMMITTER_EMAIL=prepush@example.invalid", "GIT_COMMITTER_DATE=" + stamp,
+	}
+	message := fmt.Sprintf("prepush: merge HEAD %s into the target %s", head, target)
+	out, err = treeGit(ctx, t.Dir, identity, "commit-tree", tree, "-p", target, "-p", head, "-m", message)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// commitOf is the SHA of the commit rev names in dir.
+func commitOf(ctx context.Context, dir, rev string) (string, error) {
+	out, err := treeGit(ctx, dir, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("%s names no commit in %s: %w", rev, dir, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// treeGit runs git for a Tree in dir: treeOptions before args, and treeEnv with extra (later
+// entries win) as its environment.
+func treeGit(ctx context.Context, dir string, extra []string, args ...string) ([]byte, error) {
+	return output(ctx, dir, append(treeEnv(), extra...), nil, append(treeOptions, args...)...)
+}
+
+// treeEnv is the environment of every git command a Tree runs: this process's own, without
+// repositoryVariables, and without the system's git configuration.
+func treeEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !repositoryVariables[name] {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GIT_CONFIG_NOSYSTEM=1")
+}

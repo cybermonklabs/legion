@@ -9,11 +9,12 @@
 # them; a branch forked from it 100 commits below both tips, past the script's first fetch depth;
 # a branch that merged main after it forked; branches that hold a newer commit of main only along
 # a path longer than the second fetch, or than the third, beside a short path to an older one; a
-# merge-group entry on top of main's tip; and a history that shares no commit with main. One case
-# breaks the checkout's object store once the fetch has written main's ref, so git merge-base
-# fails with 128 rather than answers. The last three cases run the script in a whole clone
-# instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
-# shallow: each finds the same base and leaves the clone whole.
+# merge-group entry on top of main's tip; a merge commit a checkout built itself, which origin
+# does not hold, as the prepush command's execution tree does; and a history that shares no
+# commit with main. One case breaks the checkout's object store once the fetch has written main's
+# ref, so git merge-base fails with 128 rather than answers. The last three cases run the script
+# in a whole clone instead, as a developer's clone or worktree is, where a fetch with a depth
+# would make the clone shallow: each finds the same base and leaves the clone whole.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
 # CI runs it in ci.yaml's test job.
@@ -342,6 +343,38 @@ check "it answers" "$(is "$status" 0)"
 check "the base is main's tip" "$(is "$out" "$main_tip")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_tip, the first parent of $entry, the commit this merge_group run checked out\$")"
+
+echo "case: TestShallowCIStillFetchesParent: a checkout one commit deep, which lacks HEAD^1, fetches the parent and compares with it"
+dir=$(checkout "$queue_ref")
+check "the checkout lacks HEAD^1 before the script runs" "$(is "$(holds "$dir" "$main_tip")" false)"
+pick "$dir" merge_group "refs/heads/$queue_ref" "$entry" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the entry's first parent, main's tip" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the first parent of $entry, the commit this merge_group run checked out\$")"
+check "the fetch brought the parent into the checkout" "$(holds "$dir" "$main_tip")"
+check "the fetch went only as deep as the parent: the checkout is still shallow" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+# The prepush command's execution tree (tools/quality) runs CI's steps at a merge commit it built
+# itself, which origin does not hold, and a step before this one may have left it shallow. A fetch
+# of that commit with a depth asks origin for it, and origin refuses a commit it does not hold.
+# The merge's tree is the feature's: the script reads only the commit's parents.
+echo "case: TestLocalUnadvertisedMergeNeedsNoFetch: a merge commit the checkout built at HEAD, which origin does not hold, compares with its first parent without a fetch"
+dir=$(checkout main)
+git_fixture -C "$dir" fetch -q --depth=1 --no-tags origin "$feature"
+local_merge=$(git_fixture -C "$dir" commit-tree -p "$main_tip" -p "$feature" -m 'the local merge of the feature into main' "$feature^{tree}")
+git_fixture -C "$dir" checkout -q --detach "$local_merge"
+check "origin does not hold the local merge" "$(is "$(holds "$origin" "$local_merge")" false)"
+fetch_head=$(git -C "$dir" rev-parse --path-format=absolute --git-path FETCH_HEAD)
+fetched=$(cat "$fetch_head")
+pick "$dir" pull_request refs/pull/7/merge "$local_merge" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is the merge's first parent, main's tip" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the first parent of $local_merge, the commit this pull_request run checked out\$")"
+check "it fetches nothing: FETCH_HEAD still holds the case's own fetch" "$(is "$(cat "$fetch_head")" "$fetched")"
+check "the checkout is still shallow" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
 
 echo "control: a workflow_dispatch on main that names no migration-base still exits 2"
 dir=$(checkout main)
