@@ -14,14 +14,14 @@ import (
 // stopped while that start's launch waited, the claim written launching with no process and the
 // start's work with it (supervise.Claim.Start). The restarted daemon's boot restores the launch as
 // unfinished and launches it again (launchUnfinished). The restart was a wait of that launch, so
-// the boot's relaunch carries the start's work off the claim's row and the machine judges it where
-// the wait ends: where the issue left testing while the daemon was down, no process starts and the
-// claim is suspended for the daemon, the judge asked of the start's own phase and run. The control
-// is the same restart while the work holds, which launches the claim once.
+// the machine judges the start's work the claim's row kept where the wait ends: where the issue
+// left testing while the daemon was down, no process starts and the claim is suspended for the
+// daemon, the judge asked of the start's own phase and run. The control is the same restart while
+// the work holds, which launches the claim once.
 //
-// The negative control is the boot's relaunch carrying no start (launchUnfinished posting
-// RequestSpawn{Claim, Place} alone, as before the claim kept the start's work): the launch is then
-// judged by nothing, and starts a process for work the issue has left.
+// The negative control is the boot's relaunch as a spawn that is not Unfinished
+// (launchUnfinished posting RequestSpawn{Claim, Place} alone): the spawn then takes the claim back
+// for no start, judged by nothing, and starts a process for work the issue has left.
 func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

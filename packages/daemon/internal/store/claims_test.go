@@ -548,9 +548,9 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 // The work of the workflow start a claim's launch is for (supervise.Claim.Start) is two columns of
 // the claim's own, written with its launching write: a daemon restarted while the launch waited,
 // and a machine rebuilt over its row after a refused write, read it back and judge the launch by
-// it before it starts a process (dispatch://INFRA-4333). The claim launching for the start of
-// testing on run 3 reads it back as written; once its process started, the start is cleared, and
-// reads back as no start at all.
+// it before it starts a process. The claim launching for the start of testing on run 3 reads it
+// back as written; once its process started, the start is cleared, and reads back as no start at
+// all.
 func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

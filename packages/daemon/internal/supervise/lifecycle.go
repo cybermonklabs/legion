@@ -140,10 +140,12 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 // carried is given up as its decision ends (leaveUntaken), and the launch takes a place of its own
 // at its turn.
 //
-// The window is a wait of the start like any other, the probe interval long, so the window's end
-// judges the start's work again before the revive (startHolds): a start whose work the issue left
-// meanwhile leaves the claim as the request found it, with no process started, as a request judged
-// left at its own decision does, and a read that fails is tried again at the probe interval.
+// The window, the probe interval long, holds the revive itself, before the admission writes the
+// request's start as the claim's (Claim.Start), so its end judges the start the request carried,
+// kept with the retry, as the request's own decision judges it (startHolds), not as the end of the
+// launch's other waits judges the claim's start (startLeftWhileParked): a start whose work the
+// issue left meanwhile leaves the claim as the request found it, with no process started, whatever
+// task the claim holds, and a read that fails is tried again at the probe interval.
 //
 // The request is answered with no error, since its launch is the machine's to make now. A wait
 // would leave the launch to the requester, and a request the daemon posts to the machine has none
@@ -252,7 +254,7 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
 // it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
 // retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
-// the relaunch waits (relaunchLater), as a stop that fails does.
+// the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		return err
@@ -262,6 +264,17 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
 	}
 	m.log.Warn("supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval", "error", err)
+	return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
+}
+
+// retryLaunchAtProbe is the end of a launch a check before its start could not make — the
+// lifecycle recheck (relaunchRefused), a read of the start's work or of the task the claim holds
+// (startReadFailed) — over a claim with no process whose launch is the machine's to make, once its
+// caller has written its own line: the launch is tried again at the probe interval with relaunch,
+// recorded under kind, holding the intent the launch carried (retryHolding), and the claim is
+// written launching (relaunchLater). It answers the decision that raised the launch err, with
+// whatever that write answered.
+func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
 }

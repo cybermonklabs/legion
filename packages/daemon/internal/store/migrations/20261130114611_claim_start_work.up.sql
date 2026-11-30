@@ -1,15 +1,12 @@
 -- 20261130114611_claim_start_work.up.sql — the work of the workflow start a claim's launch is for
 -- is kept with the claim, so the end of every wait of that launch judges it again, a daemon
--- restart and a rebuild after a refused claim write among them (dispatch://INFRA-4333).
+-- restart and a rebuild after a refused claim write among them.
 --
 -- claims.start_phase and claims.start_generation are supervise.Claim.Start: the phase and the run
--- the outbox row of the start was queued for, and the empty phase and 0 where the claim's launch is
--- for no workflow start (an operator's request) or no launch is under way. The request that brings
--- the claim back writes them with its admission and its launching writes (supervise's revive), the
--- try that starts the launch's process clears them, and so does the suspension of a start whose
--- work its issue left. They are read back with the claim's row, so a launch the previous daemon
--- left unfinished and a launch a rebuild takes up again are judged against the issue as it stands
--- before they start a process (supervise's startLeftWhileParked).
+-- the outbox row of the start was queued for. That field's doc states which writes set and clear
+-- them. They are read back with the claim's row, so a launch the previous daemon left unfinished
+-- and a launch a rebuild takes up again are judged against the issue as it stands before they
+-- start a process (supervise's startLeftWhileParked).
 --
 -- Every row the table already holds takes the defaults, the empty phase and 0: a launch of no start,
 -- judged by nothing, as every launch was before this release.
@@ -17,8 +14,9 @@
 -- The release before this one names each column it reads and writes (the claim store's
 -- claimSelect and upsertClaim), so it neither reads nor writes these two, and every row it inserts
 -- takes the defaults. So after a rollback it never clears a start this release wrote either: its
--- launch of a process leaves the start standing on the row. At the roll-forward such a start would
--- judge a later launch of that claim by the work of a start that launch is not for.
+-- launch of a process leaves the start standing on the row beside that process. At the
+-- roll-forward the boot clears a start on a row that records a process (supervise.NormalizeClaim),
+-- so such a start judges no later launch of that claim.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

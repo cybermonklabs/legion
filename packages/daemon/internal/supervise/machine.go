@@ -287,16 +287,21 @@ type Claim struct {
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
-	// Start is the work of the workflow start this claim's launch is for (StartWork), and the zero
-	// StartWork for every other launch and for a claim no launch is under way for. The request that
-	// brings the claim back sets it (revive): a workflow start to the work its row was queued for,
-	// the boot's relaunch of a launch the previous daemon left to the work that launch was for (the
-	// row's own, RequestSpawn.Unfinished), and an operator's request to none. It is written with the
-	// claim's admission and its launching write and read back with its row (internal/store's
-	// claims.start_phase and claims.start_generation), so the end of every wait of the launch judges
-	// it again (startLeftWhileParked), a daemon restart and a rebuild after a refused claim write
-	// among them. The try that starts the launch's process clears it (launchTries): no later launch
-	// of the claim, a relaunch after that process's death among them, is that start's.
+	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
+	// back with its row (internal/store's claims.start_phase and claims.start_generation), so the
+	// end of every wait of that launch judges it again (startLeftWhileParked), a daemon restart and
+	// a rebuild after a refused claim write among them. The rule of its value is stated here alone:
+	//   - Every revive sets it, written with the claim's admission: a workflow start's spawn, rule
+	//     resume or retry to the work its row was queued for, the boot's relaunch of a launch the
+	//     previous daemon left to the claim's own (RequestSpawn.Unfinished), and every operator's
+	//     request to the zero StartWork.
+	//   - Three decisions clear it: the try that starts the launch's process (launchTries), the end
+	//     of a wait whose start the issue left (startLeft), and an operator's retry that runs a
+	//     parked launch (runDroppedLaunchForRetry). A claim that records its process carries none
+	//     (NormalizeClaim), so no launch of the claim after that process, a relaunch after its death
+	//     among them, is judged by that start's work.
+	//   - A launch that ends any other way — failed, or suspended by anything but startLeft, a
+	//     refusal of the tree's lifecycle among them — keeps it until the next revive overwrites it.
 	Start StartWork
 	// DeliveredRows is every outbox start row whose task this claim queued (RequestDeliver.Row),
 	// in the order the rows gave them, and empty for a claim no row has given a task. Each row is
@@ -3912,14 +3917,17 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // gate reads it, and no field of the machine holds it; a retry raised anew from the top takes a
 // place afresh, passing nil.
 //
-// The launch is of the claim's start (Claim.Start), which its request judged under this lock
-// already (startHolds), so a launch that runs here is not judged twice. A launch that waited is
-// judged again where its wait ends (startLeftWhileParked): at the end of a park — the pacing's
-// turn, the pod gate's grant, the pause's let-out (runWake, podStartDue) — after a try that failed,
-// before the next (launchTries), and here, where a retry relaunchLater armed comes back over a
-// claim left launching with no process (the probe interval's, the session store's, the pod
-// round's, the lifecycle check's, a rebuild's), and where the boot launches again a launch the
-// previous daemon left (RequestSpawn.Unfinished).
+// The launch is of the claim's start (Claim.Start). A request judges its own start under this
+// lock before revive (startHolds), and the judge here reads the claim's start only over a claim a
+// launch left waiting with no process (startLeftWhileParked), so a request's launch is judged here
+// only where its claim is a launch the boot released (Claim.ReleasedLaunch): the boot's relaunch,
+// which its request does not judge (RequestSpawn.Unfinished), and a workflow start's spawn of such
+// a claim, whose start is then read twice under this one lock. A launch that waited is judged
+// again where its wait ends: at the end of a park — the pacing's turn, the pod gate's grant, the
+// pause's let-out (runWake, podStartDue) — after a try that failed, before the next
+// (launchTries), and here, where a retry relaunchLater armed comes back over a claim left
+// launching with no process (the probe interval's, the session store's, the pod round's, the
+// lifecycle check's, a failed read's, a rebuild's).
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
 	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
 	if err := m.checkLaunch(ctx); err != nil {
@@ -3948,7 +3956,7 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 //
 // It answers whether the launch ends here, and what ending it answered: the start left (startLeft),
 // or a read failed — the start's or the held task's — which is logged as that read's and which
-// relaunchRefused tries again with again, armed under kind, the kind the launch waits under
+// startReadFailed tries again with again, armed under kind, the kind the launch waits under
 // (pluginIntent.waitsUnder), as the lifecycle recheck beside it arms its retry. A claim that still
 // records its process, or that no launch left waiting, was judged by the decision that raised its
 // launch and is judged by nothing here, and so is a claim whose Start is the zero StartWork.
@@ -3963,7 +3971,7 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 	case errors.Is(err, ErrStartLeft):
 		holds, read := m.pendingWorkHolds(ctx)
 		if read != nil {
-			return true, m.startReadFailed(ctx, kind, again, "supervise: the read of the phase of the task the claim holds failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
+			return true, m.startReadFailed(ctx, kind, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
 		}
 		if holds {
 			p := m.claim.Pending
@@ -3978,35 +3986,46 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 }
 
 // startReadFailed ends a launch whose judge could not read the issue's record (startLeftWhileParked)
-// as relaunchRefused ends one the lifecycle recheck refused, with the read's own line, which names
-// the start's work, so an operator reads the phase read's failure rather than a lifecycle check's:
-// a claim left launching with no process tries the launch again at the probe interval, under kind,
-// and holds the intent the launch carried (retryHolding), and one no live state holds — a launch
-// the previous daemon left, which the boot released to queued — answers the read's error to the
-// decision that raised the launch.
+// as relaunchRefused ends one the lifecycle recheck could not make, with the read's own line, which
+// names the start's work, so an operator reads the read's failure rather than a lifecycle check's,
+// and tries the launch again at the probe interval, under kind (retryLaunchAtProbe). It does so for
+// a claim left launching with no process and as much for a launch the previous daemon left, which
+// the boot released to queued (Claim.ReleasedLaunch): nothing else makes the boot's relaunch again
+// before the next restart, so a read that failed once would leave the claim queued with no process
+// until then. A rebuild's relaunch, written launching, is tried again the same way.
 func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
 	m.log.Warn(line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
-	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
+	if m.claim.Locator != nil || (!slices.Contains(live, m.claim.State) && !m.claim.ReleasedLaunch()) {
 		return err
 	}
-	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, again))
-	return errors.Join(err, m.persist(ctx))
+	return m.retryLaunchAtProbe(ctx, kind, again, err)
 }
 
 // pendingWorkHolds is whether the claim holds a task its launch may go on for although the start
 // the launch waited for is of work its issue has left (startLeftWhileParked): a task that hands
 // the claim work (HoldsWork; a task of news alone hands none), that no turn has taken, and that
-// the judge every queued task is sent by still holds (phaseHolds, Deps.PhaseHolds). A task that
-// names no phase — an operator's own, a wake's, a production check look's, a retro's after a
-// close — is never put to that judge and holds by it, and its send applies the fences of its own
-// kind, so the launch goes on for it too. A claim that holds no such task answers false. The error
-// is the judge's read.
+// every fence its send drops a task by on a read of the issue's record still holds (sendPending):
+// its phase and run (phaseHolds), the production check look it was queued for (lookHolds), its
+// tree's taking of a retro's wake (retroWakeHolds) and the retro after a close it is of
+// (retroAfterCloseHolds). A launch that went on for a task its send then drops would start a
+// process for work that is gone. An operator's own task, which no fence names, holds. A claim
+// that holds no such task answers false. The error is a fence's read.
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if !HoldsWork(p) || !p.ConfirmedAt.IsZero() {
 		return false, nil
 	}
-	return m.phaseHolds(ctx, *p)
+	holds, err := m.phaseHolds(ctx, *p)
+	if err == nil && holds {
+		holds, err = m.lookHolds(ctx, *p)
+	}
+	if err == nil && holds && p.RetroWake() {
+		holds, err = m.retroWakeHolds(ctx)
+	}
+	if err == nil && holds && p.RetroRun > 0 {
+		holds, err = m.retroAfterCloseHolds(ctx, *p)
+	}
+	return holds, err
 }
 
 // startLeft ends a start's launch that waited and whose work the issue left during the wait, over
@@ -5890,9 +5909,14 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // clock's, for a timer the clock holds (arm), and the one the pod gate posts the grant of a launch
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
-// its issue left (startLeft, StartLeftAlone) logs no fault: startLeft wrote its own line.
+// its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
 func (m *Machine) fire(ev Timer) {
-	if err := m.Handle(m.worker(), ev); err != nil && !StartLeftAlone(err) {
+	switch err := m.Handle(m.worker(), ev); {
+	case err == nil:
+	case StartLeftAlone(err):
+		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
+	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
 	}
 }
@@ -6305,10 +6329,10 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 	return open, held
 }
 
-// NormalizeClaim clears state a claim can hold only while it records a compatible running process.
-// It returns an enrollment that lost that process so callers can revoke it at the broker, and
-// whether it changed anything of c, so a caller that read c from the store writes it back
-// (internal/daemon's restore).
+// NormalizeClaim clears state a claim can hold only while it records a compatible running process,
+// and the start's work, which it holds only while it records none (Claim.Start). It returns an
+// enrollment that lost that process so callers can revoke it at the broker, and whether it changed
+// anything of c, so a caller that read c from the store writes it back (internal/daemon's restore).
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if !HoldsCapability(c.State) {
 		if len(c.CapabilityHash) != 0 {
@@ -6318,6 +6342,15 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.State != StateSuspended && c.SuspendedBy != "" {
 		c.SuspendedBy, changed = "", true
+	}
+	if c.Locator != nil && c.Start != (StartWork{}) {
+		// A daemon of the release before migration 20261130114611 never names the start's
+		// columns, so after a rollback a row it writes over a process it started keeps the start
+		// this release wrote, and the next try of a relaunch after that process's death would be
+		// judged by it (launchTries). Cleared at the boot's read of the row (internal/daemon's
+		// restore) and at the machine's claim writes (stored), the start judges no launch after
+		// the process the row records.
+		c.Start, changed = StartWork{}, true
 	}
 	if c.Locator == nil {
 		// The charge is of the process the claim records, so a claim that records none carries
