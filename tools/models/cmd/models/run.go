@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"runtime"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -22,7 +21,7 @@ func (e runExit) Error() string { return fmt.Sprintf("exit status %d", e) }
 func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	var filters selection.Options
 	var options runner.Options
-	var changed, seed string
+	var changed, seed, runNumber string
 	var samples, steps int
 	cmd := &cobra.Command{Use: "run [model...]", Short: "Run the selected checks", RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -37,6 +36,7 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 		if flags.Changed("steps") {
 			filters.Steps = &steps
 		}
+		options.Seed, options.Samples, options.Steps = seed, samples, steps
 		if flags.Changed("changed-since") {
 			filters.ChangedSince = &changed
 		}
@@ -55,6 +55,14 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 			return err
 		}
 		options.Depth = filters.Depth
+		options.Jobs = filters.Jobs
+		if ctx.Err() == nil && runner.NeedsRunNumber(selected, options.Depth) {
+			n, err := runner.ParseRunNumber(flags.Changed("run-number"), runNumber)
+			if err != nil {
+				return err
+			}
+			options.RunNumber = n
+		}
 		r := runner.Runner{Root: packages.Root, Stdout: stdout, Stderr: stderr, Packages: packages.List}
 		status, err := r.Run(ctx, selected, options)
 		if err != nil {
@@ -67,11 +75,12 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	}}
 	flags := cmd.Flags()
 	flags.BoolVar(&filters.All, "all", false, "select every model")
-	flags.StringVar(&filters.Depth, "depth", "", "depth profile: ci or deep (sim is reserved for search)")
+	flags.StringVar(&filters.Depth, "depth", "", "depth profile: ci, deep or sim")
 	flags.StringVar(&seed, "seed", "", "seed for sim")
 	flags.IntVar(&samples, "samples", 0, "sample count for sim")
 	flags.IntVar(&steps, "steps", 0, "step count for sim")
-	flags.IntVar(&filters.Jobs, "jobs", runtime.NumCPU(), "maximum concurrent planted faults (reserved)")
+	flags.IntVar(&filters.Jobs, "jobs", runner.DefaultJobs, "maximum concurrent planted faults")
+	flags.StringVar(&runNumber, "run-number", "", "deep run number for choosing a family shard")
 	flags.StringArrayVar(&filters.Stages, "stage", nil, "run only this stage (repeatable)")
 	flags.StringArrayVar(&filters.Properties, "property", nil, "select this property (repeatable)")
 	flags.StringVar(&changed, "changed-since", "", "compare this commit with HEAD")

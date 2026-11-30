@@ -21,10 +21,12 @@ import (
 const Pipeline = "pipeline schema 1"
 
 type Row struct {
-	Model, Property, Stage, Fault string
-	Verdict                       verdict.Verdict
-	Backend, Bounds, Seed         string
-	Elapsed                       *time.Duration
+	Model, Property, Stage string
+	Verdict                verdict.Verdict
+	Backend, Bounds, Seed  string
+	Elapsed                *time.Duration
+	Fault, Family          string
+	Shard, Shards          int
 }
 
 func (r Row) Line() string {
@@ -35,8 +37,11 @@ func (r Row) Line() string {
 	if r.Fault != "" {
 		subject += " fault " + r.Fault
 	}
+	if r.Family != "" {
+		subject += fmt.Sprintf(" family %s shard %d/%d", r.Family, r.Shard, r.Shards)
+	}
 	completed := "no"
-	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
+	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Status == verdict.Deferred || r.Verdict.Searched {
 		completed = "yes"
 	}
 	timing := ""
@@ -185,13 +190,18 @@ func (r Run) events(yield func(event) bool) {
 				return
 			}
 			allPass, failed := true, false
+			hasPass := false
 			var elapsed time.Duration
 			for _, row := range testRows {
 				if row.Fault == "" && !rowEvents(test, row, yield) {
 					return
 				}
-				allPass = allPass && row.Verdict.Status == verdict.Pass
-				failed = failed || row.Verdict.Status == verdict.Fail
+				status := row.Verdict.Status
+				if status != verdict.Deferred {
+					allPass = allPass && status == verdict.Pass
+					hasPass = hasPass || status == verdict.Pass
+					failed = failed || status == verdict.Fail
+				}
 				if row.Elapsed != nil {
 					elapsed += *row.Elapsed
 				}
@@ -200,7 +210,7 @@ func (r Run) events(yield func(event) bool) {
 			action := "pass"
 			if failed {
 				action = "fail"
-			} else if !allPass || !decided(testRows, prop) {
+			} else if !allPass || !hasPass || !decided(testRows, prop) {
 				continue
 			}
 			seconds := fmt.Sprintf("%.2f", elapsed.Seconds())
@@ -288,16 +298,19 @@ func (r Run) Summary() string {
 	}
 	allPass := true
 	for _, row := range r.Rows {
-		if row.Verdict.Status == verdict.Pass {
+		if row.Verdict.Status == verdict.Deferred || (row.Verdict.Status == verdict.Pass && row.Family == "") {
 			continue
 		}
-		allPass = false
+		allPass = allPass && row.Verdict.Status == verdict.Pass
 		name := "`" + row.Model + "`"
 		if row.Property != "" {
 			name += " / " + props[subject{row.Model, row.Property}]
 		}
 		if row.Fault != "" {
 			name += " / fault `" + row.Fault + "`"
+		}
+		if row.Family != "" {
+			name += fmt.Sprintf(" / family `%s` shard %d/%d", row.Family, row.Shard, row.Shards)
 		}
 		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
 	}

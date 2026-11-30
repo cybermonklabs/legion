@@ -61,7 +61,13 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 			keys = append(keys, f.Patch)
 		}
 		for _, input := range model.Inputs {
-			keys = append(keys, input.Path)
+			if input.Family == "" {
+				keys = append(keys, input.Path)
+			} else {
+				prefix, _, _ := strings.Cut(input.Path, manifest.ShardToken)
+				keys = append(keys, filepath.Dir(prefix))
+				keys = append(keys, input.GeneratorFiles...)
+			}
 		}
 		if model.Kind == "lean" {
 			keys = append(keys, model.Lean.AxiomsScript)

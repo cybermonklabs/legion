@@ -1,0 +1,144 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+// NeedsRunNumber reports whether the selected run checks any generated families.
+func NeedsRunNumber(models []selection.Model, depth string) bool {
+	return slices.ContainsFunc(models, func(m selection.Model) bool {
+		return runsFamilies(m.Model, depth, m.Stages, m.Properties)
+	})
+}
+
+func runsFamilies(model manifest.Model, depth string, stages []string, properties []manifest.Property) bool {
+	return model.Kind == "quint" && depth == "deep" && slices.Contains(stages, "exhaustive") &&
+		slices.ContainsFunc(model.Inputs, func(in manifest.Input) bool { return in.Family != "" }) &&
+		slices.ContainsFunc(properties, familyHold)
+}
+
+func familyHold(p manifest.Property) bool {
+	return p.GoTest == "" && searchKind(p) == "hold"
+}
+
+func ParseRunNumber(explicit bool, value string) (uint64, error) {
+	if !explicit {
+		value = os.Getenv("GITHUB_RUN_NUMBER")
+		if value == "" {
+			return 0, &selection.Error{Message: "run: deep input families need --run-number or GITHUB_RUN_NUMBER"}
+		}
+	}
+	n, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return 0, &selection.Error{Message: "run: expected a nonnegative integer for --run-number or GITHUB_RUN_NUMBER"}
+	}
+	return n, nil
+}
+
+func (s *session) families(ctx context.Context, m selection.Model, q *search) error {
+	if !runsFamilies(m.Model, s.options.Depth, m.Stages, m.Properties) {
+		return nil
+	}
+	if q == nil {
+		var err error
+		q, err = s.newSearch(ctx, m.Model, "exhaustive", manifest.Search{})
+		if err != nil {
+			return err
+		}
+	}
+	var holds []manifest.Property
+	for _, p := range m.Properties {
+		if familyHold(p) {
+			holds = append(holds, p)
+		}
+	}
+	for _, in := range m.Inputs {
+		if in.Family != "" {
+			s.record(q.family(ctx, in, holds))
+		}
+	}
+	return nil
+}
+
+func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest.Property) (row report.Row) {
+	shard := int(q.options.RunNumber % uint64(in.Shards))
+	shardText := strconv.Itoa(shard)
+	path := filepath.Clean(strings.Replace(in.Path, manifest.ShardToken, shardText, 1))
+	module := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	row = report.Row{Model: q.model.ID, Stage: q.stage, Family: in.Family, Shard: shard, Shards: in.Shards, Backend: q.backend,
+		Bounds: q.limits + " timeout=" + in.Timeout + " main=" + path + " module=" + module}
+	if q.unavailable() {
+		row.Verdict = verdict.Verdict{Status: verdict.NotRun, Detail: javaRequired}
+		return row
+	}
+	var generate checker.Output
+	defer func() {
+		row.Elapsed = checker.Elapsed(generate, checker.Output{Elapsed: row.Elapsed})
+		q.results.Time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed)
+	}()
+	fail := func(err error) report.Row {
+		row.Verdict = noResult(manifest.OneLine(err.Error()))
+		return row
+	}
+	paths := []string{path}
+	args := slices.Clone(in.Generate)
+	repoProgram := len(args) != 0 && !manifest.GeneratorIsTool(q.Root, args[0])
+	for i, arg := range args {
+		args[i] = strings.ReplaceAll(arg, manifest.ShardToken, shardText)
+		// The generator's literal file arguments can live outside the model directory.
+		if (i != 0 || repoProgram) && manifest.RelativePath(args[i]) && manifest.RegularFile(filepath.Join(q.Root, args[i])) {
+			paths = append(paths, args[i])
+		}
+	}
+	tree, err := q.tree(ctx, q.model, treeOptions{extra: paths})
+	if err != nil {
+		return fail(err)
+	}
+	defer os.RemoveAll(tree)
+	root, err := os.OpenRoot(tree)
+	if err != nil {
+		return fail(err)
+	}
+	defer root.Close()
+	if len(args) != 0 {
+		// A generator must create this shard, even if the copy contains a committed one.
+		if info, err := root.Lstat(path); err == nil && !info.IsDir() {
+			if err := root.Remove(path); err != nil {
+				return fail(err)
+			}
+		}
+		if repoProgram {
+			args[0] = filepath.Join(tree, args[0])
+		}
+		generate = q.Capture(ctx, checker.Command{Args: args, Dir: tree, Env: q.env})
+		if generate.Incomplete() || generate.Code != 0 {
+			row.Verdict = verdict.Unavailable(generate, fmt.Sprintf("generator failed (exit %d)", generate.Code))
+			return row
+		}
+	}
+	info, err := root.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return fail(fmt.Errorf("missing shard file: %s", path))
+	}
+	main := filepath.Join(tree, path)
+	if err := manifest.CheckShardModule(main, module, holds); err != nil {
+		return fail(err)
+	}
+	flags := groupedFlags([]string{"--invariants"}, holds)
+	// An omitted --main makes Quint use the shard file's module name.
+	out, _ := q.capture(ctx, tree, main, "", flags, in.Timeout)
+	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
+	return row
+}

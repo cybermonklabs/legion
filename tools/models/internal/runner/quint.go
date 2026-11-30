@@ -71,12 +71,12 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	if len(files) == 0 {
 		return nil
 	}
-	tree, err := s.tree(ctx, m, treeOptions{quintTests: inputs})
+	tree, err := s.tree(ctx, m, treeOptions{extra: inputs})
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tree)
-	backend := "quint " + s.env["QUINT_VERSION"] + " / rust-evaluator " + s.env["QUINT_EVALUATOR_VERSION"]
+	backend := s.rustBackend()
 	seed, samples := "0x51a7", "10000"
 	if depth.Simulate != nil {
 		seed, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
@@ -87,11 +87,7 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 			continue
 		}
 		seen[file] = true
-		if s.options.Depth == "deep" {
-			var value [8]byte
-			rand.Read(value[:])
-			seed = "0x" + strconv.FormatUint(binary.BigEndian.Uint64(value[:]), 16)
-		}
+		seed = s.simulationSeed(seed)
 		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
 		if file == filepath.Join(m.Dir, m.Quint.Main) {
 			args = append(args, "--main", m.Quint.Module)
@@ -102,4 +98,17 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		s.record(report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed})
 	}
 	return nil
+}
+
+func (s *session) rustBackend() string {
+	return "quint " + s.env["QUINT_VERSION"] + " / rust-evaluator " + s.env["QUINT_EVALUATOR_VERSION"]
+}
+
+func (s *session) simulationSeed(seed string) string {
+	if s.options.Depth != "deep" {
+		return seed
+	}
+	var value [8]byte
+	rand.Read(value[:])
+	return "0x" + strconv.FormatUint(binary.BigEndian.Uint64(value[:]), 16)
 }

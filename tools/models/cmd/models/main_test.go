@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
 func command(t *testing.T, root string, args []string, wantCode int, wantOut, wantErr string) {
@@ -303,15 +304,69 @@ func TestRunRejectsGroupWritableQuintTools(t *testing.T) {
 func TestRunExitBecomesProcessStatus(t *testing.T) {
 	const helper = "MODELS_TEST_RUN_MAIN"
 	if os.Getenv(helper) == "1" {
-		os.Args = []string{"models", "run", "lock", "--depth", "ci", "--stage", "simulate"}
+		os.Args = []string{"models", "run", "lock", "--depth", "ci", "--stage", "exhaustive"}
 		main()
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
-	cmd.Dir = runRepo(t, lockCatalog)
-	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir())
+	catalog := strings.Replace(lockCatalog, `"steps":1}},`, `"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},`, 1)
+	cmd.Dir = runRepo(t, catalog)
+	path := filepath.Join(cmd.Dir, ".github/scripts/ci-tools.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("ci_tools_field() { echo 0.62.4; }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || !strings.Contains(stdout.String(), "NOTRUN lock mutex simulate: search stage is not available") || stderr.Len() != 0 {
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || !strings.Contains(stdout.String(), "NOTRUN lock mutex exhaustive: exhaustive runs TLC on a Java runtime only with MODELS_JAVA=1") || stderr.Len() != 0 {
 		t.Fatalf("process = %v, %v; stdout %q, stderr %q", cmd.ProcessState, err, &stdout, &stderr)
+	}
+}
+
+func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
+	root := runRepo(t, catalog)
+	t.Setenv("GITHUB_RUN_NUMBER", "")
+	command(t, root, []string{"run", "lock", "--depth", "deep"}, 2, "", "run: deep input families need --run-number or GITHUB_RUN_NUMBER\n")
+	t.Setenv("GITHUB_RUN_NUMBER", "12")
+	command(t, root, []string{"run", "lock", "--depth", "deep", "--run-number=-1"}, 2, "", "run: expected a nonnegative integer for --run-number or GITHUB_RUN_NUMBER\n")
+	if err := os.WriteFile(filepath.Join(root, ".github/actions/install-model-tools/install.sh"), []byte("exit 29\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODELS_TOOLS_DIR", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "lock", "--depth", "deep", "--stage", "simulate", "--run-number=-1"}
+	if code := execute(root, args, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "NORESULT lock tools:") ||
+		strings.Contains(stdout.String(), "family approved") || stderr.Len() != 0 {
+		t.Fatalf("%v = (%d, %q, %q)", args, code, &stdout, &stderr)
+	}
+}
+
+func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/sub/approved_{shard}.qnt","shards":16,
+		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","{shard}","unrelated.txt"]}]`, 1)
+	root := runRepo(t, catalog)
+	if err := os.Mkdir(filepath.Join(root, "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"generate", "data/source.txt"} {
+		if err := os.WriteFile(filepath.Join(root, path), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []selection.Model{{Model: m.Models()[0]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{{"shards/sub/approved_3.qnt", 1}, {"generate", 1}, {"data/source.txt", 1}, {"shards/elsewhere.qnt", 0}, {"unrelated.txt", 0}} {
+		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
+		}
 	}
 }

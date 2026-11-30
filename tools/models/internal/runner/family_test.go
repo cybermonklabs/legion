@@ -1,0 +1,160 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+func TestDeepFamilyRunNumberPrecedence(t *testing.T) {
+	t.Setenv("GITHUB_RUN_NUMBER", "35")
+	for _, tc := range []struct {
+		explicit bool
+		value    string
+		want     uint64
+	}{{false, "", 35}, {true, "0", 0}, {true, "51", 51}} {
+		if n, err := ParseRunNumber(tc.explicit, tc.value); n != tc.want || err != nil {
+			t.Fatalf("%+v: %d %v", tc, n, err)
+		}
+	}
+	t.Setenv("GITHUB_RUN_NUMBER", "bad")
+	if _, err := ParseRunNumber(false, ""); err == nil {
+		t.Fatal("accepted bad run number")
+	}
+	t.Setenv("GITHUB_RUN_NUMBER", "")
+	if _, err := ParseRunNumber(false, ""); err == nil {
+		t.Fatal("accepted missing run number")
+	}
+}
+
+func TestFamilyShardRunsOnceAndSummaryNamesIt(t *testing.T) {
+	s, m := searchFixture(t)
+	s.options.Depth, s.options.RunNumber = "deep", 35
+	m.Inputs = []manifest.Input{{Family: "approved", Path: "shards/approved_{shard}.qnt", Shards: 16, Depth: "deep", Use: "tlc-main", Timeout: "75m", Generate: []string{"generators/fake", "{shard}"}},
+		{Family: "other", Path: "other/committed_{shard}.qnt", Shards: 4, Depth: "deep", Use: "tlc-main", Timeout: "10s"}}
+	file(t, s.Root, "generators/fake", `#!/bin/sh
+mkdir -p shards
+printf 'module approved_%s { invariant mutex = true }\n' "$1" > "shards/approved_$1.qnt"
+`)
+	file(t, s.Root, "other/committed_3.qnt", "module committed_3 { invariant mutex = true }\n")
+	selected := selected(*m, "exhaustive")
+	s.results.Models = []selection.Model{selected}
+	expected := []string{"shards/approved_3.qnt", "other/committed_3.qnt"}
+	calls := 0
+	trees := map[string]bool{}
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] != "/quint" {
+			if c.Args[1] != "3" || c.Args[0] != filepath.Join(c.Dir, "generators/fake") {
+				t.Fatal(c)
+			}
+			return checker.Capture(ctx, c)
+		}
+		if calls >= len(expected) {
+			t.Fatal(c)
+		}
+		path := filepath.Join(c.Dir, expected[calls])
+		if trees[c.Dir] || c.Args[1] != "verify" || !slices.Contains(c.Args, path) || !slices.Contains(c.Args, "--invariants") || c.Args[len(c.Args)-1] != "mutex" || slices.Contains(c.Args, "--main") || !manifest.RegularFile(path) {
+			t.Fatal(c)
+		}
+		if want := []time.Duration{75 * time.Minute, 10 * time.Second}[calls]; c.Timeout != want {
+			t.Fatalf("timeout: %v want %v", c.Timeout, want)
+		}
+		trees[c.Dir] = true
+		calls++
+		return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
+	}
+	if err := s.families(t.Context(), selected, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || len(s.results.Rows) != 2 || s.results.ExitCode() != 0 || !strings.HasPrefix(s.results.Rows[0].Line(), "PASS fixture family approved shard 3/16 exhaustive:") {
+		t.Fatal(s.results.Rows)
+	}
+	if text := s.results.Summary(); !strings.Contains(text, "- `fixture` / family `approved` shard 3/16 (exhaustive): **PASS**") || !strings.Contains(text, "family `other` shard 3/4 (exhaustive): **PASS**") {
+		t.Fatal(text)
+	}
+	for tree := range trees {
+		if _, err := os.Stat(tree); !os.IsNotExist(err) {
+			t.Fatalf("left family tree: %s %v", tree, err)
+		}
+	}
+}
+
+func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, want, detail string
+		java                       bool
+	}{
+		{"generator fails", "exit 9", verdict.NoResult, "generator failed (exit 9)", true},
+		{"generator wrote nothing", "exit 0", verdict.NoResult, "missing shard file", true},
+		{"missing hold", "mkdir shards; printf 'module shard_0 {}' > shards/shard_0.qnt", verdict.NoResult, "missing hold definitions: mutex", true},
+		{"committed shard missing", "", verdict.NoResult, "missing shard file", true},
+		{"without Java", "exit 9", verdict.NotRun, javaRequired, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			s.options.Depth, s.java = "deep", tc.java
+			in := manifest.Input{Family: "approved", Path: "shards/shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m"}
+			if tc.script != "" {
+				file(t, s.Root, "fake", "#!/bin/sh\n"+tc.script+"\n")
+				in.Generate = []string{"fake", "{shard}"}
+			}
+			m.Inputs = []manifest.Input{in}
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if !tc.java || c.Args[0] == "/quint" {
+					t.Fatal(c.Args)
+				}
+				return checker.Capture(ctx, c)
+			}
+			if err := s.families(t.Context(), selected(*m, "exhaustive"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.results.Rows) != 1 || s.results.Rows[0].Verdict.Status != tc.want || !strings.Contains(s.results.Rows[0].Line(), tc.detail) {
+				t.Fatal(s.results.Rows)
+			}
+		})
+	}
+}
+
+func TestFamilyDoesNotRunOrInstallJavaWithoutSelectedHold(t *testing.T) {
+	t.Setenv("MODELS_JAVA", "1")
+	for _, p := range []manifest.Property{
+		{Name: "reached", Kind: "witness"},
+		{Name: "eventually", Kind: "hold", Temporal: true},
+		{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	} {
+		t.Run(p.Name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Inputs = []manifest.Input{{Family: "approved", Path: "shards/shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m"}}
+			m.Properties = []manifest.Property{p}
+			models := []selection.Model{selected(*m, "exhaustive")}
+			if NeedsRunNumber(models, "deep") {
+				t.Fatal("a run without a Quint hold needs no run number")
+			}
+			s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
+				if java {
+					t.Error("attempted to install Java for an unselected family")
+				}
+				return s.env, nil
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				t.Errorf("started checker for an unselected family: %v", c.Args)
+				return checker.Output{Code: 1}
+			}
+			run(t, s.Runner, models, Options{Depth: "deep"}, 1)
+			if out := s.Stdout.(fmt.Stringer).String(); strings.Contains(out, "family approved") || strings.Contains(out, "family `approved`") {
+				t.Fatal(out)
+			}
+		})
+	}
+}

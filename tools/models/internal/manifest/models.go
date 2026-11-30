@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strconv"
 )
 
@@ -34,7 +35,12 @@ type GoTest struct {
 	Tags                             []string
 }
 type Fault struct{ Name, Patch, Violates string }
-type Input struct{ Path, Depth, Use string }
+type Input struct {
+	Path, Depth, Use, Family, Timeout string
+	Generate                          []string
+	GeneratorFiles                    []string // Repository files named in generate.
+	Shards                            int
+}
 
 type Depth struct {
 	Simulate, Exhaustive *Search
@@ -44,8 +50,9 @@ type Depth struct {
 }
 
 type Search struct {
-	Main, Module, Seed string
-	Samples            json.Number
+	Main, Module, Seed, Heap string
+	Samples, Steps, Workers  json.Number
+	Timeouts                 map[string]string
 }
 
 // Models returns the validated settings used by the runner, in manifest order.
@@ -62,8 +69,18 @@ func (m Manifest) Models() []Model {
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags")}
 			}),
-			Inputs: array(o, "inputs", func(t object) Input { return Input{t.text("path"), t.text("depth"), t.text("use")} }),
-			Faults: array(o, "faults", func(f object) Fault { return Fault{f.text("name"), f.text("patch"), f.text("violates")} }),
+			Inputs: array(o, "inputs", func(t object) Input {
+				shards, _ := strconv.Atoi(number(t, "shards").String())
+				in := Input{Path: t.text("path"), Depth: t.text("depth"), Use: t.text("use"), Family: t.text("family"),
+					Timeout: t.text("timeout"), Generate: texts(t, "generate"), Shards: shards}
+				for i, arg := range in.Generate {
+					if RelativePath(arg) && (i != 0 || !GeneratorIsTool(m.root, arg)) && RegularFile(filepath.Join(m.root, arg)) {
+						in.GeneratorFiles = append(in.GeneratorFiles, filepath.Clean(arg))
+					}
+				}
+				return in
+			}),
+			Faults: array(o, "faults", func(t object) Fault { return Fault{t.text("name"), t.text("patch"), t.text("violates")} }),
 			Depths: map[string]Depth{"ci": runnerDepth(o.obj("depths").obj("ci")), "deep": runnerDepth(o.obj("depths").obj("deep"))},
 		}
 	})
@@ -75,7 +92,15 @@ func runnerDepth(o object) Depth {
 			return nil
 		}
 		s := o.obj(stage)
-		return &Search{Main: s.text("main"), Module: s.text("module"), Seed: s.text("seed"), Samples: number(s, "samples")}
+		bounds := &Search{Main: s.text("main"), Module: s.text("module"), Seed: s.text("seed"), Heap: s.text("heap"),
+			Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
+		if stage == "exhaustive" {
+			bounds.Timeouts = make(map[string]string, len(tlcKinds))
+			for _, kind := range tlcKinds {
+				bounds.Timeouts[kind] = tlcTimeout(s, kind)
+			}
+		}
+		return bounds
 	}
 	seeds := texts(o, "seeds")
 	for i, seed := range seeds {

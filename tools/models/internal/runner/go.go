@@ -28,7 +28,7 @@ func fuzzApplies(test manifest.GoTest, duration string) bool {
 	return duration != "" && test.Fuzz != ""
 }
 
-func (s *session) goTests(ctx context.Context, m manifest.Model, exe string, depth manifest.Depth, fuzz bool) error {
+func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	for _, test := range m.GoTests {
 		if fuzz && !fuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
@@ -42,6 +42,16 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe string, dep
 			if prop.GoTest == test.Name {
 				row.Property = prop.Name
 				s.record(row)
+				if !fuzz {
+					for _, f := range m.Faults {
+						if f.Violates == prop.Name {
+							baseline := row
+							tasks[f.Name] = func(ctx context.Context) []report.Row {
+								return s.goFault(ctx, m, f, test, exe, warm, depth, baseline)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -81,6 +91,12 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		return row, nil
 	}
 	defer os.RemoveAll(tree)
+	return s.goInTree(ctx, m, test, exe, tree, depth, row, pattern, fuzz)
+}
+
+func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.GoTest, exe, tree string, depth manifest.Depth, row report.Row, pattern, fuzz string) (report.Row, error) {
+	seeds, cases := row.Seed, depth.Cases.String()
+	row.Elapsed = nil
 
 	mod := filepath.Join(tree, test.Module)
 	pkg, tags := selection.GoPackage(test.Package), selection.GoTags(test.Tags)
@@ -162,8 +178,9 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
-	v, events := verdict.Go(out, expected, importPath, fuzz != "", s.options.Report != "")
-	if s.options.Report != "" {
+	keepEvents := s.options.Report != "" && row.Fault == ""
+	v, events := verdict.Go(out, expected, importPath, fuzz != "", keepEvents)
+	if keepEvents {
 		s.results.GoEvents = append(s.results.GoEvents, events...)
 	}
 	if fuzz != "" && v.Status != verdict.Pass {

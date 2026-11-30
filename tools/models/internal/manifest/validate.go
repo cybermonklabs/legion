@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -262,6 +263,14 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 	if err != nil {
 		return nil, v.error(field+".main", err.Error())
 	}
+	defs := quintDefinitions(source, module.(string))
+	if defs == nil {
+		return nil, v.error(field+".module", fmt.Sprintf("%s is not declared in %s", module, filepath.Base(main.(string))))
+	}
+	return defs, nil
+}
+
+func quintDefinitions(source []byte, module string) map[string]string {
 	// This is an offline declaration read, not a substitute for Quint's parser or typechecker.
 	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
 	scope := 0
@@ -275,7 +284,7 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 		case token == "}":
 			scope--
 			if defs != nil && scope == 0 {
-				return defs, nil
+				return defs
 			}
 		case defs != nil && scope == 1 && i+1 < len(tokens):
 			switch token {
@@ -286,10 +295,7 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 			}
 		}
 	}
-	if defs == nil {
-		return nil, v.error(field+".module", fmt.Sprintf("%s is not declared in %s", module, filepath.Base(main.(string))))
-	}
-	return defs, nil
+	return defs
 }
 
 func (v validator) model(ctx context.Context, m object) error {
@@ -346,10 +352,10 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err := v.depths(m.get("depths"), facts); err != nil {
 		return err
 	}
-	if err := v.inputs(m, kind); err != nil {
+	if err := v.inputs(m, &facts); err != nil {
 		return err
 	}
-	return v.budget(m.obj("depths").obj("deep"), facts)
+	return v.budget(m.obj("depths").obj("deep"), &facts)
 }
 
 func (v validator) code(m object, dir string) error {
@@ -608,7 +614,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err != nil {
 			return nil, nil, err
 		}
-		targets, err := patchPaths(path)
+		targets, err := PatchPaths(path)
 		if err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
@@ -642,13 +648,21 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	return err
 }
 
-func (v validator) inputs(m object, kind string) error {
+func (v validator) inputs(m object, facts *modelFacts) error {
 	inputs, err := v.array(m, "inputs", "inputs")
 	if err != nil {
 		return err
 	}
+	families := make(set)
 	for i, item := range inputs {
 		field := fmt.Sprintf("inputs[%d]", i)
+		if in, ok := item.(object); ok && (in.has("family") || in.text("use") == "tlc-main") {
+			if err := v.family(in, facts.kind, field, families); err != nil {
+				return err
+			}
+			facts.familyTimeout.Add(&facts.familyTimeout, big.NewInt(int64(duration(in.get("timeout")))))
+			continue
+		}
 		in, err := v.fields(item, field, "path depth use", "")
 		if err != nil {
 			return err
@@ -656,7 +670,7 @@ func (v validator) inputs(m object, kind string) error {
 		mode := "path"
 		switch in.text("use") {
 		case "quint-test":
-			if kind != "quint" {
+			if facts.kind != "quint" {
 				return v.error(field+".use", "quint-test needs a Quint model")
 			}
 			mode = "file"
