@@ -324,6 +324,34 @@ test("the caret the page put in the document before the watch began leaves it wa
   }
 });
 
+test("a letter typed after the page put its caret moves that caret in its own text, which ends the watch", async () => {
+  const drawn = drawnRoot();
+  const words = document.createTextNode("Paragraph 2: surrounding context");
+  drawn.element.append(words);
+  document.body.append(drawn.element);
+  // The page's caret, as the row's editor puts it before it starts the watch.
+  document.getSelection()?.setBaseAndExtent(words, 12, words, 12);
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+
+  try {
+    await Bun.sleep(0);
+    document.dispatchEvent(new Event("selectionchange"));
+    // The reader types a letter where the caret stands. Its key moves nothing; the caret it
+    // moves does, one place along the same text node, which is a selection change inside the
+    // document though its anchor and focus nodes are the ones the page's caret had.
+    drawn.element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a" }));
+    document.getSelection()?.setBaseAndExtent(words, 13, words, 13);
+    document.dispatchEvent(new Event("selectionchange"));
+    drawn.grow(300);
+    await Bun.sleep(AFTER_THE_QUIET);
+    expect(focused, "the caret a typed letter moved left the landing correcting").toBe(0);
+  } finally {
+    stop();
+    drawn.element.remove();
+  }
+});
+
 test("a selection made outside the document leaves the target where the link put it", async () => {
   const drawn = drawnRoot();
   document.body.append(drawn.element);
