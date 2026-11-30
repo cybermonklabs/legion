@@ -17,11 +17,13 @@ const mergeHoldsChangedVersion = 20261126110259
 // database that carries the basis seeds' list (20261122154643), which this version stands above.
 // dispatch://INFRA-4730's 20261122154645, which stands between the two, names the kind as well
 // (its file says why), so the control is read before it. After the migration the row is queued,
-// and so is every kind the constraint already named, thirty-four in all, conflict_confirm,
-// merge_forward, design_changes, phase_ended, pending_basis_seed, reparent_seed and
-// 20261122154645's retention_end among them, since the migration rewrites the list whole and a
-// kind left out would stop its own effect. A kind that is none is still refused, and so is a kind
-// of the merge the daemon no longer submits.
+// and so is every kind the constraint already named, thirty-three in all, conflict_confirm,
+// merge_forward, design_changes, phase_ended, pending_basis_seed and reparent_seed among them,
+// since the migration rewrites the list whole and a kind left out would stop its own effect. The
+// list is main's, which names no retention_end, the kind 20261122154645 adds:
+// 20261128030241 and 20261130080806, applied after it on every database, name it again (each
+// file says why). A kind that is none is still refused, and so is a kind of the merge the daemon
+// no longer submits.
 func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,10 +47,10 @@ func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 		"gated_steps_publish", "claim_release", "hook_prompt", "design_gates_publish", "update_ask",
 		"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
 		"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
-		"merge_holds_changed", "retention_end",
+		"merge_holds_changed",
 	}
-	if len(kinds) != 34 {
-		t.Fatalf("the list names %d kinds, want the 34 the migration writes", len(kinds))
+	if len(kinds) != 33 {
+		t.Fatalf("the list names %d kinds, want the 33 the migration writes", len(kinds))
 	}
 	for _, kind := range kinds {
 		if err := queue(kind); err != nil {

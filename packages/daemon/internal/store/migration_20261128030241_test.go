@@ -16,9 +16,12 @@ const kindsAfterTheStateEventsVersion = 20261128030241
 // migrating through it moves the store's schema version (SchemaVersion) past main's design gate
 // verdict (20261130080806 stands above 20261129140936 and is the version the first boot announces;
 // 20261130080806's file says why). The negative control is the version read before the migration, 20261127204213's
-// own. A row of each kind, a state row and a retention_end among them, pending before the
-// migration is kept through it, and once those rows are gone (some kinds hold one row per project
-// or issue) every kind is queued after it; a kind that is none is still refused.
+// own. The list before it is main's 20261126164240, which names no retention_end, the kind
+// dispatch://INFRA-4730's 20261122154645 adds, so a retention_end row is refused before the
+// migration. A row of each of that list's kinds, a state row and a retro_bound among them, pending
+// before the migration is kept through it, and once those rows are gone (some kinds hold one row
+// per project or issue) every kind, retention_end among them, is queued after it; a kind that is
+// none is still refused.
 func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -35,9 +38,10 @@ func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) 
 		"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
 		"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
 		"merge_holds_changed", "retention_end", "state_change", "state_admission", "state_boot",
+		"retro_bound",
 	}
-	if len(kinds) != 37 {
-		t.Fatalf("the list names %d kinds, want the 37 the constraint names", len(kinds))
+	if len(kinds) != 38 {
+		t.Fatalf("the list names %d kinds, want the 38 the constraint names", len(kinds))
 	}
 	queue := func(kind string) error {
 		issue := "LEGION-208"
@@ -48,16 +52,24 @@ func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) 
 			values ($1, $2, '{}', 0, now(), '')`, kind, issue)
 		return err
 	}
+	if err := queue("retention_end"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
+		t.Fatalf("queueing a retention_end row before the migration = %v, want main's run retros list to refuse it", err)
+	}
+	var mains []string
 	for _, kind := range kinds {
+		if kind == "retention_end" {
+			continue
+		}
 		if err := queue(kind); err != nil {
 			t.Fatalf("queue a %s row before the migration: %v", kind, err)
 		}
+		mains = append(mains, kind)
 	}
 	migrateThrough(t, store, kindsAfterTheStateEventsVersion)
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheStateEventsVersion {
 		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's design gate verdict's", version, err, kindsAfterTheStateEventsVersion)
 	}
-	for _, kind := range kinds {
+	for _, kind := range mains {
 		var pending int
 		if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
 			t.Fatalf("count the %s rows the migration left: %v", kind, err)

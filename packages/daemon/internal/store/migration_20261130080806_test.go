@@ -22,8 +22,10 @@ const (
 // 20261130080806 writes outbox_kind_check again above main's 20261129140936 with main's
 // 20261129041016 list and dispatch://INFRA-4730's retention_end (37 kinds, without
 // merge_holds_changed). Migrating through it moves the store's schema version from main's
-// 20261129140936 to 20261130080806, keeps every pending row of those 37 kinds, admits exactly
-// record.OutboxLanes(), and refuses merge_holds_changed and unknown kinds.
+// 20261129140936 to 20261130080806. Before it the check is main's 20261129041016 list, which
+// refuses retention_end, the negative control; every pending row of that list's 36 kinds is kept
+// through it, and after it the check admits exactly record.OutboxLanes(), retention_end among them,
+// and refuses merge_holds_changed and unknown kinds.
 func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,7 +53,12 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 			values ($1, $2, '{}', 0, now(), '')`, kind, issue)
 		return err
 	}
-	for _, kind := range lanes {
+	retentionEnd := string(record.OutboxKindRetentionEnd)
+	if err := queue(retentionEnd); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
+		t.Fatalf("queueing a %s row before the migration = %v, want main's 20261129041016 list to refuse it", retentionEnd, err)
+	}
+	mains := slices.DeleteFunc(slices.Clone(lanes), func(kind string) bool { return kind == retentionEnd })
+	for _, kind := range mains {
 		if err := queue(kind); err != nil {
 			t.Fatalf("queue a %s row before the migration: %v", kind, err)
 		}
@@ -60,7 +67,7 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's conflict notice", version, err, kindsAfterTheMergeHoldsVersion)
 	}
-	for _, kind := range lanes {
+	for _, kind := range mains {
 		var pending int
 		if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
 			t.Fatalf("count the %s rows the migration left: %v", kind, err)

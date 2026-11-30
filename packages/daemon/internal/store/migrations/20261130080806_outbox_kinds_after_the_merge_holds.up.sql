@@ -5,8 +5,9 @@
 --
 -- The check is one list, so the migration that sets it names every kind: thirty-seven, the
 -- thirty-six of main's 20261129041016_drop_merge_holds (the list of 20261126164240_run_retros with
--- merge_holds_changed taken out) and dispatch://INFRA-4730's retention_end. The same thirty-seven
--- kinds stand in 20261129041016_drop_merge_holds on this branch (its header says why).
+-- merge_holds_changed taken out) and dispatch://INFRA-4730's retention_end. This branch leaves
+-- 20261129041016 as main wrote it, so that list writes thirty-six kinds without retention_end, and
+-- this migration, applied after it on every database, writes them with retention_end.
 --
 -- Migrate applies every unrecorded migration in version order, so of the lists a database has not
 -- recorded, the one with the highest version is applied last. On a fresh database, this migration
@@ -14,11 +15,13 @@
 -- already recorded 20261129041016 and 20261129140936 and lacks dispatch://INFRA-4730's migrations,
 -- the upgrade applies 20261122154645 and 20261128030241 (both of which name merge_holds_changed so
 -- earlier upgrades pass) and then this migration last, so that database ends with this
--- thirty-seven-kind list as well: retention_end admitted and merge_holds_changed refused. On a
--- database a build of this branch migrated before this merge, which already recorded 20261128030241
--- and 20261129055642, the upgrade applies 20261129041016 (which deletes any merge_holds_changed row
--- and keeps retention_end), 20261129140936, and then this migration last, leaving the same
--- thirty-seven-kind list.
+-- thirty-seven-kind list as well: retention_end admitted and merge_holds_changed refused. A
+-- database main migrated at an earlier release, which has not recorded 20261129041016, applies
+-- 20261122154645, then 20261129041016, then this migration in one boot, before any retention_end
+-- row exists (the release before queues none, and this release's daemon queues one only once
+-- Migrate has run), so 20261129041016's list refuses no row there and this list is the last word.
+-- No deployment runs a build of this branch, so a database such a build migrated is a scratch
+-- database, and this file owes it nothing.
 --
 -- Its version is what the merge needs beside the list. The store reports its schema version as the
 -- newest migration it recorded (store.SchemaVersion), which each boot's state event carries

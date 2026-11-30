@@ -237,9 +237,9 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // (20261126164240). The upgrade applies 20261122154645's kind list, 20261128030241's kind list,
 // and then 20261130080806's kind list over those rows, and `ADD CONSTRAINT … CHECK` validates the
 // rows the table holds, so a list that left any of the nine kinds out would fail Migrate (SQLSTATE
-// 23514) and leave the daemon unable to boot. The embedded copies of the lists main's run applied
-// name retention_end where main's do not; no row of that kind is queued before the upgrade, so the
-// rows the upgrade meets are rows main's daemon writes. After the upgrade the outbox takes a
+// 23514) and leave the daemon unable to boot. The embedded lists main's run applied are main's own
+// text, none of which names retention_end, so no row of that kind is queued before the upgrade, and
+// the rows the upgrade meets are rows main's daemon writes. After the upgrade the outbox takes a
 // retention_end row and refuses a merge_holds_changed row: 20261130080806's list, which names
 // retention_end and omits merge_holds_changed, is the last word of the check. The upgrade moves
 // the store's schema version from the one main's daemon announced, 20261129140936, to
@@ -538,19 +538,23 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // 20261122154645's list, applied over it, names: with a state kind out of that list, the Migrate
 // fails on its pending row.
 // One that this branch's head before that merge (40b2ad0e) migrated holds INFRA-4730's three and
-// lacks main's three, two below its newest and the state events above it, and can hold a
-// retention_end row, which the state events' list, applied over it, names: with retention_end out
-// of that list, the Migrate fails on that row. Every database of an earlier merge lacks the three
-// too: the committed release below its newest, the give-ups below the newest of main's at
-// a2ac5fd7 and at ca20a512 and above every other's, and the state events above its newest.
+// lacks main's three, two below its newest and the state events above it. That head's daemon could
+// leave a retention_end row, but no deployment runs a build of this branch, so its database is a
+// scratch one (dispatch://INFRA-4730/comment/6ec85067-a4c2-4dbb-9f33-abfa048cce93, item 5): the
+// case builds it from the embedded lists, main's own text, which admit no retention_end, seeds no
+// row of that kind, and holds that the outbox takes one once Migrate has run. Every database of an
+// earlier merge lacks the three too: the committed release below its newest, the give-ups below
+// the newest of main's at a2ac5fd7 and at ca20a512 and above every other's, and the state events
+// above its newest.
 // That merge wrote the union of the kind lists, as 20261127104032, which the merge of main
 // 32b3c6c3 renumbered 20261128030241 (below), and which stood above every other migration that
 // writes the kind check then (with 20261129055642_idle_release_declines_work_key above it, writing
 // no kind check): every database here lacks both, above its newest, so each upgrade applies
 // 20261128030241 and then the kind check after the merge holds (20261130080806), which stands above
 // main's 20261129041016 and 20261129140936 and ends every upgrade at 20261130080806. Its list, which
-// names the same kinds as 20261122154645's and the run retros' (20261126164240, below) but not
-// merge_holds_changed, is the last word of the check on each database here.
+// names the kinds of 20261122154645's but merge_holds_changed, and so those of the run retros'
+// (20261126164240, below) with retention_end in place of merge_holds_changed, is the last word of
+// the check on each database here.
 // The merge of main 45f6e9d3 brought cybermonklabs/legion#3712's four, which main took at
 // da1b3f8258: an issue's repository correction (20261112012123), the resume a held task carries
 // (20261112215432), the wait on a resume's phase entry (20261118073048) and the document a kept
@@ -606,8 +610,8 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // and f16e32b4 lack it below their newest, 20261127193428, and every other one above its newest.
 // One that main at 5e2a1c56 migrated holds it, a run's open retro after a close and a retro_bound
 // row among its rows, and lacks INFRA-4730's three and #5894's look id (below), below its newest,
-// 20261127193428. Its kind check stands on the embedded copy of the run retros' list, which names
-// retention_end where main's own does not, so no row of that kind is queued. Its upgrade applies
+// 20261127193428. Its kind check stands on the run retros' list, main's own text, which names no
+// retention_end, so no row of that kind is queued. Its upgrade applies
 // 20261122154645's list, which names retro_bound, over the pending retro_bound row (with
 // retro_bound out of that list, the Migrate fails on that row), and moves the store's schema
 // version to 20261130080806, above main's newest.
@@ -689,31 +693,23 @@ const readmittedApprovalArtifactVersion = 20261122212816
 func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// queueKinds writes a row of each kind the kind check the database stands on admits but those
-	// of skipped: the rows the daemon that migrated it could leave.
-	queueKinds := func(t *testing.T, store *Store, skipped ...string) {
+	// queueKinds writes a row of each kind the kind check the database stands on admits: the rows
+	// the daemon that migrated it could leave.
+	queueKinds := func(t *testing.T, store *Store) {
 		kinds := admittedOutboxKinds(t, store)
-		queued := 0
 		for _, kind := range kinds {
-			if slices.Contains(skipped, kind) {
-				continue
-			}
 			if err := queueRowOfKind(store, kind); err != nil {
 				t.Fatalf("queue the %s row the database's kind check admits: %v", kind, err)
 			}
-			queued++
 		}
-		t.Logf("the database holds a row of each of the %d kinds its kind check admits but %v", queued, skipped)
+		t.Logf("the database holds a row of each of the %d kinds its kind check admits", len(kinds))
 	}
-	// queueMainsKinds is queueKinds for a database main migrated: a row of each kind main's own
-	// kind check at its commit admits. A database of main at a2ac5fd7 or later stands on the
-	// embedded copy of 20261126110259, 20261126163320 or 20261126164240, this branch's merged list,
-	// which names retention_end, and main's own list at each of those commits does not (git show
-	// <commit>:packages/daemon/internal/store/migrations/<file>, as mainsKindCheck is read), so no
-	// row of it is queued. Every older database of main stands on 20261119203047's list, which is
-	// main's own text. queueBasisSeeds writes a row of each basis seed after the upgrade: the seed
-	// and the check of a database main migrated.
-	queueMainsKinds := func(t *testing.T, store *Store) { queueKinds(t, store, "retention_end") }
+	// queueMainsKinds is queueKinds for a database main migrated. Every embedded kind list such a
+	// database stands on is main's own text, since this branch leaves each of main's migrations as
+	// main wrote it, so it writes a row of each kind main's kind check at that commit admits, and
+	// none of retention_end. queueBasisSeeds writes a row of each basis seed after the upgrade: the
+	// seed and the check of a database main migrated.
+	queueMainsKinds := queueKinds
 	queueBasisSeeds := func(t *testing.T, store *Store) {
 		for _, kind := range []string{"pending_basis_seed", "reparent_seed"} {
 			if err := queueRowOfKind(store, kind); err != nil {
@@ -1035,13 +1031,13 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			lacks: []int{repositoryCorrectionVersion, deliveryResumeVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
 				issueReleaseCommittedVersion, readmittedApprovalArtifactVersion, planTasksParentRefVersion,
 				launchTotalsVersion, podReleaseGiveUpsVersion},
-			// This branch's daemon queues every kind of its own list, retention_end among them.
-			seed: func(t *testing.T, store *Store) { queueKinds(t, store) },
+			// That head's daemon queued every kind of its own list, retention_end among them, but
+			// no deployment runs a build of this branch, so this database is a scratch one: built
+			// from the embedded lists, main's own text, it holds a row of each kind main's
+			// 20261126110259 admits and no retention_end row. The check holds that the outbox takes
+			// a retention_end row, and a row of each state kind, once Migrate has run.
+			seed: queueKinds,
 			check: func(t *testing.T, store *Store) {
-				var retained int
-				if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'retention_end'`).Scan(&retained); err != nil || retained != 1 {
-					t.Errorf("retention_end rows after the upgrade = %d (%v), want the one this branch's daemon left, kept", retained, err)
-				}
 				for _, kind := range []string{"state_change", "state_admission", "state_boot", "retention_end"} {
 					if err := queueRowOfKind(store, kind); err != nil {
 						t.Errorf("queue a %s row after the upgrade: %v", kind, err)

@@ -69,17 +69,20 @@
 -- Migrate applies every unrecorded migration in version order, so of the lists a database has not
 -- recorded, the one with the higher version is applied last. 20261122154643 says its list is the
 -- last word because of its version; this file stands above it. Main's 20261126110259,
--- 20261126163320 and 20261126164240 stand above this file and name retention_end too (each
--- header says why), and the merge's 20261128030241 stands above every other migration that writes
--- the kind check, with the same kinds as this list, so its list is applied last on a fresh database
--- and on one main
--- migrated; on one an earlier build of this branch migrated, which records 20261128030241 already,
--- 20261126164240 is applied last, with the same kinds again. On a database main migrated, which
--- recorded 20261126110259 and can hold a merge_holds_changed row, which, where it recorded
--- 20261126163320 too, can hold a state row, and which, where it recorded 20261126164240 too, can
--- hold a retro_bound row, this file is applied after them, so it names merge_holds_changed, the
--- three state kinds and retro_bound: a list without one of them would fail the upgrade over a
--- pending row of it before 20261128030241 ran. A list here that left out design_changes,
+-- 20261126163320, 20261126164240 and 20261129041016 stand above this file, and this branch leaves
+-- each as main wrote it, without retention_end. The merge's 20261128030241 names the same kinds as
+-- this list, and the merge's 20261130080806, which stands above every other migration that writes
+-- the kind check, names them all but merge_holds_changed, so its list is applied last on every
+-- database. None of main's four refuses a row of this file's kind: a database main migrated at or
+-- after one's version recorded it before this file and never applies it again, and one main
+-- migrated at an earlier release applies it in the same boot as this file, before the daemon
+-- queues any retention_end row. No deployment runs a build of this branch, so a database such a
+-- build migrated is a scratch database. On a database main migrated, which recorded
+-- 20261126110259 and can hold a merge_holds_changed row, which, where it recorded 20261126163320
+-- too, can hold a state row, and which, where it recorded 20261126164240 too, can hold a
+-- retro_bound row, this file is applied after them, so it names merge_holds_changed, the three
+-- state kinds and retro_bound: a list without one of them would fail the upgrade over a pending
+-- row of it before 20261128030241 ran. A list here that left out design_changes,
 -- pending_basis_seed or reparent_seed would fail the upgrade of a database that holds one pending
 -- in the same way.
 --

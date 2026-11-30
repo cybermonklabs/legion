@@ -49,35 +49,19 @@
 -- every row the upgrade finds.
 --
 -- The outbox's kind check is one list, so it is rewritten whole naming every kind: the list of
--- 20261126163320_state_events.up.sql, its thirty-seven kinds in its order, retention_end among them
--- (the next paragraph), with retro_bound added, the row that ends a retro after a close nobody
--- reported at its bound (record.RetroBound), thirty-eight in all. Its version stands above that
--- list's, and so above the lists of 20261126110259, 20261122154643, 20261119203047,
--- 20261119003157, 20261117023932 and 20261117000528, which that list stands above too, so of
--- those lists this one is the last word on any database: Migrate applies every unrecorded
--- migration in version order, and at a lower version any of those lists, none of which names
--- retro_bound, would be applied after this one and refuse the kind. The merge's 20261128030241
--- stands above it with the same list (the next paragraph). This list must name the three state
--- kinds (state_change, state_admission, state_boot), merge_holds_changed and every other kind of
--- that list, because a database main's release migrated can hold a pending row of each of those
--- kinds when this migration is applied over it, and a list without the kind would fail its ADD
--- CONSTRAINT on that row (SQLSTATE 23514), and Migrate with it. A list without the state kinds
--- would, besides, refuse every state row the daemon queues on a database where it is the last
--- word.
---
--- The list names retention_end, the kind dispatch://INFRA-4730's 20261122154645_issue_facts adds
--- (record.RetentionEnd), which main's list of this file did not name: the merge of main 5e2a1c56
--- into that branch added it, and with it this list is the list of the merge's
--- 20261128030241_outbox_kinds_after_the_state_events kind by kind, with no kind missing and none
--- added. On a database main migrated this file is already recorded and runs nothing again, and
--- 20261128030241 writes the union last. On a fresh database 20261128030241 is applied after this
--- file and writes the same list. On a database a build of that branch migrated, which records
--- 20261122154645 and 20261128030241 already, this file is applied last, so its list is the last
--- word there: a list without retention_end would fail the upgrade over a pending end of an issue's
--- retention (SQLSTATE 23514), and otherwise refuse every such row the daemon queues after it,
--- since 20261128030241 is recorded and never runs again. The daemon's runner records each
--- migration by its version alone and keeps no checksum of its file (store.Migrate), so the added
--- kind changes nothing on a database that applied this file before it.
+-- 20261126163320_state_events.up.sql, its thirty-six kinds in its order, with retro_bound added,
+-- the row that ends a retro after a close nobody reported at its bound (record.RetroBound),
+-- thirty-seven in all. Its version stands above that list's, and so above the lists of
+-- 20261126110259, 20261122154643, 20261119203047, 20261119003157, 20261117023932 and
+-- 20261117000528, which that list stands above too, so on any database this list is the last
+-- word: Migrate applies every unrecorded migration in version order, and at a lower version any of
+-- those lists, none of which names retro_bound, would be applied after this one and refuse the
+-- kind. This list must name the three state kinds (state_change, state_admission, state_boot),
+-- merge_holds_changed and every other kind of that list, because a database main's release
+-- migrated can hold a pending row of each of those kinds when this migration is applied over it,
+-- and a list without the kind would fail its ADD CONSTRAINT on that row (SQLSTATE 23514), and
+-- Migrate with it. A list without the state kinds would, besides, be the last word on every
+-- database and refuse every state row the daemon queues.
 --
 -- This migration was numbered 20261125213821 on earlier builds of this branch until the forward
 -- merge of 2026-11-26 brought in 20261126110259, which stood above it and left retro_bound out. No
@@ -161,8 +145,7 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'merge_holds_changed', 'retention_end', 'state_change', 'state_admission', 'state_boot',
-  'retro_bound'));
+  'merge_holds_changed', 'state_change', 'state_admission', 'state_boot', 'retro_bound'));
 
 -- own is each recorded issue's current run that started of itself: the issue stands in a phase
 -- that carries a run, or holds a step start of the run's generation. started_at is the run's

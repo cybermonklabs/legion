@@ -23,13 +23,6 @@
 -- row (SQLSTATE 23514), and Migrate with it. The deletes run before the check is written, so the
 -- check finds no row of the kind it leaves out.
 --
--- The list also names retention_end, the kind dispatch://INFRA-4730's 20261122154645 adds, thirty-seven
--- kinds in all: a database a build of this branch migrated before this merge can hold a pending
--- retention_end row when it first applies this migration, and a list without it would fail the
--- upgrade on that row (SQLSTATE 23514). A database main migrated already recorded this version and
--- does not run it again; 20261130080806_outbox_kinds_after_the_merge_holds writes this same list
--- last above 20261129140936_pull_request_conflict_notice on every database.
---
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
@@ -69,4 +62,4 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'retention_end', 'state_change', 'state_admission', 'state_boot', 'retro_bound'));
+  'state_change', 'state_admission', 'state_boot', 'retro_bound'));

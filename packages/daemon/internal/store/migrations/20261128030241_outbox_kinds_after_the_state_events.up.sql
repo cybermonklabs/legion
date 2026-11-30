@@ -8,15 +8,18 @@
 -- The check is one list, so the migration that sets it names every kind: thirty-eight, the
 -- thirty-seven of main's 20261126164240_run_retros, its three state kinds (state_change,
 -- state_admission, state_boot), merge_holds_changed and retro_bound among them, with
--- dispatch://INFRA-4730's retention_end added. Two lists below it name these same kinds, kind by
--- kind: 20261122154645_issue_facts, and 20261126164240_run_retros, to which the merge of main
--- 5e2a1c56 added retention_end (each header says why); 20261126163320 names all but retro_bound.
--- So on every database the check stands as this list once the last of the three is
--- applied: on a fresh database and on one main migrated, that is this file; on one a build of this
--- branch migrated before that merge, which records this version already, it is
--- 20261126164240_run_retros, applied after it, whose list is this one. A row of any of those kinds
--- pending at the upgrade is kept through each of them: the constraint validates every row the
--- table holds, and a kind left out would fail the upgrade over its pending row.
+-- dispatch://INFRA-4730's retention_end added. 20261122154645_issue_facts, below it, names these
+-- same kinds, kind by kind (its header says why). None of main's 20261126110259, 20261126163320
+-- and 20261126164240_run_retros, which this branch leaves as main wrote them, names
+-- retention_end, and the first two name no retro_bound either. This file stands above them all,
+-- so on every database that applies it the check stands as this list once it is applied. A row of
+-- any of main's kinds pending at the upgrade is kept through each of them: the constraint
+-- validates every row the table holds, and a kind left out would fail the upgrade over its
+-- pending row. No retention_end row is pending when one of main's three is applied: a database
+-- main migrated at or after its version recorded it before dispatch://INFRA-4730's migrations and
+-- never applies it again, and one main migrated at an earlier release applies it in the same boot
+-- as 20261122154645 and this file, before the daemon queues any. No deployment runs a build of
+-- this branch, so a database such a build migrated is a scratch database.
 -- 20261127193428_claim_left writes no kind (it adds issues.claim_left alone), and neither does
 -- 20261127204213_design_gate_verdict (it adds the verdict's columns to design_gates and the table
 -- design_gate_verdict_boots), so this list is the same above them as it was above 20261126164240.
