@@ -486,10 +486,11 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // runtime.tmux.take_over, so does a prev of the runtime this one takes over (foreign), whose
 // process this runtime cannot see, and without the key such a prev is refused, naming the key
 // (paneOf). The session is resumed where it is: at its recorded path, or, by its name, in another
-// working directory's folder of the recorded path's sessions directory or of the pane's own
-// (sessionFileOf), where a session carried over from a pod lands; a session named by its id alone
-// is resumed from its newest file in any working directory's folder of the pane's sessions
-// directory (sessionFileByID). One found nowhere starts nothing and wraps
+// working directory's folder of the recorded path's sessions directory, of the pane's own, or of
+// the one this daemon's panes used before this release (sessionFileOf, legacySessionsDir), where
+// a session carried over from a pod lands; a session named by its id alone is resumed from its
+// newest file in any working directory's folder of those same directories of the launch
+// (sessionFileByID). One found nowhere starts nothing and wraps
 // runtime.ErrSessionFileMissing, which the claim's machine answers by forgetting the session and
 // spawning a fresh agent, charged nothing and reported. That holds whether or not take_over is
 // set: the folders searched are the same, and a session no folder holds is gone whichever runtime
@@ -553,20 +554,23 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 //
 // A resume finds the file it continues before the pane's home and files are written: the recorded
 // file where the spec names one (ResumeSessionFile, sessionFileOf), and where it names the session
-// by its id alone (ResumeSession), the newest file of that id one folder below the pane's sessions
-// directory (Launcher.SessionsDir, sessionFileByID), searched on the daemon's own host; it never
-// searches by an empty recorded path. The file found by the id becomes the spec's
-// ResumeSessionFile in place of the id, and the launch goes on as the resume of a recorded file.
-// A session found in no folder it searched is runtime.ErrSessionFileMissing, naming what it
-// searched for and where, and opens no pane, whatever the claim recorded and whether or not the
-// operator's takeover is on (takingOverSession): the search is the same search either way, and a
-// session nothing holds is the same fact however the daemon is configured. The caller starts a
-// fresh agent in its place, charged nothing and reported (supervise's start), which is also what a
-// taken-over runtime's session gets, since nothing tells it from this host's own (sessionfile.go).
-// A search that fails — a recorded path it cannot check, a pane sessions directory it cannot
-// resolve, or a searched sessions directory itself it cannot read — opens no pane either, and its
-// error wraps no runtime.ErrSessionFileMissing: what it could not read may hold the session, so
-// the caller keeps the session, charges the launch failure and tries again. A folder of a
+// by its id alone (ResumeSession), the newest file of that id one folder below one of the sessions
+// directories the launch searches (launchSessions: the pane's own, Launcher.SessionsDir, and the
+// one this daemon's panes used before this release, legacySessionsDir), searched on the daemon's
+// own host; it never searches by an empty recorded path. The file found by the id becomes the
+// spec's ResumeSessionFile in place of the id, and the launch goes on as the resume of a recorded
+// file. A session resumed from the older directory is resumed from its own file, and the launch
+// warns, naming that directory (warnOldDirectory). A session found in no folder it searched is
+// runtime.ErrSessionFileMissing, naming what it searched for and where, and opens no pane,
+// whatever the claim recorded and whether or not the operator's takeover is on
+// (takingOverSession): the search is the same search either way, and a session nothing holds is
+// the same fact however the daemon is configured. The caller starts a fresh agent in its place,
+// charged nothing and reported (supervise's start), which is also what a taken-over runtime's
+// session gets, since nothing tells it from this host's own (sessionfile.go). A search that
+// fails — a recorded path it cannot check, a sessions directory of the launch it cannot resolve,
+// or a searched sessions directory itself it cannot read — opens no pane either, and its error
+// wraps no runtime.ErrSessionFileMissing: what it could not read may hold the session, so the
+// caller keeps the session, charges the launch failure and tries again. A folder of a
 // sessions directory it cannot read, or a matching file in one it cannot check, is no failure:
 // the search runs as the user Oh My Pi runs as, so what that user cannot read holds no session Oh
 // My Pi could resume, and the search skips it as holding none (newestOneFolderDown). Whenever it
@@ -590,14 +594,38 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	harness := runtime.Backends[backend].Name
-	paneSessions := func() (string, error) {
+	// legacy is the sessions directory this daemon's panes used before this release
+	// (legacySessionsDir), as launchSessions resolved it: "" until a search resolves the launch's
+	// directories, and "" where that older directory is the pane's own or the harness never kept
+	// its sessions there. A session found under it is resumed from its own file, and the launch
+	// warns, naming the directory (warnOldDirectory).
+	var legacy string
+	// launchSessions is where this launch searches for the claim's session, in the order
+	// searched: the pane's own sessions directory (Launcher.SessionsDir over the environment the
+	// pane is given) and, for an Oh My Pi pane, the older directory, left out where it is the
+	// pane's own. A resume of a recorded file resolves them only when it searches (sessionFileOf).
+	// Claude Code's sessions are under the state directory, which did not move, so its panes
+	// search their own directory alone.
+	launchSessions := func() ([]searchedDir, error) {
 		env := maps.Clone(r.paneEnv)
 		maps.Copy(env, r.operatorEnv)
-		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
+		pane, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
 		if err != nil {
-			return "", fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
+			return nil, fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 		}
-		return dir, nil
+		sessions := []searchedDir{{dir: pane, what: "the pane's sessions directory"}}
+		if backend != runtime.BackendOmp {
+			return sessions, nil
+		}
+		older, err := legacySessionsDir(env, r.stateDir, workDir)
+		if err != nil {
+			return nil, fmt.Errorf("the %s sessions directory this daemon's panes used before this release: %w", harness, err)
+		}
+		if older != pane {
+			legacy = older
+			sessions = append(sessions, searchedDir{dir: older, what: "the sessions directory this daemon's panes used before this release"})
+		}
+		return sessions, nil
 	}
 	warnSkipped := func(skipped []string) {
 		if len(skipped) != 0 {
@@ -605,24 +633,40 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "backend", backend, "skipped", skipped)
 		}
 	}
+	// warnOldDirectory warns of found, the file the search answered, where it sits in the
+	// directory this daemon's panes used before this release, and says whether it did: every file
+	// a search answers is one folder below the directory it was found in (newestOneFolderDown).
+	// The pane resumes the session where it is, so the warning is how an operator learns which
+	// claims still hold a session there, and which directory to empty before legacySessionsDir
+	// goes.
+	warnOldDirectory := func(found string) bool {
+		if legacy == "" || filepath.Dir(filepath.Dir(found)) != legacy {
+			return false
+		}
+		r.log.Warn("tmux runtime: the session is in the sessions directory this daemon's panes used before this release; resuming it there",
+			"claim", spec.Claim, "backend", backend, "directory", legacy, "session", found)
+		return true
+	}
 	switch {
 	case spec.ResumeSessionFile != "":
-		found, searched, skipped, err := sessionFileOf(spec.ResumeSessionFile, paneSessions)
+		found, searched, skipped, err := sessionFileOf(spec.ResumeSessionFile, launchSessions)
 		warnSkipped(skipped)
 		switch {
 		case err != nil:
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		case found == "":
-			return runtime.Locator{}, fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder of %s holds that session",
+			return runtime.Locator{}, fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder %s holds that session",
 				spec.Claim, runtime.ErrSessionFileMissing, harness, spec.ResumeSessionFile, searchedIn(searched))
 		case found != spec.ResumeSessionFile:
-			r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
-				"claim", spec.Claim, "backend", backend, "recorded", spec.ResumeSessionFile, "session", found)
+			if !warnOldDirectory(found) {
+				r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
+					"claim", spec.Claim, "backend", backend, "recorded", spec.ResumeSessionFile, "session", found)
+			}
 			spec.ResumeSessionFile = found
 		}
 		r.log.Info("tmux runtime: resuming a recorded "+harness+" session", "claim", spec.Claim, "backend", backend, "session", spec.ResumeSessionFile)
 	case spec.ResumeSession != "":
-		sessions, err := paneSessions()
+		sessions, err := launchSessions()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
@@ -632,9 +676,10 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		case err != nil:
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		case found == "":
-			return runtime.Locator{}, fmt.Errorf("resume %s: %w: no folder of the pane's %s sessions directory %s holds a file of session %s",
-				spec.Claim, runtime.ErrSessionFileMissing, harness, sessions, spec.ResumeSession)
+			return runtime.Locator{}, fmt.Errorf("resume %s: %w: no folder %s holds a file of the %s session %s",
+				spec.Claim, runtime.ErrSessionFileMissing, searchedIn(sessions), harness, spec.ResumeSession)
 		}
+		warnOldDirectory(found)
 		r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
 			"claim", spec.Claim, "backend", backend, "session", spec.ResumeSession, "sessionFile", found)
 		// From here the spec has the one shape runtime.SpawnSpec gives a resume of a file: the file,

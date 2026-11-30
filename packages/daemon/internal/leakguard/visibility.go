@@ -329,8 +329,12 @@ func (g *Guard) keepVisibility(slug string, visibility Visibility) {
 	_ = os.Rename(tmp.Name(), path)
 }
 
+// visibilityCachePath is the file the guard keeps GitHub's public answer for slug in, under the
+// state home of the environment it runs in (StateHome); "" where that environment names none, and
+// the guard then keeps nothing and reads nothing kept.
 func (g *Guard) visibilityCachePath(slug string) string {
-	state := value(g.base(), "XDG_STATE_HOME")
+	base := g.base()
+	state := StateHome(func(name string) string { return value(base, name) })
 	if state == "" {
 		return ""
 	}

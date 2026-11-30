@@ -413,6 +413,42 @@ func TestGhHelpKeepReadsEachHelpOnce(t *testing.T) {
 	}
 }
 
+// A call whose environment names no XDG_STATE_HOME keeps the helps under the home's own state
+// directory, `$HOME/.local/state` (leakguard.StateHome), rather than keeping none: a tmux pane
+// inherits the operator's environment, which need name no state home, and a pane that kept
+// nothing would start gh for every help of every call. A call that is told neither variable
+// still keeps nothing and reads each help from gh again.
+func TestTheGhHelpCacheFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	stub, log := loggingGh(t)
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "GH_CONFIG_DIR": t.TempDir(), "XDG_DATA_HOME": t.TempDir()}
+
+	first := readHelps(t, stub, env)
+	if got := processes(t, log); !slices.Equal(got, []string{"--help", "api --help"}) {
+		t.Fatalf("the first call ran gh as %q, want both helps read", got)
+	}
+	if second := readHelps(t, stub, env); !slices.Equal(second, first) {
+		t.Errorf("the second call read other helps than the first")
+	}
+	if got := processes(t, log); len(got) != 0 {
+		t.Errorf("the second call ran gh as %q, want no gh process: the helps are kept", got)
+	}
+	dir := filepath.Join(home, ".local", "state", "legion-gh", "help")
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the keep's directory %s = %v, %v; want a directory of mode 0700", dir, info, err)
+	}
+
+	homeless := map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"], "XDG_DATA_HOME": env["XDG_DATA_HOME"]}
+	readHelps(t, stub, homeless)
+	processes(t, log)
+	readHelps(t, stub, homeless)
+	if got := processes(t, log); !slices.Equal(got, []string{"--help", "api --help"}) {
+		t.Errorf("a call told no state home ran gh as %q, want both helps read again, none of them kept", got)
+	}
+}
+
 // A change to anything gh's help is printed from makes the next call read the help from gh
 // again, and the call after that reads it from the copy kept anew. The gh is reached through a
 // link, as a gh on PATH often is, and each change to the binary is made to the file the link ends

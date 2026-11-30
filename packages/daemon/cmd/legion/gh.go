@@ -436,8 +436,12 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 
 const ghCallLogBytes = 1 << 20
 
+// appendGhCallLog appends one line for this call to the role's call log, under the state home of
+// the environment the call ran in (leakguard.StateHome): a pane told no XDG_STATE_HOME keeps its
+// log under the operator's own `.local/state`, and only a call told neither that variable nor
+// HOME writes nothing.
 func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
-	state := env["XDG_STATE_HOME"]
+	state := leakguard.StateHome(func(name string) string { return env[name] })
 	if state == "" {
 		return
 	}

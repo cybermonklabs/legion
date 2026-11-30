@@ -112,8 +112,9 @@ type Config struct {
 	// be a second literal to bump.
 	OmpInvocation string
 	// OmpLaunchPrefix is argv prepended to every OMP invocation inside a pane. It may not run
-	// `secrets`: a pane's XDG home is the daemon's isolated one, where the secrets client finds
-	// neither its config nor sops's age identity (ProviderKeys is how a provider key reaches OMP).
+	// `secrets`: a pane runs it with no terminal and no session token, which is what secretsd
+	// scopes a request by, so it decrypts nothing (ProviderKeys is how a provider key reaches
+	// OMP).
 	OmpLaunchPrefix []string
 	// ProviderKeys are the provider credentials every pane's or pod's OMP receives in its
 	// environment, in file order: the variable OMP reads, and where its value is held. Under tmux the
@@ -1119,17 +1120,18 @@ func readStrings(value *yaml.Node, key string) ([]string, error) {
 	return read, nil
 }
 
-// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane's XDG home
-// is the daemon's isolated one: the secrets client finds no secretsd config there, and sops no age
-// identity — and handing a pane that identity would hand every pane every agent-tier secret on the
-// box. A provider key is named in provider_keys instead, and reaches OMP as a daemon-held file.
+// readLaunchPrefix is `omp_launch_prefix`, argv, refused when it runs `secrets`. A pane runs
+// `secrets` with no terminal and no session token: secretsd scopes a tokenless caller by its
+// terminal, so a pane's request belongs to no session and the client decrypts nothing (item 12 of
+// dispatch://INFRA-3118/artifact/home-legion-requests-2026-11-16-md, measured on that deployment).
+// A provider key is named in provider_keys instead, and reaches OMP as a daemon-held file.
 func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	prefix, err := readStrings(value, key)
 	if err != nil || len(prefix) == 0 {
 		return prefix, err
 	}
 	if filepath.Base(prefix[0]) == "secrets" {
-		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`)
+		return nil, errors.New(`omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`)
 	}
 	return prefix, nil
 }

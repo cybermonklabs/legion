@@ -127,14 +127,95 @@ func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T)
 	sessions := filepath.Join(t.TempDir(), "home*[legion?", ".omp", "agent", "sessions")
 	file := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
 	writeSession(t, file, time.Now())
-	if got, _, err := sessionFileByID(sessions, resumeSessionID); err != nil || got != file {
+	if got, _, err := sessionFileByID(paneDirs(sessions), resumeSessionID); err != nil || got != file {
 		t.Errorf("sessionFileByID in %s of session %s = %q, %v; want %s", sessions, resumeSessionID, got, err, file)
 	}
 	for _, id := range []string{resumeSessionID[:9] + "*", "*"} {
-		if got, _, err := sessionFileByID(sessions, id); err != nil || got != "" {
+		if got, _, err := sessionFileByID(paneDirs(sessions), id); err != nil || got != "" {
 			t.Errorf("sessionFileByID of the id %s, beside the file of session %s = %q, %v; want nothing", id, resumeSessionID, got, err)
 		}
 	}
+}
+
+// legacySessions is where a homed runtime's panes kept their Oh My Pi sessions before this
+// release: `<state_dir>/home/.local/share/omp/sessions`, the sessions directory of the
+// XDG_DATA_HOME the runtime used to set (legacySessionsDir). A launch searches it only once it
+// holds a session: with no `omp` directory under that data home, Oh My Pi roots the profile at
+// the config root instead, which is the pane's own directory.
+func legacySessions(f *fakeServerRuntime) string {
+	return filepath.Join(f.stateDir, "home", ".local", "share", "omp", "sessions")
+}
+
+// A claim that records only a session id resumes a session this daemon's panes left in the
+// sessions directory they used before this release, which a launch searches after the pane's own:
+// the pane resumes the file where it is, and the launch warns once, naming that directory. The
+// pane's own directory comes first, so a copy there is resumed though the older directory holds a
+// newer one, and nothing is warned of it. A session in neither directory is
+// runtime.ErrSessionFileMissing naming both, and opens no pane.
+func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
+	const warning = "tmux runtime: the session is in the sessions directory this daemon's panes used before this release; resuming it there"
+	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
+	resume := func(t *testing.T, f *fakeServerRuntime) error {
+		t.Helper()
+		spec := f.spec(t, claim.RoleTester)
+		spec.ResumeSession = resumeSessionID
+		_, err := f.Resume(context.Background(), nil, spec)
+		return err
+	}
+	warned := func(t *testing.T, logs string) []string {
+		t.Helper()
+		return logLines(logs, warning)
+	}
+
+	t.Run("the session the panes left there", func(t *testing.T) {
+		var logs strings.Builder
+		f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		older := filepath.Join(legacySessions(f), resumeFolder, name)
+		writeSession(t, older, time.Now())
+
+		if err := resume(t, f); err != nil {
+			t.Fatalf("Resume of session %s = %v, want it resumed from %s", resumeSessionID, err, older)
+		}
+		if command := openedCommand(f); !strings.Contains(command, "--resume="+older) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, older)
+		}
+		if lines := warned(t, logs.String()); len(lines) != 1 || !strings.Contains(lines[0], legacySessions(f)) {
+			t.Errorf("the launch warned %q, want one line naming %s; log: %s", lines, legacySessions(f), logs.String())
+		}
+	})
+
+	t.Run("the pane's own directory first", func(t *testing.T) {
+		var logs strings.Builder
+		f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		writeSession(t, filepath.Join(legacySessions(f), resumeFolder, name), time.Now())
+		own := filepath.Join(paneSessions(f), resumeFolder, name)
+		writeSession(t, own, time.Now().Add(-time.Hour))
+
+		if err := resume(t, f); err != nil {
+			t.Fatalf("Resume of session %s = %v, want it resumed from %s", resumeSessionID, err, own)
+		}
+		if command := openedCommand(f); !strings.Contains(command, "--resume="+own) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, own)
+		}
+		if lines := warned(t, logs.String()); len(lines) != 0 {
+			t.Errorf("the launch warned %q of a session in the pane's own directory, want no such line", lines)
+		}
+	})
+
+	t.Run("a session in neither", func(t *testing.T) {
+		f := homed(t)
+		// Another session's file, so the older directory is there to be searched and named.
+		writeSession(t, filepath.Join(legacySessions(f), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), time.Now())
+
+		err := resume(t, f)
+
+		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), paneSessions(f)) || !strings.Contains(err.Error(), legacySessions(f)) {
+			t.Errorf("Resume of session %s = %v, want runtime.ErrSessionFileMissing naming %s and %s", resumeSessionID, err, paneSessions(f), legacySessions(f))
+		}
+		if opened(f.argvs) {
+			t.Error("a resume of a session found nowhere opened a pane")
+		}
+	})
 }
 
 // A pane sessions directory the daemon cannot read may hold the session, so a resume by the id

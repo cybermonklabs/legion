@@ -27,9 +27,9 @@ func ProviderEnvDir(stateDir string) string {
 // MaterializeProviderKeys resolves each provider key and writes its value to a file in
 // ProviderEnvDir named for the variable OMP reads, returning that directory — or "" when there are
 // none, having removed any a previous boot left. Boot calls it once, before any pane can launch.
-// A pane never reaches the secret store: under tmux, identity reaches panes as daemon-held files
-// (LEGION-208 spec, Identity), because the store's age identity would decrypt every agent-tier
-// secret on the box.
+// A pane decrypts nothing itself: it would run `secrets` with no terminal and no session token,
+// which is what secretsd scopes a request by, so identity reaches panes as daemon-held files
+// (LEGION-208 spec, Identity) and a provider key reaches OMP through provider_keys.
 //
 // A key whose source is a file (`file:/abs/path`, ProviderKey.File) is that file's contents,
 // trimmed, read as the daemon: a host with no secretsd hands the daemon its keys as files only it

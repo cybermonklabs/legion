@@ -2,59 +2,86 @@ package tmux
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 )
+
+// searchedDir is one sessions directory a search looks in, and how a refusal that found nothing
+// names it (searchedIn): what stands before its path — "the pane's sessions directory" — and is
+// empty for the directory of a recorded path, which a refusal names by that path.
+type searchedDir struct {
+	dir, what string
+}
 
 // sessionFileOf is the file a resume continues the claim's recorded session from, and the
 // sessions directories it searched for it: the recorded path itself when it is there, and otherwise
 // the same session found by its file name in a working directory's folder, first of the recorded
-// path's own sessions directory, then of the one paneSessions resolves, where the pane's harness
-// keeps its sessions (Launcher.SessionsDir), resolved only when the recorded path is not there;
-// nil is none. Oh My Pi keeps a session as
-// `<sessions>/<folder named for the working directory>/<timestamp>_<session id>.jsonl` (Claude Code
-// as `<projects>/<folder>/<session id>.jsonl`), so a session carried onto this host from where it
-// was recorded — a pod, whose path names the image's home and profile — sits in a folder of the
-// pane's own sessions directory, named for the pod's working directory or the pane's: each search
-// looks one level below a sessions directory for a file of the recorded name, or, for Oh My Pi's
-// name, of any timestamp with the recorded session id. Of several in one directory, the one written
-// last is taken. Every directory and name is matched as written (newestOneFolderDown). found is ""
-// when no directory holds the session. skipped is every folder of a searched sessions directory
-// that the search could not read, and every matching file in one that it could not check, each
-// with why, in the order met (newestOneFolderDown): the search runs as the user Oh My Pi runs as,
-// so what that user cannot read holds no session Oh My Pi could resume, and is skipped as holding
-// none. err is a failure to look, never the session's absence: a recorded path that cannot be
-// checked, a pane sessions directory that cannot be resolved, or a searched sessions directory
-// itself that cannot be read; skipped then holds what the directories searched before it skipped.
-func sessionFileOf(recorded string, paneSessions func() (string, error)) (found string, searched, skipped []string, err error) {
+// path's own sessions directory, then of each the launch searches (launchSessions: the pane's own,
+// where the pane's harness keeps its sessions, and the one this daemon's panes used before this
+// release, legacySessionsDir), resolved only when the recorded path is not there; nil is none. A
+// directory of the launch that is the recorded path's own is searched once. Oh My Pi keeps a
+// session as `<sessions>/<folder named for the working directory>/<timestamp>_<session id>.jsonl`
+// (Claude Code as `<projects>/<folder>/<session id>.jsonl`), so a session carried onto this host
+// from where it was recorded — a pod, whose path names the image's home and profile — sits in a
+// folder of the pane's own sessions directory, named for the pod's working directory or the
+// pane's: each search looks one level below a sessions directory for a file of the recorded name,
+// or, for Oh My Pi's name, of any timestamp with the recorded session id. Of several in one
+// directory, the one written last is taken. Every directory and name is matched as written
+// (newestOneFolderDown). found is "" when no directory holds the session. skipped is every folder
+// of a searched sessions directory that the search could not read, and every matching file in one
+// that it could not check, each with why, in the order met (newestOneFolderDown): the search runs
+// as the user Oh My Pi runs as, so what that user cannot read holds no session Oh My Pi could
+// resume, and is skipped as holding none. err is a failure to look, never the session's absence:
+// a recorded path that cannot be checked, a sessions directory of the launch that cannot be
+// resolved, or a searched sessions directory itself that cannot be read; skipped then holds what
+// the directories searched before it skipped.
+func sessionFileOf(recorded string, launchSessions func() ([]searchedDir, error)) (found string, searched []searchedDir, skipped []string, err error) {
 	if _, err := os.Stat(recorded); err == nil {
 		return recorded, nil, nil, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", nil, nil, err
 	}
-	searched = []string{filepath.Dir(filepath.Dir(recorded))}
-	if paneSessions != nil {
-		pane, err := paneSessions()
+	searched = []searchedDir{{dir: filepath.Dir(filepath.Dir(recorded))}}
+	if launchSessions != nil {
+		launch, err := launchSessions()
 		if err != nil {
 			return "", nil, nil, err
 		}
-		if pane != "" && pane != searched[0] {
-			searched = append(searched, pane)
+		for _, sessions := range launch {
+			if sessions.dir != "" && sessions.dir != searched[0].dir {
+				searched = append(searched, sessions)
+			}
 		}
 	}
 	name := filepath.Base(recorded)
 	for _, sessions := range searched {
 		var unread []string
-		found, unread, err = newestSession(sessions, name)
+		found, unread, err = newestSession(sessions.dir, name)
 		skipped = append(skipped, unread...)
 		if err != nil || found != "" {
 			return found, searched, skipped, err
 		}
 	}
 	return "", searched, skipped, nil
+}
+
+// legacySessionsDir is where this daemon's panes kept their Oh My Pi sessions before the release
+// that stopped moving a pane's XDG base directories under the daemon's own home: ompdirs.SessionsDir
+// over env, the pane environment of this launch, with XDG_DATA_HOME back at
+// `<state_dir>/home/.local/share`, where the runtime used to set it. It is the pane's own sessions
+// directory wherever that older data root holds no profile — nothing moved for such a deployment —
+// and a launch searches it after the pane's own (launch). Delete it, and the search that reads it,
+// once no claim recorded before this release is left.
+func legacySessionsDir(env map[string]string, stateDir, workDir string) (string, error) {
+	legacy := maps.Clone(env)
+	legacy["XDG_DATA_HOME"] = filepath.Join(stateDir, "home", ".local", "share")
+	return ompdirs.SessionsDir(legacy, workDir)
 }
 
 // newestSession is the regular file written last among those one folder below sessions named
@@ -76,17 +103,26 @@ func newestSession(sessions, name string) (found string, skipped []string, err e
 
 // sessionFileByID is the file a resume of a session named by its id alone continues (launch): the
 // regular file written last among Oh My Pi's `<timestamp>_<id>.jsonl`, any name ending in
-// `_<id>.jsonl`, one folder below sessions, where Oh My Pi keeps the sessions of every working
-// directory; "" for none. skipped is each folder of sessions it could not read and each matching
-// file it could not check, with why, and err a failure to read sessions itself
-// (newestOneFolderDown). No character of sessions or id is a pattern, and the match is on the end
-// of a file's name: that picks out one session because Oh My Pi's session ids, UUIDs, hold no
-// `_`. An empty id names no session, so it is searched for nowhere.
-func sessionFileByID(sessions, id string) (found string, skipped []string, err error) {
+// `_<id>.jsonl`, one folder below one of sessions, the directories the launch searches in that
+// order, each of which holds the sessions of every working directory; "" for none. skipped is
+// each folder of those directories it could not read and each matching file it could not check,
+// with why, and err a failure to read one of the directories itself (newestOneFolderDown), the
+// search's one failure to look. No character of a directory or of id is a pattern, and the match
+// is on the end of a file's name: that picks out one session because Oh My Pi's session ids,
+// UUIDs, hold no `_`. An empty id names no session, so it is searched for nowhere.
+func sessionFileByID(sessions []searchedDir, id string) (found string, skipped []string, err error) {
 	if id == "" {
 		return "", nil, nil
 	}
-	return newestOneFolderDown(sessions, endingIn("_"+id+".jsonl"))
+	for _, dir := range sessions {
+		var unread []string
+		found, unread, err = newestOneFolderDown(dir.dir, endingIn("_"+id+".jsonl"))
+		skipped = append(skipped, unread...)
+		if err != nil || found != "" {
+			return found, skipped, err
+		}
+	}
+	return "", skipped, nil
 }
 
 // wantedName is one file name a search one folder down asks for (newestOneFolderDown), matched
@@ -193,11 +229,19 @@ func skippedFor(path string, err error) string {
 	return path + ": " + err.Error()
 }
 
-// searchedIn is the sessions directories a search for a session found nothing in (sessionFileOf),
-// as a refusal names them.
-func searchedIn(searched []string) string {
-	if len(searched) == 2 {
-		return searched[0] + " or of the pane's sessions directory " + searched[1]
+// searchedIn is the sessions directories a search for a session found nothing in (sessionFileOf,
+// sessionFileByID), as a refusal names them: each as the search names it (searchedDir), with the
+// `of` the refusal's `no folder …` reads with, and the last joined with `or`.
+func searchedIn(searched []searchedDir) string {
+	named := make([]string, len(searched))
+	for i, dir := range searched {
+		named[i] = "of " + dir.dir
+		if dir.what != "" {
+			named[i] = "of " + dir.what + " " + dir.dir
+		}
 	}
-	return strings.Join(searched, ", ")
+	if len(named) < 2 {
+		return strings.Join(named, "")
+	}
+	return strings.Join(named[:len(named)-1], ", ") + " or " + named[len(named)-1]
 }

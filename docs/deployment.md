@@ -1286,14 +1286,18 @@ written by whichever daemon wrote last — so the order matters:
    second agent on the same claim and branch.
 2. Put each claim's session file where its pane's Oh My Pi keeps sessions, in a folder one level
    down, under its recorded file name (`<timestamp>_<session id>.jsonl`): either at the recorded
-   path itself, or in the pane's own sessions directory. That directory is
-   `<HOME>/.omp/agent/sessions`, or `<HOME>/.omp/profiles/<profile>/agent/sessions` when the
-   daemon's environment or `pane_env` sets `OMP_PROFILE` or `PI_PROFILE`, or
-   `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions` when that directory already
-   exists; a profile named only inside `omp_launch_prefix` is not read. A session the Kubernetes
-   runtime kept in its session database (`runtime.kubernetes.session_store`) is not carried: no
-   command writes its row out as a file, so its claim starts a fresh agent from the issue's pushed
-   branch and committed handoffs.
+   path itself, or in one of the two sessions directories a launch searches. The first is the
+   pane's own, read from the environment the pane inherits: `<HOME>/.omp/agent/sessions`, or
+   `<HOME>/.omp/profiles/<profile>/agent/sessions` when the daemon's environment or `pane_env`
+   sets `OMP_PROFILE` or `PI_PROFILE`, or `$XDG_DATA_HOME/omp[/profiles/<profile>]/sessions` when
+   that directory already exists. The second, searched after it, is the directory this daemon's
+   panes used before the release that stopped moving their XDG base directories,
+   `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, again only when it already
+   exists; a session found there is resumed where it is, and the launch warns, naming that
+   directory. A profile named only inside `omp_launch_prefix` is not read in either. A session the
+   Kubernetes runtime kept in its session database (`runtime.kubernetes.session_store`) is not
+   carried: no command writes its row out as a file, so its claim starts a fresh agent from the
+   issue's pushed branch and committed handoffs.
 3. Set `runtime.tmux.take_over: kubernetes` and boot the tmux daemon with the same Postgres. Each
    claim whose recorded process is a pod is reported gone, displaced, and relaunched in a pane,
    charged nothing, on its session when step 2 put its file in one of those places, searched by

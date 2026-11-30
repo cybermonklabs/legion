@@ -1515,6 +1515,29 @@ func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 	}
 }
 
+// A call whose environment names no XDG_STATE_HOME writes its line under the home's own state
+// directory, `$HOME/.local/state` (leakguard.StateHome), rather than writing none: a tmux pane
+// inherits the operator's environment, which need name no state home, and a pane that wrote
+// nothing would leave no record of what its agent asked GitHub for.
+func TestTheGhCallLogFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "LEGION_ROLE": "tester", "LEGION_ISSUE": "LEGION-43"}
+
+	appendGhCallLog(env, "acme/widgets", "pr create", "github", 0)
+
+	path := filepath.Join(home, ".local", "state", "legion-gh", "calls.log")
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the call log at %s: %v", path, err)
+	}
+	for _, want := range []string{`role="tester"`, `issue="LEGION-43"`, `repository="acme/widgets"`, `path="pr create"`, `visibility="github"`, "status=0"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("the call log line %q does not name %q", log, want)
+		}
+	}
+}
+
 // Concurrent processes share one log and rotate it as one operation, so no appended line that
 // fits after the oversized prior content is lost.
 //

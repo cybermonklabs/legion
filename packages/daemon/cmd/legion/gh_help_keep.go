@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
 // ghHelpKeep answers gh's help of a command path (ghroute.ReadHelp) from a copy kept the last
@@ -31,14 +32,16 @@ import (
 // gh refused is never kept: its refusal is read again on the next call, as it was before there
 // were copies.
 //
-// The copies are under the role's own state directory, $XDG_STATE_HOME/legion-gh/help, one for
-// each command path and each set of the variables ghHelpEnvDigest reads. They are written as files
+// The copies are under the role's own state directory, `<state home>/legion-gh/help`, one for
+// each command path and each set of the variables ghHelpEnvDigest reads. The state home is
+// XDG_STATE_HOME, else `.local/state` under HOME (leakguard.StateHome), so only a call told
+// neither variable keeps nothing for want of one. They are written as files
 // of mode 0600 in a directory of mode 0700 (ghStateDir, ghReplaceFile), and a copy is read only
 // where neither it nor its directory is a link and the user this process runs as owns both, with
 // no permission for their group or for others (ghOpenPrivate): another user that could write a
 // copy could change what this wrapper parses, and so which owner's token a command is run with.
 // In a pod every role runs as one user, so this keeps out another user and not another role. With
-// no XDG_STATE_HOME, no GH_CONFIG_DIR, or a gh path that is not absolute or whose links end at a
+// no state home, no GH_CONFIG_DIR, or a gh path that is not absolute or whose links end at a
 // file not named gh, nothing is kept and every help is read from gh.
 type ghHelpKeep struct {
 	// fresh is gh's own answer for a path: ghroute.ReadHelp of the gh the keep is for, under the
@@ -108,7 +111,7 @@ var ghPrintingVariables = map[string]bool{"CLICOLOR": true, "CLICOLOR_FORCE": tr
 // under the name gh is not told apart.
 func newGhHelpKeep(ctx context.Context, gh string, env map[string]string, helpEnv []string) *ghHelpKeep {
 	keep := &ghHelpKeep{fresh: func(path []string) (string, error) { return ghroute.ReadHelp(ctx, gh, helpEnv, path) }, uid: os.Getuid()}
-	state, config := env["XDG_STATE_HOME"], env["GH_CONFIG_DIR"]
+	state, config := leakguard.StateHome(func(name string) string { return env[name] }), env["GH_CONFIG_DIR"]
 	if state == "" || config == "" || !filepath.IsAbs(gh) {
 		return keep
 	}

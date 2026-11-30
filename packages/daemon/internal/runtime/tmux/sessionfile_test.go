@@ -85,8 +85,8 @@ func TestSessionFileOfFindsAPodsSessionInThePanesSessionsDirectory(t *testing.T)
 			if err != nil || got != filepath.Join(pane, carried) {
 				t.Fatalf("sessionFileOf = %q, %v; want %s", got, err, filepath.Join(pane, carried))
 			}
-			if want := []string{filepath.Dir(filepath.Dir(podSession)), pane}; !slices.Equal(searched, want) {
-				t.Errorf("searched %v, want %v", searched, want)
+			if want := []string{filepath.Dir(filepath.Dir(podSession)), pane}; !slices.Equal(searchedPaths(searched), want) {
+				t.Errorf("searched %v, want %v", searchedPaths(searched), want)
 			}
 		})
 	}
@@ -132,14 +132,14 @@ func TestSessionFileOfFindingNothingNamesEverySessionsDirectorySearched(t *testi
 	writeSession(t, filepath.Join(sessions, "--pod-work--", "2026-10-20T10-00-00-000Z_ses-xyz.jsonl"), time.Now())
 	pane := filepath.Join(t.TempDir(), "pane-sessions")
 	got, searched, _, err := sessionFileOf(recorded, paneAt(pane))
-	if err != nil || got != "" || !slices.Equal(searched, []string{sessions, pane}) {
-		t.Fatalf("sessionFileOf = %q, %v, %v; want nothing found in %s and %s", got, searched, err, sessions, pane)
+	if err != nil || got != "" || !slices.Equal(searchedPaths(searched), []string{sessions, pane}) {
+		t.Fatalf("sessionFileOf = %q, %v, %v; want nothing found in %s and %s", got, searchedPaths(searched), err, sessions, pane)
 	}
-	if want := sessions + " or of the pane's sessions directory " + pane; searchedIn(searched) != want {
+	if want := "of " + sessions + " or of the pane's sessions directory " + pane; searchedIn(searched) != want {
 		t.Errorf("searchedIn = %q, want %q", searchedIn(searched), want)
 	}
-	if _, searched, _, _ := sessionFileOf(recorded, paneAt(sessions)); !slices.Equal(searched, []string{sessions}) || searchedIn(searched) != sessions {
-		t.Errorf("the recorded sessions directory as the pane's is searched %v, want once", searched)
+	if _, searched, _, _ := sessionFileOf(recorded, paneAt(sessions)); !slices.Equal(searchedPaths(searched), []string{sessions}) || searchedIn(searched) != "of "+sessions {
+		t.Errorf("the recorded sessions directory as the pane's is searched %v, want once", searchedPaths(searched))
 	}
 }
 
@@ -162,9 +162,9 @@ func TestSessionFileOfMatchesTheSessionsDirectoryAndTheNameAsWritten(t *testing.
 	beside := t.TempDir()
 	patterned := filepath.Join(beside, "pane*sessions")
 	writeSession(t, filepath.Join(beside, "paneXsessions", "--pane-work--", filepath.Base(recorded)), time.Now())
-	if got, searched, _, err := sessionFileOf(recorded, paneAt(patterned)); err != nil || got != "" || !slices.Equal(searched, []string{sessions, patterned}) {
+	if got, searched, _, err := sessionFileOf(recorded, paneAt(patterned)); err != nil || got != "" || !slices.Equal(searchedPaths(searched), []string{sessions, patterned}) {
 		t.Fatalf("sessionFileOf in the pane sessions directory %s, beside paneXsessions, which holds the session = %q, %v, %v; want nothing found in %s and %s",
-			patterned, got, searched, err, sessions, patterned)
+			patterned, got, searchedPaths(searched), err, sessions, patterned)
 	}
 
 	writeSession(t, filepath.Join(pane, "--pane-work--", "2026-10-20T10-00-00-000Z_ses-xyz.jsonl"), time.Now())
@@ -253,8 +253,8 @@ func TestSessionFileOfSkipsAFolderOrFileItCannotRead(t *testing.T) {
 		}
 		unreadable(t, private)
 		got, searched, skipped, err := sessionFileOf(recorded, nil)
-		if err != nil || got != "" || !slices.Equal(searched, []string{tmp}) {
-			t.Fatalf("sessionFileOf of %s = %q, %v, %v; want nothing found in %s and no error", recorded, got, searched, err, tmp)
+		if err != nil || got != "" || !slices.Equal(searchedPaths(searched), []string{tmp}) {
+			t.Fatalf("sessionFileOf of %s = %q, %v, %v; want nothing found in %s and no error", recorded, got, searchedPaths(searched), err, tmp)
 		}
 		if !slices.Equal(skipped, []string{denied(private)}) {
 			t.Errorf("skipped %q, want %q", skipped, []string{denied(private)})
@@ -321,7 +321,7 @@ func unreadable(t *testing.T, path string) {
 func TestSessionFileOfResolvesThePanesSessionsDirectoryOnlyWhenItSearches(t *testing.T) {
 	here := filepath.Join(t.TempDir(), "--work--", "2026-10-20T10-00-00-000Z_ses-here.jsonl")
 	writeSession(t, here, time.Now())
-	refused := func() (string, error) { return "", errors.New("no home to resolve under") }
+	refused := func() ([]searchedDir, error) { return nil, errors.New("no home to resolve under") }
 	if got, _, _, err := sessionFileOf(here, refused); err != nil || got != here {
 		t.Fatalf("sessionFileOf of a session at its recorded path = %q, %v; want it, the pane's directory unresolved", got, err)
 	}
@@ -330,7 +330,22 @@ func TestSessionFileOfResolvesThePanesSessionsDirectoryOnlyWhenItSearches(t *tes
 	}
 }
 
-// paneAt is a pane sessions directory that resolves to dir.
-func paneAt(dir string) func() (string, error) {
-	return func() (string, error) { return dir, nil }
+// paneDirs is the one sessions directory a launch searches where the pane's own is the only one
+// (launchSessions): the daemons whose panes never kept sessions anywhere else search it alone.
+func paneDirs(dir string) []searchedDir {
+	return []searchedDir{{dir: dir, what: "the pane's sessions directory"}}
+}
+
+// paneAt is a launch whose one sessions directory is dir, the pane's own.
+func paneAt(dir string) func() ([]searchedDir, error) {
+	return func() ([]searchedDir, error) { return paneDirs(dir), nil }
+}
+
+// searchedPaths is the path of each sessions directory a search looked in, in the order searched.
+func searchedPaths(searched []searchedDir) []string {
+	paths := make([]string, len(searched))
+	for i, dir := range searched {
+		paths[i] = dir.dir
+	}
+	return paths
 }
