@@ -13976,3 +13976,90 @@ test("a pointer press on empty space in the List's selection bar line or the Boa
   // probe, builds Job infra-3135-i-b7p-2mvcn).
   await pressEmptySpotThenTab("board scroller", scroller, scroller, browserName !== "firefox");
 });
+
+// INFRA-3135, round 31 (the tester's), by the architect's ruling of 2026-11-30 09:28Z
+// (dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a) on the red team's note
+// that the Inbox list pads its end with the selection bar's band in the drawer too: a list keeps
+// room at its end only for a selection bar that stands over that list (design note v15, "A bar
+// at the foot keeps the list's end room"). Measured on 356d5990 merged with main 85cd747c in
+// builds Job infra-3135-r31drawer-m-nnrpc, in Chromium, Firefox and WebKit at 1440x900 and
+// 1280x800: with two rows of the project List marked, the List's bar stands at the foot and
+// writes `--selection-bar-top` (58px) on the document, and the Inbox drawer opened over the List,
+// which covers the bar where they meet, pads its own list by that band (Inbox.tsx's list section,
+// `pb-[var(--selection-bar-top,0px)]`, adb697b5). Scrolled to its end the drawer shows 73.8 px
+// below its last row, against 15.8 px with no List row marked; on main 85cd747c it shows 15.8 px
+// in both (infra-3135-r31drawer-b-5nrqv). The rule: the drawer's room at its end is the same
+// with List rows marked as with none.
+// SLOW(>=2s): thirty issues and fourteen asks seeded, and the drawer opened twice at each of two widths.
+test("with rows of the project List marked, the Inbox drawer opened over the List keeps no room at its list's end for the List's selection bar, which the drawer covers, at 1440 and 1280", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const keys: string[] = [];
+  for (let index = 0; index < 30; index++) {
+    keys.push((await createIssue({ project: "CORE", title: `Drawer row ${index}` })).key);
+  }
+  for (let index = 0; index < 14; index++) {
+    await createAsk(
+      keys[index] ?? "",
+      { options: [{ label: "Yes" }, { label: "No" }], question: `Drawer ask ${index}: ship it?` },
+      asSession()
+    );
+  }
+  const bar = page.getByRole("toolbar", { name: "Selected issues" });
+  const aside = page.getByTestId("inbox-drawer");
+  /** Opens the drawer over the List, scrolls it to its end and gives the space between its last
+   *  row's bottom and the drawer's visible bottom, then closes it. */
+  const roomAtDrawerEnd = async (): Promise<number> => {
+    await peekTrigger(page).click();
+    await expect(drawer(page)).toBeVisible();
+    await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(5);
+    await aside.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await settledScrollTop(aside);
+    await nextFrames(page);
+    // Read once the drawer holds still at its end: nothing the page does moves its rows after.
+    const room = await aside.evaluate((node) => {
+      const rows = node.querySelectorAll("[data-inbox-row]");
+      const last = rows[rows.length - 1];
+      const bottom = Math.min(window.innerHeight, node.getBoundingClientRect().bottom);
+      return last === undefined ? Number.NaN : bottom - last.getBoundingClientRect().bottom;
+    });
+    await page.keyboard.press("Escape");
+    await expect(drawer(page)).toHaveCount(0);
+    return room;
+  };
+  const wrong: string[] = [];
+  for (const size of [
+    { height: 900, width: 1440 },
+    { height: 800, width: 1280 },
+  ]) {
+    await page.setViewportSize(size);
+    const where = `the Inbox drawer over the project List at ${size.width}x${size.height}`;
+    await page.goto("/projects/CORE/issues");
+    await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(8);
+    const unmarked = await roomAtDrawerEnd();
+    const order = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[data-issue-row]")]
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map((row) => row.getAttribute("data-issue-row") ?? "")
+    );
+    for (const key of [order[2] ?? "", order[3] ?? ""]) {
+      const mark = page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      await mark.focus();
+      await page.keyboard.press("Space");
+      await expect(mark).toBeChecked();
+    }
+    await expect(bar).toContainText("2 selected");
+    const marked = await roomAtDrawerEnd();
+    await expect(bar, `${where}: the List's bar went with the drawer`).toHaveCount(1);
+    if (!(Math.abs(marked - unmarked) <= 1)) {
+      wrong.push(
+        `${where}: scrolled to its end the drawer shows ${Math.round(marked * 10) / 10} px below its last row with two List rows marked, against ${Math.round(unmarked * 10) / 10} px with none`
+      );
+    }
+  }
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
