@@ -58,9 +58,9 @@ import { collabCursorPlugin } from './collab-cursor-plugin';
 import {
   buildTheDocumentInBatches,
   endOfTask,
-  keepingTheReadersCaret,
   type ProsemirrorMapping,
 } from './progressive-build';
+import { keepTheEditableInItsBox } from './view-container';
 import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -411,9 +411,7 @@ function installCollabCursorsWhenReady(
       const cursorPlugin = collabCursorPlugin(awareness);
       const nextPlugins = view.state.plugins.concat(cursorPlugin);
       ctx.set(prosePluginsCtx, nextPlugins);
-      keepingTheReadersCaret(view, () => {
-        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
-      });
+      view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
     } catch (error) {
       console.warn('[@sjawhar/proof-editor] failed to install yCursor plugin', error);
     }
@@ -703,6 +701,7 @@ async function theConstruction(
   });
 
   const view = editor.ctx.get(editorViewCtx);
+  keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
   view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? 'edit';

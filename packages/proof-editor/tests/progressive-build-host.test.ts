@@ -1,11 +1,13 @@
 // What the host of an editor built in batches has of the build beside the blocks it places
 // (`src/progressive-build.ts`): its own node views, which every batch builds with; the thread,
-// which each batch hands back to its page; and the hold it may put between two batches in that
-// hand-back's place. The rows about the blocks themselves are `progressive-build.test.ts`'s.
+// which each batch hands back to its page; the hold it may put between two batches in that
+// hand-back's place; and the focus of a reader in the editor as the build changes its plugins.
+// The rows about the blocks themselves are `progressive-build.test.ts`'s.
 import { describe, expect, test } from "bun:test";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import { prosemirrorToYXmlFragment, yCursorPluginKey } from "y-prosemirror";
+import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import {
@@ -199,11 +201,13 @@ interface Started {
 }
 
 /** Starts the editor's build in `window` over a Y.Doc holding `update`, with `hold` among its
- *  options, and answers without waiting for the build to end. */
+ *  options, and answers without waiting for the build to end. `awarenessOf`, where given, makes
+ *  the awareness the editor draws its peer cursors from, over that Y.Doc. */
 function startTheBuild(
   window: HappyWindow,
   update: Uint8Array,
-  hold: Pick<CreateProofEditorOptions, "beforeBuild" | "betweenBatches">
+  hold: Pick<CreateProofEditorOptions, "beforeBuild" | "betweenBatches">,
+  awarenessOf?: (ydoc: Y.Doc) => Awareness
 ): Started {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, update);
@@ -215,6 +219,7 @@ function startTheBuild(
   const seen: string[] = [];
   const building = createProofEditor(root, {
     ...hold,
+    awareness: awarenessOf?.(ydoc),
     heatMapMode: "hidden",
     onBatch: (ids) => {
       const before = blocksBuilt(root);
@@ -331,6 +336,79 @@ describe("a hold between two batches", () => {
       expect(root.dataset.writePath).toBeUndefined();
       // Let the editor's async teardown settle while happy-dom's window is still open.
       await endOfTask();
+    });
+  });
+});
+
+// A change of the editor's plugin set - the binding's adoption, then its peer cursors - makes
+// every plugin's view again. Milkdown's own container plugin took the editable out of its box as
+// its view went and wrapped it in a new box as the next one came: the editable left the page,
+// the browser blurred it, and a key the reader pressed as the peer cursors went in was lost
+// (`src/view-container.ts`).
+describe("a reader in the editor as its plugins change", () => {
+  test("keeps the focus, in the one box the editable stands in until the editor goes", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      let awareness: Awareness | undefined;
+      const built = Promise.withResolvers<EditorView>();
+      const firstBatch = Promise.withResolvers<"landed">();
+      const { building, root } = startTheBuild(
+        window,
+        update,
+        {
+          beforeBuild: (view) => built.resolve(view),
+          betweenBatches: (batchesDone) => {
+            if (batchesDone === 1) firstBatch.resolve("landed");
+            return endOfTask();
+          },
+        },
+        (ydoc) => {
+          awareness = new Awareness(ydoc);
+          return awareness;
+        }
+      );
+      const view = await built.promise;
+      const first = await Promise.race([firstBatch.promise, building.then(() => "ended" as const)]);
+      expect(first, "the build ended without a second batch").toBe("landed");
+
+      // The reader clicks into the first batch's blocks, in that batch's task: the binding's
+      // adoption and the peer cursors are still to come.
+      view.focus();
+      expect(root.ownerDocument.activeElement === view.dom, "the reader's focus went in").toBe(
+        true
+      );
+      const box = view.dom.parentElement;
+      expect(box?.classList.contains("milkdown"), "the editable stands in no box").toBe(true);
+      /** Where the focus went at each `focusout` of the editable from here. */
+      const focusouts: (EventTarget | null)[] = [];
+      view.dom.addEventListener("focusout", (event) => focusouts.push(event.relatedTarget));
+
+      const handle = await building;
+      try {
+        expect(
+          view.state.plugins.some((plugin) => plugin.spec.key === yCursorPluginKey),
+          "the peer cursors never went in"
+        ).toBe(true);
+        expect(focusouts, "the editable lost the focus as the editor changed its plugins").toEqual(
+          []
+        );
+        expect(
+          root.ownerDocument.activeElement === view.dom,
+          "the focus is no longer in the editable"
+        ).toBe(true);
+        expect(
+          view.dom.parentElement === box,
+          "the editable was taken out of its box and put in another"
+        ).toBe(true);
+        expect(root.querySelectorAll(".milkdown").length).toBe(1);
+      } finally {
+        await handle.destroy();
+        awareness?.destroy();
+      }
+      expect(
+        root.querySelectorAll(".milkdown").length,
+        "the editable's box outlived the editor"
+      ).toBe(0);
     });
   });
 });

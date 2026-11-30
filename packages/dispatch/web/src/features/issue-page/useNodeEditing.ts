@@ -389,17 +389,19 @@ export function useNodeEditing({
     // plugins after it has drawn the text - Dispatch's own block views as it binds
     // (`doc/editor.ts`'s `installTypedBlocks`), its collaborators' cursors once the room has
     // synced (`@legion/proof-editor`'s `lib.ts`) - and ProseMirror then makes every plugin's view
-    // again, Milkdown's among them, which takes the editable out of the box it wraps it in and
-    // wraps it in a new one. The browser drops the focus to the page as the editable leaves it:
-    // measured in Chromium, a `focusout` with no related target 45 ms after the caret was placed,
-    // and the focus on the page's body after, with the caret moved out to where the editable
-    // stood. So while the reader has not acted, a focus fallen to nothing and a caret moved out
-    // of the node's block go back to the block, while the editor still draws it, which the
-    // editor takes as its own in the same task (`caretInBlock`); from their first act the focus
-    // and the caret are theirs, inside the node's block: an end of the selection moved out of
-    // it - a press on another block of the editor, a drag, a key's move the guard below does
-    // not name - goes back to the block's nearer end (`selectionIntoBlock`), and a focus that
-    // comes back to the editor from outside it comes back at the caret the editor kept (below).
+    // again. Milkdown's own wrapper took the editable out of the box it wraps it in at each such
+    // change and wrapped it in a new one, and the browser dropped the focus to the page as the
+    // editable left it: measured in Chromium, a `focusout` with no related target 45 ms after the
+    // caret was placed, and the focus on the page's body after, with the caret moved out to where
+    // the editable stood. `@legion/proof-editor` now keeps the editable in its box
+    // (`view-container.ts`). The row still puts back a focus that falls to nothing and a caret
+    // moved out of the node's block: while the reader has not acted, they go back to the block,
+    // while the editor still draws it, which the editor takes as its own in the same task
+    // (`caretInBlock`); from their first act the focus and the caret are theirs, inside the
+    // node's block: an end of the selection moved out of it - a press on another block of the
+    // editor, a drag, a key's move the guard below does not name - goes back to the block's
+    // nearer end (`selectionIntoBlock`), and a focus that comes back to the editor from outside
+    // it comes back at the caret the editor kept (below).
     const rowSelector = rowSelectorOf(rowKey);
     let settled: (() => void) | undefined;
     // The row is looked at apart from the editor's drawing as well, until the caret is placed:
@@ -645,22 +647,23 @@ export function useNodeEditing({
     if (editingRow === undefined || box === null) return;
     // The editor goes on changing its plugins after the reader's first act - its collaborators'
     // cursors go in once the room's mapping is ready, which it tries for up to 120 frames
-    // (`@legion/proof-editor`'s `lib.ts`) - and each change makes its plugins' views again,
-    // Milkdown's among them, which takes the editable out of the page and puts it back: the
-    // focus falls to the page's body while the reader writes, and the keys they press next go
-    // nowhere. So the editable losing the focus to nothing (a `focusout` naming no element)
-    // gets it back on the next frame, at the caret it held as it lost it, which the editor takes
-    // as its own at once (`selectInEditor`), where it is still in the row and nothing else has
-    // taken the focus by then. The caret is kept as its points, since a range is moved out of a
-    // node the page takes out. The editor can redraw its text while it has no focus, and the
-    // points are gone then: the caret goes to the start of the node's block instead
-    // (`caretInBlock`), which the editor takes as its own at once too. An editable focused with
-    // no caret put in it takes the next key where the browser puts its caret - in Chromium, the
-    // editable's start, outside the node's block - so where that block is gone as well
-    // `caretInBlock` focuses nothing, and the focus stays where it fell. A press is the reader's
-    // own: one on blank space takes the focus to nothing in the same task as its `pointerdown`
-    // and `mousedown`, and leaves it there. Escape focuses the row, so it takes nothing back
-    // either.
+    // (`@legion/proof-editor`'s `lib.ts`) - and each change makes its plugins' views again.
+    // Milkdown's own wrapper took the editable out of the page and put it back at each such
+    // change: the focus fell to the page's body while the reader wrote, and the keys they pressed
+    // next went nowhere. `@legion/proof-editor` now keeps the editable in its box
+    // (`view-container.ts`). The row still puts back a focus that falls to nothing: the editable
+    // that loses it with a `focusout` naming no element gets it back on the next frame, at the
+    // caret it held as it lost it, which the editor takes as its own at once (`selectInEditor`),
+    // where it is still in the row and nothing else has taken the focus by then. The caret is
+    // kept as its points, since a range is moved out of a node the page takes out. The editor
+    // can redraw its text while it has no focus, and the points are gone then: the caret goes to
+    // the start of the node's block instead (`caretInBlock`), which the editor takes as its own
+    // at once too. An editable focused with no caret put in it takes the next key where the
+    // browser puts its caret - in Chromium, the editable's start, outside the node's block - so
+    // where that block is gone as well `caretInBlock` focuses nothing, and the focus stays where
+    // it fell. A press is the reader's own: one on blank space takes the focus to nothing in the
+    // same task as its `pointerdown` and `mousedown`, and leaves it there. Escape focuses the
+    // row, so it takes nothing back either.
     const rowSelector = rowSelectorOf(editingRow);
     const listening = new AbortController();
     const options = { capture: true, signal: listening.signal };

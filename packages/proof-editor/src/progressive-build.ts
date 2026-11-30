@@ -195,27 +195,6 @@ export function endOfTask(): Promise<void> {
   return promise;
 }
 
-/**
- * Re-applies the editor's DOM selection when `redraw` reconfigures the view's plugin set while the
- * reader has focus in it.
- *
- * Reconfiguring the plugin set (`EditorView.updateState`, on adoption or peer-cursor installation)
- * makes ProseMirror draw the document again, which replaces the DOM nodes the reader's caret
- * stands in. Because neither the document nor the editor's own selection changed by it,
- * ProseMirror writes no selection back afterwards, and the browser is left with the caret
- * collapsed at the start of the block they were writing in: their next keystroke was then read
- * off that caret and applied there - a word's characters driven into the front of the block in
- * the order that undid each of them - and the editor wrote the result to the Yjs document, where
- * the server kept it. `focus()` is ProseMirror's own way to write the DOM selection back from the
- * editor's state, which still holds the reader's place, and is asked for only where the reader was
- * in the editor to begin with.
- */
-export function keepingTheReadersCaret(view: EditorView, redraw: () => void): void {
-  const theReaderWasInIt = view.hasFocus();
-  redraw();
-  if (theReaderWasInIt && !view.isDestroyed) view.focus();
-}
-
 /** Whether `tr` is one of this module's own writes into the editor, or the binding's: a
  *  transaction marked as `_forceRerender`'s own is, which no plugin and nothing here reads as a
  *  reader's edit. */
@@ -629,7 +608,7 @@ export async function buildTheDocumentInBatches({
     // Synchronously, because no socket message can arrive inside this loop, so it ends.
     while (built < fragment.length) batchOfBlocks();
     stopWatching();
-    keepingTheReadersCaret(view, () => adopt(meta.mapping));
+    adopt(meta.mapping);
   } finally {
     stopWatching();
   }

@@ -2774,7 +2774,8 @@ function caretBlock(): string | null | undefined {
 }
 
 /**
- * Milkdown's view made again, as a change of the editor's plugins makes it: its wrapper put
+ * Milkdown's view made again, as a change of the editor's plugins made it before
+ * `@legion/proof-editor` kept the editable in its box (`view-container.ts`): its wrapper put
  * back in the editable's place, and a new one around it. Chromium sends the editable a focusout
  * that names nothing as it leaves the page, drops the focus to the page's body, and moves the
  * caret out to where the editable stood, as the DOM moves every range in a node taken out of
@@ -3270,16 +3271,18 @@ test("a focus a script moves out of the row before its editor has drawn the docu
 // Two things the editor does to the caret Enter put in a node before the reader has done
 // anything. It changes its plugins after it has drawn the document's text - Dispatch's block
 // views as it binds, its collaborators' cursors once the room has synced - and ProseMirror then
-// makes Milkdown's view again, which takes the editable out of the box it wraps it in and wraps
-// it in a new one: the focus falls to the page's body as the editable leaves the page (measured
-// in Chromium, 45 ms after Enter had put the caret in a statement). And it wrote its own
-// selection back over a caret it had not read yet: measured in Chromium, the caret was in the
-// spec's summary 60 ms after it was put in a statement, and the words typed went there. It reads
-// the caret in the task that puts it there now (the test above), and a caret moved out of the
-// block all the same goes back: until the reader acts the row puts the caret back at the start
-// of the node's block; from their first act the caret is where the editor leaves it inside that
-// block - a move out of it stops at the block's nearer end (below) - and a focus the editor
-// drops comes back at that caret, not at the block's start (the next row).
+// makes every plugin's view again. Milkdown's own wrapper took the editable out of the box it
+// wraps it in at each such change and wrapped it in a new one: the focus fell to the page's body
+// as the editable left the page (measured in Chromium, 45 ms after Enter had put the caret in a
+// statement). `@legion/proof-editor` now keeps the editable in its box (`view-container.ts`), and
+// the row still puts back a focus that falls to nothing and a caret moved out of the block. And
+// it wrote its own selection back over a caret it had not read yet: measured in Chromium, the
+// caret was in the spec's summary 60 ms after it was put in a statement, and the words typed went
+// there. It reads the caret in the task that puts it there now (the test above), and a caret
+// moved out of the block all the same goes back: until the reader acts the row puts the caret
+// back at the start of the node's block; from their first act the caret is where the editor
+// leaves it inside that block - a move out of it stops at the block's nearer end (below) - and a
+// focus the editor drops comes back at that caret, not at the block's start (the next row).
 test("a caret the editor drops or moves goes back to the node's block until the reader acts", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -3319,8 +3322,10 @@ test("a caret the editor drops or moves goes back to the node's block until the 
 
 // The editor goes on changing its plugins after the reader's first act - its collaborators'
 // cursors go in once the room's mapping is ready, which it tries for up to 120 frames
-// (`@legion/proof-editor`'s `lib.ts`) - and each change makes Milkdown's view again, which drops
-// the focus to the page's body while the reader writes: the keys they press next went nowhere.
+// (`@legion/proof-editor`'s `lib.ts`) - and each change made Milkdown's view again, which dropped
+// the focus to the page's body while the reader wrote: the keys they pressed next went nowhere.
+// `@legion/proof-editor` now keeps the editable in its box (`view-container.ts`), and the row
+// still puts back a focus that falls to nothing.
 // A focus the editable loses to nothing, with no press of the reader's under it, comes back on
 // the next frame at the caret it held. A press on blank space is the reader leaving the editor,
 // and the focus stays where that press left it.

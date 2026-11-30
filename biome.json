@@ -104,6 +104,7 @@
         "!packages/proof-editor/src/record-mark-target.ts",
         "!packages/proof-editor/src/block-pointers.ts",
         "!packages/proof-editor/src/progressive-build.ts",
+        "!packages/proof-editor/src/view-container.ts",
         "!packages/proof-editor/src/read-only-directives.ts",
         "!packages/proof-editor/src/directive-container.ts",
         "!packages/proof-editor/src/mermaid-svg.ts",
