@@ -86,9 +86,12 @@
 // completion: one subtest for each of bash, zsh, fish and powershell, named for the shell.
 // `bin completion <shell>` exits 0 and prints more than nothing on standard output, and the shell
 // reads that output without running it: `bash -n`, `zsh -n` and `fish --no-execute` on a file
-// holding it. bash must be on PATH, and its absence fails the check. zsh and fish are read only
-// where they are on PATH, and their absence is logged; no reader is run for powershell. Each check
-// is needed: `bash -n` reads an empty script as a valid one.
+// holding it. The reader gets the environment and the directory a run gets and, on a Unix system,
+// a process group of its own, as a run does: what it printed is read once that group has ended,
+// and a process of the group still running at the bound fails the check. bash must be on PATH,
+// and its absence fails the check. zsh and fish are read only where they are on PATH, and their
+// absence is logged; no reader is run for powershell. Each check is needed: `bash -n` reads an
+// empty script as a valid one.
 //
 // complete: `bin __complete` with one empty argument lists on standard output, one name a line
 // before its tab, every top-level command of Case.Commands and none of Case.Hidden, and `bin
@@ -372,7 +375,9 @@ func (h *harness) completion(t *testing.T) {
 }
 
 // readScript has shell read the script r printed without running it, where the package
-// documentation says it must or may.
+// documentation says it must or may. The shell runs as a run of the binary does (run): on a Unix
+// system it is a process group of its own, whose end readScript waits for before it reads what
+// the shell printed.
 func (h *harness) readScript(t *testing.T, shell string, r result) {
 	t.Helper()
 	flag, ok := syntaxCheck[shell]
@@ -400,11 +405,17 @@ func (h *harness) readScript(t *testing.T, shell string, r result) {
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := h.command(ctx, reader, flag, script)
+	inOwnGroup(cmd)
 	cmd.Stdout, cmd.Stderr = out.file, out.file
 	err = cmd.Run()
+	exited := ctx.Err() == nil
+	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
 	said, readErr := out.read()
 	if readErr != nil {
 		t.Fatalf("the output of %s %s could not be read: %v", shell, flag, readErr)
+	}
+	if exited && !groupEnded {
+		t.Errorf("%s %s exited on the output of %s, but a process it started was still running %s after it began\n%s", shell, flag, r.argv, runTimeout, said)
 	}
 	if err != nil {
 		t.Errorf("%s %s refuses the output of %s: %v\n%s", shell, flag, r.argv, err, said)

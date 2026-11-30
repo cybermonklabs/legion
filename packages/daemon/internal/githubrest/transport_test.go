@@ -9,18 +9,21 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 )
 
 // answeringTransport answers every request itself, counting them, so a test sees which transport
 // a call went through; with err set it answers none, as a transport that reached no server. It
 // answers status (200 where zero), a Location header where location is set, and body, or {} where
-// body is empty.
+// body is empty, whose read then fails with bodyErr where bodyErr is set, as a connection cut in
+// the body does.
 type answeringTransport struct {
 	calls    atomic.Int32
 	err      error
 	status   int
 	location string
 	body     string
+	bodyErr  error
 }
 
 func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -40,7 +43,11 @@ func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, e
 	if body == "" {
 		body = `{}`
 	}
-	return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	var read io.Reader = strings.NewReader(body)
+	if a.bodyErr != nil {
+		read = io.MultiReader(read, iotest.ErrReader(a.bodyErr))
+	}
+	return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(read), Request: request}, nil
 }
 
 // A Client call goes through the transport SetTransport set, which HTTPClient carries, GetPage's
@@ -93,6 +100,19 @@ func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 	}
 	if calls := paged.calls.Load(); calls != 1 {
 		t.Fatalf("the transport set before SetTransport(nil) carried %d calls, want still 1", calls)
+	}
+}
+
+// A redirect's body is no part of GetPage's answer: it is drained as Go's own client drains a
+// redirect's, a failed read ignored, so a connection cut in it still answers the redirect.
+func TestGetPageAnswersARedirectWhoseBodyIsCut(t *testing.T) {
+	t.Cleanup(func() { SetTransport(nil) })
+	cut := errors.New("the connection was cut in the body")
+	SetTransport(&answeringTransport{status: http.StatusFound, location: "/repositories/42/pulls?per_page=100", bodyErr: cut})
+	moved, err := GetPage[string](context.Background(), Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}, "/pulls")
+	want := "http://github.invalid/repositories/42/pulls?per_page=100"
+	if err != nil || moved.Items != nil || moved.Next != "" || moved.Redirect != want {
+		t.Fatalf("GetPage of a redirect whose body is cut = %+v, %v; want no error, no items and Redirect %s", moved, err, want)
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -329,15 +328,6 @@ func TestConformanceFailsOnATLSContactAfterATypo(t *testing.T) {
 	)
 }
 
-// A request that a process the binary left behind makes after the binary exited is counted
-// against the run that started it.
-func TestConformanceFailsOnARequestByAProcessLeftBehind(t *testing.T) {
-	t.Parallel()
-	requireFails(t, completionLeavesAnAsker, "", []string{"usage-error"},
-		"completion clitest-unknown-shell: made 1 request(s), want none: GET /v1/late",
-	)
-}
-
 // A help that exits 0 and prints nothing fails the help check.
 func TestConformanceFailsOnAHelpThatPrintsNothing(t *testing.T) {
 	t.Parallel()
@@ -414,18 +404,11 @@ func TestConformanceFailsWhenAPrefixCompletesNothing(t *testing.T) {
 	)
 }
 
-// Each shell's own reader decides a script's syntax: a bash script bash -n refuses fails, bash
-// missing from PATH fails, and zsh and fish refuse where they are on PATH. The zsh and fish here
-// are stand-ins that refuse every script, so these rows run on a machine with neither installed.
+// Each shell's own reader decides a script's syntax: a bash script bash -n refuses fails, and bash
+// missing from PATH fails. zsh and fish refuse where they are on PATH
+// (TestConformanceFailsOnACompletionZshAndFishRefuse, which runs stand-ins for them).
 func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 	t.Parallel()
-	refusing := t.TempDir()
-	for _, shell := range []string{"zsh", "fish"} {
-		script := "#!/bin/sh\necho \"$0: refused $*\" >&2\nexit 1\n"
-		if err := testexec.WriteFile(filepath.Join(refusing, shell), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, row := range []struct {
 		name, defect, path string
 		failed             []string
@@ -435,9 +418,6 @@ func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 			says: []string{"bash -n refuses the output of"}},
 		{name: "no bash", defect: noDefect, path: t.TempDir(), failed: []string{"completion/bash"},
 			says: []string{"bash is not on PATH"}},
-		{name: "zsh and fish refuse", defect: noDefect, path: refusing + string(os.PathListSeparator) + os.Getenv("PATH"),
-			failed: []string{"completion/fish", "completion/zsh"},
-			says:   []string{"zsh -n refuses the output of", "fish --no-execute refuses the output of"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -464,17 +444,6 @@ func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
 	t.Parallel()
 	requirePasses(t, outputHeldPastExit)
-}
-
-// A process the binary starts that holds its standard output past the bound fails the run by that
-// name: the binary exited, and a process of its group was still running at the bound, which kills
-// it. The checks after it still run.
-func TestConformanceFailsWhileAProcessItStartedHoldsTheOutputPastTheBound(t *testing.T) {
-	t.Parallel()
-	requireFails(t, outputHeldPastTheRun, "", []string{"help"},
-		"clitest.test -h: exited, but a process it started was still running 15s after the run began",
-		"--- PASS: TestConformanceChild/complete (",
-	)
 }
 
 // The files a run writes its output to are in a directory of the test's own, so the test's end

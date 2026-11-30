@@ -354,7 +354,9 @@ func (c Client) call(ctx context.Context, method, target string, body []byte, in
 // exchange is call with accept as the request's Accept header, sent through through: HTTPClient,
 // which follows redirects Go's own way, or pagedClient, which follows none. A redirect through
 // pagedClient is returned as redirect, the URL its Location names resolved against target, with
-// no body read into into: the caller sends that GET itself, or refuses it.
+// no body read into into: the caller sends that GET itself, or refuses it. Its body is never read
+// whole, only drained as Go's own client drains a redirect's (redirectDrain), so a connection cut
+// in it fails nothing.
 func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (next, redirect string, headers http.Header, err error) {
 	var payload io.Reader
 	if body != nil {
@@ -383,6 +385,15 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return "", "", nil, err
 	}
 	defer response.Body.Close()
+	if location := response.Header.Get("Location"); location != "" && redirected(response.StatusCode) {
+		// Only a client that follows no redirect gets here: HTTPClient follows each of these.
+		_, _ = io.CopyN(io.Discard, response.Body, redirectDrain)
+		resolved, err := request.URL.Parse(location)
+		if err != nil {
+			return "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
+		}
+		return "", resolved.String(), response.Header, nil
+	}
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return "", "", response.Header, err
@@ -393,16 +404,6 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 			return kept.next, "", response.Header, nil
 		}
 		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
-	}
-	if redirected(response.StatusCode) {
-		if location := response.Header.Get("Location"); location != "" {
-			// Only a client that follows no redirect gets here: HTTPClient follows each of these.
-			resolved, err := request.URL.Parse(location)
-			if err != nil {
-				return "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
-			}
-			return "", resolved.String(), response.Header, nil
-		}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
@@ -416,6 +417,11 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	}
 	return next, "", response.Header, json.Unmarshal(answer, into)
 }
+
+// redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes
+// the body: what Go's own client reads of a redirect it follows, ignoring a failed read, so that
+// a small body leaves the connection to be used again.
+const redirectDrain = 2 << 10
 
 // redirected says whether status is a redirect Go's own client follows: 301, 302, 303, 307 or 308.
 func redirected(status int) bool {
