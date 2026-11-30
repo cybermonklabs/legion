@@ -25,8 +25,10 @@ import (
 // guard refused every push as a setup error for that whole time.
 
 // transportError is a read that failed on its connection to GitHub before GitHub answered
-// anything: a visibility read, or cmd/legion's fork read (CurlResponse.Unreached). program is the
-// program that made the read (gh or curl), and said is what it printed about the failure.
+// anything: a visibility read, or cmd/legion's fork read (CurlResponse.Unreached). It is also gh's
+// REST visibility read that a bound the caller's deadline shortened stopped, which can come after
+// GitHub's status line reached gh (ghStoppedByItsBound); its said then ends with that line. program
+// is the program that made the read (gh or curl), and said is what it printed about the failure.
 type transportError struct {
 	program string
 	said    string
@@ -127,10 +129,12 @@ var curlReserve = 5 * time.Second
 // curlReserve or less, gh runs under ctx alone, as it did before this bound: what time there is is
 // the caller's, and a stop is the caller's. whole is whether the bound is ghReadBound itself, which
 // no caller's deadline shortened: only a stop at that bound is the stall R11 of
-// dispatch://INFRA-3562 records (Guard.ghVisibility). A shortened bound can be a few seconds (the
-// capability report's `github` row hands `legion gh` a deadline 8 s ahead), which a gh slowed by a
-// busy CPU alone can pass, and its stop goes on to curl as any stop by the guard's bound does
-// (ghStoppedByItsBound), but records nothing.
+// dispatch://INFRA-3562 records (Guard.ghVisibility), and only at that bound is a gh that heard
+// GitHub's status line before the stop refused (ghStoppedByItsBound). A shortened bound can be a
+// few seconds (the capability report's `github` row hands `legion gh` a deadline 8 s ahead), which
+// a gh slowed by a busy CPU alone can pass after GitHub's status line reached it, and it leaves
+// curlReserve of the caller's bound for curl. So its stop goes on to curl whether or not gh
+// printed that line (R12 of dispatch://INFRA-3562), and it is told to nobody.
 func ghReadContext(ctx context.Context) (bounded context.Context, cancel context.CancelFunc, whole bool) {
 	bound := programbound.Of(&ghReadBound)
 	if deadline, ok := ctx.Deadline(); ok {
@@ -158,22 +162,29 @@ func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) 
 }
 
 // ghStoppedByItsBound is the transport failure of a gh REST read that the guard's own bound
-// (ghReadContext) stopped: err is run's error, printed what gh printed before the stop, and ctx the
-// caller's context. It is one only where the stop was the guard's own bound (stoppedByItsOwnBound)
-// and where gh printed no status line, so GitHub sent no response. Anything else is nil: a stop by
-// the caller's deadline or by its cancel stays the error it is, since no bound is left for another
-// read, and so does a gh that heard GitHub's status line and then hung.
-func ghStoppedByItsBound(ctx context.Context, err error, printed string) *transportError {
+// (ghReadContext) stopped, which goes on to curl: err is run's error, printed what gh printed
+// before the stop, ctx the caller's context, and whole whether that bound was ghReadBound itself
+// (ghReadContext's whole). It is one only where the stop was the guard's own bound
+// (stoppedByItsOwnBound), and, at the whole bound, only where gh printed no status line, so GitHub
+// sent no response. At a bound the caller's deadline shortened, the stop is one whether or not gh
+// printed GitHub's status line. Anything else is nil: a stop by the caller's deadline or by its
+// cancel stays the error it is, since no bound is left for another read, and so does a gh that
+// heard GitHub's status line and then ran until ghReadBound itself stopped it. Its text is one
+// line: the stop's own words and, where gh printed anything, the first line of it, which for a gh
+// that heard GitHub is the status line and none of the headers after it.
+func ghStoppedByItsBound(ctx context.Context, err error, printed string, whole bool) *transportError {
 	stopped, own := stoppedByItsOwnBound(ctx, err)
 	if !own {
 		return nil
 	}
-	if httpStatus, _ := responseHeaders(printed); httpStatus != 0 {
-		return nil
+	if whole {
+		if httpStatus, _ := responseHeaders(printed); httpStatus != 0 {
+			return nil
+		}
 	}
 	message := stopped.Error()
-	if line := strings.TrimSpace(printed); line != "" {
-		message += ": " + line
+	if line, _, _ := strings.Cut(strings.TrimSpace(printed), "\n"); line != "" {
+		message += ": " + strings.TrimSpace(line)
 	}
 	return &transportError{program: "gh", said: message}
 }
@@ -188,7 +199,8 @@ var errNoCurlRead = errors.New("the read through curl could not be made")
 var errNoTimeForCurl = errors.New("too little of the caller's bound is left for the read through curl")
 
 // readWithoutGh reads slug's visibility after gh's REST read failed on its connection to GitHub
-// with no answer from GitHub (unreached, ghTransportFailure). It makes no GraphQL read, which goes
+// with no answer from GitHub, or was stopped by a bound the caller's deadline shortened (unreached,
+// ghTransportFailure, ghStoppedByItsBound). It makes no GraphQL read, which goes
 // through gh too, except where curl meets a spent core limit: then the reads after a rate limit
 // follow (readWithoutREST), and the first of them is GraphQL's through gh.
 //
