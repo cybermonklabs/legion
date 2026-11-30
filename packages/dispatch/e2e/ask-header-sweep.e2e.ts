@@ -667,6 +667,105 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
   }
 });
 
+/**
+ * The margin card's header while its copy control says "Copied", the 1.5 s after a reader copies
+ * the ask's reference, at the default column and at the narrowest the reader can set, at a
+ * 1280 px window and the 16 px default font, for a person asker and an agent asker drawn as the
+ * card's role control. "Copied" is the copy control's own status: it costs the header no line
+ * and moves no part off the kind's line. While it shows, the header holds every check of the
+ * sweep at the width the column draws it at - the copy control on the line of the kind, no line
+ * starting or ending on a dot - draws as many lines as it drew before the press, and keeps the
+ * label and the copy control on its first line
+ * (dispatch://INFRA-6239/comment/d9ce70c2-e95b-4aad-9f73-29a936567f7f, point 2, and
+ * dispatch://INFRA-6239/comment/64fcc79e-b77a-45c4-b627-15c6fb2205ac).
+ */
+// SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
+// headers read before and after a copy at two widths of the margin column.
+test("the margin card's header while its copy control says Copied keeps its lines, and the label and the copy control on the kind's line, at the default and the narrowest column, for a person and an agent asker", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nThe mirror replays the ledger on a cold start, and the budget holds until the window closes.\n",
+    title: "Copied margin",
+  });
+  const agent = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
+    asker
+  );
+  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  const person = await createAsk(issue.key, {
+    anchor: { artifact: "spec", quote: "the budget holds" },
+    question: "Which budget?",
+  });
+  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  const alice = await asUser(browser, "alice", {
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await alice.newPage();
+    await page.clock.setFixedTime(Date.now());
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await expectRootFont(page, DEFAULT_FONT);
+    const handle = marginResizeHandle(page);
+    await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
+    const personHeader = marginCard(page, person.id).locator("[data-ask-header]").first();
+    const agentHeader = marginCard(page, agent.id).locator("[data-ask-header]").first();
+    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("alice");
+    await expect(agentHeader.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
+    const headers = [
+      {
+        drawn: {
+          ...CARD_HEADER,
+          fields: Object.fromEntries(
+            Object.entries(CARD_HEADER.fields).filter(([name]) => name !== "live link")
+          ),
+        },
+        header: personHeader,
+        who: "a person",
+      },
+      { drawn: CARD_HEADER, header: agentHeader, who: "an agent" },
+    ] as const;
+
+    for (const column of [DEFAULT_MARGIN_WIDTH, MIN_MARGIN_WIDTH]) {
+      while (Number(await handle.getAttribute("aria-valuenow")) > column) {
+        await handle.press("ArrowRight");
+      }
+      await expect(handle).toHaveAttribute("aria-valuenow", String(column));
+      for (const { drawn, header, who } of headers) {
+        const what = `the margin card asked by ${who}, at a ${column} px column`;
+        const before = await readAtHostWidth(header, drawn);
+        expect.soft(before.failures, `${what}, before the copy`).toEqual([]);
+        await header.locator("[data-copy-ref] button").click();
+        const copied = header.locator('[data-copy-status="copied"]');
+        await expect(copied).toBeVisible();
+        // Read in the 1.5 s the status shows: one reading at the column's own width.
+        const after = await readAtHostWidth(header, drawn);
+        await expect(copied).toBeVisible();
+        expect.soft(after.failures, `${what}, while it says Copied`).toEqual([]);
+        expect
+          .soft(after.lines, `${what}: the lines it draws while it says Copied`)
+          .toBe(before.lines);
+        const label = drawnField(after, "label");
+        const copy = drawnField(after, "copy");
+        expect
+          .soft(
+            label.lines.includes(0) && copy.lines.includes(0),
+            `${what}: the label and the copy control are on the first line while it says Copied`
+          )
+          .toBe(true);
+        await expect(copied).toHaveCount(0);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 /** The card a decision block hosts under its own header, whose end nothing leads: the block's
  *  frame draws the kind, so who asked is the end's first part, beside the label and the copy
  *  control at every width, and never takes a line of its own (`CardAskHeader`). Its time moves
