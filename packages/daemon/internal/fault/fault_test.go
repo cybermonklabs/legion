@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -145,6 +146,19 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 				t.Errorf("operation %s has an invalid or repeated error row: %+v", operation.Op, row)
 			}
 			seen[row.Input] = true
+		}
+		if operation.Op == fault.KubeResend {
+			for _, row := range []fault.KnownError{
+				{Input: "403 Forbidden", Class: fault.Permanent},
+				{Input: "404 NotFound", Class: fault.Gone},
+				{Input: "409 Conflict", Class: fault.Permanent},
+				{Input: "409 AlreadyExists", Class: fault.Permanent},
+				{Input: "422 Invalid", Class: fault.CallerFault},
+			} {
+				if !slices.Contains(operation.Known, row) {
+					t.Errorf("operation %s does not list %s as %s", operation.Op, row.Input, row.Class)
+				}
+			}
 		}
 	}
 	for op := range want {

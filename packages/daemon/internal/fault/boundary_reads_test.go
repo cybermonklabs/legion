@@ -555,8 +555,8 @@ func kubernetesReads(info *types.Info, n ast.Node) []boundaryRead {
 			return []boundaryRead{{n.Pos(), "errors." + fn.Name()}}
 		}
 	case *ast.SelectorExpr:
-		if n.Sel.Name == "Reason" && fieldOf(info, n, metaV1Path, "Status") {
-			return []boundaryRead{{n.Sel.Pos(), "v1.Status.Reason"}}
+		if (n.Sel.Name == "Code" || n.Sel.Name == "Reason") && fieldOf(info, n, metaV1Path, "Status") {
+			return []boundaryRead{{n.Sel.Pos(), "v1.Status." + n.Sel.Name}}
 		}
 	}
 	return nil
