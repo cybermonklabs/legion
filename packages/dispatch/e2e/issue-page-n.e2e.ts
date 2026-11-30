@@ -78,6 +78,7 @@ import {
   filterRow,
   gotoIssue,
   issuePage,
+  issueRead,
   marginShell,
   openDetails,
   openMenu,
@@ -3786,4 +3787,252 @@ test("RowActs draws only the acts ROW_ACTS lists", async ({ page }) => {
   expect(decisionId, "Decisions review list had no first decision id").not.toBe("");
   const decisionRow = await focusRow(page, decisionId);
   await assertOnlyListedActs(decisionRow, "a decision under Decisions");
+});
+
+// ---- c-details-link: a link pressed in phone Details
+
+/** The bound of R7's seed (`seedWholeIssue`) in the row below. */
+const DETAILS_LINK_SEED_MS = 90_000;
+
+/** The bound of one press in the row below: a load of the issue with Details opened and its
+ *  links read, and the move or the load that the press makes. */
+const DETAILS_LINK_PRESS_MS = 30_000;
+
+/** A link's place in the open sheet: its `href` as the page writes it, and its index among the
+ *  sheet's links with that `href`, in document order, so a fresh open finds the link again. */
+interface SheetPlace {
+  readonly href: string;
+  readonly index: number;
+}
+
+/** A link of the open sheet that `closeOnLink` acts on, at its place, with its name. */
+interface SheetLink extends SheetPlace {
+  /** Its accessible name: its `aria-label`, else its text, with the white space collapsed. */
+  readonly name: string;
+}
+
+/** One press of the row below: what the row calls the link, its name, and how a fresh open of the
+ *  sheet finds it. */
+interface SheetPress {
+  readonly find: (page: Page) => Locator;
+  readonly name: string;
+  /** The place a link of the INV-12 walk was read at, which must again be a place
+   *  `closeOnLink` acts on at the link's own open; `undefined` for the two named links. */
+  readonly place?: SheetPlace;
+  readonly what: string;
+}
+
+/** Every link of the open sheet that `closeOnLink` of `web/src/features/margin/Margin.tsx` acts on,
+ *  in document order: an `a[href]` with no `download` attribute, no `target`, and with no
+ *  `KEEPS_DETAILS_ATTRIBUTE` on the link or on an element around it. The attribute is written
+ *  here as the page writes it (`data-keeps-details`), because `Margin.tsx` is a React module that
+ *  the browser rows do not import. Only the links that the page draws are read: a link with no
+ *  box is no link that a reader can press. */
+function readSheetLinks(page: Page): Promise<SheetLink[]> {
+  return marginShell(page)
+    .locator("a[href]")
+    .evaluateAll((anchors) => {
+      const seen = new Map<string, number>();
+      const links: { href: string; index: number; name: string }[] = [];
+      for (const anchor of anchors) {
+        const href = anchor.getAttribute("href") ?? "";
+        const index = seen.get(href) ?? 0;
+        seen.set(href, index + 1);
+        if (
+          anchor.hasAttribute("download") ||
+          anchor.getAttribute("target") !== null ||
+          anchor.closest("[data-keeps-details]") !== null ||
+          anchor.getClientRects().length === 0
+        ) {
+          continue;
+        }
+        const name = anchor.getAttribute("aria-label") || anchor.textContent || "";
+        links.push({ href, index, name: name.replace(/\s+/g, " ").trim() });
+      }
+      return links;
+    });
+}
+
+/** The place of `link` in the open sheet (`SheetPlace`). */
+function sheetPlace(link: Locator): Promise<SheetPlace> {
+  return link.evaluate((anchor) => {
+    const href = anchor.getAttribute("href") ?? "";
+    const sheet = anchor.closest('[data-testid="desktop-margin-shell"]');
+    const same = [...(sheet?.querySelectorAll("a[href]") ?? [])].filter(
+      (other) => other.getAttribute("href") === href
+    );
+    return { href, index: same.indexOf(anchor) };
+  });
+}
+
+/** The key React Router gave the location the page is at. A document's load opens its entry with
+ *  no router state, which the router reads as `default`. Each move inside the page gives its
+ *  entry a new key. */
+function routerKey(page: Page): Promise<string> {
+  return page.evaluate(() => (window.history.state as { key?: string } | null)?.key ?? "default");
+}
+
+/**
+ * Opens the issue at `address` with a new load, opens Details' sheet, presses the link that
+ * `press` finds as the device's reader presses it, and reads the three readings of
+ * `c-details-link`. Each failure names the link by its name and `href`. `navigations` holds every
+ * navigation request of the page's main frame.
+ *
+ * The target is read first, because the next location can only be read when the press has
+ * reached it: the URL's pathname and search are the `href`'s; at an issue's address, the new
+ * page's root is drawn and its issue read has answered; at any other address of the app, the
+ * app's `#root` has drawn content. Then the router key is read: it is not `default`. A press that
+ * loads the document again opens the entry with `default`, as `goto` does. Then the navigations
+ * are counted: the `goto` of this open made the one request of the main frame. A press that
+ * loaded the document again made a second request, and the browser sent that request before the
+ * URL changed to the target's.
+ */
+async function followSheetLink(
+  page: Page,
+  navigations: readonly string[],
+  address: string,
+  press: SheetPress
+): Promise<void> {
+  const from = navigations.length;
+  await gotoIssue(page, address);
+  // Noted for the messages below: a document's load opens its entry with the key `default`.
+  const keyBefore = await routerKey(page);
+  await openDetails(page);
+  const link = press.find(page);
+  await expect(link, `${press.what} "${press.name}" is not drawn in the open sheet`).toBeVisible();
+  const place = press.place;
+  if (place !== undefined) {
+    await expect
+      .poll(async () => (await readSheetLinks(page)).map(({ href, index }) => ({ href, index })), {
+        message: `${press.what} "${press.name}" (${place.href}) is no link closeOnLink acts on at this open of the sheet`,
+      })
+      .toContainEqual({ href: place.href, index: place.index });
+  }
+  // The link is drawn, and the page writes its href when it draws it, so this is the address
+  // the press follows.
+  const href = (await link.getAttribute("href")) ?? "";
+  const label = `${press.what} "${press.name}" (${href})`;
+  const want = new URL(href, page.url());
+  if (test.info().project.name === "iphone") await link.tap();
+  else await link.click();
+
+  await expect(page, `${label}: the press did not reach the link's address`).toHaveURL(
+    (url) => url.pathname === want.pathname && url.search === want.search
+  );
+  if (want.pathname.startsWith("/issues/")) {
+    await expect(issuePage(page), `${label}: its target drew no [data-issue-page]`).toHaveCount(1);
+    await issueRead(page, label);
+  } else {
+    await expect(
+      page.locator("#root > *").filter({ visible: true }).first(),
+      `${label}: the app drew nothing at its target`
+    ).toBeVisible();
+  }
+  await expect
+    .poll(() => routerKey(page), {
+      message: `${label}: the next location's key is "default", the key of a document's load (before the press it was "${keyBefore}"), so the press loaded the page again and did not move in it`,
+    })
+    .not.toBe("default");
+  expect(
+    navigations.slice(from),
+    `${label}: the main frame made a navigation request other than the goto's, so the press loaded the document again`
+  ).toHaveLength(1);
+}
+
+// Part N's R12 (spec v117), its check `c-details-link` (Verification v105) and INV-12 of the
+// plan's g35 (v128): at 390 by 844 px, where Details is a sheet over the page, a link pressed in
+// the open sheet is followed in the page. The sheet closes when a link in it is pressed
+// (`closeOnLink` of `web/src/features/margin/Margin.tsx`). On `main` that close commits before
+// the router's `<Link>` hears the click, so the link has gone, and the browser loads the link's
+// `href` as a new document. The row sets the viewport itself, so it reads the sheet on either
+// project. It presses each link from a new load, with the sheet open, as the device's reader does
+// (a tap on `iphone`, a click on `chromium`), and `followSheetLink` makes the three readings.
+// First it presses the history's file link and the history's line of a document made. Then it
+// presses each other link that `closeOnLink` acts on in the open sheet on R7's seed
+// (`seedWholeIssue`). It reads those links from the page (INV-12), so it also reads a link that a
+// later part adds to the sheet. A link to another origin leaves the app by its nature, so
+// "followed in the page" cannot apply to it, and a press would load a site outside the test
+// stack: the row lists each such link by its name and `href`, in its printout and in its
+// annotation, and does not press it.
+// SLOW(>=2s): the whole issue seeded, then for each link a load of the issue with Details opened
+// and read, and the move that the press makes.
+test("a link pressed in phone Details is followed in the page @phone", async ({ browser }) => {
+  // Not measured in a browser yet: the seed, and a bound for each press of the two named links
+  // and for the open that reads the sheet's links. The bound grows below, when the row knows how
+  // many links it presses.
+  test.setTimeout(DETAILS_LINK_SEED_MS + 3 * DETAILS_LINK_PRESS_MS);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    await page.setViewportSize({ height: 844, width: 390 });
+    const navigations: string[] = [];
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        navigations.push(request.url());
+      }
+    });
+    const address = `/issues/${seeded.key}/conversation`;
+    const fileLink = (on: Page) =>
+      historyPanel(on)
+        .locator("[data-history-uploads]")
+        .getByRole("link", { exact: true, name: "shot.png" });
+    const documentLine = (on: Page) =>
+      historyPanel(on).getByRole("link", { exact: true, name: "notes.md" }).first();
+    const named: readonly SheetPress[] = [
+      { find: fileLink, name: "shot.png", what: "the history's file link" },
+      { find: documentLine, name: "notes.md", what: "the history's line of a document made" },
+    ];
+    for (const press of named) await followSheetLink(page, navigations, address, press);
+
+    // INV-12: a new open of the sheet, with the history drawn, and every link of the sheet that
+    // `closeOnLink` acts on, read when two reads agree, beside the places of the two named links.
+    await gotoIssue(page, address);
+    await openDetails(page);
+    for (const press of named) {
+      await expect(
+        press.find(page),
+        `${press.what} "${press.name}" is not drawn in the open sheet`
+      ).toBeVisible();
+    }
+    const sheet = await settledValue("the open sheet's links", async () => ({
+      links: await readSheetLinks(page),
+      named: [await sheetPlace(fileLink(page)), await sheetPlace(documentLine(page))],
+    }));
+    const here = page.url();
+    const origin = new URL(here).origin;
+    const others = sheet.links.filter(
+      (link) => !sheet.named.some((place) => place.href === link.href && place.index === link.index)
+    );
+    const walk = others.filter((link) => new URL(link.href, here).origin === origin);
+    const elsewhere = others.filter((link) => new URL(link.href, here).origin !== origin);
+    const listing =
+      `c-details-link INV-12: the open sheet draws ${sheet.links.length} links that closeOnLink ` +
+      `acts on; beside the two named links, ${walk.length} on this origin are pressed, and ` +
+      `${elsewhere.length} on another origin are listed and not pressed: ` +
+      `${elsewhere.map((link) => `"${link.name}" (${link.href})`).join("; ") || "none"}`;
+    console.log(listing);
+    test.info().annotations.push({ description: listing, type: "c-details-link" });
+    test.setTimeout(DETAILS_LINK_SEED_MS + (3 + walk.length) * DETAILS_LINK_PRESS_MS);
+
+    let pressed = 0;
+    for (const [index, link] of walk.entries()) {
+      await followSheetLink(page, navigations, address, {
+        // The link at its place: the `href` quoted as a CSS string, and its index among the
+        // sheet's links with that `href`.
+        find: (on) =>
+          marginShell(on)
+            .locator(`a[href="${link.href.replace(/["\\]/g, "\\$&")}"]`)
+            .nth(link.index),
+        name: link.name,
+        place: link,
+        what: `the sheet's link ${index + 1} of ${walk.length}`,
+      });
+      pressed += 1;
+    }
+    const count = `c-details-link INV-12: pressed ${pressed} links of the open sheet beside the two named links`;
+    console.log(count);
+    test.info().annotations.push({ description: count, type: "c-details-link" });
+    expect(
+      pressed,
+      "INV-12 pressed 2 links of the open sheet or fewer, so its read of the sheet's links found almost none"
+    ).toBeGreaterThan(2);
+  });
 });
