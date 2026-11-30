@@ -30,8 +30,9 @@ export interface RunStep {
    *  block comes, and then the kind of block it drew: a chart, a table or a metric. */
   readonly kind: string;
   /** The prose the model wrote beside this call and the others of the same model call, which the
-   *  bar shows as their header line: the first call frame's of that model call, or its reply's.
-   *  Empty where it wrote none, and for a call no model call made. */
+   *  bar shows as their header line: the first call frame's of that model call, which can lack
+   *  the end of that prose, until its reply lands, whose prose, where it has any, is the whole and
+   *  replaces it. Empty where it wrote none, and for a call no model call made. */
   readonly header: string;
   /** How many results the call answered, as its tool frame says, for a call that lists or
    *  searches; 0 for any other, and while it runs. */
@@ -70,8 +71,9 @@ export interface RunFrames {
    *  fell. */
   readonly answerLast: boolean;
   /** The prose the model wrote beside the calls that run now, which the bar shows as their
-   *  header line while they run: the first call frame's of a model call, then its reply's. It is
-   *  no part of the answer. */
+   *  header line while they run: the first call frame's of a model call, which can lack the end
+   *  of that prose, until its reply lands, whose prose, the whole, replaces it. It is no part of
+   *  the answer. */
   readonly callsHeader: string;
   /** How many tool results the run withheld from the model, as the reply that ended its turn
    *  says: the answer may miss what they hold. */
@@ -134,10 +136,12 @@ function nextId(run: RunFrames): number {
 
 /** The run's steps with a reply frame's calls: one running step added for each of its calls that
  *  no call frame or tool frame named yet, headed by `header`, the prose the reply wrote beside
- *  them, which also heads a step a frame named before with none of its own. Such a frame is of the
- *  call's tool, and its step comes after the reply's own, by at most as many as the reply made
- *  calls; each frame names one call, in the order of the calls. A reply with no step names none,
- *  as a run recorded before replies carried one. */
+ *  them. That prose is the whole of its model call's, so where it is not empty it heads each step
+ *  a frame named before too, in place of the call frame's, which can lack the end the model
+ *  call's stream had not passed on as the call started. Such a frame is of the call's tool, and
+ *  its step comes after the reply's own, by at most as many as the reply made calls; each frame
+ *  names one call, in the order of the calls. A reply with no step names none, as a run recorded
+ *  before replies carried one. */
 function withReplySteps(
   run: RunFrames,
   reply: number | undefined,
@@ -178,9 +182,7 @@ function withReplySteps(
     });
   });
   return [
-    ...run.steps.map((step) =>
-      named.has(step.id) && step.header === "" && header !== "" ? { ...step, header } : step
-    ),
+    ...run.steps.map((step) => (named.has(step.id) && header !== "" ? { ...step, header } : step)),
     ...added,
   ];
 }

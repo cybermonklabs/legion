@@ -297,6 +297,26 @@ test("each call is headed by the prose its model call wrote beside it, whichever
   expect(headed(framed([ended(2), call(2, "Checking")]))).toEqual([["Read DEMO-15", "Checking"]]);
 });
 
+test("a reply's prose heads the calls it names in place of the part their call frame carried", () => {
+  // The first call frame of a model call carries the prose its stream had passed on as the call
+  // started, which can lack the stream's last delta; the reply, sent once the calls ran, carries
+  // the whole.
+  const run = framed([
+    call(2, "Reading the telescope's "),
+    ended(2),
+    [
+      "reply",
+      {
+        labels: ["Reading DEMO-15"],
+        step: 1,
+        text: "Reading the telescope's issues…",
+        tools: ["read"],
+      },
+    ],
+  ]);
+  expect(headed(run)).toEqual([["Read DEMO-15", "Reading the telescope's issues…"]]);
+});
+
 test("a tool frame's count is the step's, and a step that answered no list counts none", () => {
   const run = framed([
     [
