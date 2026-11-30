@@ -2583,9 +2583,9 @@ func withState(review PullRequestReview, state string) PullRequestReview {
 	return review
 }
 
-// The merge_group envelope the listener publishes (dispatch://INFRA-6534's task T3) decodes to the
-// MergeGroup of the pull request its head_ref names, at the group's own commit: GitHub's merge_group
-// payload names a group by refs/heads/gh-readonly-queue/<base>/pr-<number>-<sha>
+// The merge_group envelope the listener publishes decodes to the MergeGroup of the pull request its
+// head_ref names, at the group's own commit: GitHub's merge_group payload names a group by
+// refs/heads/gh-readonly-queue/<base>/pr-<number>-<sha>
 // (packages/envoy/internal/webhook/testdata/merge_group_checks_requested.json). An envelope whose
 // head_ref names no pull request, as "queue" does, is no fact, and is the unnamed group the
 // consumer warns of on a verdict repository.
