@@ -42,7 +42,7 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 
 // Begin opens a transaction on q, as the pool it stands for opens one, whose statements count as
 // the judgment's too: a rule the judgment reads as the owner (store.AsOwner, refs.IssueAncestors's
-// walk) runs in a transaction store.InTransaction opens on the queryer it is handed, since a role
+// walk) runs in a transaction store.AsOwnerIn opens on the queryer it is handed, since a role
 // switch lasts only for its transaction.
 func (c *countingQueryer) Begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := c.q.Begin(ctx)

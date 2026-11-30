@@ -244,7 +244,7 @@ var issuePriorityStandingQuery = `
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
 // key that no issue holds or whose project the request's viewer does not see (viewerSees), which
-// it answers as it answers a missing one (spec v7 R3). It reads as the owner (store.AsOwner, in
+// it answers as it answers a missing one (spec v7 R3). It reads as the owner (store.AsOwnerIn, in
 // q's transaction or in one of its own on a pool), since the walk is a write rule that must read
 // the chain whole (plan D5): under row security it would stop at an issue above key in a project
 // the writer does not see, and a new child under a public child of a private P0 root would pass
@@ -253,13 +253,11 @@ var issuePriorityStandingQuery = `
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-				&standing.own, &standing.parent, &standing.resolved, &standing.from,
-				&standing.project, &standing.private, &standing.provenSessions,
-			)
-		})
+	err := store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+			&standing.own, &standing.parent, &standing.resolved, &standing.from,
+			&standing.project, &standing.private, &standing.provenSessions,
+		)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil

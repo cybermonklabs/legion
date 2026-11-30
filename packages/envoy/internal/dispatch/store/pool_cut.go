@@ -142,22 +142,24 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, settings *viewe
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
-// readRollbackTimeout bounds the rollback that ends a transaction the pool opened of its own and
-// has nothing to commit (rollbackBounded). The rollback is one round trip; a connection that has
-// not answered it in a second is closed instead.
-const readRollbackTimeout = time.Second
+// rollbackTimeout bounds every rollback the pool sends on a context the end of its caller's does
+// not end: the rollback of a read-only transaction the pool opened of its own under a cut, of the
+// transaction of a statement under a viewer that failed (endStatement), of a failed pipeline's
+// (statementPipeline.rollback) and of a transaction AsOwner fails (rollbackBounded). The rollback
+// is one round trip; a connection that has not answered it in a second is closed instead.
+const rollbackTimeout = time.Second
 
 // rollbackBounded ends tx with a rollback and gives its connection back to the pool: a read-only
 // transaction that the pool opened of its own under a cut, which has nothing to commit; the
 // transaction of a statement under a viewer that failed (endStatement); and one that AsOwner fails.
 // The rollback runs on a context that the end of ctx does not end, bounded by
-// readRollbackTimeout: pgx closes the connection of a rollback whose context is cancelled, so a
+// rollbackTimeout: pgx closes the connection of a rollback whose context is cancelled, so a
 // request that ended while its statement ran would otherwise cost the pool that connection. The
 // rollback's error is not returned: what the statement read stands, and a rollback that fails
 // closes its connection (pgx), so no connection stays inside the transaction. A second end finds
 // the transaction closed and sends nothing.
 func rollbackBounded(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }

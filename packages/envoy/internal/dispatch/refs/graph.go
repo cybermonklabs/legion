@@ -526,7 +526,7 @@ func edgesAt(side, kind, address string) string {
 func CanonicalUUIDs(ids []string) []string {
 	kept := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if parsed, err := uuid.Parse(id); err == nil && parsed.String() == id {
+		if c, ok := canonicalUUID(id); ok && c == id {
 			kept = append(kept, id)
 		}
 	}

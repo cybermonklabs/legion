@@ -135,15 +135,15 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, iss
 // stored rows alone, as a writer's read of the results path does (storedHeadsRelation), those
 // attributedOrLinkedHeads names.
 func headAttributedQuery(renames refs.Renames) string {
-	return newHeadsStatement(linkedPullRequestTerms(renames), `
+	return newHeadsStatement(headsText{terms: linkedPullRequestTerms(renames), statement: `
 	select exists (
 		select 1 from pull_request_heads
 		where issue_key = $1 and head_sha = $2 and state in ('open', 'merged')
 	) or exists (
 		select 1 from linked_pulls l
-		`+linkedHeadJoin+`
+		` + linkedHeadJoin + `
 		where h.head_sha = $2 and h.state in ('open', 'merged')
-	)`, 2, "", attributedOrLinkedHeads).writer
+	)`, args: 2, keys: attributedOrLinkedHeads}).writer
 }
 
 // HeadAttributedTo reports whether sha is the head of an open or merged pull request that is
@@ -164,7 +164,7 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 // mergeInRead lists linked merged pull requests over the same stored or request-local heads, its
 // stored rows those linkedHeads names.
 func mergeInRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), mergeInQuery, 2, "", linkedHeads)
+	return newHeadsStatement(headsText{terms: linkedPullRequestTerms(renames), statement: mergeInQuery, args: 2, keys: linkedHeads})
 }
 
 var mergeInQuery = `

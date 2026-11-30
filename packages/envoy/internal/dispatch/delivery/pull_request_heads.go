@@ -636,23 +636,36 @@ type headsStatement struct {
 	writer, answered string
 }
 
-// newHeadsStatement makes both forms of the read whose text after the WITH list is statement:
-// `with recursive`, then terms, which is linkedPullRequestTerms over an Attributor's rename pairs
-// for a statement that reads linked_pulls and "" for one that does not, then the relation
-// pull_request_heads (storedHeadsRelation, or answeredHeadsRelation), then statement. args is how
-// many parameters statement takes, and the answers' parameters are numbered after them. keeps is
-// answeredHeadsRelation's: "" for a read that lays every answer of its request. keys is the
-// relation's stored arm's (storedHeadsRelation): "" for a read whose own condition reads the
-// table by a column it compares as it is, and else the key of every stored row the statement's
-// condition can read, which the stored arm reads by its primary key.
-func newHeadsStatement(terms, statement string, args int, keeps, keys string) headsStatement {
+// headsText is the text of one of those reads, which newHeadsStatement makes both forms of. A read
+// sets only the fields it uses.
+type headsText struct {
+	// terms is linkedPullRequestTerms over an Attributor's rename pairs for a statement that reads
+	// linked_pulls, and "" for one that does not.
+	terms string
+	// statement is the text after the WITH list.
+	statement string
+	// args is how many parameters statement takes; the answers' parameters are numbered after
+	// them.
+	args int
+	// keeps is answeredHeadsRelation's: "" for a read that lays every answer of its request.
+	keeps string
+	// keys is the relation's stored arm's (storedHeadsRelation): "" for a read whose own condition
+	// reads the table by a column it compares as it is, and else the key of every stored row the
+	// statement's condition can read, which the stored arm reads by its primary key.
+	keys string
+}
+
+// newHeadsStatement makes both forms of the read text describes: `with recursive`, then its terms,
+// then the relation pull_request_heads (storedHeadsRelation, or answeredHeadsRelation), then its
+// statement.
+func newHeadsStatement(text headsText) headsStatement {
 	with := "with recursive "
-	if terms != "" {
-		with += terms + ",\n\t"
+	if text.terms != "" {
+		with += text.terms + ",\n\t"
 	}
 	return headsStatement{
-		writer:   with + storedHeadsRelation(keys) + "\n" + statement,
-		answered: with + answeredHeadsRelation(args+1, keeps, keys) + "\n" + statement,
+		writer:   with + storedHeadsRelation(text.keys) + "\n" + text.statement,
+		answered: with + answeredHeadsRelation(text.args+1, text.keeps, text.keys) + "\n" + text.statement,
 	}
 }
 
@@ -1093,7 +1106,7 @@ var headsAttributedQuery = `
 // those its linked pull requests name (attributedOrLinkedHeads). NewAttributor builds it once from
 // its rename pairs.
 func headsAttributedRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), headsAttributedQuery, 1, "", attributedOrLinkedHeads)
+	return newHeadsStatement(headsText{terms: linkedPullRequestTerms(renames), statement: headsAttributedQuery, args: 1, keys: attributedOrLinkedHeads})
 }
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
@@ -1179,7 +1192,7 @@ var newestPullRequestHeadQuery = `
 	limit 1`
 
 // newestPullRequestHeadRead is newestPullRequestHeadQuery whole, for both callers.
-var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery, 1, "", "")
+var newestPullRequestHeadRead = newHeadsStatement(headsText{statement: newestPullRequestHeadQuery, args: 1})
 
 // HeadStoredAt reports whether sha is the head of an open or merged pull request stored for
 // repoFull, whatever issue it is attributed to: whether Dispatch holds a pull request at that
@@ -1233,7 +1246,7 @@ var headStoredAtQuery = `
 
 // headStoredAtRead is headStoredAtQuery whole, for both callers, its stored rows those
 // headsStoredAtCommit names.
-var headStoredAtRead = newHeadsStatement("", headStoredAtQuery, 2, headStoredAtAnswers, headsStoredAtCommit)
+var headStoredAtRead = newHeadsStatement(headsText{statement: headStoredAtQuery, args: 2, keeps: headStoredAtAnswers, keys: headsStoredAtCommit})
 
 // headStoredAtAnswers is the answers HeadStoredAt lays (answeredHeadsRelation's keeps), over one
 // answer named `answer`, $1 the repository and $2 the commit: those of each pull request of the

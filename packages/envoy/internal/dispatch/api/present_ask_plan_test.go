@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -25,12 +26,12 @@ import (
 // The control adds the same index with only the type predicate: at least one of the same
 // statements must take it, so a fixture too small to prefer it cannot pass the test.
 //
-// Each statement is planned as the request role runs it, under alice's viewer (plan D2's settings
-// statement, requestViewerSettings), and under row security it reads events by their primary key
-// alone: an ask's events by its id are read by an owner lookup the statement calls (plan D6, form
-// F2 or F3), whose body is planned as its owner runs it, bound to the values the routes read here
-// give it (lookupArguments), and held to the same rules, since that plan is where the index is
-// read now.
+// Each statement is planned as the request role runs it, under alice's viewer (the request
+// store's begin, storetest.Request, which sends the role and her settings), and under row
+// security it reads events by their primary key alone: an ask's events by its id are read by an
+// owner lookup the statement calls (plan D6, form F2 or F3), whose body is planned as its owner
+// runs it (setLocalRole), bound to the values the routes read here give it (lookupArguments), and
+// held to the same rules, since that plan is where the index is read now.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -95,7 +96,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		}
 	}
 	statements := probe.recorded()
-	settings := viewerSettingsArguments(personViewer(t, db, "alice"))
+	viewed := store.WithViewer(ctx, personViewer(t, db, "alice"))
 	// lookupArguments binds the body of each owner lookup a statement calls: the ask's id, the
 	// session's topic with a window that opens before every event of this test, and, for the probe
 	// of a document's block links to the ask that the count of the ask's backlinks makes for each
@@ -116,16 +117,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			if !planned(s.sql) { // EXPLAIN cannot plan transaction control or session settings.
 				continue
 			}
-			if _, err := q.Exec(ctx, requestViewerSettings, settings...); err != nil {
-				t.Fatalf("take the request role with alice's viewer: %v", err)
-			}
+			setLocalRole(t, q, store.RequestRole)
 			var raw []byte
 			if err := q.QueryRow(ctx, "explain (format json) "+s.sql, dismissedScaleArgs(s.args)...).Scan(&raw); err != nil {
 				t.Fatalf("%s: explain %s: %v", s.read.route, s.sql, err)
 			}
-			if _, err := q.Exec(ctx, `select set_config('role', 'none', true)`); err != nil {
-				t.Fatalf("leave the request role: %v", err)
-			}
+			setLocalRole(t, q, "none")
 			plans := []json.RawMessage{explaintest.OnePlan(t, raw)}
 			var root planNode
 			if err := json.Unmarshal(plans[0], &root); err != nil {
@@ -179,12 +176,13 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	// Use fresh plans of the same SQL and arguments. Check the default plans first. Then
 	// compare the two predicates without events_ask_payload_id, whose lower cost can hide
 	// an eligible state index on a small fixture. Roll back both index changes.
-	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := storetest.Request(t, db).Pool.BeginTx(viewed, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	explain(tx, "events_ask_state")
+	setLocalRole(t, tx, "none")
 	if _, err := tx.Exec(ctx, `drop index events_ask_payload_id`); err != nil {
 		t.Fatalf("remove the competing index for both control plans: %v", err)
 	}

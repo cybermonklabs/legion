@@ -142,6 +142,20 @@ as $$
 		'all', false)
 $$;
 
+-- dispatch_canonical_login is a login in its canonical form, model.CanonicalLogin's rule: every
+-- Unicode white space trimmed from both ends and the ASCII letters lowered, nothing else. Its body
+-- is graphcensus.CanonicalLoginSQL over its argument, given as an escape string so the white space
+-- it trims, characters a source file cannot show, is that same text
+-- (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL holds it to it). user_threads_login and
+-- Postgres's lower() fold a non-ASCII letter too (U+212A KELVIN SIGN to "k") and trim ASCII space
+-- alone, so a login put through either can name a person other than the one graphstore names a
+-- party and access.Resolve names the viewer's person. Each rule below that compares a stored login
+-- with the viewer's person or the viewer's caller puts it through this one function. It is SQL,
+-- immutable, neither security definer nor SET, so the statement that calls it inlines it.
+create function public.dispatch_canonical_login(login text) returns text
+language sql immutable parallel safe
+as E'select translate(btrim($1, ''\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000''), ''ABCDEFGHIJKLMNOPQRSTUVWXYZ'', ''abcdefghijklmnopqrstuvwxyz'')';
+
 -- dispatch_sees_project is the last arm of the project rule in every policy that asks it, after
 -- the fast path (dispatch_viewer_open and not dispatch_viewer_private) and the viewer's own list
 -- (dispatch_viewer_sees). Those arms are init plans, run at execution, so no plan can tell that
@@ -169,8 +183,7 @@ $$;
 -- (dispatch_viewer_credential), as model.Actor.SameCredential compares them: the same kind; the
 -- same id, in its canonical login form for kind user and byte for byte otherwise; owners both unset
 -- or the same canonical login; workloads both unset or the same bytes. A login is canonical by
--- model.CanonicalLogin's rule as graphcensus.CanonicalLoginSQL spells it, its white-space set
--- written here as the escape string that is the same text. A viewer with no caller set matches no
+-- model.CanonicalLogin's rule (dispatch_canonical_login). A viewer with no caller set matches no
 -- author. It reads projects as the owner, so whether a key names a hidden project is decided here
 -- and never shown.
 create function public.dispatch_going_request_visible(project text, author jsonb) returns boolean
@@ -183,12 +196,11 @@ as $$
 			and (coalesce($2->>'id', '') <> '' or coalesce($2->>'owner', '') <> '' or coalesce($2->>'service', '') <> '')
 			and coalesce($2->>'kind', '') = coalesce(caller.credential->>'kind', '')
 			and case when coalesce($2->>'kind', '') = 'user'
-				then translate(btrim(coalesce($2->>'id', ''), E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-					= translate(btrim(coalesce(caller.credential->>'id', ''), E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+				then public.dispatch_canonical_login(coalesce($2->>'id', ''))
+					= public.dispatch_canonical_login(coalesce(caller.credential->>'id', ''))
 				else coalesce($2->>'id', '') = coalesce(caller.credential->>'id', '') end
 			and (($2->>'owner' is null and caller.credential->>'owner' is null)
-				or translate(btrim($2->>'owner', E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-					= translate(btrim(caller.credential->>'owner', E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
+				or public.dispatch_canonical_login($2->>'owner') = public.dispatch_canonical_login(caller.credential->>'owner'))
 			and (($2->>'service' is null and caller.credential->>'service' is null) or $2->>'service' = caller.credential->>'service')
 	end, false)
 	from (select public.dispatch_viewer_credential() as credential) caller
@@ -367,6 +379,18 @@ as $$
 		else public.dispatch_artifact_visible($2) end, false)
 $$;
 
+-- dispatch_issue_or_repo_visible is the rule of a pull request: one with an issue by the issue,
+-- one with none by its repository (dispatch_repo_visible). pull_request_heads' and
+-- delivery_pull_requests' policies and the owner lookups of pull_request_heads ask this one
+-- function. It is parallel safe as the two rules it asks are, so a statement over either table
+-- keeps the parallel plans its policy's own arms allowed.
+create function public.dispatch_issue_or_repo_visible(issue_key text, repo text) returns boolean
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(case when $1 is not null then public.dispatch_issue_visible($1)
+		else public.dispatch_repo_visible($2) end, false)
+$$;
+
 create function public.dispatch_comment_visible(comment_id uuid) returns boolean
 language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
 as $$
@@ -534,8 +558,8 @@ as $$
 			select 1 from public.issues part_of
 			where part_of.key = node.issue and public.dispatch_sees_project(part_of.project_key))
 		else ($4->>'kind' = 'session' and $4->>'id' = public.dispatch_viewer_session())
-			or ($4->>'kind' = 'user' and public.user_threads_login($4->>'id') = public.dispatch_viewer_person())
-			or public.user_threads_login($4->>'owner') = public.dispatch_viewer_person() end, false)
+			or ($4->>'kind' = 'user' and public.dispatch_canonical_login($4->>'id') = public.dispatch_viewer_person())
+			or public.dispatch_canonical_login($4->>'owner') = public.dispatch_viewer_person() end, false)
 	from (select coalesce($3->>'issue', (
 		select part_of.to_id from public.workflow_tuples part_of
 		where part_of.from_kind = $1 and part_of.from_id = $2 and part_of.kind = 'part_of' and part_of.to_kind = 'issue'
@@ -560,13 +584,13 @@ as $$
 				select m.id, m.in_reply_to, m.author, m.target from public.messages m where m.id = $4
 				union all
 				select m.id, m.in_reply_to, m.author, m.target from public.messages m join thread t on m.id = t.in_reply_to)
-			select array_remove(array[case when root.author->>'kind' = 'user' and coalesce(root.author->>'id', '') <> '' then 'person:' || public.user_threads_login(root.author->>'id')
+			select array_remove(array[case when root.author->>'kind' = 'user' and coalesce(root.author->>'id', '') <> '' then 'person:' || public.dispatch_canonical_login(root.author->>'id')
 			when root.author->>'kind' = 'session' and coalesce(root.author->>'id', '') <> '' then 'session:' || (root.author->>'id')
-			when coalesce(root.author->>'owner', '') <> '' then 'person:' || public.user_threads_login(root.author->>'owner') end, nullif(root.target, '')], null)
+			when coalesce(root.author->>'owner', '') <> '' then 'person:' || public.dispatch_canonical_login(root.author->>'owner') end, nullif(root.target, '')], null)
 			from thread root where root.in_reply_to is null limit 1),
-		array_remove(array[case when $2->>'kind' = 'user' and coalesce($2->>'id', '') <> '' then 'person:' || public.user_threads_login($2->>'id')
+		array_remove(array[case when $2->>'kind' = 'user' and coalesce($2->>'id', '') <> '' then 'person:' || public.dispatch_canonical_login($2->>'id')
 			when $2->>'kind' = 'session' and coalesce($2->>'id', '') <> '' then 'session:' || ($2->>'id')
-			when coalesce($2->>'owner', '') <> '' then 'person:' || public.user_threads_login($2->>'owner') end, nullif($3, '')], null)) as parties) scope
+			when coalesce($2->>'owner', '') <> '' then 'person:' || public.dispatch_canonical_login($2->>'owner') end, nullif($3, '')], null)) as parties) scope
 $$;
 
 -- dispatch_message_row_visible is the rule of a message: one on an issue by the issue, one on no

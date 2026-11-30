@@ -149,9 +149,10 @@ var windowClasses = `
 
 // issueClasses is the issue's classes by project, read from the issues' state rows, which the
 // triggers and the recount's refresh keep (refreshIssueStates); an issue with nothing to embed
-// holds no class. A state row's project is its issue's, which the refresh records.
-const issueClasses = `select '` + issueKind + `'::text, model, matched, dead, coalesce(project_key, ''), count(*)
-	from search_coverage_issues where has_text group by model, matched, dead, coalesce(project_key, '')`
+// holds no class. A state row's project is its issue's, which the refresh records; the column is
+// not null, the empty string until set (migration 20261128230939).
+const issueClasses = `select '` + issueKind + `'::text, model, matched, dead, project_key, count(*)
+	from search_coverage_issues where has_text group by model, matched, dead, project_key`
 
 // countsGroup is one group the recount counts in a transaction and a statement of its own: its
 // kinds, and that statement (recountStatement over the select of its classes). planned is the
@@ -164,15 +165,15 @@ type countsGroup struct {
 
 // countsGroups is every group the recount counts, in the order it counts them: the issue, whose
 // state rows the recount refreshes first (refreshIssueStates), the window kinds, and each
-// not-indexed kind a count keeps (notIndexedKinds' kept), one class of every row of its table for
-// each project (its projects).
+// not-indexed kind a count keeps (one of notIndexedKinds with projects), one class of every row of
+// its table for each project (its projects).
 var countsGroups = func() []countsGroup {
 	groups := []countsGroup{
 		{kinds: []string{issueKind}, statement: recountStatement(issueClasses)},
 		{kinds: windowCoverageKinds, statement: recountStatement(windowClasses), planned: true},
 	}
 	for _, kind := range notIndexedKinds {
-		if !kind.kept {
+		if kind.projects == "" {
 			continue
 		}
 		groups = append(groups, countsGroup{

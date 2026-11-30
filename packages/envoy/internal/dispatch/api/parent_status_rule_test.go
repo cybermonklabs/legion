@@ -720,7 +720,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
-	ctx := testViewer(t, context.Background(), personViewer(t, rig.database, "alice"))
+	ctx := store.WithViewer(context.Background(), personViewer(t, rig.database, "alice"))
 	parent := rig.file(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.file(t, "Child that holds the close", "todo", parent)
 	body := "Dispatch closed this issue once " + child + " was done."

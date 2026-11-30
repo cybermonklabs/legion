@@ -1588,7 +1588,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// The search runs on a store of one connection, so the connection that holds the cached
 	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
 	// own prepared-statement test uses it). Preparing the read on every connection of the
-	// shared pool instead means holding all sixty-four of them at once (store.sharedPoolSize),
+	// shared pool instead means holding all sixty-four of them at once (store.systemPoolSize),
 	// which a busy server refuses with SQLSTATE 53300.
 	deps.Store = testDeps(t, storetest.SingleConnection(t, database)).Store
 	served := directServer(deps)
@@ -1605,7 +1605,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// The keyword check goes through the fixture's handler, whose store is the shared pool and
 	// not the one connection above, so the search below is still the first on that connection.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(testViewer(t, context.Background(), personViewer(t, database, "alice")),
+	response, err := served.runSearch(store.WithViewer(context.Background(), personViewer(t, database, "alice")),
 		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit})
 	if err != nil {
 		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)

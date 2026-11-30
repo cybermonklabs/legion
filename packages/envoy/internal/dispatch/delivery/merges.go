@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// merge_holds.go owns what Dispatch knows of the merge of an issue's work: which merged pull
+// merges.go owns what Dispatch knows of the merge of an issue's work: which merged pull
 // requests are an issue's, in its own repository and in a repository it links one in, newest
 // merge first (MergeOfIssue, MergeIn); which merged pull requests landed a branch on the base it
 // merged into (LandingOf); one merged pull request by its number (MergedPullRequestOf); and
@@ -92,7 +92,7 @@ var mergeOfIssueQuery = `
 	where issue_key = $1 and state = 'merged'
 	order by ` + newestMergeFirst
 
-var mergeOfIssueRead = newHeadsStatement("", mergeOfIssueQuery, 1, "", "")
+var mergeOfIssueRead = newHeadsStatement(headsText{statement: mergeOfIssueQuery, args: 1})
 
 // MergeIn is MergeOfIssue for repoFull, a repository issueKey does not resolve to: every merged
 // pull request the issue's external links name there (linkedPullRequestTerms), newest merge
@@ -122,8 +122,8 @@ var landingQuery = `
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
 	order by ` + newestMergeFirst
 
-var landingRead = newHeadsStatement("", landingQuery, 2, "",
-	`select found.repo, found.number from public.dispatch_pull_request_heads_merged_from($1, $2) found`)
+var landingRead = newHeadsStatement(headsText{statement: landingQuery, args: 2,
+	keys: `select found.repo, found.number from public.dispatch_pull_request_heads_merged_from($1, $2) found`})
 
 // MergedPullRequestOf is pull request number of repo as pull_request_heads stores it where it
 // merged, and false where no merged row of it is stored: the read a results read makes of a row
@@ -144,8 +144,8 @@ var mergedPullRequestOfQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
 
-var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "",
-	`select found.repo, found.number from public.dispatch_pull_request_head_of($1, $2) found`)
+var mergedPullRequestRead = newHeadsStatement(headsText{statement: mergedPullRequestOfQuery, args: 2,
+	keys: `select found.repo, found.number from public.dispatch_pull_request_head_of($1, $2) found`})
 
 // headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
 // It uses the same head relation as every comparison, including earlier local learning.
@@ -168,7 +168,7 @@ var headForRefreshQuery = `
 		merge_commit_sha, merged_at
 	from pull_request_heads where repo = $1 and number = $2`
 
-var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "", "")
+var headForRefreshRead = newHeadsStatement(headsText{statement: headForRefreshQuery, args: 2})
 
 // HoldAnswer is what Dispatch can say about one commit's history holding one merge commit.
 // HoldUnknown is that it cannot say now: the read failed, or the App cannot read the repository.

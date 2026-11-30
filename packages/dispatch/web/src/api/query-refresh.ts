@@ -338,8 +338,7 @@ function driveAfter(
 
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones (the whole-cache refresh after a gap in the feed, or an event this build cannot
- * read), through the rules above.
+ * live-owned ones (the whole-cache refresh after an incomplete replay), through the rules above.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);

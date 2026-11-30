@@ -117,7 +117,12 @@ func (r RepoURLRule) RewriteSQL(url string) string {
 // QuoteLiteral is s as a SQL string literal: in single quotes, with each single quote in s
 // doubled. It is for text a statement is built from once, such as a rename pair, where a bound
 // parameter cannot go. A backslash stays as it is, because standard_conforming_strings is on,
-// which is Postgres's default.
+// which is Postgres's default. The viewer's settings, written into the begin of each transaction
+// a request pool opens (viewerSettings.beginWith), use the escape form instead (quoteLiteral,
+// E'...' with each backslash doubled too), which reads the same whatever
+// standard_conforming_strings says: their values come from each request's caller, and a
+// connection whose setting something turned off would otherwise read a backslash in one as an
+// escape.
 func QuoteLiteral(s string) string {
 	return `'` + strings.ReplaceAll(s, `'`, `''`) + `'`
 }

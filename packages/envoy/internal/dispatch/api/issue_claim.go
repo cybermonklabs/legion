@@ -191,7 +191,7 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 // ago, so the two can disagree by that much and only this one decides a write.
 //
 // It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
-// and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
+// and each process's pool is bounded (store.systemPoolSize), so a connection held across it is
 // one fewer for that process's other requests, and a row lock held across it stalls every
 // process that writes the issue. An unreachable or unconfigured listener is a 503, never
 // "unknown, therefore free" — Dispatch does not hand one session's work to another on a

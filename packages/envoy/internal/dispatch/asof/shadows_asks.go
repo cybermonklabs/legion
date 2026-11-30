@@ -164,7 +164,7 @@ func asksShadow(cut string) string {
 			from public.dispatch_ask_handed_back_at(a.id::text, ` + cut + `) h
 			cross join lateral (
 				select ce.payload from public.comments c
-				cross join lateral ` + commentCreatedEvent("c", "'infinity'::timestamptz") + ` ce
+				cross join lateral ` + commentCreatedEvent("c.id", "'infinity'::timestamptz") + ` ce
 				where c.ask_id = a.id and ce.id < h.id
 				order by ce.id desc limit 1
 			) r
@@ -204,7 +204,7 @@ func askFollowersShadow(cut string) string {
 				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from public.comments c
-				cross join lateral ` + commentCreatedEvent("c", cut) + ` e
+				cross join lateral ` + commentCreatedEvent("c.id", cut) + ` e
 				where c.ask_id = a.id and e.payload->'author'->>'kind' = 'session'
 				union all
 				select x.session_id, x.follows, x.id, x.created_at
@@ -228,12 +228,12 @@ var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 // from, in the order of the predicate of events_ask_follower.
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
-// commentCreatedEvent is the event that created the comment aliased comment (comment.created, or
-// the comment.answered of a delivery callback's reply), at or before cut: its id, its created_at
-// and its payload, which dispatch_comment_created_at reads by the comment's id in their payload
-// through events_comment_state, as the owner. It is a function of one row, for a lateral join:
-// PostgreSQL keeps no statistics of payload->>'id', and a plain join of the comments to their
-// events it planned as a hash of every comment.created.
-func commentCreatedEvent(comment, cut string) string {
-	return `public.dispatch_comment_created_at(` + comment + `.id::text, ` + cut + `)`
+// commentCreatedEvent is the event that created the comment whose id the uuid expression id
+// answers (comment.created, or the comment.answered of a delivery callback's reply), at or before
+// cut: its id, its created_at and its payload, which dispatch_comment_created_at reads by the
+// comment's id in their payload through events_comment_state, as the owner. It is a function of
+// one row, for a lateral join: PostgreSQL keeps no statistics of payload->>'id', and a plain join
+// of the comments to their events it planned as a hash of every comment.created.
+func commentCreatedEvent(id, cut string) string {
+	return `public.dispatch_comment_created_at(` + id + `::text, ` + cut + `)`
 }

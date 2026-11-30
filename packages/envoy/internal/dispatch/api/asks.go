@@ -874,7 +874,7 @@ func openAsksStatement(clock string) string {
 		with recursive mine as (
 			select ` + mineColumns + `
 			from asks a
-			where $1 <> '' and a.id in (select found.id from public.dispatch_session_asks(array[$1::text]) found)
+			where $1 <> '' and ` + askAuthorSessionCondition("$1") + `
 			union all
 			select ` + mineColumns + `
 			from asks a
@@ -1144,52 +1144,19 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
-// oldest first, so a reader can see each version the question went through.
-//
-// The ask is read under row security, and its ask.edited events through
-// dispatch_ask_edit_events, an owner lookup given the ask's id alone (plan D6, form F2, migration
-// 20261129170856): the payload's ->> is not leakproof, so under row security no index serves a
-// read of events by the id in their payload, and the request role read events_ask_payload_id
-// whole. Each event the lookup answers is read by events' primary key under row security.
+// oldest first, so a reader can see each version the question went through. It reads them through
+// loadInboxAskEdits, given askID, the ask's canonical id, alone: the ask is read under row
+// security, and its ask.edited events through dispatch_ask_edit_events, an owner lookup given the
+// ask's id alone (plan D6, form F2, migration 20261129170856), since the payload's ->> is not
+// leakproof, so under row security no index serves a read of events by the id in their payload,
+// and the request role read events_ask_payload_id whole.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	rows, err := q.Query(ctx, askEditsStatement, askID)
+	edits, err := s.loadInboxAskEdits(ctx, q, []string{askID})
 	if err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	edits := []model.AskEdit{}
-	for rows.Next() {
-		var previous, editedBy []byte
-		var at time.Time
-		if err := rows.Scan(&previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan ask edit: %w", err)
-		}
-		var edit model.AskEdit
-		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode ask edit previous: %w", err)
-		}
-		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode ask edit editor: %w", err)
-		}
-		edit.At = timestampValue(at)
-		edits = append(edits, edit)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
-	}
-	return edits, nil
+	return edits[askID], nil
 }
-
-// askEditsStatement is loadAskEdits' read, $1 the ask's id: the edits of the ask the viewer reads,
-// each event read by its id, in their order. The `offset 0` keeps the read of each event a probe of
-// events_pkey by the id the lookup answered.
-const askEditsStatement = `
-		select e.payload->'previous', e.payload->'edited_by', e.created_at
-		from asks k
-		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
-		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
-		where k.id = $1::uuid
-		order by edit.id asc`
 
 // answerEventsQuery selects the ask.answered events (aliased e) that record a person's own answer,
 // one row per answer. A document settlement can restore an answered block and write the same
