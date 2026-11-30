@@ -16,7 +16,12 @@ import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
 import { placeOf, treeRows } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
-import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
+import {
+  outlineQuery,
+  readOlderComments,
+  type TreeAnswer,
+  type TreeAnswerNode,
+} from "../tree-read/tree-read";
 import {
   answerDeletes,
   answerPatches,
@@ -40,6 +45,7 @@ import {
 } from "./new-rows";
 import {
   type DeleteOutcome,
+  drawnPlanningOf,
   drawnRead,
   heldRead,
   type MoveOutcome,
@@ -105,22 +111,31 @@ const INDENTED = `1× under ${STATEMENT_2}: ${STATEMENT}, <check-agent>`;
 const deletedAfter = renamed(deleted.tree_after.body) as unknown as TreeAnswer;
 
 /** Answers each read of the issue's tree: the first of `pages` where it names no cursor, the page
- *  it names otherwise, once `gate` settles where one is given. Keeps each read's cursor, null
- *  where it names none. */
+ *  it names otherwise, once `gate` settles where one is given, and `older`, where one is given, to
+ *  a read of the older comment page (`comments_before`). Keeps the `comments_before` of each read
+ *  of that page, and the cursor of each other read, null where it names none. */
 function answerTreeReads(
   pages: readonly TreeAnswer[] = [converted],
-  gate?: Promise<void>
-): { readonly cursors: (string | null)[] } {
+  gate?: Promise<void>,
+  older?: TreeAnswer
+): { readonly cursors: (string | null)[]; readonly olderPages: string[] } {
   const cursors: (string | null)[] = [];
+  const olderPages: string[] = [];
   answerRequests(
     http.get(`/api/v1/issues/${KEY}/tree`, async ({ request }) => {
-      const cursor = new URL(request.url).searchParams.get("cursor");
+      const query = new URL(request.url).searchParams;
+      const before = query.get("comments_before");
+      if (before !== null && older !== undefined) {
+        olderPages.push(before);
+        return Response.json(older);
+      }
+      const cursor = query.get("cursor");
       cursors.push(cursor);
       if (cursor !== null) await gate;
       return Response.json(cursor === null ? pages[0] : pages[1]);
     })
   );
-  return { cursors };
+  return { cursors, olderPages };
 }
 
 /** Answers each read of the issue's tree with `answer` once `gate` settles, and keeps each read's
@@ -735,6 +750,119 @@ test("a taken answer whose place is past the loaded pages leaves the issue's mem
     `2 ${STATEMENT}`,
     `2 ${ROW}`,
   ]);
+});
+
+// R1, R2: the same long issue, with the new prose row under the reply whose head comment stands on
+// an older comment page. Outdent puts the row under that head, which no page holds: the body names
+// the head alone, and the server puts the row under it, after its replies. The tree read stands a
+// node whose parent no page holds where the read stands it, at the top level (`tree-nodes.ts`'
+// `walkOf`), and the read stands the row right after the subtree of the reply it left: the press
+// draws it there, at the reply's level, where the menu greys a second Outdent as it greys one of
+// any row directly under the issue; neither the answer nor the next page draws it elsewhere, and
+// no older comment page is read for it. The reader's read of the older comment page then brings
+// the head comment, which the page orders after the question and before the post, by when each
+// was made: the reply and the row stand under it from then on, a level deeper, the row right
+// after the reply, as the server's read stands a comment's replies before its ranked blocks.
+test("an outdent from under a reply whose head comment stands on an older comment page is drawn right after the reply, and its answer and the pages move it nowhere", async () => {
+  const OLDER = "<older-post>";
+  const long = longIssue();
+  // The head comment is a minute newer than the question, and the reply and the post a minute newer
+  // than the head.
+  const made = Date.parse(nodeOf(long.firstPage, QUESTION).made_at ?? "");
+  const headMade = new Date(made + 60_000).toISOString();
+  const replyMade = new Date(made + 120_000).toISOString();
+  const head = nodeOf(long.firstPage, REPLY).parent;
+  const replyBlock = nodeOf(long.firstPage, `comment/${REPLY}#b1`);
+  const row: TreeAnswerNode = { ...nodeOf(long.firstPage, ROW), parent: replyBlock.parent };
+  const nodes = (long.firstPage.nodes ?? []).flatMap((node): TreeAnswerNode[] => {
+    if (node.id === ROW) return [];
+    if (node.id === REPLY || node.id === POST) return [{ ...node, made_at: replyMade }];
+    return node === replyBlock ? [node, row] : [node];
+  });
+  const firstPage: TreeAnswer = { ...long.firstPage, nodes };
+  const secondPage: TreeAnswer = {
+    ...long.secondPage,
+    nodes: (long.secondPage.nodes ?? []).filter((node) => node.id !== ROW),
+  };
+  const answer = {
+    body: { after: null, parent: `comment/${OLDER}`, placement_seq: "<seq:row-under-post>@2" },
+    status: 200,
+  };
+  // The older comment page as the server answers it once it took the outdent: the head comment,
+  // its block, and the row under it.
+  const olderPage: TreeAnswer = {
+    ...converted,
+    comments_before: null,
+    cursor: null,
+    nodes: [
+      { ...nodeOf(long.firstPage, POST), id: OLDER, made_at: headMade },
+      { ...nodeOf(long.firstPage, `comment/${POST}#b1`), id: `comment/${OLDER}#b1`, parent: head },
+      { ...row, parent: head, placement_seq: answer.body.placement_seq as unknown as number },
+    ],
+    tuples: [],
+  };
+  const page = Promise.withResolvers<void>();
+  const reads = answerTreeReads([firstPage, secondPage], page.promise, olderPage);
+  const out = Promise.withResolvers<void>();
+  const patches = answerPatches({ ...answer, gate: out.promise });
+  const { client, writes } = mount(firstPage);
+  const below = [`2 ${POST}`, `2 ${STATEMENT_1}`, `2 ${STATEMENT_2}`];
+  expect(graphRows(client), "the row is not drawn under the reply").toEqual([
+    `1 ${KEY}`,
+    `2 ${QUESTION}`,
+    `2 ${REPLY}`,
+    `3 ${ROW}`,
+    ...below,
+  ]);
+  let taken: Promise<MoveOutcome> | undefined;
+  act(() => {
+    taken = writes().move(ROW, "outdent");
+  });
+  const pressed = graphRows(client);
+  expect(pressed, "the outdent was not drawn right after the reply, at its level").toEqual([
+    `1 ${KEY}`,
+    `2 ${QUESTION}`,
+    `2 ${REPLY}`,
+    `2 ${ROW}`,
+    ...below,
+  ]);
+  const planning = drawnPlanningOf(client, KEY, ROW);
+  if (planning === undefined) throw new Error("the page draws no read of the issue");
+  expect(
+    placementOf({ ...planning, closed: false, node: ROW, unplaced: false }).outdent,
+    "the row drawn directly under the issue is not greyed for a second Outdent"
+  ).toEqual({ kind: "grey", reason: "grey_directly_under_issue" });
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  expect(patches.calls[0]?.body).toEqual({ parent: `comment/${OLDER}` });
+  let outcome: MoveOutcome | undefined;
+  await act(async () => {
+    out.resolve();
+    outcome = await taken;
+  });
+  expect(outcome, "the outdent was not taken").toEqual({ status: "taken" });
+  expect(graphRows(client), "the answer drew the row again").toEqual(pressed);
+  await act(async () => {
+    page.resolve();
+    await waitFor(() => expect(graphRows(client)).toContain(`2 ${STATEMENT}`));
+  });
+  expect(graphRows(client), "the next page moved the row").toEqual([...pressed, `2 ${STATEMENT}`]);
+  expect(reads.olderPages, "an older comment page was read for the row").toEqual([]);
+  await act(async () => {
+    await readOlderComments(client, KEY, "graph");
+  });
+  expect(graphRows(client), "the head comment does not hold the reply, then the row").toEqual([
+    `1 ${KEY}`,
+    `2 ${QUESTION}`,
+    `2 ${OLDER}`,
+    `3 ${REPLY}`,
+    `3 ${ROW}`,
+    ...below,
+    `2 ${STATEMENT}`,
+  ]);
+  expect<unknown>(reads.olderPages, "the older comment page was not read once").toEqual([
+    firstPage.comments_before,
+  ]);
+  expect(reads.cursors, "a page was read twice, or the outline again").toEqual([firstPage.cursor]);
 });
 
 // R2: a taken answer that names the place the press drew changes no drawing: at each change of the

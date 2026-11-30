@@ -845,7 +845,9 @@ function indent(focus: Focus): MoveVerdict {
 
 /** Outdent: under the parent's parent, after the old parent where that is a block of the node's
  *  own document; grey where the parent's row is the row Graph is zoomed to, read as either node
- *  that row draws (`rowReadIds`). */
+ *  that row draws (`rowReadIds`), and where the parent is an item of the issue no page holds - the
+ *  head comment of a reply on an older comment page - since the tree draws the node directly under
+ *  the issue then (`tree-nodes.ts`' `walkOf`), and the page knows no parent of that head. */
 function outdent({ held, walk, node }: Focus, zoomRoot: string | undefined): MoveVerdict {
   const parent = parentOf(node);
   if (parent.id === held.issue) return grey("grey_directly_under_issue");
@@ -853,7 +855,12 @@ function outdent({ held, walk, node }: Focus, zoomRoot: string | undefined): Mov
     return grey("grey_zoom_root");
   }
   const old = walk.byId.get(parent.id);
-  if (old === undefined) throw new Error(`the held read holds no parent ${parent.id}`);
+  if (old === undefined) {
+    if (Object.hasOwn(ITEM_KINDS, parent.kind) && (parent.issue ?? held.issue) === held.issue) {
+      return grey("grey_directly_under_issue");
+    }
+    throw new Error(`the held read holds no parent ${parent.id}`);
+  }
   const above = routeId(parentOf(old));
   if (old.kind === "block" && sameDocument(old, node)) {
     return move({ after: routeId(old), parent: above });

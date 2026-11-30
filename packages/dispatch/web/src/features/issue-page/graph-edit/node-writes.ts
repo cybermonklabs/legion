@@ -1079,8 +1079,13 @@ function namedMemo(read: TreeAnswer, issue: TreeAnswerNode, memo: TreeAnswerNode
  * server named it its memo (`namedMemo`). A callout `read` holds at its rank, after another child,
  * the server did not name, and it stays where it stands then. Where `read` holds no such node its
  * nodes are answered as they are, but for a new row's placing, whose node as the prose read gave
- * it (`Placed.held`) is put there alone; where it holds no such parent, the node keeps its place
- * and takes the answer's `placement_seq` alone, and a node it does not hold is put nowhere.
+ * it (`Placed.held`) is put there alone. Where it holds no such parent but the node's parent there
+ * stands under it - an Outdent from under a reply whose head comment stands on an older comment
+ * page - the node goes under that parent all the same, right after the subtree of the node it left:
+ * the tree read stands a node whose parent no page holds where the read stands it, as it stands
+ * that reply (`tree-nodes.ts`' `walkOf`). Where it holds no such parent otherwise, the node keeps
+ * its place and takes the answer's `placement_seq` alone, and a node it does not hold is put
+ * nowhere.
  */
 function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNode[] {
   const { answer } = entry;
@@ -1090,9 +1095,17 @@ function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNod
   if (own === undefined) return nodes;
   const renewed = answer === null ? own : { ...own, placement_seq: answer.placement_seq };
   const { rest, subtree } = at < 0 ? { rest: nodes, subtree: [own] } : cutSubtree(nodes, at);
-  const from = rest.findIndex((each) => names(each, (answer ?? entry.body).parent));
+  const address = (answer ?? entry.body).parent;
+  const from = rest.findIndex((each) => names(each, address));
   const parent = rest[from];
   if (parent === undefined) {
+    const left = rest.findIndex((each) => each.id === own.parent?.id);
+    const above = rest[left]?.parent ?? null;
+    if (above !== null && names(above, address)) {
+      const to = subtreeEnd(rest, left);
+      const top = { ...renewed, parent: above };
+      return [...rest.slice(0, to), top, ...subtree.slice(1), ...rest.slice(to)];
+    }
     if (at < 0 || renewed === own) return nodes;
     return [...nodes.slice(0, at), renewed, ...nodes.slice(at + 1)];
   }

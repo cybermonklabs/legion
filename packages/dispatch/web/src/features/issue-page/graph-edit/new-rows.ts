@@ -1076,17 +1076,21 @@ export function withPendingChanges(
 
 /** `root` with the node of read id `node` where `drawn`, the read the page draws, stands it
  *  (`withPendingChanges`): its own row, with the tree built under it, taken out of its place and
- *  put back under the row of the node it stands under there, right after the row of the nearest
- *  node before it there that the tree draws under that one, and first where it draws none of
- *  them. `root` itself where the tree draws no such node, or draws no row of the node it stands
- *  under. */
+ *  put back under the row of the node it stands under there - at the top level where that read
+ *  holds no such node - right after the row of the nearest node before it there that the tree
+ *  draws under that one, and first where it draws none of them. `root` itself where the tree draws
+ *  no such node, or draws no row of a node it stands under that the read holds. */
 function withNodeDrawn(root: TreeNode, drawn: TreeAnswer, node: string): TreeNode {
   const own = ownPathWhere(root, (each) => each.readId === node)?.at(-1);
   const place = placeDrawn(drawn, node);
   if (own === undefined || place === undefined) return root;
   const rest = withoutChild(root, own.id);
   if (rest === undefined) return root;
-  const under = ownPathWhere(rest, (each) => (each.readId ?? each.id) === place.parent)?.at(-1);
+  const { parent } = place;
+  const under =
+    parent === null
+      ? rest
+      : ownPathWhere(rest, (each) => (each.readId ?? each.id) === parent)?.at(-1);
   if (under === undefined) return root;
   const after = place.before.find((id) =>
     under.children.some((child) => !child.transcluded && (child.readId ?? child.id) === id)
@@ -1109,20 +1113,26 @@ function withNodeCut(root: TreeNode, drawn: TreeAnswer, node: string): TreeNode 
 
 /** Where `drawn`, the read the page draws, stands the node of read id `node`: the read id of the
  *  node it stands under there, and the read ids of the nodes before it under that one, the
- *  nearest first; undefined where that read holds no such node, or holds it under none. */
+ *  nearest first; undefined where that read holds no such node, or holds it under none. Where that
+ *  read holds no node of its parent - the head comment of a reply on an older comment page, which
+ *  draws no row - the parent is null and the nodes before it are every node before it: the tree
+ *  read stands a node whose parent no page holds at the top level, where the read stands it
+ *  (`tree-nodes.ts`' `walkOf`). */
 function placeDrawn(
   drawn: TreeAnswer,
   node: string
-): { readonly parent: string; readonly before: readonly string[] } | undefined {
+): { readonly parent: string | null; readonly before: readonly string[] } | undefined {
   const nodes = drawn.nodes ?? [];
   const at = nodes.findIndex((each) => each.id === node);
   const parent = nodes[at]?.parent?.id;
   if (parent === undefined) return undefined;
+  const held = nodes.some((each) => each.id === parent);
   const before: string[] = [];
   for (let step = at - 1; step >= 0; step -= 1) {
-    if (nodes[step]?.parent?.id === parent) before.push(nodes[step]?.id ?? "");
+    const each = nodes[step];
+    if (each !== undefined && (!held || each.parent?.id === parent)) before.push(each.id);
   }
-  return { before, parent };
+  return { before, parent: held ? parent : null };
 }
 
 /** The read ids of the nodes under `node` that `drawn`, the read the page draws, holds still, the
