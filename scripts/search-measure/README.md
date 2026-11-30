@@ -136,12 +136,19 @@ Repeat `--model-under-test MODEL` for each model under test.
 If the run tests no model, pass `--model-under-test none`.
 Do not combine `none` with a model name.
 Neither judge can share a model family with a model under test or with the other judge.
+Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
+Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
+
+All four scoring commands check the judge selection before reading item metadata, writing artifacts, or searching.
+When judging is on, they also load the judge prompt and check the gateway URL and key before those operations.
+`--judge-workers` must be at least 1, including with `--no-judge`.
 
 To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
 Use `agent-secrets` to lend the key to that command alone.
 The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
 To use a different environment variable, pass its name to `--gateway-key-env`.
 With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
+Without access to the prompt, `--no-judge` requires the set's judge.
 This flag does not stop writes of answers or gate records.
 
 The scoring commands cache item metadata and judge excerpts in `score-set-cache` under the system temporary directory, normally `$TMPDIR`.
@@ -167,10 +174,17 @@ It does not upload the baseline.
 `production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
 It saves each mode as soon as that mode finishes, before starting the next one.
 `outcome` reads saved answers but does not upload them.
+Answers uploads create new versions without a precondition token.
 
-`gate` and its dry run validate all runs they will score, then upload each input file to the set's issue before grading or scoring.
-They use the saved run's label for the artifact name and write a new version for each upload.
-They do not upload any runs if an input run has missing queries or an invalid final request status.
+`gate` and its dry run validate the runs, then upload the original files to the set's issue before grading or scoring.
+They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
+The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
+The side is `main`, `change`, or the step name, and the mode is `full` or `keywords_only`.
+Steps share the whole change's `main` upload for each mode.
+Repeating a gate for the same change creates new versions of the same artifacts for the sides and modes it scores.
+Step names must use only ASCII letters, digits, underscores, dots, or hyphens.
+The gate refuses the reserved step names `main` and `change` before any write.
+The gate does not upload any runs if an input run has missing queries or an invalid final request status.
 `gate` writes `search-gate-record.json` to the change's issue.
 A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issue` instead.
 

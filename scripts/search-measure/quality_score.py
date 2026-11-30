@@ -104,12 +104,12 @@ def bootstrap_summary(version, seed):
     return f"Set version {version}, bootstrap seed {seed}, {BOOTSTRAP_RESAMPLES} resamples"
 
 
-def boot_ci(values, n=None, seed=7):
+def boot_ci(values, *, seed=7):
     """Return the mean and the 95% percentile interval over query resamples."""
     values = [value for value in values if value is not None]
     if not values:
         return None, None, None
-    n = BOOTSTRAP_RESAMPLES if n is None else n
+    n = BOOTSTRAP_RESAMPLES
     rng = random.Random(seed)
     size = len(values)
     means = sorted(sum(values[rng.randrange(size)] for _ in values) / size for _ in range(n))

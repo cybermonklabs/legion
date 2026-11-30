@@ -9,7 +9,7 @@ import re
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
@@ -21,7 +21,7 @@ from dispatch_read import NoRedirect
 from quality_dispatch import write_artifact
 from quality_run import standing_request
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
-from quality_set import item_key, jsonl_object_lines
+from quality_set import SetRefused, item_key, jsonl_object_lines
 
 DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
@@ -51,16 +51,20 @@ _FAMILY_NAMES = {family for family, _ in _FAMILIES}
 
 
 def model_family(model):
-    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)?", model):
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)?(?::[0-9]+)?", model):
         name = model.lower()
         if "/" in name:
             prefix, name = name.split("/", 1)
             if prefix in _FAMILY_NAMES:
                 return prefix
             if prefix == "bedrock":
+                if name.startswith(("us.", "eu.", "apac.")):
+                    name = name.split(".", 1)[1]
                 provider, dot, _ = name.partition(".")
-                if dot and provider in _FAMILY_NAMES:
-                    return provider
+                if dot:
+                    for family, prefixes in _FAMILIES:
+                        if provider == family or provider in prefixes:
+                            return family
                 raise ScoreRefused(f"unknown Bedrock provider in model name: {model}")
             if prefix != "vertex_ai":
                 raise ScoreRefused(f"unknown model route: {prefix} in {model}")
@@ -89,6 +93,11 @@ def _default_second_judge(family):
 def check_models_under_test(judge_model, models_under_test, second_model=None):
     """Check the CLI model names against both judges and return the named models as a tuple."""
     models = parse_models_under_test(models_under_test)
+    _checked_second_judge(judge_model, models, second_model)
+    return models
+
+
+def _checked_second_judge(judge_model, models, second_model):
     family = model_family(judge_model)
     tested_families = {model_family(model) for model in models}
     if family in tested_families:
@@ -100,7 +109,7 @@ def check_models_under_test(judge_model, models_under_test, second_model=None):
         raise ScoreRefused(f"second judge {second_model} shares the {family} family with judge {judge_model}")
     if second_family in tested_families:
         raise ScoreRefused(f"second judge {second_model} shares the {second_family} family with a model under test")
-    return models
+    return second_model
 
 
 def add_judge_arguments(parser):
@@ -255,7 +264,14 @@ def _score_answer(choice):
     raise ValueError("expected an integer score from 0 to 3")
 
 
-def _gateway_grade(judge, user, gateway_url, key_env):
+@dataclass(frozen=True)
+class _Gateway:
+    url: str
+    key: str = field(repr=False)
+    key_env: str
+
+
+def _gateway_settings(gateway_url, key_env):
     url = gateway_url or os.environ.get("ANTHROPIC_BASE_URL", "")
     key = os.environ.get(key_env)
     try:
@@ -268,10 +284,50 @@ def _gateway_grade(judge, user, gateway_url, key_env):
         raise ScoreRefused("give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL")
     if not key or "\r" in key or "\n" in key:
         raise ScoreRefused(f"set the gateway key environment variable {key_env}")
+    return _Gateway(url, key, key_env)
+
+
+@dataclass(frozen=True)
+class JudgingSetup:
+    model: str
+    second_model: str
+    sample: dict
+    prompt: JudgePrompt | None
+    gateway: _Gateway | None
+    workers: int
+
+
+def check_judging(query_set, artifacts, *, judge_model=None, models_under_test, no_judge=False,
+                  gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS):
+    """Resolve judging before a search, item read, or write.
+
+    models_under_test is the tuple from parse_models_under_test.
+    Pass artifacts=None only for promptless scoring with no_judge=True.
+    """
+    set_model = query_set.meta["judge_model"]
+    model = judge_model or set_model
+    if no_judge and artifacts is None and model != set_model:
+        raise ScoreRefused("--no-judge without the set's prompt requires the set's judge")
+    if workers < 1:
+        raise ScoreRefused("--judge-workers must be positive")
+    sample_model, sample = sample_grades(
+        artifacts.read_sample(query_set) if artifacts is not None and model == set_model else None)
+    second_model = _checked_second_judge(model, models_under_test, sample_model)
+    prompt = gateway = None
+    if not no_judge:
+        try:
+            prompt = load_prompt(query_set, artifacts)
+        except SetRefused as error:
+            raise ScoreRefused(str(error)) from error
+        gateway = _gateway_settings(gateway_url, gateway_key_env)
+    return JudgingSetup(model, second_model, sample, prompt, gateway, workers)
+
+
+def _gateway_grade(judge, user, gateway_url, key):
     payload = json.dumps({"model": judge.model, "max_tokens": _MAX_TOKENS, "messages": [
         {"role": "system", "content": judge.prompt.system}, {"role": "user", "content": user},
     ]}).encode()
-    request = Request(url.rstrip("/") + "/v1/chat/completions", data=payload, method="POST",
+    request = Request(gateway_url.rstrip("/") + "/v1/chat/completions", data=payload, method="POST",
                       headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     opener = build_opener(NoRedirect())
     calls = 0
@@ -339,7 +395,7 @@ class JudgingResult:
             print(f"second judge {self.second_model}: {self.agreement}")
 
 
-def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, key_env, workers, extra=b""):
+def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, extra=b""):
     data, token = artifacts.read_judgments(judge.filename)
     judgments = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename)
     local = _read_judgments(extra, judge.model, judge.prompt.hash, label=judge.filename)
@@ -355,7 +411,7 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
             verdict, calls = {"grade": None, "unjudged": "item unavailable"}, 0
         else:
             prompt = judge.prompt.fill(queries[qid], text)
-            verdict, calls = _gateway_grade(judge, prompt, gateway_url, key_env)
+            verdict, calls = _gateway_grade(judge, prompt, gateway.url, gateway.key)
         row = {"query": qid, "item": key, **verdict, "model": judge.model,
                "prompt": judge.prompt.hash, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         return pair, row, calls
@@ -391,7 +447,7 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
             with path.open("w", encoding="utf-8") as stream:
                 for row in judgments.values():
                     stream.write(json.dumps(row) + "\n")
-            write_artifact(artifacts.issue, judge.filename, path, token=token, omit_env=key_env)
+            write_artifact(artifacts.issue, judge.filename, path, token=token, omit_env=gateway.key_env)
     if failure is not None:
         if isinstance(failure, GatewayUnavailable):
             raise ScoreRefused(f"{failure}; {graded} grades written to {judge.filename}") from None
@@ -403,12 +459,11 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
     return grades, calls, unjudged, refused
 
 
-def read_known_grades(query_set, artifacts, model, extra):
+def read_known_grades(query_set, artifacts, setup, extra):
     """Load grades without contacting the gateway or writing judgments."""
     prompt_name = query_set.meta["judge_prompt"]
+    model = setup.model
     if artifacts is None:
-        if model != query_set.meta["judge_model"]:
-            raise ScoreRefused("--no-judge without the set's prompt requires the set's judge")
         rows = _read_judgments(extra, model)
         prompt = next(iter(rows.values()))["prompt"] if rows else prompt_name
         judge_id = f"{model}@{prompt}"
@@ -422,28 +477,18 @@ def read_known_grades(query_set, artifacts, model, extra):
     grades = _judgment_grades(rows, original)
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
-    if artifacts is not None and model == query_set.meta["judge_model"]:
-        second_model, sample = sample_grades(artifacts.read_sample(query_set))
-        return JudgingResult(judge_id, grades, 0, unjudged, refused, second_model, kappa_text(original, sample))
+    if setup.sample:
+        return JudgingResult(judge_id, grades, 0, unjudged, refused, setup.second_model,
+                             kappa_text(original, setup.sample))
     return JudgingResult(judge_id, grades, 0, unjudged, refused)
 
 
-def grade_runs(query_set, artifacts, items, candidates, *, models_under_test, baseline_runs=(), model=None,
-               gateway_url=None, gateway_key_env=DEFAULT_KEY_ENV, workers=DEFAULT_WORKERS, extra_judgments=b""):
+def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=(), extra_judgments=b""):
     """Grade scored candidates, plus the full stored pool and raw baseline top 10 for a new judge."""
-    set_model = query_set.meta["judge_model"]
-    model = model or set_model
-    if workers < 1:
-        raise ScoreRefused("--judge-workers must be positive")
-
-    use_stored = model == set_model
+    use_stored = setup.model == query_set.meta["judge_model"]
     original = pool_grades(query_set)
-    sample_model, sample = sample_grades(artifacts.read_sample(query_set) if use_stored else None)
-    check_models_under_test(model, models_under_test, sample_model)
-    second_model = sample_model or _default_second_judge(model_family(model))
-
-    prompt = load_prompt(query_set, artifacts)
-    judge = Judge(model, prompt)
+    judge = Judge(setup.model, setup.prompt)
+    sample = setup.sample
     queries = {query.id: query for query in query_set.queries}
     if not use_stored:
         candidates = dict.fromkeys(original) | candidates
@@ -454,19 +499,19 @@ def grade_runs(query_set, artifacts, items, candidates, *, models_under_test, ba
                         pair = line["id"], item_key(hit["kind"], hit["id"])
                         merge_candidate(candidates, pair, hit)
     grades, calls, unjudged, refused = _grade(judge, artifacts, items, queries, candidates,
-                                             original if use_stored else {}, gateway_url, gateway_key_env, workers,
+                                             original if use_stored else {}, setup.gateway, setup.workers,
                                              extra=extra_judgments)
     if not sample:
         pairs = sorted(original)
         if len(pairs) > 200:
             pairs = random.Random(4896).sample(pairs, 200)
         candidates = {pair: candidates.get(pair) for pair in pairs}
-        sample, count, failures, refusals = _grade(Judge(second_model, prompt), artifacts, items, queries,
-                                                   candidates, {}, gateway_url, gateway_key_env, workers)
+        sample, count, failures, refusals = _grade(Judge(setup.second_model, setup.prompt), artifacts, items, queries,
+                                                   candidates, {}, setup.gateway, setup.workers)
         sample = {pair: sample[pair] for pair in pairs}
         calls += count
         unjudged.update(failures)
         refused.update(refusals)
     # A stored sample may name a pair not in the current set's pools.
     agreement = kappa_text({pair: grades.get(pair) for pair in original}, sample)
-    return JudgingResult(judge.id, grades, calls, unjudged, refused, second_model, agreement)
+    return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement)
