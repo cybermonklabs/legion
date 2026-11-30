@@ -52,6 +52,7 @@ func tokenClusteredHub(placement func(*gcp.ClusteredNatsHubArgs)) *gcp.Clustered
 func TestAClusteredHubsTokenListenerPodMatchesGolden(t *testing.T) {
 	args := clusteredArgs()
 	args.Users = append(args.Users, authServiceUser())
+	args.SessionUser = nil
 	args.AuthCallout = authCallout()
 	byToken(args.Tailnet.Listener)
 	m := runClusteredHub(t, args)
@@ -99,7 +100,7 @@ func TestAClusteredHubsTokenListenerHasNoStaticUser(t *testing.T) {
 			s, err := gcp.ResolveClusteredNatsHub(tokenClusteredHub(placement.edit))
 			require.NoError(t, err)
 			require.NotContains(t, s.AuthConf, "    # envoy-hub\n", "auth.conf holds a user for the listener")
-			require.Contains(t, s.AuthConf, "  ]\n"+calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)+"}\n",
+			require.Contains(t, s.AuthConf, "  ]\n"+calloutBlock(keyA, keyB, keyC, keyD, keyAuth)+"}\n",
 				"auth_users lists the keyed users of users alone, the auth service's among them")
 			require.Equal(t, without.AuthConf, s.AuthConf, "the token-mode listener adds nothing to the hub's authorization")
 
@@ -130,8 +131,8 @@ func TestAClusteredHubsTokenListenerRollsTheHubOnTheSwitch(t *testing.T) {
 			seeded := calloutClusteredHub()
 			placement.edit(seeded)
 			before, after := annotation(t, seeded), annotation(t, tokenClusteredHub(placement.edit))
-			require.Equal(t, digest(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener, keySessions)+calloutPingLines), before)
-			require.Equal(t, digest(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)+calloutPingLines), after)
+			require.Equal(t, digest(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener)+calloutPingLines), before)
+			require.Equal(t, digest(calloutBlock(keyA, keyB, keyC, keyD, keyAuth)+calloutPingLines), after)
 			require.NotEqual(t, before, after, "the switch leaves the pods' template as it was, so no server restarts with the listener's key out of auth_users")
 		})
 	}

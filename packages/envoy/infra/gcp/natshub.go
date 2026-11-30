@@ -645,11 +645,12 @@ type listenerUser struct {
 // A listener machine id with githubWebhook takes the webhook listener's set (userKinds);
 // githubWebhook beside any other kind is refused as a core.InputError naming it.
 // callout and privateProjects pass to core as they are: core derives auth_users from the users
-// above, the seeded listener's and the session user's included. So beside a callout the seeded
-// listener's user is admitted by its nkey alone, as every user of users is, and a client presenting
-// no credential still becomes the session user: none of them reaches the auth service. core
-// refuses, as a core.InputError naming privateProjects, a private project beside any of them but
-// the callout's service user, the seeded listener's user included, and a service user granted more
+// above, the seeded listener's included. So beside a callout the seeded listener's user is admitted
+// by its nkey alone, as every user of users is. core refuses the session user beside a callout,
+// naming sessionUser (authorizationRefusal reads its label): a client presenting no credential
+// would become it with no request to the auth service (dispatch://INFRA-6737). core refuses, as a
+// core.InputError naming privateProjects, a private project beside any user but the callout's
+// service user, the seeded listener's user included, and a service user granted more
 // than an auth service needs; a listener by token renders no user for it to refuse. With
 // privateProjects the hub also refuses a service user that names an entry of another kind than
 // permissions: a machineId, listenerMachineId, dispatchMachineId or daemon entry is a client whose

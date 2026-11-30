@@ -251,6 +251,19 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 	return server, server.URL()
 }
 
+// StartConfigWithCallout runs a NATS server whose whole configuration is config, a rendered
+// authorization with an auth callout, with serverArgs as its command line after it, shut down when
+// the test ends, and returns it with its client URL once it admits the auth service's own user,
+// whose seed is serviceSeed (awaitSeed). StartConfig's probe with no credential cannot tell such a
+// server is up: it holds that client for its authorization timeout, waiting for a service the
+// caller starts only afterwards.
+func StartConfigWithCallout(t testing.TB, config string, serverArgs []string, serviceSeed string) (*Server, string) {
+	t.Helper()
+	server := start(t, config, serverArgs)
+	awaitSeed(t, server.URL(), serviceSeed)
+	return server, server.URL()
+}
+
 // StartClusterWithCallout runs n members of a cluster (StartCluster), each configured as
 // StartWithCalloutServer configures its one server - the auth service's own user, each static user
 // with its grant, and the auth callout naming the issuer, $G and the curve key - and routed as

@@ -189,15 +189,20 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.Authorization.NoAuthUser = pick(s, lowerSeed, "example-fallback")
 			return a.Authorization.NoAuthUser
 		}},
+		// A callout takes no noAuthUser beside it (core's validateCallout), so each callout row
+		// takes the example's away.
 		{input: "authorization.callout.issuer", set: func(a *A, s bool) string {
+			a.Authorization.NoAuthUser = ""
 			a.Authorization.Callout = &envoynats.AuthCalloutArgs{Issuer: pick(s, testSeed, calloutIssuer), XKey: calloutXKey, ServiceUser: "example-listener"}
 			return a.Authorization.Callout.Issuer
 		}},
 		{input: "authorization.callout.xkey", set: func(a *A, s bool) string {
+			a.Authorization.NoAuthUser = ""
 			a.Authorization.Callout = &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: pick(s, lowerSeed, calloutXKey), ServiceUser: "example-listener"}
 			return a.Authorization.Callout.XKey
 		}},
 		{input: "authorization.callout.serviceUser", set: func(a *A, s bool) string {
+			a.Authorization.NoAuthUser = ""
 			a.Authorization.Callout = &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: pick(s, splitSeed("-"), "example-daemon")}
 			return a.Authorization.Callout.ServiceUser
 		}},

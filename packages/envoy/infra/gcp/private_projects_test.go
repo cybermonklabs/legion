@@ -51,44 +51,38 @@ func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 }
 
 // privateProjectsRefusal is one hub privateProjects cannot be set on: edit makes the private hub's
-// users, session user and callout into it, who names what a client could connect as past the auth
-// service, and want is the refusal.
+// users and callout into it, who names what a client could connect as past the auth service, and
+// want is the refusal.
 type privateProjectsRefusal struct {
 	name, who string
-	edit      func(users *[]gcp.NATSUserArgs, session **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs)
+	edit      func(users *[]gcp.NATSUserArgs, callout **nats.AuthCalloutArgs)
 	want      string
 }
 
 // privateProjectsRefusals are the ways a hub could hold a private project while a client can
-// connect past the auth service, which c-private-needs-callout names: a session user, whom a client
-// presenting no credential becomes; a client user with a seed; no callout at all; and, from the
-// review of #4118 at e7c174fa1b, a client's user named as the auth service's (a host here, whose
-// grant and seed are a host's), or a service user granted more than an auth service needs, either
-// of which nats-server admits by its seed alone, past the service.
+// connect past the auth service, which c-private-needs-callout names: a client user with a seed; no
+// callout at all; and, from the review of #4118 at e7c174fa1b, a client's user named as the auth
+// service's (a host here, whose grant and seed are a host's), or a service user granted more than
+// an auth service needs, either of which nats-server admits by its seed alone, past the service. A
+// session user, whom a client presenting no credential becomes, is refused beside the callout
+// whatever privateProjects holds (TestTheHubsRefuseASessionUserBesideTheCallout).
 func privateProjectsRefusals() []privateProjectsRefusal {
 	return []privateProjectsRefusal{
 		{
-			name: "beside a session user", who: `the session user "example-sessions"`,
-			edit: func(_ *[]gcp.NATSUserArgs, session **gcp.SessionUserArgs, _ **nats.AuthCalloutArgs) {
-				*session = &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions}
-			},
-			want: `privateProjects: sessionUser "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`,
-		},
-		{
 			name: "beside a client user with a seed", who: `the user "example-host-a", whose seed its host stores`,
-			edit: func(users *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, _ **nats.AuthCalloutArgs) {
+			edit: func(users *[]gcp.NATSUserArgs, _ **nats.AuthCalloutArgs) {
 				*users = append(*users, exampleArgs().Users[0])
 			},
 			want: `privateProjects: users[1] "example-host-a": a stored client seed while a project is private`,
 		},
 		{
 			name: "without authCallout", who: "no callout",
-			edit: func(_ *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs) { *callout = nil },
+			edit: func(_ *[]gcp.NATSUserArgs, callout **nats.AuthCalloutArgs) { *callout = nil },
 			want: "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout",
 		},
 		{
 			name: "with a host user as the auth service's user", who: `the host user "example-host-a" as the auth service's user`,
-			edit: func(users *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs) {
+			edit: func(users *[]gcp.NATSUserArgs, callout **nats.AuthCalloutArgs) {
 				*users = []gcp.NATSUserArgs{exampleArgs().Users[0]}
 				(*callout).ServiceUser = "example-host-a"
 			},
@@ -96,7 +90,7 @@ func privateProjectsRefusals() []privateProjectsRefusal {
 		},
 		{
 			name: "with a service user granted everything", who: `the service user "example-auth" granted everything`,
-			edit: func(users *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, _ **nats.AuthCalloutArgs) {
+			edit: func(users *[]gcp.NATSUserArgs, _ **nats.AuthCalloutArgs) {
 				(*users)[0].Permissions = &gcp.PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
 			},
 			want: `privateProjects: callout.serviceUser "example-auth": publish.allow[0] ">" is wider than the auth service's grant`,
@@ -116,18 +110,15 @@ func requirePrivateProjectsRefusal(t *testing.T, row privateProjectsRefusal, err
 }
 
 // TestPrivateProjectsNeedTheAuthService (c-private-needs-callout, R12): each hub component refuses
-// privateProjects beside a session user, beside a client user with a seed, without authCallout,
-// with a client's user named as the auth service's, and with a service user granted more than an
-// auth service needs, naming the input and who could connect past the auth service, and registers
-// nothing; with authCallout and the service's user alone, it registers. aws:NatsService's rows
-// are in aws/natsservice_callout_test.go, under the same name.
+// privateProjects beside a client user with a seed, without authCallout, with a client's user named
+// as the auth service's, and with a service user granted more than an auth service needs, naming
+// the input and who could connect past the auth service, and registers nothing; with authCallout
+// and the service's user alone, it registers. aws:NatsService's rows are in
+// aws/natsservice_callout_test.go, under the same name.
 //
 // Negative controls, each run on its own, and each making the component take the configuration
 // R12 forbids rather than refuse it in other words (core/nats_callout.go validateCallout, and for
 // the last two gcp/natshub.go authorization):
-//   - Let the session user through: delete the noAuthUser refusal, and make the users loop skip
-//     a.NoAuthUser beside the service user. The session-user rows of all three components fail
-//     with "privateProjects was taken beside the session user …", naming it.
 //   - Let a client user with a seed through: delete the users loop. The seed rows fail with
 //     "privateProjects was taken beside the user …", naming "example-host-a" ("example-listener"
 //     on aws:NatsService).
@@ -149,7 +140,7 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		for _, row := range privateProjectsRefusals() {
 			t.Run(row.name, func(t *testing.T) {
 				args := privateNatsHub()
-				row.edit(&args.Users, &args.SessionUser, &args.AuthCallout)
+				row.edit(&args.Users, &args.AuthCallout)
 				requirePrivateProjectsRefusal(t, row, gcp.ResolveNatsHub(args))
 				m, err := run(t, args, nil, true)
 				require.ErrorContains(t, err, row.want)
@@ -167,7 +158,7 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		for _, row := range privateProjectsRefusals() {
 			t.Run(row.name, func(t *testing.T) {
 				args := privateClusteredHub()
-				row.edit(&args.Users, &args.SessionUser, &args.AuthCallout)
+				row.edit(&args.Users, &args.AuthCallout)
 				_, err := gcp.ResolveClusteredNatsHub(args)
 				requirePrivateProjectsRefusal(t, row, err)
 				m, err := runClustered(t, "example-clustered-hub", args, nil)

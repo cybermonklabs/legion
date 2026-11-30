@@ -1967,18 +1967,18 @@ expect_line "is no user's JSON object as the rendering writes it"
 done_case
 
 # Render's own text, infra/core's golden auth.conf with a callout (its non-ASCII subject among it),
-# is read whole: its three users that may publish are read beside the auth service's entries.
+# is read whole: its two users that may publish are read beside the auth service's entries.
 new_case "(a3) Render's golden auth.conf is read whole, its users that may publish beside the auth service's"
 jq -n --rawfile auth "$here/../infra/core/testdata/authorization-callout.golden" \
   '{metadata: {name: "envoy-nats-config"}, data: {"nats.conf": "include auth.conf\n", "auth.conf": $auth}}' >"$FAKE/configmaps/envoy-nats-config.json"
 facts=(--deployment example/deploy --new-form-commit "$new_form" --hub-statefulset envoy-nats --broker dispatch/envoy-broker
-  --publisher example-hub=envoy-cluster --publisher example-dispatch=dispatch-server --publisher example-sessions=envoy-cluster
+  --publisher example-hub=envoy-cluster --publisher example-dispatch=dispatch-server
   --publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
 first_reading_secs 200 reading
 reading --since "$FAKE/earlier.json"
 expect_status 0
 expect_last "GATE OPEN"
-expect_line "PASS: (a3) the publishers: each of the 6 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); example-dispatch (dispatch-server); example-hub (envoy-cluster); example-sessions (envoy-cluster); listener/host-a (envoy-cluster)"
+expect_line "PASS: (a3) the publishers: each of the 5 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); example-dispatch (dispatch-server); example-hub (envoy-cluster); listener/host-a (envoy-cluster)"
 done_case
 
 # BSD's and macOS's wc -l pad the count to eight columns: the one ConfigMap that holds auth.conf

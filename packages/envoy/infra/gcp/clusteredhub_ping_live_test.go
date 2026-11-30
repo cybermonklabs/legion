@@ -179,6 +179,7 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	keys := newLiveHubKeys(t)
 	args := withoutTailnet(liveHubArgs(keys))
 	args.Users = append(args.Users, authServiceUser())
+	args.SessionUser = nil
 	args.AuthCallout = authCallout()
 	r := renderClusteredHubArgs(t, keys, args)
 	compact := strings.Join(strings.Fields(r.natsConf), "")

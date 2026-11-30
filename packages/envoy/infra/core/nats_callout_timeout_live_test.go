@@ -55,7 +55,7 @@ func renderedTimeout(t *testing.T, text string) int {
 // the row fails. The control that the rig would admit a client at all is an answer at 0.5 s, which
 // e7c174fa1b admitted while it refused the 3.5 s one.
 func TestACalloutAnswerInsideTheRenderedTimeoutAdmitsTheClient(t *testing.T) {
-	rig := newCalloutRig(t, false)
+	rig := newCalloutRig(t)
 	text := rig.render(t, true)
 	timeout := renderedTimeout(t, text)
 	for _, row := range []struct {

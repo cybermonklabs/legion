@@ -16,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// calloutNatsHub and calloutClusteredHub are each hub behind the auth service: the auth service's
+// user beside every other user, and no session user, which core refuses beside a callout
+// (TestTheHubsRefuseASessionUserBesideTheCallout).
 func calloutNatsHub() *gcp.NatsHubArgs {
 	args := exampleArgs()
 	args.Users = append(args.Users, authServiceUser())
-	args.Listener = nil
+	args.Listener, args.SessionUser = nil, nil
 	args.AuthCallout = authCallout()
 	return args
 }
@@ -27,6 +30,7 @@ func calloutNatsHub() *gcp.NatsHubArgs {
 func calloutClusteredHub() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
+	args.SessionUser = nil
 	args.AuthCallout = authCallout()
 	return args
 }
@@ -62,12 +66,12 @@ func otherXKey(t *testing.T) string {
 }
 
 // Both hubs render the callout inside the authorization block, after the users, with every keyed
-// user's key in auth_users in the users' order: the session user's last, since the hub renders it
-// last; the clustered hub's auth.conf is the VM hub's text for the same users.
+// user's key in auth_users in the users' order; the clustered hub's auth.conf is the VM hub's text
+// for the same users.
 func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 	conf, err := gcp.NatsHubAuthConf(calloutNatsHub())
 	require.NoError(t, err)
-	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)
+	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth)
 	require.Contains(t, conf, "  ]\n"+block+"}\n", "the callout follows the users inside the authorization block")
 	require.Equal(t, 1, strings.Count(conf, "auth_callout"))
 
@@ -130,13 +134,13 @@ func clusteredListenerPlacements() []struct {
 // refusal; drop the listener's user from auth_users (core/nats_callout.go block: skip a user whose
 // Label is "listener") and each subtest fails on the listener's key.
 func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
-	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener, keySessions)
+	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener)
 	t.Run("gcp:NatsHub", func(t *testing.T) {
 		args := calloutNatsHub()
 		args.Listener = exampleArgs().Listener
 		conf, err := gcp.NatsHubAuthConf(args)
 		require.NoError(t, err)
-		require.Contains(t, conf, "  ]\n"+block+"}\n", "the listener's key is in auth_users, after the users' and before the session user's")
+		require.Contains(t, conf, "  ]\n"+block+"}\n", "the listener's key is in auth_users, after the users'")
 		m, err := run(t, args, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, m.Types(), hubType)
@@ -147,7 +151,7 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 			placement.edit(args)
 			s, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
-			require.Contains(t, s.AuthConf, "  ]\n"+block+"}\n", "the listener's key is in auth_users, after the users' and before the session user's")
+			require.Contains(t, s.AuthConf, "  ]\n"+block+"}\n", "the listener's key is in auth_users, after the users'")
 			m, err := runClustered(t, "example-clustered-hub", args, nil)
 			require.NoError(t, err)
 			require.Contains(t, m.Types(), clusteredHubType)
@@ -169,7 +173,6 @@ func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 		{"an xkey that is an account key", func(c *nats.AuthCalloutArgs) { c.XKey = calloutIssuer }, "authCallout: callout.xkey is not a curve public key"},
 		{"no xkey", func(c *nats.AuthCalloutArgs) { c.XKey = "" }, "authCallout: callout.xkey is required: without it nats-server sends each connecting client's token to the auth service unsealed"},
 		{"a service user naming nobody", func(c *nats.AuthCalloutArgs) { c.ServiceUser = "example-nobody" }, `authCallout: callout.serviceUser "example-nobody" names no keyed user`},
-		{"the session user as the service user", func(c *nats.AuthCalloutArgs) { c.ServiceUser = "example-sessions" }, `authCallout: callout.serviceUser "example-sessions" is noAuthUser`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			vm := calloutNatsHub()
@@ -185,6 +188,29 @@ func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A hub behind the auth service declares no session user (dispatch://INFRA-6737, R2): core refuses
+// a noAuthUser beside a callout, since a client presenting no credential would become that user
+// with no request to the auth service and hold every session's relay subject. Both hubs refuse
+// sessionUser beside authCallout as a core.InputError naming sessionUser, before they register
+// anything. Without authCallout each hub keeps its session user (exampleArgs, clusteredArgs).
+func TestTheHubsRefuseASessionUserBesideTheCallout(t *testing.T) {
+	const want = `sessionUser "example-sessions" is noAuthUser beside the callout: a client presenting no credential would become it with no request to the auth service`
+	session := &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions}
+	vm := calloutNatsHub()
+	vm.SessionUser = session
+	clustered := calloutClusteredHub()
+	clustered.SessionUser = session
+	_, clusteredErr := gcp.ResolveClusteredNatsHub(clustered)
+	for name, err := range map[string]error{"gcp:NatsHub": gcp.ResolveNatsHub(vm), "gcp:ClusteredNatsHub": clusteredErr} {
+		var input *core.InputError
+		require.ErrorAs(t, err, &input, "%s", name)
+		require.Equal(t, "sessionUser", input.Input, "%s: %v", name, err)
+		require.ErrorContains(t, err, want, name)
+	}
+	_, err := runClustered(t, "example-clustered-hub", clustered, nil)
+	require.ErrorContains(t, err, want, "the clustered hub registers nothing with a session user beside the callout")
 }
 
 // The clustered hub's pods carry the SHA-256 of the callout's lines, the auth_callout block, the
@@ -208,7 +234,7 @@ func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
 		return hex.EncodeToString(sum[:])
 	}
 	before := annotation(t, calloutClusteredHub())
-	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)
+	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth)
 	require.Equal(t, digest(block+calloutPingLines), before)
 	require.NotEqual(t, digest(block), before,
 		"the ping lines are in the digest, so a hub whose auth.conf had the callout without them rolls its pods to take them")
@@ -220,7 +246,7 @@ func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
 	_, added := testnats.User(t)
 	args = calloutClusteredHub()
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: added, MachineID: pulumi.StringRef("example-host-b")})
-	require.Equal(t, digest(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, added, keySessions)+calloutPingLines), annotation(t, args),
+	require.Equal(t, digest(calloutBlock(keyA, keyB, keyC, keyD, keyAuth, added)+calloutPingLines), annotation(t, args),
 		"an added user's key in auth_users rolls the pods")
 
 	args = calloutClusteredHub()

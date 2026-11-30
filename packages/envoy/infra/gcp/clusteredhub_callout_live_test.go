@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -43,16 +42,20 @@ func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 // and keeps serving what it had. So a callout change reaches a server only when it restarts, which
 // the annotation forces by changing the pod template (TestClusteredNatsHubRollsThePodsForACalloutChange).
 // The users-change reload is the control: it shows a reload is taken at all, so each refusal is
-// the callout's and not the path's.
+// the callout's and not the path's. The hub without the callout carries no session user either, as
+// the hub with it does not (TestTheHubsRefuseASessionUserBesideTheCallout), so the callout is the
+// one difference.
 func TestClusteredNatsHubReloadRefusesACalloutChange(t *testing.T) {
-	without := withoutTailnet(clusteredArgs())
-	without.Users = append(without.Users, authServiceUser())
+	withoutCallout := func() *gcp.ClusteredNatsHubArgs {
+		args := calloutClusteredHub()
+		args.AuthCallout = nil
+		return args
+	}
 	with := calloutClusteredHub()
-	server, _ := testnats.StartConfig(t, authConfOf(t, without), nil, true)
+	server, _ := testnats.StartConfig(t, authConfOf(t, withoutCallout()), nil, false)
 
 	t.Run("a users change without a callout reloads", func(t *testing.T) {
-		changed := withoutTailnet(clusteredArgs())
-		changed.Users = append(changed.Users, authServiceUser())
+		changed := withoutCallout()
 		changed.Users[1].Permissions.Publish.Allow = []string{"notifications.>"}
 		require.NoError(t, server.Reload(t, authConfOf(t, changed)))
 	})
@@ -145,11 +148,10 @@ func startRefusingAuthService(t *testing.T, uri, serviceSeed string, issuer, cur
 // The clustered hub's session listener beside the callout, on a real nats-server with a stub auth
 // service that counts and refuses every authorization request. The listener's seeded user, whose key
 // core lists in auth_users, is admitted by its nkey with its listener grant, and the server asks the
-// auth service nothing: the callout changes nothing for it. And a client presenting no credential
-// still becomes the session user with no request either: it subscribes to another session's relay
-// subject and publishes to another session's _INBOX subject, as it does on a hub with no callout. A
-// hub keeps that until its sessionUser goes (dispatch://INFRA-840, R11). The control takes the
-// listener's key out of auth_users in the same text: the server then sends the listener to the
+// auth service nothing: the callout changes nothing for it. A client presenting no credential is
+// sent to the auth service, which refuses it: the hub has no session user beside the callout
+// (dispatch://INFRA-6737), so such a client reads no session's relay subject. The control takes
+// the listener's key out of auth_users in the same text: the server then sends the listener to the
 // callout, the stub counts exactly that one request, and the listener is refused. Counting the
 // requests rather than timing an unanswered one keeps the control from racing the server's first
 // PING (core/nats_callout.go says why that PING can beat a 2 s authorization timeout).
@@ -166,13 +168,14 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 	require.NoError(t, err)
 	args := clusteredArgs()
 	args.Tailnet.Listener.NKey = listenerKey
+	args.SessionUser = nil
 	service := authServiceUser()
 	service.NKey = serviceKey
 	args.Users = append(args.Users, service)
 	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: issuerKey, XKey: curveKey, ServiceUser: service.Name}
 	conf := authConfOf(t, args)
 	require.Contains(t, conf, "auth_callout {")
-	_, uri := testnats.StartConfig(t, conf, nil, true)
+	_, uri := testnats.StartConfigWithCallout(t, conf, nil, serviceSeed)
 	stub := startRefusingAuthService(t, uri, serviceSeed, issuer, curve)
 
 	t.Run("the listener connects by its seed, and its listener grant holds", func(t *testing.T) {
@@ -181,23 +184,22 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 		require.NoError(t, conn.Publish("outside.example", nil))
 		awaitViolation(t, conn, errs, `Publish to "outside.example"`)
 	})
-	t.Run("a client with no credential still becomes the session user, past the auth service", func(t *testing.T) {
-		conn, errs := collectingConn(t, uri, "")
-		_, err := conn.SubscribeSync(bus.DeliverSubject("another-session"))
-		require.NoError(t, err)
-		require.NoError(t, conn.Publish("_INBOX.another-session.reply", nil))
-		require.NoError(t, conn.Publish("outside.example", nil))
-		awaitViolation(t, conn, errs, `Publish to "outside.example"`)
+	require.Zero(t, stub.answered.Load()+stub.failed.Load(), "the server asked the auth service about a keyed user")
+	t.Run("a client with no credential is sent to the auth service, which refuses it", func(t *testing.T) {
+		_, err := testnats.ConnectSeed(t, uri, "", natsgo.Timeout(5*time.Second))
+		require.ErrorIs(t, err, natsgo.ErrAuthorization, "a client with no credential was admitted past the auth service")
+		require.Eventually(t, func() bool { return stub.answered.Load() == 1 }, 5*time.Second, 10*time.Millisecond,
+			"the stub answered %d requests, want the credential-less client's one", stub.answered.Load())
+		require.Zero(t, stub.failed.Load(), "the stub could not answer a request")
 	})
-	require.Zero(t, stub.answered.Load()+stub.failed.Load(), "the server asked the auth service about a keyed user or a client with no credential")
 
 	t.Run("control: the listener's key out of auth_users is sent to the callout and refused", func(t *testing.T) {
 		start := strings.Index(conf, "auth_users: [")
 		require.NotEqual(t, -1, start, "the text has no auth_users")
 		end := start + strings.Index(conf[start:], "\n")
-		edited := conf[:start] + strings.Replace(conf[start:end], `"`+listenerKey+`", `, "", 1) + conf[end:]
+		edited := conf[:start] + strings.Replace(conf[start:end], `, "`+listenerKey+`"`, "", 1) + conf[end:]
 		require.NotEqual(t, conf, edited, "the edit must take the listener's key out of auth_users")
-		_, uri := testnats.StartConfig(t, edited, nil, true)
+		_, uri := testnats.StartConfigWithCallout(t, edited, nil, serviceSeed)
 		stub := startRefusingAuthService(t, uri, serviceSeed, issuer, curve)
 		_, err := testnats.ConnectSeed(t, uri, listenerSeed, natsgo.Timeout(5*time.Second))
 		require.ErrorIs(t, err, natsgo.ErrAuthorization, "the listener was admitted although auth_users does not list it and the auth service refuses every client")
@@ -368,13 +370,14 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	curveKey, err := curve.PublicKey()
 	require.NoError(t, err)
 	args := clusteredArgs()
+	args.SessionUser = nil
 	byToken(args.Tailnet.Listener)
 	service := authServiceUser()
 	service.NKey = serviceKey
 	args.Users = append(args.Users, service)
 	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: issuerKey, XKey: curveKey, ServiceUser: service.Name}
 	conf := authConfOf(t, args)
-	require.Contains(t, conf, `auth_users: ["`+strings.Join([]string{keyA, keyB, keyC, keyD, serviceKey, keySessions}, `", "`)+`"]`,
+	require.Contains(t, conf, `auth_users: ["`+strings.Join([]string{keyA, keyB, keyC, keyD, serviceKey}, `", "`)+`"]`,
 		"auth_users lists the users' keys alone, and no key of the listener's")
 
 	rendered := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredListenerName), "listener"))
@@ -387,7 +390,7 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	// needs, and the stub admitting token beside it.
 	hub := func(t *testing.T) (*testnats.Server, string, *admittingAuthService) {
 		t.Helper()
-		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
+		server, uri := testnats.StartConfigWithCallout(t, conf, []string{"-js"}, serviceSeed)
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
 	// start runs the listener in the rendered environment, on a port reserved for it, against the
@@ -456,19 +459,18 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 		require.Zero(t, stub.failed.Load(), "the stub could not answer a request")
 	})
 
-	t.Run("control: without NATS_SERVICE_TOKEN_FILE the listener becomes the session user", func(t *testing.T) {
+	t.Run("control: without NATS_SERVICE_TOKEN_FILE the listener is refused by the auth service", func(t *testing.T) {
 		t.Parallel()
 		server, uri, stub := hub(t)
-		start(t, "the listener with no token file", uri, "")
-		// The listener's connections are named envoy (internal/bus); the server's own probe of
-		// its start (testnats.StartConfig) and the stub's connection carry no name.
-		connections := testwait.Until(t, "a connection of the listener's as the session user", func() ([]hubConnection, bool) {
-			connections := hubConnections(t, server, "all")
-			return connections, slices.ContainsFunc(connections, func(c hubConnection) bool {
-				return strings.HasPrefix(c.Name, "envoy") && c.AuthorizedUser == keySessions
-			})
+		const name = "the listener with no token file"
+		listener := start(t, name, uri, "")
+		testwait.Until(t, "the stub's refusal of the listener's connection with no credential", func() (int64, bool) {
+			requireRunning(t, listener, name)
+			refused := stub.refused.Load()
+			return refused, refused > 0
 		})
-		require.Zero(t, authorizedAs(connections, listenerUser), "a connection with no credential was admitted as %s", listenerUser)
-		require.Zero(t, stub.admitted.Load()+stub.refused.Load()+stub.failed.Load(), "the server asked the auth service about a client with no credential")
+		require.Zero(t, authorizedAs(hubConnections(t, server, "all"), listenerUser), "a connection with no credential was admitted as %s", listenerUser)
+		require.Zero(t, stub.admitted.Load(), "the stub admitted a client with no credential")
+		require.Zero(t, stub.failed.Load(), "the stub could not answer a request")
 	})
 }

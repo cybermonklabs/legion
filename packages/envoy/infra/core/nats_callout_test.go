@@ -29,11 +29,13 @@ func authService() core.User {
 	}
 }
 
-// withCallout is hubShaped with the auth service's user and the callout: every static user of
-// today's hub stays, so the hub serves them as before while the service admits every other client.
+// withCallout is hubShaped with the auth service's user and the callout, and without its session
+// user and noAuthUser: every static user of today's hub stays, so the hub serves them as before,
+// while the service admits every other client and refuses one that presents no credential.
 func withCallout() core.Authorization {
 	a := hubShaped()
-	a.Users = append(a.Users, authService())
+	a.Users = append(a.Users[:4], authService())
+	a.NoAuthUser = ""
 	a.Callout = &core.AuthCallout{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"}
 	return a
 }
@@ -130,10 +132,6 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 	xkey := func(key string) func(a *core.Authorization) {
 		return func(a *core.Authorization) { callout(a).XKey = key }
 	}
-	sessions := func(a *core.Authorization) {
-		a.Users = append(a.Users, hubShaped().Users[4])
-		a.NoAuthUser = "example-sessions"
-	}
 	service := func(a *core.Authorization) *core.User { return &a.Users[0] }
 	grant := func(publish, subscribe []string) func(a *core.Authorization) {
 		return func(a *core.Authorization) {
@@ -170,15 +168,9 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 		{"no service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "" }, callouts, `callout.serviceUser "" names no keyed user`},
 		{"a service user naming nobody", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "example-nobody" }, callouts, `callout.serviceUser "example-nobody" names no keyed user`},
 		{"a pending service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "example-pending" }, callouts, `callout.serviceUser "example-pending" names no keyed user`},
-		// A client presenting no credential would hold the service's grant and answer every
-		// connection's authorization itself.
-		{"the session user as the service user", withCallout, func(a *core.Authorization) { callout(a).ServiceUser = "example-sessions" }, callouts,
-			`callout.serviceUser "example-sessions" is noAuthUser: a client presenting no credential would become the auth service`},
 
 		{"private projects without the callout", privateOnly, func(a *core.Authorization) { a.Callout = nil }, private,
 			"privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout"},
-		{"private projects beside a session user", privateOnly, sessions, private,
-			`privateProjects: users[1] "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`},
 		// The service user is admitted by its seed alone, so a grant wider than NATS's own for an
 		// auth service makes it a client that connects past the service.
 		{"private projects with a service user publishing everywhere", privateOnly, grant([]string{">"}, []string{"$SYS.REQ.USER.AUTH"}), private,
@@ -253,6 +245,60 @@ func TestValidateAcceptsACallout(t *testing.T) {
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			require.NoError(t, r.a().Validate())
+		})
+	}
+}
+
+// A server with an auth service admits every client through it (dispatch://INFRA-6737, R2), so an
+// authorization with a callout and a noAuthUser is refused: nats-server gives a client presenting no
+// credential the noAuthUser's key, which auth_users lists, so such a client becomes that user with
+// no request to the auth service and holds its grant, which on a hub is every session's relay
+// subject. The refusal names the user by its label, as every refusal of a user does, so a component
+// that labels it by its own input (gcp's sessionUser) names that input. Each row's refusal is a
+// plain error, which StartScript names authorization.
+//
+// The control: the same users with no callout keep their noAuthUser, which a server with no auth
+// service still takes.
+func TestValidateRefusesANoAuthUserBesideACallout(t *testing.T) {
+	const beside = `is noAuthUser beside the callout: a client presenting no credential would become it with no request to the auth service`
+	today := func() core.Authorization {
+		a := hubShaped()
+		a.Users = append(a.Users, authService())
+		a.Callout = &core.AuthCallout{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"}
+		return a
+	}
+	rows := []struct {
+		name string
+		a    func() core.Authorization
+		err  string
+	}{
+		{"a hub's users beside the callout", today, `users[4] "example-sessions" ` + beside},
+		{"the session user as the service user", func() core.Authorization {
+			a := today()
+			a.Callout.ServiceUser = "example-sessions"
+			return a
+		}, `users[4] "example-sessions" ` + beside},
+		{"private projects beside a session user", func() core.Authorization {
+			a := privateOnly()
+			a.Users = append(a.Users, hubShaped().Users[4])
+			a.NoAuthUser = "example-sessions"
+			return a
+		}, `users[1] "example-sessions" ` + beside},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			control := r.a()
+			control.Callout, control.PrivateProjects = nil, false
+			require.NoError(t, control.Validate(), "control: without the callout the noAuthUser stands")
+			a := r.a()
+			err := a.Validate()
+			require.ErrorContains(t, err, r.err)
+			var input *core.InputError
+			require.False(t, errors.As(err, &input), "the refusal names the user by its label, not an input: %v", err)
+			_, err = a.Render(hubHeader)
+			require.ErrorContains(t, err, r.err, "Render renders only what Validate accepts")
+			_, err = a.StartScript(hubHeader, nil, "/tmp/nats-server.conf")
+			requireInputError(t, err, "authorization", r.err)
 		})
 	}
 }

@@ -127,11 +127,10 @@ func (c AuthCallout) seedField() string {
 
 // validate refuses a callout the server would read otherwise than it says, or that would send a
 // client's token unsealed, naming the field: an issuer that is not an account public key, no xkey
-// or one that is not a curve public key, a service user that names no keyed user of a, and a
-// service user that is a's noAuthUser, as whom a client presenting no credential would answer
-// every connection's authorization. Neither key is quoted: seedField has refused a seed in either,
-// and a public key is checked by its shape alone. Each refusal is a core.InputError naming
-// callout, so a component whose input carries the callout under another name can name that input.
+// or one that is not a curve public key, and a service user that names no keyed user of a. Neither
+// key is quoted: seedField has refused a seed in either, and a public key is checked by its shape
+// alone. Each refusal is a core.InputError naming callout, so a component whose input carries the
+// callout under another name can name that input.
 func (c AuthCallout) validate(a Authorization) error {
 	if !isPublicKey(c.Issuer, nkeys.PrefixByteAccount) {
 		return InputErrorf("callout", "callout.issuer is not an account public key (A and 55 base32 characters with a valid checksum); give the public key of the account whose seed signs the auth service's answers, never the seed")
@@ -145,22 +144,31 @@ func (c AuthCallout) validate(a Authorization) error {
 	if u, ok := a.user(c.ServiceUser); !ok || u.NKey == "" {
 		return InputErrorf("callout", "callout.serviceUser %q names no keyed user: the auth service connects as one of users, with an nkey", c.ServiceUser)
 	}
-	if c.ServiceUser == a.NoAuthUser {
-		return InputErrorf("callout", "callout.serviceUser %q is noAuthUser: a client presenting no credential would become the auth service, and answer every connection's authorization", c.ServiceUser)
-	}
 	return nil
 }
 
-// validateCallout refuses the callout (AuthCallout.validate) and, with PrivateProjects, every
-// authorization that could admit a client past the auth service (R12 of dispatch://INFRA-3862): no
-// callout; a noAuthUser, whom a client presenting no credential becomes; a service user granted
-// more than the auth service's grant (serviceGrantRefusal), which nats-server admits by its seed
-// alone and so would be a client past the service; and any user but the service's, each a static
-// client user whose seed a client stores or could store, a pending one included. Each refusal
-// names the field, and a user by its label (its index, or its input) and name; each of
-// PrivateProjects' is a core.InputError naming privateProjects.
+// validateCallout refuses, beside a callout, a noAuthUser (dispatch://INFRA-6737): nats-server
+// gives a client presenting no credential the noAuthUser's key, and that key is in auth_users, so
+// such a client becomes the user with no request to the auth service and holds its grant (v2.15.1
+// server/auth.go processClientOrLeafAuthentication: "Check if we have nkeys or users for client",
+// then "Check if we are on the list of auth_users"). A server with an auth service admits every
+// client through it. The refusal names the user by its label (its index, or its input) and name, as
+// a refusal of any user does, and is no core.InputError, so a component that labels the user by
+// its own input names that input. Then it refuses the callout itself (AuthCallout.validate) and,
+// with PrivateProjects, every authorization that could admit a client past the auth service (R12
+// of dispatch://INFRA-3862): no callout; a service user granted more than the auth service's grant
+// (serviceGrantRefusal), which nats-server admits by its seed alone and so would be a client past
+// the service; and any user but the service's, each a static client user whose seed a client
+// stores or could store, a pending one included. Each refusal of those names the field, and a user
+// by its label and name; each of PrivateProjects' is a core.InputError naming privateProjects.
 func (a Authorization) validateCallout() error {
 	if a.Callout != nil {
+		for i, u := range a.Users {
+			if a.NoAuthUser != "" && u.Name == a.NoAuthUser {
+				return fmt.Errorf("%s %q is noAuthUser beside the callout: a client presenting no credential would become it with no request to the auth service, and hold its grant; a server with an auth service admits every client through it, so it has no noAuthUser",
+					u.label(i), u.Name)
+			}
+		}
 		if err := a.Callout.validate(a); err != nil {
 			return err
 		}
@@ -170,11 +178,6 @@ func (a Authorization) validateCallout() error {
 	}
 	if a.Callout == nil {
 		return InputErrorf("privateProjects", "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout")
-	}
-	for i, u := range a.Users {
-		if a.NoAuthUser != "" && u.Name == a.NoAuthUser {
-			return InputErrorf("privateProjects", "privateProjects: %s %q is noAuthUser: a client presenting no credential would become it while a project is private", u.label(i), u.Name)
-		}
 	}
 	service, _ := a.user(a.Callout.ServiceUser) // AuthCallout.validate has checked it names a keyed user
 	if field, entry, wide := serviceGrantRefusal(service); wide {

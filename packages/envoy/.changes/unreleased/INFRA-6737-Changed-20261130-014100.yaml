@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A NATS authorization with an auth callout refuses a `noAuthUser`: `core.Authorization.Validate`,
+  and with it `gcp:NatsHub` and `gcp:ClusteredNatsHub` for `sessionUser` beside `authCallout`,
+  `aws:NatsService` for `authorization.noAuthUser` beside `authorization.callout`, and
+  `envoy-infra render nats-start-script`. nats-server gives a client that presents no credential the
+  `noAuthUser`'s key, which the callout's `auth_users` lists, so such a client became the session
+  user with no request to the auth service and could read, acknowledge and forge any session's
+  relay frames. A hub with the callout now sends that client to the auth service, which refuses it.
+  The refusal names the user (`sessionUser "<name>" is noAuthUser beside the callout: …` on the
+  hubs). The two narrower refusals it covers, a `callout.serviceUser` naming the `noAuthUser` and
+  `privateProjects` beside a `noAuthUser`, are gone. A hub without a callout keeps its session user.
+  Remove `sessionUser` from a hub with `authCallout` before moving to this release, and only once
+  every client presents its own credential.
+time: 2026-11-30T01:41:00Z
+custom:
+    Issue: INFRA-6737

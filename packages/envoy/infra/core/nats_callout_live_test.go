@@ -44,7 +44,7 @@ type calloutRig struct {
 	requests                atomic.Int64
 }
 
-func newCalloutRig(t *testing.T, session bool) *calloutRig {
+func newCalloutRig(t *testing.T) *calloutRig {
 	t.Helper()
 	staticSeed, staticKey := testnats.User(t)
 	serviceSeed, serviceKey := testnats.User(t)
@@ -74,16 +74,6 @@ func newCalloutRig(t *testing.T, session bool) *calloutRig {
 			},
 		},
 		Callout: &core.AuthCallout{Issuer: issuerKey, XKey: curveKey, ServiceUser: "example-auth"},
-	}
-	if session {
-		_, sessionKey := testnats.User(t)
-		a.Users = append(a.Users, core.User{
-			Name:      "example-sessions",
-			NKey:      sessionKey,
-			Publish:   &core.Rules{Allow: []string{"sessions.>"}},
-			Subscribe: &core.Rules{Allow: []string{"_INBOX.>", "sessions.>"}},
-		})
-		a.NoAuthUser = "example-sessions"
 	}
 	return &calloutRig{staticSeed: staticSeed, serviceSeed: serviceSeed, issuer: issuer, curve: curve, authorization: a}
 }
@@ -227,7 +217,7 @@ func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
 	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
 		t.Run(name, func(t *testing.T) {
-			rig := newCalloutRig(t, false)
+			rig := newCalloutRig(t)
 			curveKey, err := rig.curve.PublicKey()
 			require.NoError(t, err)
 			issuerKey, err := rig.issuer.PublicKey()
@@ -253,7 +243,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	// fresh one starts on the store with the callout configured, on a fresh address, as an
 	// operator's rollout replaces the hub's task (testnats.ImageStore).
 	t.Run("a stream written before the callout reads whole after it", func(t *testing.T) {
-		rig := newCalloutRig(t, false)
+		rig := newCalloutRig(t)
 		store := testnats.ImageStore(t)
 		ctr, uri := testnats.StartImageReady(t, testnats.HubImage, rig.render(t, false), hubArgs, store...)
 		// Every first connect of this rig goes through connectWhenUp, which retries; the second
@@ -290,7 +280,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	})
 
 	t.Run("with the callout", func(t *testing.T) {
-		rig := newCalloutRig(t, false)
+		rig := newCalloutRig(t)
 		uri := rig.startOn(t, rig.render(t, true), 0)
 
 		t.Run("a token client is placed in the global account and its grant holds", func(t *testing.T) {
@@ -338,7 +328,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 	// key edited out of auth_users sends that user to the callout although its nkey signature is
 	// valid, and the auth service, which knows no such client, refuses it.
 	t.Run("a keyed user left out of auth_users is sent to the callout and refused", func(t *testing.T) {
-		rig := newCalloutRig(t, false)
+		rig := newCalloutRig(t)
 		staticKey := rig.authorization.Users[0].NKey
 		text := rig.render(t, true)
 		edited := strings.Replace(text, `auth_users: ["`+staticKey+`", `, `auth_users: [`, 1)
@@ -347,15 +337,5 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		_, err := testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.ErrorIs(t, err, natsgo.ErrAuthorization)
 		rig.requireRequests(t, 1, "the static user was sent to the callout")
-	})
-
-	t.Run("with a noAuthUser, a client with no credential becomes it with no callout request", func(t *testing.T) {
-		rig := newCalloutRig(t, true)
-		uri := rig.startOn(t, rig.render(t, true), 0)
-		client, errs := connect(t, uri, "")
-		require.NoError(t, client.Publish("sessions.allowed", nil))
-		require.NoError(t, client.Publish("example.static-only", nil))
-		requireViolation(t, client, errs, `Publish to "example.static-only"`)
-		rig.requireRequests(t, 0, "the session user is in auth_users, so a client becoming it reaches no callout")
 	})
 }

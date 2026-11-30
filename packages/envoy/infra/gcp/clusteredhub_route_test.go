@@ -77,9 +77,7 @@ func TestClusteredNatsHubRouteStagesRenderInOrder(t *testing.T) {
 // Beside a callout, the cluster block's merge holds the routes' ping pin and the stage's route
 // entries together, so neither replaces the other.
 func TestClusteredNatsHubRouteAuthorizationKeepsTheCalloutsRoutePing(t *testing.T) {
-	args := withoutTailnet(clusteredArgs())
-	args.Users = append(args.Users, authServiceUser())
-	args.AuthCallout = authCallout()
+	args := calloutClusteredHub()
 	args.RouteAuthorization = routeAuthorization("authorization")
 	cluster := chartValues(t, runClusteredHub(t, args))["config"].(map[string]any)["cluster"].(map[string]any)
 	require.Equal(t, map[string]any{

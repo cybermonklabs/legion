@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,11 +67,12 @@ func natsCommand(t *testing.T, args *envoyaws.NatsServiceArgs) []any {
 }
 
 // TestPrivateProjectsNeedTheAuthService (c-private-needs-callout, R12), for aws:NatsService, whose
-// authorization input mirrors core.Authorization: privateProjects beside a noAuthUser, whom a
-// client presenting no credential becomes, beside a client user with a seed, without a callout,
-// and with a service user granted more than an auth service needs, is each refused as a
-// core.InputError naming authorization, with the user or the missing callout in its message; with
-// the callout and the service's user alone, it registers. The hub components' rows are in
+// authorization input mirrors core.Authorization: privateProjects beside a client user with a
+// seed, without a callout, and with a service user granted more than an auth service needs, is each
+// refused as a core.InputError naming authorization, with the user or the missing callout in its
+// message; with the callout and the service's user alone, it registers. A noAuthUser, whom a client
+// presenting no credential becomes, is refused beside a callout whatever privateProjects holds
+// (TestNatsServiceRefusesANoAuthUserBesideTheCallout). The hub components' rows are in
 // gcp/private_projects_test.go, under the same name, and its comment names the negative controls.
 func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	for _, row := range []struct {
@@ -78,14 +80,6 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		edit      func(a *envoyaws.AuthorizationArgs)
 		want      string
 	}{
-		{
-			name: "beside a session user", who: `the session user "example-fallback"`,
-			edit: func(a *envoyaws.AuthorizationArgs) {
-				a.Users = append(a.Users, exampleAuthorization().Users[2])
-				a.NoAuthUser = "example-fallback"
-			},
-			want: `privateProjects: users[1] "example-fallback" is noAuthUser: a client presenting no credential would become it while a project is private`,
-		},
 		{
 			name: "beside a client user with a seed", who: `the user "example-listener", whose seed its host stores`,
 			edit: func(a *envoyaws.AuthorizationArgs) { a.Users = append(a.Users, exampleAuthorization().Users[0]) },
@@ -125,6 +119,29 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, m.Types(), taskDefinitionType)
 	})
+}
+
+// aws:NatsService refuses a noAuthUser beside its callout (dispatch://INFRA-6737) as a
+// core.InputError naming authorization, and registers nothing: a client presenting no credential
+// would become that user with no request to the auth service.
+func TestNatsServiceRefusesANoAuthUserBesideTheCallout(t *testing.T) {
+	const want = `authorization: users[1] "example-fallback" is noAuthUser beside the callout: a client presenting no credential would become it with no request to the auth service`
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("privateProjects %t", private), func(t *testing.T) {
+			args := privateNatsService()
+			args.Authorization.Users = append(args.Authorization.Users, exampleAuthorization().Users[2])
+			args.Authorization.NoAuthUser = "example-fallback"
+			args.Authorization.PrivateProjects = private
+			err := args.Validate()
+			require.ErrorContains(t, err, want)
+			var input *core.InputError
+			require.ErrorAs(t, err, &input)
+			require.Equal(t, "authorization", input.Input, "%v", err)
+			m, _, err := run(t, args, true)
+			require.ErrorContains(t, err, want)
+			require.Equal(t, []string{awsProviderType}, m.Types(), "nothing but the provider is registered")
+		})
+	}
 }
 
 // The callout reaches the NATS container's start script as core renders it, and without one the

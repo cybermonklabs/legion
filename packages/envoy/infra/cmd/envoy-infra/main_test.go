@@ -223,8 +223,9 @@ no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 // privateProjects as core.Authorization spells them. With a callout the script's configuration
 // gains the auth_callout block, listing every keyed user's key, and no authorization timeout;
 // without one it is byte for byte the script the command printed before the callout existed. A
-// callout without an xkey is refused, and so are privateProjects beside a session user and beside
-// a service user granted more than an auth service needs, each named.
+// callout without an xkey is refused, and so are a noAuthUser beside the callout
+// (dispatch://INFRA-6737) and privateProjects beside a service user granted more than an auth
+// service needs, each named.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -240,11 +241,13 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	}
 
 	t.Run("with a callout", func(t *testing.T) {
-		stdout, stderr, code := render(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions", `+calloutJSON+`}`)
+		stdout, stderr, code := render(t, `{`+calloutUsers+`, `+calloutJSON+`}`)
 		if code != 0 || stderr != "" {
 			t.Fatalf("exit %d, stderr %q; want 0 and no stderr", code, stderr)
 		}
-		want := strings.Replace(startScriptWithout, "  ]\n}\n", "  ]\n"+
+		want := strings.Replace(startScriptWithout, "# example-sessions: a client presenting no credential becomes this user\n"+
+			`no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"`+"\n", "", 1)
+		want = strings.Replace(want, "  ]\n}\n", "  ]\n"+
 			"  auth_callout {\n"+
 			`    issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"`+"\n"+
 			`    auth_users: ["UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]`+"\n"+
@@ -283,10 +286,12 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		refused(t, `{`+calloutUsers+`, "callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", "serviceUser": "example-auth"}}`,
 			"callout.xkey is required: without it nats-server sends each connecting client's token to the auth service unsealed, on $SYS.REQ.USER.AUTH")
 	})
-	t.Run("private projects beside a session user are refused, naming it", func(t *testing.T) {
-		refused(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions", `+calloutJSON+`, "privateProjects": true}`,
-			`privateProjects: users[1] "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`)
-	})
+	for _, private := range []string{"", `, "privateProjects": true`} {
+		t.Run("a noAuthUser beside the callout is refused, naming it"+private, func(t *testing.T) {
+			refused(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions", `+calloutJSON+private+`}`,
+				`users[1] "example-sessions" is noAuthUser beside the callout: a client presenting no credential would become it with no request to the auth service, and hold its grant; a server with an auth service admits every client through it, so it has no noAuthUser`)
+		})
+	}
 	// The service user connects by its seed alone, so with a grant wider than an auth service's it
 	// is a client past the service (review of #4118 at e7c174fa1b, its e-broad-service.json with an
 	// xkey).

@@ -200,7 +200,7 @@ func renderedWithPing(t *testing.T, rig *calloutRig) string {
 // 81 s, and every client that connects afterwards is admitted, by the replica left.
 func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 	t.Parallel()
-	rig := newCalloutRig(t, false)
+	rig := newCalloutRig(t)
 	outcome := hangAReplica(t, rig, renderedWithPing(t, rig))
 	require.False(t, outcome.stillConnected, "the server still lists the hung replica %s %s after the hang", replicaA, hungReplicaDeadline)
 	require.Empty(t, outcome.refused, "%d of %d clients were refused after the hung replica should have left the queue group", len(outcome.refused), clientsAfterTheHang)
@@ -214,7 +214,7 @@ func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 // first.
 func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 	t.Parallel()
-	rig := newCalloutRig(t, false)
+	rig := newCalloutRig(t)
 	without := strings.TrimSuffix(renderedWithPing(t, rig), calloutPingLines)
 	require.NotContains(t, without, "ping_interval")
 	outcome := hangAReplica(t, rig, without)
@@ -231,7 +231,7 @@ func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 // shorter than 40 s.
 func TestAClientThatStallsFifteenSecondsStaysConnected(t *testing.T) {
 	t.Parallel()
-	rig := newCalloutRig(t, false)
+	rig := newCalloutRig(t)
 	outcome := stallAClient(t, rig, renderedWithPing(t, rig))
 	require.True(t, outcome.kept, "a client that stalled %s lost its connection (closed by the server as %q)", clientStall, outcome.closed)
 }
@@ -242,7 +242,7 @@ func TestAClientThatStallsFifteenSecondsStaysConnected(t *testing.T) {
 // for any other reason.
 func TestWithThreeSecondPingsAStalledClientIsClosed(t *testing.T) {
 	t.Parallel()
-	rig := newCalloutRig(t, false)
+	rig := newCalloutRig(t)
 	config := renderedWithPing(t, rig)
 	threeSeconds := strings.Replace(config, "\nping_interval: \"20s\"\n", "\nping_interval: \"3s\"\n", 1)
 	require.Contains(t, threeSeconds, "\nping_interval: \"3s\"\n")

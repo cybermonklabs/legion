@@ -52,9 +52,9 @@ and `instanceGroup`, the group's name.
 | `network` | created | The name or self link of the VPC network the VM and the firewall rule are in. Unset, the hub creates one, which has no firewall rule but the hub's. The VM has an external address and takes the network's rules for all its instances, so on a network whose firewall admits SSH from anywhere, as the default network's `default-allow-ssh` does, its sshd is reachable from the internet: see [The VM's external address](#the-vms-external-address). May come from another resource or stack. |
 | `subnetwork` | unset | The VM's subnetwork, for a network with custom subnetworks: one in `zone`'s region. Only with `network`. May come from another resource or stack. |
 | `listener` | unset | The hub's own Envoy listener: `image`, the listener's image pinned as the images above are; `seedSecret`, the id of a Secret Manager secret in the hub's project holding its NATS user's seed; `nkey`, that seed's public key; `allowedHosts`, any further address a client dials this hub by, beyond the hub's own `<h>.<tailnetDnsName>`, which it always serves; and the listener's broker check, `agentSecretsUrl`, `agentSecretsAudience` and `publicUrl`, set together or not at all. Each `allowedHosts` entry is a plain host name or IP address, rendered as written into the listener's `ENVOY_ALLOWED_HOSTS`. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends. See [The hub's listener](#the-hubs-listener), [The listener's broker check](#the-listeners-broker-check) and [The listener's sender limit](#the-listeners-sender-limit). |
-| `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. See [The hub's users](#the-hubs-users). |
+| `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. Refused beside `authCallout`. See [The hub's users](#the-hubs-users) and [The auth service](#the-auth-service). |
 | `authCallout` | unset | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. See [The auth service](#the-auth-service). Unset, the hub renders exactly what it rendered before callouts existed. |
-| `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. See [The auth service](#the-auth-service). |
+| `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. See [The auth service](#the-auth-service). |
 
 Only `tailnetAuthKey`, `network` and `subnetwork` may come from another resource's output. Every
 other input takes a value the program knows when it runs, and the plugin refuses an output there,
@@ -330,23 +330,24 @@ broker's `BROKER_NATS_SERVICES` entry
 [The session listener](../README.md#the-session-listener) says what that mode needs: the entry,
 the audience, the broker's issuer, the image and the order of the switch.
 
-**What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
-no credential still becomes it without reaching the auth service, with the session user's grant:
-publish to every `_INBOX.` subject and subscribe to every session's relay subject
-(`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
-token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
-(nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
-the callout on gives a client that presents a token its own grant, and narrows no client that
-presents none. That needs the `sessionUser` removed, which refuses every client that presents no
-credential: do it only once every client presents one.
+**No session user beside the callout.** A hub with `authCallout` refuses a `sessionUser`, naming
+`sessionUser` (`sessionUser "<name>" is noAuthUser beside the callout: a client presenting no
+credential would become it with no request to the auth service, and hold its grant; …`;
+dispatch://INFRA-6737). With one, a client presenting no credential would become it without
+reaching the auth service, with the session user's grant: publish to every `_INBOX.` subject and
+subscribe to every session's relay subject (`core.SessionPermissions`), so it would read and
+acknowledge any session's messages. nats-server gives a client that presents no user name,
+password, token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
+(nats-server v2.15.1 `server/auth.go:919-922` and `:756`). Without one, such a client is sent to
+the auth service, which refuses it (`TestAClusteredHubsSeededListenerSkipsTheCallout`), so remove
+the `sessionUser` in the same apply that turns the callout on, and do that only once every client
+presents a credential.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service. So it is
 refused, as a `core.InputError` naming `privateProjects`, without `authCallout`
 (`privateProjects: a project can be private only while the server admits each client through the
-auth service, and the authorization has no callout`); beside a `sessionUser`
-(`privateProjects: sessionUser "<name>" is noAuthUser: a client presenting no credential would
-become it while a project is private`); beside any entry of `users` but the service's
+auth service, and the authorization has no callout`); beside any entry of `users` but the service's
 (`privateProjects: users[<i>] "<name>": a stored client seed while a project is private`); beside
 the hub's own session listener with a seed (`listener`, or `gcp:ClusteredNatsHub`'s
 `tailnet.listener`), whose user connects by a stored seed (`privateProjects: listener "<machine id>": a stored client
