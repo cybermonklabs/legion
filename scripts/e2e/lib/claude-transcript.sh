@@ -5,9 +5,13 @@
 # whose transcript is a file on the implementer pod's own disk. Each judges the same entries; only
 # the way it reads the file's bytes is its own.
 #
-# Sourced after lib/workflow.sh (both callers source both), whose role_handoff handoff_recorded
-# reads. The caller sets (beside note):
-#   issue         the proof's issue, whose implementer handoff handoff_recorded looks for
+# Sourced after lib/workflow.sh (both callers source both), whose wait_for_phase, role_handoff,
+# assert_round_handoff, assert_handoff_record and smoke_commit_files the functions below call. The
+# caller sets (beside note and fail):
+#   issue         the proof's issue, whose implementer handoff implementer_handoff reads
+#   repo          the smoke repository, on which assert_implementer_handoff counts the pull
+#                 requests open on legion/<issue> with the proof human's gh
+#   transcript    the implementer's transcript, which a failure of legion_handoff_in names
 #   stall_offset  the transcript's size in bytes when the proof told the implementer to stall,
 #                 which report_stall_entries reports from
 # defines:
@@ -18,6 +22,8 @@
 # and reads, after sourcing:
 #   stall_reminder_needle  the reminder's wording the predicates look for, which the caller names
 #                          in its own notes
+#   commit                 the commit the implementer's completion reported, which
+#                          assert_implementer_handoff sets and the caller's note names
 
 # A sentence of what a worker is told when its turn ends with work its claim still owes
 # (owedReminder in packages/pi-shared/src/phase-stall.ts), which the implementer's `legion` MCP
@@ -84,5 +90,35 @@ resumed_reply_names() {
   text=$(transcript_since "$1" | jq -R -r 'fromjson? | select(.type == "assistant") | .message.content[]? | select(.type == "text") | .text')
   grep -Fq -- "$2" <<<"$text"
 }
-# handoff_recorded: the daemon recorded the implementer's handoff, in implementing or testing.
-handoff_recorded() { [ -n "$(role_handoff "$issue" implementer implementing testing)" ]; }
+# implementer_handoff prints the commit the implementer's handoff_complete reported, with the issue
+# in implementing or testing (role_handoff): a completion of implementing with its pull request
+# open moves the issue to testing in the same step, so a read in implementing alone finds nothing.
+implementer_handoff() { role_handoff "$issue" implementer implementing testing; }
+# handoff_recorded: the daemon recorded the implementer's handoff (implementer_handoff).
+handoff_recorded() { [ -n "$(implementer_handoff)" ]; }
+# The daemon refuses a completion of implementing with no open pull request, unless GitHub cannot
+# be read or the daemon recorded a merged pull request (HANDOFF_NO_PULL_REQUEST,
+# implementationPullRequest in packages/daemon/internal/api/handoff.go). So each proof asks the
+# implementer to open one before handoff_complete, and its teardown closes it (remove_run_branch).
+# assert_implementer_handoff SECONDS is the checkpoint after that instruction. The completion moves
+# the issue to testing, which it waits SECONDS for with wait_for_phase's own bound, never as an
+# until_true's poll, which sends the inner wait's FAIL line to /dev/null. It then reads the
+# implementer's handoff in testing into commit, and holds that the issue reached testing on the
+# implementer's own completion of round 0 (assert_round_handoff); that Dispatch holds the record
+# that completion named, written by the implementer's claim session, and that the implement App
+# authored and committed the commit (assert_handoff_record); that the commit changes nothing under
+# .legion/; that exactly one pull request is open on legion/<issue>; and that the transcript holds
+# a successful legion handoff_complete call (legion_handoff_in).
+assert_implementer_handoff() {
+  local files open_prs
+  wait_for_phase "$issue" testing "$1"
+  commit=$(role_handoff "$issue" implementer testing)
+  assert_round_handoff "$issue" 0
+  assert_handoff_record "$issue" implementer implementing 0
+  files=$(smoke_commit_files "$commit") || exit 1
+  ! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"
+  open_prs=$(gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq length) ||
+    fail "could not list the open pull requests on $repo branch legion/$issue"
+  [ "$open_prs" = 1 ] || fail "$repo has $open_prs open pull requests on legion/$issue at the implementer's completion, want exactly 1"
+  legion_handoff_in || fail "the transcript $transcript holds no successful legion handoff_complete call"
+}
