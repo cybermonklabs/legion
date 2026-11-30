@@ -5,10 +5,11 @@
 /*
  * Piece 6 of part N: the row of the views' loading line and the row of Details following the
  * focused row of every view, moved here out of part N's `e2e/issue-page-n.e2e.ts` under their
- * titles, and the row that every view draws its content at one width (R24). Each reads the new
- * page turned on (`phase`). The helpers they share with piece 7 are
- * `e2e/issue-page-n-documents.ts`'s, R7's seed with long counts (`seedLongCounts`) among them, and
- * the hold of a view's reads (`holdReads`), which part N's colour row reads too, is
+ * titles, the row that every view draws its content at one width (R24), and the row that each
+ * view keeps its phone column below 762 px (R24). Each reads the new page turned on (`phase`).
+ * The helpers they share with piece 7 are `e2e/issue-page-n-documents.ts`'s, R7's seed with long
+ * counts (`seedLongCounts`) among them, and the hold of a view's reads (`holdReads`), which part
+ * N's colour row reads too, and the phone columns' table (`PHONE_COLUMNS`) are
  * `e2e/issue-page-n.ts`'s.
  */
 
@@ -29,10 +30,10 @@ import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import { nextFrames } from "./frames";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { contentsPane, filterRow, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
-import { DESKTOP, nodeRows } from "./issue-page-g";
+import { DESKTOP, nodeRows, PHONE } from "./issue-page-g";
 import { focusedNodeId, openPreset, outlineRows } from "./issue-page-i";
 import { focusedNodeFacts } from "./issue-page-m";
-import { holdReads } from "./issue-page-n";
+import { holdReads, PHONE_COLUMNS, type PhoneColumn, type PhoneView } from "./issue-page-n";
 import {
   expectActiveControl,
   firstDocumentLink,
@@ -253,6 +254,7 @@ function contentColumnOf(page: Page, column: ContentColumn): Locator {
 /** Where `box` stands across the window once it is drawn; `what` names it for the failure. */
 async function edgesOf(box: Locator, what: string): Promise<Edges> {
   await expect(box, `${what} is not drawn`).toBeVisible();
+  // The wait above drew the element, and a drawn element has a box, so the box is there.
   const drawn = await box.boundingBox();
   if (drawn === null) throw new Error(`${what} draws no box`);
   return { left: drawn.x, right: drawn.x + drawn.width };
@@ -383,6 +385,102 @@ test("every view draws its content at one width", async ({ browser }) => {
         Math.abs(foot.right - first.column.right),
         `${at} the box at Conversation's foot ends at x ${px(foot.right)}, and the other views' content at x ${px(first.column.right)}`
       ).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+/** The edges of a `PhoneColumn`, in the order the phone row compares them. */
+const PHONE_EDGES = ["left", "right", "top"] as const;
+
+/** One view's content column as the phone row reads it: the view, the name a failure gives it,
+ *  and where its column stands. */
+interface PhoneReading {
+  readonly column: PhoneColumn;
+  readonly name: string;
+  readonly view: PhoneView;
+}
+
+/** Where `view`'s content column stands (`PhoneColumn`) once it is drawn, read in one task: the
+ *  box's x and x + width across the window, and its y plus `window.scrollY`, so a scroll does not
+ *  move the top edge. `what` names the column for the failure. */
+async function phoneColumnOf(page: Page, view: PhoneView, what: string): Promise<PhoneColumn> {
+  const box = contentColumnOf(page, view);
+  await expect(box, `${what} is not drawn`).toBeVisible();
+  return box.evaluate((element) => {
+    const drawn = element.getBoundingClientRect();
+    return { left: drawn.x, right: drawn.x + drawn.width, top: drawn.y + window.scrollY };
+  });
+}
+
+/** `column` with each edge rounded to one decimal, as the row records it. */
+function toTenths(column: PhoneColumn): PhoneColumn {
+  const tenths = (value: number): number => Math.round(value * 10) / 10;
+  return { left: tenths(column.left), right: tenths(column.right), top: tenths(column.top) };
+}
+
+// R24 drew every view's content at one width from 762 px up and kept each view's own phone rules
+// (its `max-[761px]:` classes), so below 762 px no view's content column moves. On R7's seed with
+// long counts (`seedLongCounts`), with Details shut, at 390 by 844 px, each control of the view
+// row is turned on at its address, in the row's order, and the issue's spec, the first row of
+// Documents' list, is opened from the list by a press. Once the page has stopped reading, the row
+// reads where each view's content column (`CONTENT_COLUMN_ATTRIBUTE`) stands: its left and right
+// edges across the window, and its top edge in the document's coordinates, so a scroll does not
+// move it. Each edge is the one `PHONE_COLUMNS` recorded before R24, within 1 px. With
+// `RECORD_PHONE_COLUMNS=1` the row compares nothing and prints its readings on one line,
+// `PHONE-COLUMNS <json>`, which is how the table is recorded. The row carries no `@phone` tag, so
+// Chromium alone runs it: the table holds one reading per view, recorded there.
+// SLOW(>=2s): R7's seed with fifteen answered remarks, and nine loads at 390 px, each waited out
+// until the page has stopped reading for 1.5 s.
+test("each view keeps its phone column below 762 px", async ({ browser }) => {
+  // Nine loads, half the eighteen of the row of one content width, whose bound this halves.
+  test.setTimeout(150_000);
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    await page.setViewportSize(PHONE);
+    // Each column the row reads, in the row's order.
+    const readings: PhoneReading[] = [];
+    /** Waits until the page has stopped reading and has drawn what the reads gave, then reads
+     *  where `view`'s content column stands. */
+    const readColumn = async (view: PhoneView, name: string): Promise<void> => {
+      await expectLoadSettled(settling);
+      await nextFrames(page);
+      const what = `at 390 px, the content column of ${name}`;
+      readings.push({ column: await phoneColumnOf(page, view, what), name, view });
+    };
+    // Every load draws Details shut.
+    for (const preset of PRESET_ORDER) {
+      await openPageState(page, seeded.key, { kind: "view", preset });
+      await readColumn(preset, PRESET_NAMES[preset]);
+      if (preset !== "documents") continue;
+      // The list's first row is the issue's spec (`DocumentsList.tsx` sorts it first), opened by a
+      // press as a reader opens it.
+      await firstDocumentLink(page).click();
+      await expect(
+        openedEditor(page),
+        "at 390 px the spec opened from Documents' list draws no words"
+      ).toContainText(/\S/u);
+      await readColumn("document", "the spec opened from Documents' list");
+    }
+    if (process.env.RECORD_PHONE_COLUMNS === "1") {
+      const recorded = Object.fromEntries(
+        readings.map(({ column, view }) => [view, toTenths(column)])
+      );
+      console.log(`PHONE-COLUMNS ${JSON.stringify(recorded)}`);
+      return;
+    }
+    for (const { column, name, view } of readings) {
+      const recorded = PHONE_COLUMNS[view];
+      if (recorded === undefined) {
+        throw new Error(
+          `PHONE_COLUMNS (e2e/issue-page-n.ts) has no entry for ${name} ("${view}"): record the table by running this row with RECORD_PHONE_COLUMNS=1 at the head before R24's change, and write the object it prints after "PHONE-COLUMNS" as the table`
+        );
+      }
+      for (const edge of PHONE_EDGES) {
+        expect(
+          Math.abs(column[edge] - recorded[edge]),
+          `at 390 px the content column of ${name} has its ${edge} edge at ${px(column[edge])} px, where PHONE_COLUMNS recorded ${px(recorded[edge])} px`
+        ).toBeLessThanOrEqual(1);
+      }
     }
   });
 });

@@ -1733,3 +1733,45 @@ export function headerSize(page: Page): Promise<HeaderSize> {
     };
   }, HEADER_SIZE_SELECTORS);
 }
+
+// ---------------------------------------------------------------------------------------------
+// R24: each view keeps its phone column below 762 px (the plan's g33).
+// ---------------------------------------------------------------------------------------------
+
+/** Where a view's content column stands at 390 by 844 px, in CSS pixels: its left and right edges
+ *  across the window, and its top edge in the document's coordinates, which a scroll does not
+ *  move. */
+export interface PhoneColumn {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+/** A view whose content column the phone row reads: each control of the view row by its token,
+ *  and `document` for a document opened from Documents' list. */
+export type PhoneView = Preset | "document";
+
+/**
+ * Where each view's content column stands at 390 by 844 px (`PhoneColumn`), one entry per
+ * `PhoneView`. R24 drew every view's content at one width from 762 px up and kept each view's own
+ * phone rules, so the row "each view keeps its phone column below 762 px"
+ * (`e2e/issue-page-n-views.e2e.ts`) finds each edge here, within 1 px.
+ *
+ * The numbers are that row's own readings, recorded at the head before R24's change in an
+ * e2e-rows builds Job: at `c5275af3`, with this row and the marks it reads carried as a patch,
+ * which move no box, on 2026-11-30. To record them again, run the row with
+ * `RECORD_PHONE_COLUMNS=1`: it compares nothing and prints one line, `PHONE-COLUMNS <json>`,
+ * whose object, each edge rounded to one decimal, is this table. A view the table has no entry
+ * for fails the row, which says to record it.
+ */
+export const PHONE_COLUMNS: Readonly<Partial<Record<PhoneView, PhoneColumn>>> = Object.freeze({
+  dashboard: { left: 14, right: 376, top: 326 },
+  conversation: { left: 4, right: 380, top: 326 },
+  spec: { left: 4, right: 380, top: 326 },
+  verification: { left: 24, right: 366, top: 336 },
+  plan: { left: 24, right: 366, top: 326 },
+  decisions: { left: 14, right: 376, top: 336 },
+  threads: { left: 14, right: 376, top: 326 },
+  documents: { left: 14, right: 376, top: 326 },
+  document: { left: 14, right: 376, top: 382 },
+});
