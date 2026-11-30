@@ -128,7 +128,12 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import {
+  expectMarkedBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -5054,11 +5059,21 @@ test("Tab from a row's editor stops at the references button of the node's own b
     }
   );
 });
+
+/** What a reader can Tab to inside a box: a link, a control, a field, an element with a
+ *  `tabindex` other than -1, and an editable region. */
+const TABBABLE =
+  'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
+
 // dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
 // holding controls or not.
-// SLOW(>=2s): opening a row's staged document editor on a tall spec and walking every Tab stop on
-// the page.
-test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+// SLOW(>=2s): opening a row's staged document editor on a tall spec, walking every Tab stop on
+// the page, then closing the issue, opening the editor read-only and walking them again.
+test("a tall staged document box makes no unnamed Tab stop @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  test.setTimeout(120_000);
   await phase(browser, seedNoChildren, async (page) => {
     await page.setViewportSize({ height: 720, width: 1280 });
     const paragraphs = Array.from(
@@ -5095,14 +5110,55 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ b
     await expectRunsPast(box, "the staged document editor box", { axis: "y" });
 
     // One reader key satisfies `useNodeEditing`'s post-open watch (`abortOnReaderAct`) so the
-    // walk's start (`blur` + `removeAllRanges`) does not put focus back into the editable; moving
-    // focus to the skip link first keeps the editor open and starts the walk at the top of the
-    // document.
+    // walk's start (`askIn`'s `start` in `scroll-box-stops.ts`: it blurs the focused element and
+    // collapses the selection at the start of the body) does not put focus back into the
+    // editable; moving focus to the skip link first keeps the editor open and starts the walk at
+    // the top of the document.
     await page.keyboard.press("ArrowRight");
     await page.getByRole("link", { name: "Skip to content" }).focus();
     await expect(box, "moving focus outside the tree closed the staged editor").toBeVisible();
 
     const stops = await walkTabStops(page, { bound: 400 });
     expectNoUnnamedScrollStop({ "tall staged document box at 1280": stops });
+
+    // Closed, the issue's documents are read-only: the editor opens with no caret and nothing in
+    // the box takes the focus, so a document that runs past the box with no link in it can be
+    // scrolled by the keyboard only through the box itself, which keeps its stop as a region with
+    // a name (`EditorBox`'s `takesTyping`). Enter on the statement's row opens its editor.
+    await patchIssue(spec.key, { status: "done" });
+    await enterNode(page, spec.key, statement, "the closed issue's statement", { enter: false });
+    await page.keyboard.press("Enter");
+    await expect(
+      box.locator(".dispatch-doc"),
+      "Enter drew no read-only document in the closed issue's statement row"
+    ).toHaveAttribute("data-read-only", "true");
+    await expectRunsPast(box, "the closed issue's staged document box", { axis: "y" });
+    await expect(
+      box.locator(TABBABLE).filter({ visible: true }),
+      "the closed issue's staged document box holds a control a reader can Tab to"
+    ).toHaveCount(0);
+    // Read before the walk: Tab out of the box ends the editing, which takes the box off the page.
+    await expect(box).toHaveRole("region");
+    await expect(box).toHaveAccessibleName(CONTROL_LABELS.staged_document);
+    await expect(
+      page.getByRole("region", { exact: true, name: CONTROL_LABELS.staged_document }),
+      "the staged document's name stands on more than one region"
+    ).toHaveCount(1);
+
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await expect(box, "moving focus outside the tree closed the read-only editor").toBeVisible();
+
+    const readOnlyStops = await walkTabStops(page, { bound: 400 });
+    // Firefox makes a box that scrolls a Tab stop of its own; Chromium does so only for one that
+    // holds no focusable control, as this one holds none, so the stop itself is claimed only in
+    // Firefox, and every engine asserts no unnamed scroll stop.
+    if (browserName === "firefox") {
+      expectMarkedBoxIsNamedStop(
+        readOnlyStops,
+        "[data-editor-box]",
+        "the closed issue's tall staged document box"
+      );
+    }
+    expectNoUnnamedScrollStop({ "closed issue's tall staged document box at 1280": readOnlyStops });
   });
 });

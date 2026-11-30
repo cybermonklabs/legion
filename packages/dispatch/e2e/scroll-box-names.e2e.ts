@@ -1,6 +1,6 @@
 /** dispatch://INFRA-5614: every box that scrolls, and so can take the focus, has a fitting role
- *  and an accessible name, or is kept from taking the focus where its controls are reachable
- *  without it (R1).
+ *  and an accessible name, or is kept from taking the focus where its content is reachable
+ *  without it: through the controls it holds, or through the keys of the row it is in (R1).
  *
  *  Firefox makes a box that scrolls a Tab stop of its own, whether or not it holds controls
  *  (`e2e/playwright.config.ts`, the clause above the `firefox` project), so a reader on the
@@ -119,7 +119,7 @@ test("on each page, every box that scrolls, found by computed style, has a name 
     ).toEqual([]);
     expect(
       refusals,
-      `${refusals.length} box(es) that scroll and can take the focus with no fitting role or no name`
+      `${refusals.length} box(es) that scroll and can take the focus with no fitting role or no name, or are kept out of the tab order with no way to reach their content`
     ).toEqual([]);
   });
 });

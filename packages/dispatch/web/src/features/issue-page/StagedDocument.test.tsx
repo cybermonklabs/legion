@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -20,6 +20,8 @@ import {
   type DocumentAdmissions,
   useDocumentAdmissions,
 } from "./document-admission";
+import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
+import { CONTROL_LABELS } from "./page-words";
 import { StagedDocument } from "./StagedDocument";
 
 // What the editor of the document a row is edited in tells the page of its room's admission
@@ -241,6 +243,111 @@ test("the editor tells the page no admission while the issue is closed", async (
       staged.admission(),
       "the page held the admission of an editor opened on a closed issue as its room's"
     ).toBe(false);
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+/** The box the page's editor of `artifact` scrolls in. */
+function editorBox(view: { container: HTMLElement }): HTMLElement {
+  const box = view.container.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}]`);
+  if (box === null) throw new Error("the page drew no box for the editor");
+  return box;
+}
+
+/** Fails unless `box` is a region named `CONTROL_LABELS.staged_document` that keeps the stop the
+ *  engine gives a box that scrolls: no `tabindex`. `when` says when, for the failure. */
+function expectNamedRegion(box: HTMLElement, when: string): void {
+  expect(box.getAttribute("role"), `${when}: the box is no region`).toBe("region");
+  expect(box.getAttribute("aria-label"), `${when}: the box is not named`).toBe(
+    CONTROL_LABELS.staged_document
+  );
+  expect(box.hasAttribute("tabindex"), `${when}: the box is kept out of the tab order`).toBe(false);
+}
+
+/** Fails unless `box` is kept out of the tab order and says nothing of itself as a region: the
+ *  editor in it takes the focus. `when` says when, for the failure. */
+function expectKeptOut(box: HTMLElement, when: string): void {
+  expect(box.getAttribute("tabindex"), `${when}: the box is not kept out of the tab order`).toBe(
+    "-1"
+  );
+  expect(box.hasAttribute("role"), `${when}: the box that takes typing is a region`).toBe(false);
+  expect(box.hasAttribute("aria-label"), `${when}: the box that takes typing is named`).toBe(false);
+}
+
+// A document that takes typing puts the caret in its editor, which scrolls the box, so the box
+// keeps out of the tab order. One that takes none holds no caret, and a document that runs past
+// the box with no link in it has nothing else to Tab to: the box keeps its stop, as a named
+// region, and so does it while no room has answered and no editor is made.
+test("the box of an open issue's editor is kept out of the tab order only while the document takes typing, and a named region otherwise", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    expect(
+      staged.view.container.querySelector(".dispatch-doc")?.getAttribute("data-read-only"),
+      "the article does not say the document takes typing before its room answers"
+    ).toBe("false");
+    expectNamedRegion(editorBox(staged.view), "before the room answered");
+
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expectKeptOut(editorBox(staged.view), "once the room admitted to write"));
+
+    await act(async () => fake.admit(true));
+    await waitFor(() =>
+      expectNamedRegion(editorBox(staged.view), "once the room admitted read-only")
+    );
+    expect(
+      within(staged.view.container).getAllByRole("region", {
+        name: CONTROL_LABELS.staged_document,
+      }),
+      "the staged document's name stands on one region"
+    ).toHaveLength(1);
+
+    await act(async () => fake.admit(false));
+    await waitFor(() =>
+      expectKeptOut(editorBox(staged.view), "once the room admitted to write again")
+    );
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+// A closed issue's editor stays made, and the server admits it read-only for the close, so its
+// box is a named region at once, and is kept out of the tab order again as the issue is reopened
+// and its room admits the document to write.
+test("the box of a closed issue's editor is a named region, and is kept out of the tab order again once the issue is reopened", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    await admitAndSync(fake, 1, false);
+    await waitFor(() => expectKeptOut(editorBox(staged.view), "on the open issue"));
+
+    staged.redraw({ isClosed: true });
+    expectNamedRegion(editorBox(staged.view), "as the issue closed");
+
+    staged.redraw({ isClosed: false });
+    await waitFor(() => expectKeptOut(editorBox(staged.view), "as the issue reopened"));
+  } finally {
+    staged.view.unmount();
+  }
+});
+
+// An editor opened on a closed issue never takes typing, whatever its room answers.
+test("the box of an editor opened on a closed issue is a named region", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const staged = renderStaged(fake);
+  try {
+    await waitFor(() => expect(fake.connections).toHaveLength(1));
+    staged.redraw({ drawn: false, isClosed: true });
+    staged.redraw({ isClosed: true });
+    await admitAndSync(fake, 2, true);
+    await waitFor(() => expect(staged.handed.at(-1), "no editor was handed over").toBeDefined());
+    expect(
+      staged.view.container.querySelector(".dispatch-doc")?.getAttribute("data-read-only"),
+      "the closed issue's article does not say read-only"
+    ).toBe("true");
+    expectNamedRegion(editorBox(staged.view), "on the closed issue");
   } finally {
     staged.view.unmount();
   }

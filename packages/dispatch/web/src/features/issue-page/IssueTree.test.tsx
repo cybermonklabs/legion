@@ -317,7 +317,7 @@ function EditedDocument({
   const onEditor = edited?.onEditor ?? takesNoEditor;
   return edited === undefined ? null : (
     <DocumentStage artifactId={edited.artifactId}>
-      <EditorBox>
+      <EditorBox takesTyping>
         {typeof editor === "function" ? (
           editor(onEditor)
         ) : (

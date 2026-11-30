@@ -1163,6 +1163,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  handoff card calls a field's JSON box by the second (`ConversationTab.tsx`). */
   handoff_data: "Handoff data",
   handoff_data_text: "Handoff data as JSON",
+  /** What the box a row's editor scrolls in is named while the document in it takes no typing: a
+   *  closed issue's document, or one this build's schema is out of date for. Its editor holds no
+   *  caret, so the box is a region a keyboard reader lands on to scroll the document
+   *  (`StagedDocument.tsx`'s `EditorBox`). */
+  staged_document: "Staged document",
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an

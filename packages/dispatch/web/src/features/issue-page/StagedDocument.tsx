@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -9,6 +9,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
+import { CONTROL_LABELS } from "./page-words";
 
 /**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
@@ -38,6 +39,10 @@ import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
  * while the issue is closed: that admission, held, would keep the cue off the document's rows once
  * the issue is reopened. A report outlives the editor: the admission stands for the page until a
  * room of that document answers again.
+ *
+ * It reads the same mark for the box (`EditorBox`'s `takesTyping`): the document takes typing
+ * once its editor is made and the mark says so, and on a closed issue, whose editor stays but
+ * takes no typing, never.
  */
 export function StagedDocument({
   artifact,
@@ -63,14 +68,23 @@ export function StagedDocument({
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
   // is made and takes it back as it is torn down.
   const editorMade = useRef(false);
+  // Whether the document in the box takes typing: its editor is made and its article is marked
+  // so. It is read from the article's mark as the admission below is, and `EditorBox` draws the
+  // box by it. A closed issue's mark says read-only for the close, so none takes typing.
+  const [takesTyping, setTakesTyping] = useState(false);
   // A layout effect, so the commit that closes the issue takes the observer off before it hears
   // the mark the close sets: `disconnect` drops what it had not yet heard. The observer watches
   // the whole box, so it hears the mark of an article drawn in it after it starts.
   useLayoutEffect(() => {
     const element = box.current;
-    if (isClosed || element === null) return;
+    if (element === null) return;
+    // The editor outlives a close and a reopen, so what the box takes is read again as either
+    // commits.
+    setTakesTyping(!isClosed && editorMade.current && articleReadOnly(element) === false);
+    if (isClosed) return;
     const observer = new MutationObserver(() => {
       const readOnly = articleReadOnly(element);
+      setTakesTyping(readOnly === false && editorMade.current);
       if (readOnly === true || (readOnly === false && editorMade.current)) {
         reportAdmission(artifact.id, readOnly);
       }
@@ -87,12 +101,13 @@ export function StagedDocument({
       handle === undefined || isClosed || box.current === null
         ? undefined
         : articleReadOnly(box.current);
+    setTakesTyping(readOnly === false);
     if (readOnly !== undefined) reportAdmission(artifact.id, readOnly);
     onEditorHandle?.(handle);
   };
   return (
     <DocumentStage artifactId={artifact.id}>
-      <EditorBox ref={box}>
+      <EditorBox ref={box} takesTyping={takesTyping}>
         {user.data === undefined ? (
           <p>Loading document…</p>
         ) : (
@@ -155,24 +170,40 @@ export function StagedDocument({
  * closed issue's, or one this build's schema is out of date for, its article marked so
  * (`ProofDocument.tsx`'s `data-read-only`) - draws none of it.
  *
+ * What the box says of itself to the keyboard follows `takesTyping`:
+ *
+ * - While the document takes typing, the editor in the box takes the focus and its caret scrolls
+ *   the box, so the box takes no Tab stop of its own (`tabindex="-1"`). Firefox makes a box that
+ *   scrolls and holds controls a Tab stop of its own, which Chromium and WebKit do not, and -1
+ *   takes that stop away; the controls the document draws in the box stay Tab stops.
+ * - Otherwise nothing in the box takes the focus: a read-only document's editor root is
+ *   `contenteditable="false"` with no `tabindex` (`@legion/proof-editor`'s `editable`), it holds
+ *   no caret, and a document that runs past the box and draws no link has no control to Tab to.
+ *   The box is then the keyboard reader's only way to scroll it, so it keeps the stop the engine
+ *   gives it, as a region named `CONTROL_LABELS.staged_document`. Before the editor is made,
+ *   nothing takes typing yet either, and the box holds no more than the line that says the
+ *   document is loading or the article its room has not yet answered for: should that ever run
+ *   past the box, it has a named stop, not one with no name or none at all.
+ *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
 export function EditorBox({
   children,
   ref,
+  takesTyping,
 }: {
   children: ReactNode;
   ref?: Ref<HTMLDivElement>;
+  /** Whether the document in the box takes typing: its editor is made, and its article is not
+   *  marked read-only. `StagedDocument` reads it from that mark. */
+  takesTyping: boolean;
 }): ReactNode {
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
         className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={ref}
-        // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-        // Chromium and WebKit do not: -1 takes that stop away. The editor in it takes the focus,
-        // and its caret scrolls the box; the controls the document draws in it stay Tab stops.
-        tabIndex={-1}
+        {...(takesTyping ? KEPT_OUT : NAMED_REGION)}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >
         {children}
@@ -180,6 +211,13 @@ export function EditorBox({
     </div>
   );
 }
+
+/** What `EditorBox` says of itself while the document in it takes typing: out of the tab order. */
+const KEPT_OUT = { tabIndex: -1 } as const;
+
+/** What it says of itself otherwise: a region with a name, which keeps the stop the engine gives
+ *  a box that scrolls. */
+const NAMED_REGION = { "aria-label": CONTROL_LABELS.staged_document, role: "region" } as const;
 
 /** `ProofDocument`'s mark on the article it draws the document in: whether the document takes
  *  typing, `"false"`, or is read-only, `"true"`. */
