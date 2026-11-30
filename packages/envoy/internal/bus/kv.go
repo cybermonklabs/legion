@@ -135,11 +135,12 @@ const (
 // has, the second is a request that drew nothing and is sent again. So a start's send is waited
 // for up to its read limit, 630 ms first and twice that after each send left unanswered, up to
 // RequestTimeout (readAgain); a start's waits, on the member and on an answer, last as long as its
-// ctx, which EnsureKeyValue bounds by the start's hang guard (startHangGuard); and any other
-// caller is one send, bounded by RequestTimeout as a lone read is. One send is right there because
-// such a caller waits on a budget of its own: roles.Buckets.bucket, for one, opens a bucket again
-// for a read whose caller waits two seconds for it, and an open that kept sending would leave that
-// read and every one after it unanswered rather than save a start.
+// ctx, which EnsureKeyValue bounds by the start's hang guard (startHangGuard, unless
+// WithStartHangGuard set another); and any other caller is one send, bounded by RequestTimeout as a
+// lone read is. One send is right there because such a caller waits on a budget of its own:
+// roles.Buckets.bucket, for one, opens a bucket again for a read whose caller waits two seconds for
+// it, and an open that kept sending would leave that read and every one after it unanswered rather
+// than save a start.
 func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool) (KeyValue, error) {
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.

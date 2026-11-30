@@ -245,18 +245,24 @@ const defaultSessionReapInterval = time.Minute
 // after a holder is gone its role is free.
 const defaultRoleClaimReapInterval = 5 * time.Minute
 
-// storeRequestWaitBuild is a test build's JetStream request wait for the listener's spent-proof
-// bucket (withSpentProofRequestWait), session registry (session.WithSessionRequestWait),
-// known-session store (session.WithKnownSessionServeWait), interest and role claim registry
-// (store.WithRequestWait) and Legion agent registry store (legionagents.WithOpenWait,
-// legionagents.WithReadWait), as time.ParseDuration reads it. The rigs that run the listener's
-// binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's
+// storeRequestWaitBuild is a test build's JetStream request wait, as time.ParseDuration reads it,
+// for the listener's spent-proof bucket (withSpentProofRequestWait), session registry
+// (session.WithSessionRequestWait), known-session store (session.WithKnownSessionServeWait),
+// interest and role claim registry (store.WithRequestWait) and Legion agent registry store
+// (legionagents.WithOpenWait, legionagents.WithReadWait), and for each bus connection of the start
+// (natsStart.options), as the wait of the JetStream requests nats.go runs for its client
+// (bus.WithRequestWait) and as the start's hang guard of each bucket opened on it, its stream's
+// ensure and its keeper's steps (bus.WithStartHangGuard). The rigs that run the listener's binary
+// set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's
 // aloneListenerBinary, which new_durable_replay_test.go's rig builds too, and send_state_test.go's
 // secondListenerBinary). No shared test give-up reaches a child process, so those rigs set a value
-// past every guard that runs their rows, today envoy-go-race's 30-minute -timeout for cmd/listener
-// (.github/workflows/ci-job-envoy-go-race.yaml). It is empty in every deployed build, where each
-// of those stores keeps its default: legionagents.ReadTimeout for the Legion agent registry's
-// reads, and 10 s for the rest.
+// past every guard that runs their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the
+// job that runs its untagged tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's
+// 20-minute one (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's
+// unit legs, legs that leave cmd/listener to the race lane (.github/go-legs.yaml). It is empty in
+// every deployed build, where each of those stores keeps its default, legionagents.ReadTimeout for
+// the Legion agent registry's reads and 10 s for the rest, and each bus connection the bus's own
+// waits, 10 s for a JetStream request and 36 s for the start's hang guard.
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
@@ -1389,14 +1395,16 @@ func runListener(credentialWait time.Duration) {
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
-	// leader: bus.EnsureKeyValue), and what bounds each of them is the start's hang guard, 36 s per
-	// bus.EnsureKeyValue call (bus's startHangGuard, three times the slowest wait measured under
-	// load from a raise's answer until its stream had a leader and every copy was current), after
-	// which the start fails naming the wait. A signal needs no context here: this
-	// process installs no handler for SIGTERM or SIGINT until signal.NotifyContext makes stopping
-	// below, so until then the signal's default action ends the process at once, wherever the
-	// start is. Making stopping here instead would change that for the whole start, the NATS
-	// connect and the cache warm-ups included, into an ordered shutdown of a start not yet serving.
+	// leader: bus.EnsureKeyValue), and what bounds each bus.EnsureKeyValue call is the start's hang
+	// guard (bus.WithStartHangGuard, natsStart.options): bus's startHangGuard, 36 s, in a deployed
+	// build, three times the slowest wait measured under load from a raise's answer until its
+	// stream had a leader and every copy was current, and storeRequestWait() in a test build that
+	// sets storeRequestWaitBuild. Once it passes, the start fails naming the wait. A signal needs
+	// no context here: this process installs no handler for SIGTERM or SIGINT until
+	// signal.NotifyContext makes stopping below, so until then the signal's default action ends the
+	// process at once, wherever the start is. Making stopping here instead would change that for
+	// the whole start, the NATS connect and the cache warm-ups included, into an ordered shutdown of
+	// a start not yet serving.
 	starting := context.Background()
 	// The spent-proof bucket, before anything of /v1 can be served. Every listener opens it,
 	// whether or not it takes broker tokens, so an edge listener, whose grant creates no bucket,

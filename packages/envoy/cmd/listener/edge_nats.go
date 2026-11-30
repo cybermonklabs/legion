@@ -46,7 +46,9 @@ import (
 // at fewer copies than ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server
 // refused; no keeper raises a bucket after. In a test build that set publishAckWaitBuild, the
 // client, on either branch, waits that build's wait for each stored publish's acknowledgement
-// (publishAckWaitOptions); in every other build it waits the bus's own bound.
+// (publishAckWaitOptions); in every other build it waits the bus's own bound. In one that set
+// storeRequestWaitBuild, it takes that build's wait as its JetStream request wait and its start's
+// hang guard (natsStart.options); in every other, the bus's 10 s and 36 s.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
 	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), publishAckWaitOptions(), start.options())...)

@@ -67,6 +67,8 @@ type connectOpts struct {
 	// one.
 	logger          *slog.Logger
 	keeperStepGuard time.Duration
+	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard.
+	startGuard time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
 	// default), and startCheck WithStartCheck's check.
@@ -739,9 +741,13 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
-	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for
-	// startHangGuard (keepPass). It is set before the keeper starts and never changed.
+	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
+	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
+	// never changed.
 	keeperStepGuard time.Duration
+	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
+	// through ownStartGuard. It is set before the client connects and never changed.
+	startGuard time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
@@ -999,6 +1005,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
+		startGuard:                  opts.startGuard,
 		keepClock:                   opts.keepClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1159,10 +1166,11 @@ const streamSubjectsRead = 10 * time.Second
 // and keeps the subjects it carries afterwards. defaultsAnUnsetCap is what the connected server
 // is, read from the version it answers (serverDefaultsAnUnsetCap): whether a deployed stream with
 // no consumer cap is one the server caps at a default of its own. ctx ends the ensure's waits on
-// the server, which the start's hang guard bounds too (ensureStreamWithConfig); the guard and the
-// limits of the ensure's reads run on the client's clock (WithClock, withWaitClock).
+// the server, which the start's hang guard bounds too (ensureStreamWithConfig); the guard is the
+// client's (WithStartHangGuard, ownStartGuard), and it and the limits of the ensure's reads run on
+// the client's clock (WithClock), each carried by ctx (withStartGuard, withWaitClock).
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
-	subjects, err := ensureStreamWithConfig(withWaitClock(ctx, c.ownClock()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -1389,6 +1397,16 @@ func (c *Client) jetStreamWait() time.Duration {
 		return RequestTimeout
 	}
 	return cmp.Or(c.requestWait, RequestTimeout)
+}
+
+// ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a
+// client that set none or one of zero or less, a zero-value Client, and a nil one (clientOwning's
+// for a connection no client owns).
+func (c *Client) ownStartGuard() time.Duration {
+	if c == nil || c.startGuard <= 0 {
+		return startHangGuard
+	}
+	return c.startGuard
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
