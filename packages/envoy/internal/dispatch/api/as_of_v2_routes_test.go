@@ -1130,3 +1130,105 @@ func TestAV2ListAtACutTakesNoKeptAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestAV2SessionAnswersAtACutBeforeTheOutboxSettledIsRefused reads GET
+// /api/v2/agents/{session_id}/answers of a session an issue is routed to, in the world
+// TestSessionAnswersAtACutRequiresPublicationByTheCut writes: a comment the outbox settled to the
+// session's topic before the cut, and one written before the cut that the outbox settled after it,
+// recording the topic on the comment's event with a published_at after the cut. At the cut an
+// event in the window names the session's topic and the outbox had not settled it, so the records
+// at the cut give neither the page's items nor its total, which /api/v1 leaves out and a list
+// always holds. So the /api/v2 read with the default window, and with a from at the later
+// comment's time, answers 400 AS_OF_NOT_SERVED naming as_of and no cut, and so does the read of a
+// read-only token cut at the cut, where GET /api/v1/agents/{session_id}/answers at the same cut
+// answers 200 with both members named absent. A from just after the later comment keeps neither
+// event in the window and answers an empty page at the cut. At the cut of the settlement the read
+// answers 200 naming that cut, with both comments, newest first, and nothing left out.
+func TestAV2SessionAnswersAtACutBeforeTheOutboxSettledIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newAsOfRig(t)
+	issue := createInteractionIssue(t, rig.handler, "ANV", "Publication at a cut on /api/v2", "The issue's spec.")
+	f := &answersFixture{handler: rig.handler, database: rig.database, issue: issue.Key}
+	f.route(t, "session:"+answersSession)
+	settled := f.comment(t, map[string]any{"body": "Delivered before the cut."}, "alice")
+	f.publishOutbox(t)
+	late := f.comment(t, map[string]any{"body": "Written before the cut, delivered after."}, "alice")
+	rig.settle(t)
+	cut := rig.cut(t)
+	f.publishOutbox(t)
+	var created time.Time
+	var published *time.Time
+	var topics []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select created_at, published_at, published_destinations from events
+		where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
+	`, issue.Key, late).Scan(&created, &published, &topics); err != nil {
+		t.Fatalf("read the later comment's event: %v", err)
+	}
+	topic := contracts.LegacyAgentSubject(answersSession)
+	if created.After(cut.Time()) || published == nil || !published.After(cut.Time()) || !slices.Contains(topics, topic) {
+		t.Fatalf("the later comment's event was written %s and published %v to %v, want one written before the cut %s and published to %s after it",
+			created, published, topics, cut, topic)
+	}
+
+	callers := rig.callers(t)
+	token := rig.cutCaller(t, cut)
+	held := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.login == token.login })
+	if held < 0 {
+		t.Fatalf("no caller of the harness names %s, the person the cut token names", token.login)
+	}
+	reference := callers[held]
+	target := "/api/v2/agents/" + answersSession + "/answers"
+	from := func(at time.Time) string {
+		return target + "?" + url.Values{"from": {at.Format(time.RFC3339Nano)}}.Encode()
+	}
+	for _, sent := range []struct {
+		name   string
+		caller asOfReader
+		target string
+	}{
+		{"the default window as of the cut", reference, withAsOf(t, target, cut)},
+		{"a from at the later comment as of the cut", reference, withAsOf(t, from(created), cut)},
+		{"the default window under the cut token", token, target},
+	} {
+		answer := rig.read(t, sent.caller, sent.target, false)
+		var refusal refusalAnswer
+		_ = json.Unmarshal(answer.body, &refusal)
+		if answer.status != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, asOfParameter+": ") ||
+			answer.header.Get(contracts.DispatchAsOfHeader) != "" {
+			t.Errorf("%s (GET %s) answered %d %s naming the cut %q, want 400 %s naming as_of and no cut: the records at the cut give neither the items nor the total",
+				sent.name, sent.target, answer.status, abbreviateAnswer(answer.body), answer.header.Get(contracts.DispatchAsOfHeader), contracts.DispatchAsOfNotServed)
+		}
+	}
+	v1 := rig.read(t, reference, withAsOf(t, "/api/v1/agents/"+answersSession+"/answers", cut), false)
+	if absent := v1.header.Get(contracts.DispatchAsOfAbsentHeader); v1.status != http.StatusOK || absent != "/items,/total" {
+		t.Fatalf("GET /api/v1/agents/%s/answers as of the cut answered %d %s with %s %q, want 200 leaving out /items and /total: the cut does not hold the world this test reads",
+			answersSession, v1.status, abbreviateAnswer(v1.body), contracts.DispatchAsOfAbsentHeader, absent)
+	}
+
+	page := func(t *testing.T, what string, answer asOfAnswer, at asof.Cut, want ...string) {
+		t.Helper()
+		var listed struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal(answer.body, &listed); err != nil || answer.status != http.StatusOK {
+			t.Fatalf("%s answered %d %s (%v), want 200 with a page", what, answer.status, abbreviateAnswer(answer.body), err)
+		}
+		ids := []string{}
+		for _, item := range listed.Items {
+			ids = append(ids, item.ID)
+		}
+		if named, absent := answer.header.Get(contracts.DispatchAsOfHeader), answer.header.Get(contracts.DispatchAsOfAbsentHeader); named != at.String() || absent != "" ||
+			!slices.Equal(ids, want) || listed.Total != len(want) {
+			t.Errorf("%s answered the items %v (total %d) naming the cut %q and %s %q, want %v naming %s and nothing absent",
+				what, ids, listed.Total, named, contracts.DispatchAsOfAbsentHeader, absent, want, at)
+		}
+	}
+	after := created.Add(time.Microsecond)
+	page(t, "a from just after the later comment as of the cut", rig.read(t, reference, withAsOf(t, from(after), cut), false), cut)
+	settlement := asof.CutAt(*published)
+	page(t, "the default window as of the settlement", rig.read(t, reference, withAsOf(t, target, settlement), false), settlement, late, settled)
+}

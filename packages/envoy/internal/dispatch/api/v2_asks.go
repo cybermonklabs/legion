@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -385,8 +386,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 // completeAsksV2 fills in what every row of rows a read of asks lists carries beyond its read
 // (askV2Rows): its identity event, its backlink count and its part ids (prepareAsksV2), its address
 // and its trees (finishAsksV2), its anchor's block position on the read of one ask (single) alone,
-// and the thread where include asks for it, read with the rows' texts through one reader, so the
-// texts are one query and one store.
+// at no cut, and the thread where include asks for it, read with the rows' texts through one
+// reader, so the texts are one query and one store. At a cut each loader reads what the records at
+// the cut give, and the read names what they do not give once the rows are complete
+// (asksV2AtTheCut).
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []askV2, thread, single bool) error {
 	who := s.requestReader(r)
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
@@ -446,12 +449,14 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 
 // prepareAsksV2 fills in the identity event, the inbound backlink count and the part ids a
 // list of asks batches (loadAskDetails), and the anchor's block position on the read of one ask
-// (single).
+// (single), which a read at a cut does not read: the block's place is the live document's, which
+// the read at the cut leaves out where it can be one (asksV2AtTheCut), as GET /api/v1/asks/{id}
+// at a cut reads no document for it (anchorAtTheCut).
 func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
 	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
 		return err
 	}
-	if single {
+	if _, atCut := asof.CutFrom(ctx); single && !atCut {
 		return s.anchorAsksV2(ctx, rows)
 	}
 	return nil
@@ -530,13 +535,19 @@ func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
-// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
+// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members:
+// at a cut, the ask at its newest state event at or before the cut, its members at the top of the
+// answer and its thread at /thread, each leaving out what the records at the cut do not give
+// (asksV2AtTheCut).
 func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
 	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, askV2Read{markOf: include.markOf})
 	if err != nil {
 		return askV2{}, err
 	}
 	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
+		return askV2{}, err
+	}
+	if err := s.asksV2AtTheCut(ctx, rows, func(int) string { return "" }, true, wantsDisplayTrees(r)); err != nil {
 		return askV2{}, err
 	}
 	return rows[0], nil
@@ -688,16 +699,20 @@ func askSource(source string) (kind, id string, err error) {
 // them and the counts beside it, read in one snapshot; with a source, the question map of that
 // source's document, one row per question block, paged in memory, since one document's questions
 // are few.
+//
+// At a cut it reads the open asks as GET /api/v1/asks/open and the Inbox read them at the cut
+// (the elements a cut refuses are refused before it runs, refuseCutElements): its as_of is the
+// cut, a waiting_on keeps only the asks whose person the records at the cut give, as the Inbox's
+// ?assignee= does (listInbox), and each row leaves out what the records at the cut do not give of
+// it and of its thread (asksV2AtTheCut).
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[askListV2Query](r)
+	cut, atCut := asof.CutFrom(r.Context())
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
 		return
@@ -752,6 +767,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.where(askedOfPersonExpression + " = " + read.argument(login))
 	}
+	// At a cut an ask with no person may rest on a project default that the records at the cut do
+	// not give (askFieldsAtTheCut): its person is unknown, neither the filter's person nor nobody,
+	// so it is in no waiting_on answer, waiting_on=none included, as it is in no ?assignee= answer of
+	// the Inbox at a cut.
+	if atCut && (query.WaitingOn.None || query.WaitingOn.Value != "") {
+		read.where(askedOfPersonExpression + " is not null")
+	}
 	if query.AuthorSession != "" {
 		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
 	}
@@ -766,7 +788,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var rows []askV2
 	var asOf time.Time
 	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+		// At a cut the answer stands at the cut, as GET /api/v1/asks/open's does: its as_of is the
+		// cut.
+		if atCut {
+			asOf = cut.Time()
+		} else if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
 		if questions != nil {
@@ -795,6 +821,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.AsOf = timestampValue(asOf)
 	if questions == nil {
+		if err := s.asksV2AtTheCut(r.Context(), rows, elementsOf("/items"), false, wantsDisplayTrees(r)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		answer.page = newPage(rows, answer.Count, query.pageQuery)
 		WriteJSON(w, http.StatusOK, answer)
 		return
@@ -827,11 +857,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
+// getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread. At a cut
+// it reads them as GET /api/v1/asks/{id} reads them at the cut (readAskV2); an ask made after the
+// cut is 404 ASK_NOT_FOUND.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1066,11 +1095,10 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
-// of them.
+// of them. At a cut it lists the asks GET /api/v1/issues/{key}/asks lists at the cut, an issue made
+// after the cut being 404 ISSUE_NOT_FOUND (requireIssueV2), and each row leaves out what the
+// records at the cut do not give of it and of its thread (asksV2AtTheCut).
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1100,6 +1128,10 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.asksV2AtTheCut(r.Context(), rows, elementsOf("/items"), false, wantsDisplayTrees(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

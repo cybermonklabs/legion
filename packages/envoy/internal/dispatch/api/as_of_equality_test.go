@@ -16,7 +16,7 @@
 // way, and each answer of theirs at the cut is held to dispatch-openapi-v2.json too, each member
 // it leaves out optional there, and to the /api/v1 answer the same caller is given at the same cut
 // by the /api/v1 read it answers for (asOfRead.v1): each member the /api/v2 answer carries from
-// it (asOfRow.carried) is the member the /api/v1 answer gives.
+// it (asOfRow.carriedBy) is the member the /api/v1 answer gives.
 package api
 
 import (
@@ -112,6 +112,9 @@ type asOfWorld struct {
 	// hidden is the comment brokerTestPerson keeps to herself (seedHiddenComment): the world's
 	// search word matches it at the cut, and its node is reserved for her, its author.
 	hidden string
+	// restored is the question answered before the cut whose wording a write with no event gives
+	// back after it (restoreWordingAfterTheCut), so no record gives its wording at the cut.
+	restored string
 }
 
 // asOfWrite sends one write of the world as login, by the test identity's header, and fails the
@@ -255,9 +258,9 @@ func seedAsOfWorld(t *testing.T, handler http.Handler) *asOfWorld {
 	// The asks: a question answered, one left open and snoozed, and an approval request the person
 	// replies to and the session hands back.
 	options := []map[string]string{{"label": "Yes"}, {"label": "No"}}
-	question := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
+	w.restored = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Read the issue first?", "options": options})).ID
-	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.restored+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
 	w.openQuestion = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Which cut do the reads test against?"})).ID
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+w.openQuestion+"/snooze",
@@ -329,6 +332,24 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
 	}); err != nil {
 		t.Fatalf("reserve the comment %s for its author, %s: %v", w.hidden, brokerTestPerson, err)
+	}
+}
+
+// restoreWordingAfterTheCut writes, after the cut, the answered question's row
+// (asOfWorld.restored) as the restore of a decided ask's wording writes one (docs'
+// decidedWordingRestore): its wording changed, and no event appended, so the present row's
+// wording is not that of the ask's newest state event at the cut and no record dates the change
+// (asof.AsksWordingUnknownStatement). No route of this release rewrites a decided ask's wording,
+// so the test writes the row itself, as seedHiddenComment writes the graph store. It changes
+// whether the ask takes several options and its urgency, which no trigger on asks reads, so no
+// other table moves with it.
+func (w *asOfWorld) restoreWordingAfterTheCut(t *testing.T, database *store.Store) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `update asks
+		set multiple = not multiple, urgency = case when urgency = 'high' then 'low' else 'high' end
+		where id = $1 and state = 'answered'`, w.restored)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give the answered question %s a wording no event records: %s %v", w.restored, tag, err)
 	}
 }
 
@@ -405,13 +426,16 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 // query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which must
 // show that comment to its author and hide it from asOfOtherPerson (hiddenShown); and, on a row of
 // a /api/v2 route, v1, the target of the /api/v1 read it answers for, whose answer at the same
-// cut each member the row carries (asOfRow.carried) is held to.
+// cut each member the read carries (asOfRow.carriedBy) is held to. carried, where it is set, is
+// the members the read carries in place of its row's: a /api/v2 route that answers for two
+// /api/v1 reads of two shapes carries each one's members from its own answer.
 type asOfRead struct {
 	target  string
 	removed bool
 	missing bool
 	hidden  bool
 	v1      string
+	carried map[string]string
 }
 
 // asOfRow is one route of kind answers and the reads the harness makes of it. window, where it
@@ -426,6 +450,15 @@ type asOfRow struct {
 	reads   func(w *asOfWorld) []asOfRead
 	window  func(cut asof.Cut, then, asOf any) []string
 	carried map[string]string
+}
+
+// carriedBy is the members read, a read of the row, carries from the answer of its /api/v1 read:
+// the read's own where it sets them, else the row's.
+func (row asOfRow) carriedBy(read asOfRead) map[string]string {
+	if read.carried != nil {
+		return read.carried
+	}
+	return row.carried
 }
 
 // asOfOne is a row's one read of target.
@@ -465,6 +498,54 @@ func asOfCarriedPost(kind string) map[string]string {
 	return map[string]string{"": "/" + kind, "/replies": "/replies"}
 }
 
+// asOfAskMembers are the members of an ask that a /api/v2 row of asks carries from an ask row of
+// the /api/v1 read it answers for: the ask's own members as both versions shape it (shapedAsk),
+// which a /api/v2 row holds beside the members only it holds (its ref, its issue and document,
+// its priority and the one its issue resolves to, and what include= adds).
+var asOfAskMembers = []string{
+	"id", "issue_key", "artifact_id", "block_id", "anchor_artifact", "block_artifact", "author", "kind",
+	"question", "question_tree", "options", "multiple", "urgency", "anchor", "anchor_block", "anchor_block_error",
+	"state", "answer", "resolution", "opened_event_id", "created_at", "referenced_by_count", "revision", "edited_at",
+	"approval", "approval_artifact", "asked_of", "asked_of_by", "asked_of_at", "waiting_on", "waiting_on_person",
+}
+
+// asOfCarriedAsks is the members a /api/v2 read of asks carries from its /api/v1 read: of each ask
+// at v2 in the /api/v2 answer, its own members (asOfAskMembers) and more, the members both rows
+// hold beside them, each from the ask at v1 in the /api/v1 answer.
+func asOfCarriedAsks(v2, v1 string, more ...string) map[string]string {
+	carried := map[string]string{}
+	for _, member := range slices.Concat(asOfAskMembers, more) {
+		carried[v2+"/"+member] = v1 + "/" + member
+	}
+	return carried
+}
+
+// asOfCarriedAskThread is what GET /api/v2/asks/{id}?include=thread carries from GET
+// /api/v1/asks/{id}: the ask's own members, at the top of the /api/v2 answer and under ask in the
+// /api/v1 one, and its thread's, under thread in the /api/v2 answer and at the top of the /api/v1
+// one.
+var asOfCarriedAskThread = func() map[string]string {
+	carried := asOfCarriedAsks("", "/ask")
+	for _, member := range []string{"replies", "edits", "answers", "followers", "claimant", "route", "route_status", "route_holder", "route_status_reason"} {
+		carried["/thread/"+member] = "/" + member
+	}
+	return carried
+}()
+
+// asOfCarriedOpenAsks is what GET /api/v2/asks carries from GET /api/v1/asks/open: its as_of and
+// its counts, and of each ask the members an open ask holds as a /api/v2 row holds them. Its ref
+// is the dashboard's path of the ask, and its age_seconds and human_replied members of its own. Its
+// last_reply writes the time of the reply as PostgreSQL wrote it (+00:00), where a /api/v2 row
+// writes the same time in UTC (Z), so the Inbox's read carries the last reply instead.
+var asOfCarriedOpenAsks = func() map[string]string {
+	carried := map[string]string{"/as_of": "/as_of", "/count": "/count", "/waiting_on_human": "/waiting_on_human", "/waiting_on_agent": "/waiting_on_agent"}
+	for _, member := range []string{"id", "question", "kind", "urgency", "created_at", "priority", "resolved_priority", "priority_from",
+		"waiting_on", "waiting_on_person"} {
+		carried["/items/*/"+member] = "/asks/*/" + member
+	}
+	return carried
+}()
+
 // asOfSearchReads is a search route's three reads: a query the world's text matched at the cut,
 // the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
 // together at the cut, which the read at the cut broadened; and a word only the edited message's
@@ -483,7 +564,9 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 // each /api/v1 route, and then each /api/v2 route whose handler reads at the cut, read beside the
 // /api/v1 read it answers for. A /api/v2 row's reads seed each case a cut leaves a member out of
 // that its answer can hold: a post edited after the cut, whose body is the one the records give,
-// and a post deleted after the cut, which reads as deleted with its body left out and named.
+// a post deleted after the cut, which reads as deleted with its body left out and named, and an
+// ask whose wording a write with no event gave back after the cut (asOfWorld.restored), whose
+// wording is left out and named.
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
 	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
@@ -585,6 +668,34 @@ var asOfEqualityRows = []asOfRow{
 			{target: "/api/v2/artifacts/" + w.notes + "/versions/3", v1: "/api/v1/artifacts/" + w.notes + "/versions/3", missing: true},
 		}
 	}, carried: asOfCarriedWhole},
+	{route: "GET /api/v2/asks", reads: func(*asOfWorld) []asOfRead {
+		return []asOfRead{
+			{target: "/api/v2/asks?waiting_on=me&include=thread", v1: "/api/v1/inbox?assignee=me",
+				carried: asOfCarriedAsks("/items/*", "/*", "priority", "resolved_priority", "priority_from", "last_reply", "thread")},
+			{target: "/api/v2/asks?project=" + asOfProject + "&sort=created_at", v1: "/api/v1/asks/open?project=" + asOfProject,
+				carried: asOfCarriedOpenAsks},
+			{target: "/api/v2/asks?" + url.Values{"author_session": {asOfAgentSession}, "sort": {"created_at"}}.Encode(),
+				v1: "/api/v1/asks/open?" + url.Values{"author_session": {asOfAgentSession}}.Encode(), carried: asOfCarriedOpenAsks},
+		}
+	}, window: openAsksWindow},
+	{route: "GET /api/v2/asks/{id}", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{
+			{"/api/v2/asks/" + w.approval + "?include=thread", "/api/v1/asks/" + w.approval},
+			{"/api/v2/asks/" + w.restored + "?include=thread", "/api/v1/asks/" + w.restored},
+		}
+	}), carried: asOfCarriedAskThread},
+	{route: "GET /api/v2/issues/{key}/asks", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/issues/" + w.parent + "/asks?state=all&include=thread", "/api/v1/issues/" + w.parent + "/asks?state=all&thread=1"}}
+	}), carried: asOfCarriedAsks("/items/*", "/*", "last_reply", "thread")},
+	{route: "GET /api/v2/artifacts/{id}/asks", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/artifacts/" + w.handbook + "/asks?state=all", "/api/v1/artifacts/" + w.handbook + "/asks?state=all"}}
+	}), carried: asOfCarriedAsks("/items/*", "/*")},
+	{route: "GET /api/v2/agents/{session_id}/answers", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{
+			"/api/v2/agents/" + asOfListenerSession + "/answers?" + url.Values{"from": {w.since}}.Encode(),
+			"/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode(),
+		}}
+	}), carried: map[string]string{"/session_id": "/session_id", "/from": "/since", "/items": "/items", "/total": "/total"}},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -792,14 +903,18 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // Each answer of a /api/v2 row at the cut, the as_of read's and the cut token's, is held to the
 // committed /api/v2 document beside that (v2AtTheCutProblems): it holds to the schema the document
 // declares for the route's 200, the document declares each member the answer names absent and
-// requires none of them, and each member the row carries from the /api/v1 read it answers for is
-// the member the same caller's /api/v1 answer at the same cut gives (carriedProblems).
+// requires none of them, and each member the read carries from the /api/v1 read it answers for
+// (asOfRow.carriedBy) is the member the same caller's /api/v1 answer at the same cut gives
+// (carriedProblems).
 //
 // Before the cut, the world gains a comment of alice's that its search word matches and whose
 // node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
 // the callers, bob's (asOfOtherPerson). Each search read whose query matches it (asOfRead.hidden)
 // must show it to alice's caller and not to bob's, at the cut and as of it (hiddenShown), so a
 // search row cannot pass because the comment matched nothing or because no caller had it hidden.
+// After the cut, an answered question's wording is given back with no event, as the restore of a
+// decided ask's wording gives it back (restoreWordingAfterTheCut), so no record gives that ask's
+// wording at the cut, and each read of it leaves the wording out and names it.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -840,6 +955,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	cut := rig.cut(t)
 	time.Sleep(5 * time.Millisecond)
 	world.writeAfterTheCut(t, rig.handler)
+	world.restoreWordingAfterTheCut(t, rig.database)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
 	cutCaller := rig.cutCaller(t, cut)
@@ -1027,7 +1143,7 @@ func v2AtTheCutProblems(t *testing.T, contract *tourContract, row asOfRow, read 
 			}
 		}
 	}
-	return append(problems, carriedProblems(row.carried, read.v1, asOf, v1)...)
+	return append(problems, carriedProblems(row.carriedBy(read), read.v1, asOf, v1)...)
 }
 
 // carriedProblems says how asOf, a /api/v2 answer at the cut, fails to carry each member carried
@@ -1639,9 +1755,10 @@ func frozenPreview(relative []string) bool {
 	return slices.Equal(relative, []string{"payload", "reply_body"}) || slices.Equal(relative, []string{"payload", "reply_block", "text"})
 }
 
-// openAsksWindow holds GET /api/v1/asks/open to its clocks at the cut: its as_of is the cut, and
-// each ask's age_seconds counts from the cut (decision 12). Both are then taken out of both
-// answers, whose reads at the cut counted from their own time.
+// openAsksWindow holds GET /api/v1/asks/open, and GET /api/v2/asks that answers for it, to its
+// clocks at the cut: its as_of is the cut, and each open ask's age_seconds counts from the cut
+// (decision 12). Both are then taken out of both answers, whose reads at the cut counted from their
+// own time.
 func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 	var problems []string
 	root, _ := asOf.(map[string]any)
@@ -1786,9 +1903,9 @@ func abbreviateAnswer(body []byte) string {
 // TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
 // their declarations state (declaredReads), both ways and each once: a route that answers as_of
 // with no row, and a row whose route does not answer as_of, each fail by name. A /api/v2 row is
-// held to the mounted /api/v2 routes (mountedReads): its route must be one of kind answers, and a
-// row of a /api/v2 route carries members from the /api/v1 read it answers for (asOfRow.carried,
-// asOfRead.v1), which a /api/v1 row does not.
+// held to the mounted /api/v2 routes (mountedReads): its route must be one of kind answers, and
+// each read of a /api/v2 route carries members from the /api/v1 read it answers for
+// (asOfRow.carriedBy, asOfRead.v1), which no read of a /api/v1 row does.
 func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 	t.Parallel()
 	rows := map[string]bool{}
@@ -1819,7 +1936,7 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 			if !answers[row.route] {
 				problems = append(problems, row.route+": the harness holds an equality row for it, and its read class's AsOf is "+asOfKindName(declared(row.route).Read.AsOf))
 			}
-			if row.carried != nil {
+			if row.carried != nil || slices.ContainsFunc(row.reads(&asOfWorld{}), func(read asOfRead) bool { return read.carried != nil }) {
 				problems = append(problems, row.route+": its row carries members from a /api/v1 answer, which only a /api/v2 row does")
 			}
 			continue
@@ -1831,12 +1948,12 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		case mounted.Read.AsOf != asOfAnswers:
 			problems = append(problems, row.route+": the harness holds an equality row for it, and the mounted /api/v2 route's AsOf is "+asOfKindName(mounted.Read.AsOf))
 		}
-		if len(row.carried) == 0 {
-			problems = append(problems, row.route+": its row carries no member from the /api/v1 answer its reads answer for")
-		}
 		for _, read := range row.reads(&asOfWorld{}) {
 			if read.v1 == "" {
 				problems = append(problems, row.route+": its read "+read.target+" names no /api/v1 read it answers for")
+			}
+			if len(row.carriedBy(read)) == 0 {
+				problems = append(problems, row.route+": its read "+read.target+" carries no member from the /api/v1 answer it answers for")
 			}
 		}
 	}

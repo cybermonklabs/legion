@@ -58,25 +58,48 @@ func (s *server) threadsAtTheCut(ctx context.Context, threads []*askThread, plac
 	return err
 }
 
-// issueAsksAtTheCut names what an issue's ask list at a cut leaves out: of each row, the fields of
-// askFieldsAtTheCut, and of a row's thread (?thread=1) what threadsAtTheCut names. asks are the
-// rows' asks, in the rows' order; trees is whether the rows carry display trees.
+// askRowsAtTheCut names what a past-time answer leaves out of each of asks, the ask of a row of a
+// list of asks at at(index): the fields of askFieldsAtTheCut, and of the row's thread,
+// threads[index] (nil for a row that carries none), at at(index)/thread, what threadsAtTheCut
+// names. trees is whether the rows carry display trees. It answers askFieldsAtTheCut's ids of the
+// asks whose anchor's block id it left out. The Inbox (inboxAtTheCut), an issue's ask list
+// (issueAsksAtTheCut) and the /api/v2 reads of asks (asksV2AtTheCut) name theirs through it, each
+// at the place its own answer holds its rows. A request at no cut leaves out nothing.
+func (s *server) askRowsAtTheCut(ctx context.Context, asks []model.Ask, threads []*askThread, at func(index int) string, trees bool) (map[string]bool, error) {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return nil, nil
+	}
+	undatedBlocks, err := s.askFieldsAtTheCut(ctx, asks, at, trees)
+	if err != nil {
+		return nil, err
+	}
+	var held []*askThread
+	var places []string
+	for index, thread := range threads {
+		if thread != nil {
+			held, places = append(held, thread), append(places, at(index)+"/thread")
+		}
+	}
+	if err := s.threadsAtTheCut(ctx, held, places, trees); err != nil {
+		return nil, err
+	}
+	return undatedBlocks, nil
+}
+
+// issueAsksAtTheCut names what an issue's ask list at a cut leaves out of its rows, each at its
+// index in the answer (askRowsAtTheCut): of each row, the fields of askFieldsAtTheCut, and of a
+// row's thread (?thread=1) what threadsAtTheCut names. asks are the rows' asks, in the rows'
+// order; trees is whether the rows carry display trees.
 func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows []issueAskRow, trees bool) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
-	at := elementsOf("")
-	if _, err := s.askFieldsAtTheCut(ctx, asks, at, trees); err != nil {
-		return err
-	}
-	var threads []*askThread
-	var places []string
+	threads := make([]*askThread, len(rows))
 	for index := range rows {
-		if rows[index].Thread != nil {
-			threads, places = append(threads, rows[index].Thread), append(places, at(index)+"/thread")
-		}
+		threads[index] = rows[index].Thread
 	}
-	return s.threadsAtTheCut(ctx, threads, places, trees)
+	_, err := s.askRowsAtTheCut(ctx, asks, threads, elementsOf(""), trees)
+	return err
 }
 
 // openAsksAtTheCut names what open asks at a cut leave out of each of asks: the person an ask
@@ -97,26 +120,52 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 }
 
 // inboxAtTheCut names what the inbox at a cut leaves out of each of rows (decision 10): the
-// caller's snooze, which keeps no history, the fields of askFieldsAtTheCut, and of the row's
-// thread what threadsAtTheCut names. trees is whether the rows carry display trees.
+// caller's snooze, which keeps no history, and what askRowsAtTheCut names of each row and of its
+// thread, each row at its index in the answer. trees is whether the rows carry display trees.
 func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
 	asks := make([]model.Ask, len(rows))
 	threads := make([]*askThread, len(rows))
-	places := make([]string, len(rows))
 	at := elementsOf("")
 	for index := range rows {
 		asks[index] = rows[index].Ask
 		leaveOut(ctx, at(index)+"/snoozed_until")
-		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
+		threads[index] = &rows[index].Thread
 	}
-	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
+	_, err := s.askRowsAtTheCut(ctx, asks, threads, at, trees)
+	return err
+}
+
+// asksV2AtTheCut names what a /api/v2 read of asks at a cut leaves out of rows, as completeAsksV2
+// completed them: of each row, at at(index), what the /api/v1 reads leave out of an ask row, and
+// of its thread, where the read carries one (include=thread), what they leave out of a thread
+// (askRowsAtTheCut). The person an ask waits on, the one member GET /api/v1/asks/open leaves out
+// (openAsksAtTheCut), is among what askFieldsAtTheCut leaves out of each row. The read of one ask
+// (single) reads no document for its anchor's block at a cut (prepareAsksV2), as GET
+// /api/v1/asks/{id} reads none, and leaves out the block's place where the anchor names a block or
+// no record gives its block id (anchorAtTheCut). trees is whether the rows carry display trees. A
+// request at no cut leaves out nothing.
+func (s *server) asksV2AtTheCut(ctx context.Context, rows []askV2, at func(index int) string, single, trees bool) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return nil
+	}
+	asks := make([]model.Ask, len(rows))
+	threads := make([]*askThread, len(rows))
+	for index := range rows {
+		asks[index], threads[index] = rows[index].Ask, rows[index].thread
+	}
+	undatedBlocks, err := s.askRowsAtTheCut(ctx, asks, threads, at, trees)
+	if err != nil {
 		return err
 	}
-	_, err := s.askFieldsAtTheCut(ctx, asks, at, trees)
-	return err
+	if single {
+		for index := range rows {
+			anchorAtTheCut(ctx, rows[index].Ask.Anchor, at(index), undatedBlocks[rows[index].ID])
+		}
+	}
+	return nil
 }
 
 // sessionAnswersAtTheCut names what an agent's answers at a cut leave out of each of items, the

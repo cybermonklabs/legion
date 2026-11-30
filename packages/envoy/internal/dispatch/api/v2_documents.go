@@ -608,11 +608,11 @@ type approvalRequestV2 struct {
 type artifactAsksV2Query = issueAsksV2Query
 
 // listArtifactAsksV2 answers GET /api/v2/artifacts/{id}/asks: a project document's asks, oldest
-// first, one page of them, each the row a list of asks answers.
+// first, one page of them, each the row a list of asks answers. At a cut it lists the asks GET
+// /api/v1/artifacts/{id}/asks lists at the cut, the document held as that route holds it at the
+// cut (documentOwnerFromRequest), and each row leaves out what the records at the cut do not give
+// of it (asksV2AtTheCut).
 func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -643,6 +643,10 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.asksV2AtTheCut(r.Context(), rows, elementsOf("/items"), false, wantsDisplayTrees(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

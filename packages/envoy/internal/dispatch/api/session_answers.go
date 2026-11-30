@@ -111,9 +111,9 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no
-// older than sessionAnswersOldest before now and not after now, or sessionAnswersWindow before
-// now. At a cut now is the cut, and a since after it is the caller's to send (atCut).
+// parseSessionAnswersSince reads the window's start: the request's one since, held to the bounds
+// of sessionAnswersStart, or sessionAnswersWindow before now. At a cut now is the cut, and a since
+// after it is the caller's to send (atCut).
 func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {
 	values, present := query["since"]
 	if !present {
@@ -126,28 +126,24 @@ func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time
 	if err != nil {
 		return time.Time{}, errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
 	}
-	if atCut {
-		// At a cut the window counts back from the cut, and a since after the cut answers no items
-		// rather than being refused (listSessionAnswers).
-		since = since.UTC()
-		if since.Before(now.Add(-sessionAnswersOldest)) {
-			return time.Time{}, errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
-		}
-		return since, nil
-	}
-	return sessionAnswersStart("since", since, now)
+	return sessionAnswersStart("since", since, now, atCut)
 }
 
-// sessionAnswersStart holds a window's start to the bounds both versions of the route read at the
-// present: no older than sessionAnswersOldest and not after now. name is the parameter that named
-// it, since /api/v1 and /api/v2 call it since and from. /api/v2's route holds no history, so only
-// /api/v1's reads a start at a cut, which parseSessionAnswersSince bounds itself.
-func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+// sessionAnswersStart holds a window's start to the bounds both versions of the route read: no
+// older than sessionAnswersOldest before now and, at the present, not after now. name is the
+// parameter that named it, since /api/v1 and /api/v2 call it since and from. At a cut (atCut) now
+// is the cut, the window counts back from it, and a start after the cut answers no items rather
+// than being refused (listSessionAnswers, listSessionAnswersV2), so an agent host's own poll under
+// a token that carries a cut is answered.
+func sessionAnswersStart(name string, start, now time.Time, atCut bool) (time.Time, error) {
 	start = start.UTC()
 	if start.Before(now.Add(-sessionAnswersOldest)) {
+		if atCut {
+			return time.Time{}, errorf(apicode.InvalidQuery, "%s must be no more than 7 days before the cut", name)
+		}
 		return time.Time{}, errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
 	}
-	if start.After(now) {
+	if start.After(now) && !atCut {
 		return time.Time{}, errorf(apicode.InvalidQuery, "%s must not be in the future", name)
 	}
 	return start, nil
