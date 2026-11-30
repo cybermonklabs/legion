@@ -1,12 +1,12 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
@@ -117,15 +117,9 @@ test("a row's marked link is one stop of the f key", async () => {
 // draws a marked link as one anchor holding every word, and `joinSplitLinks` skips a reference's
 // anchor, so no portal, and none of the words, is taken off the page.
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, "Core one") : undefined
+  );
   const view = drawComment(MARKED_REFERENCE);
   try {
     const row = await commentRow(view);
@@ -136,7 +130,7 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
       ).toBe("the spec rule")
     );
   } finally {
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     view.unmount();
   }
 });
@@ -144,15 +138,9 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
 // The reference link the painter draws as one anchor is one stop of `f`, and its words keep
 // their mark, so the stop reads as all of them.
 test("a row's marked reference link is one stop of the f key", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, "Core one") : undefined
+  );
   const user = userEvent.setup();
   const view = drawComment(MARKED_REFERENCE);
   try {
@@ -178,7 +166,7 @@ test("a row's marked reference link is one stop of the f key", async () => {
       `\`f\` stopped on ${stops.map((stop) => stop.outerHTML).join(", ")}`
     ).toEqual(["the spec rule"]);
   } finally {
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     view.unmount();
   }
 });

@@ -464,6 +464,22 @@ function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | u
     : undefined;
 }
 
+/** The address a label asks the names read (`referenceNameQuery`) for, or undefined for a party
+ *  (a session, a role or a person), which is named from the page-wide registry and people reads.
+ *  A spec reference (`dispatch://KEY/spec`) is titled by its issue's title (`issueOrDocumentTitle`)
+ *  and is missing when its issue is, while the server's own member for `dispatch://KEY/spec` is
+ *  the spec document, so every issue-titled route asks for `dispatch://KEY`. */
+function nameReadAddress(route: DispatchReferenceRoute): string | undefined {
+  const kind = referenceTargetKind(route);
+  if (kind === "session" || kind === "role" || kind === "person") {
+    return undefined;
+  }
+  if (kind === "issue" && "key" in route) {
+    return `dispatch://${route.key}`;
+  }
+  return buildDispatchReference(route);
+}
+
 /** The reference's target records, each present once its query resolved. `issue` is the issue
  * summary behind an issue or issue-document reference; `artifact` is the document a
  * document/artifact reference names (never the owning issue's primary spec); `markdown` is that
@@ -480,12 +496,12 @@ export interface ReferenceData {
   /** The reading Go made of `markdown`, which a card draws. */
   readonly markdownTree: DisplayTree | undefined;
   /** The ask an ask reference names, whole - its question, options, answer and thread - read
-   *  only for a card (`ReferenceReadOptions.ask` "whole"). */
+   *  only for a card (`ReferenceReadOptions.read` "whole"). */
   readonly ask: AskRead | undefined;
-  /** What the page's names read answers for an ask reference a label draws
-   *  (`ReferenceReadOptions.ask` "name"): its question as stored, cut to the head a name is cut
-   *  from (`ReferenceTargetMember.name`), and whether it is gone. */
-  readonly askName: ReferenceTargetMember | undefined;
+  /** What the page's names read answers for a reference a label draws (`ReferenceReadOptions.read`
+   *  "name"): its title or leading-blocks tree, document kind and latest version, post marks and
+   *  whether it is gone. */
+  readonly nameMember: ReferenceTargetMember | undefined;
   readonly comment: CommentRead | undefined;
   readonly message: MessageRead | undefined;
   readonly block: GraphReferences | undefined;
@@ -529,12 +545,12 @@ export interface ReferenceReadOptions {
   /** Whether to read the named document's text into `markdown`. The Unfurl card and the hover
    *  card show it; an inline link shows only a title and reads none. */
   readonly text: boolean;
-  /** What an ask reference reads (INFRA-6706 R2 and R3). A label - a link, a line of plain
-   *  text, the editor's title - draws the ask's name alone, which the page's names read answers
-   *  in one request with every other label's (`referenceNameQuery`): "name". A card - the hover
-   *  card, an Unfurl card - shows the ask itself, its question whole, and reads it whole
-   *  (`askQuery`, `GET /api/v1/asks/{id}`) at the act that opens it: "whole". */
-  readonly ask: "name" | "whole";
+  /** What a reference reads (INFRA-6706 R2 and R3). A label - a link, a line of plain text, the
+   *  editor's title, the Plan tab's block link - draws the target's name, marks and thumbnail
+   *  alone, which the page's names read answers in one gathered request (`referenceNameQuery`):
+   *  "name". A card - the hover card, an Unfurl card - and `DispatchPicture` read the target's
+   *  own record whole at the act that opens it: "whole". */
+  readonly read: "name" | "whole";
 }
 
 /** Warms every query the hover card will read for route, so a card mounted after the hover
@@ -699,14 +715,44 @@ export function useReferenceData(
   options: ReferenceReadOptions
 ): ReferenceData {
   const route = useWholeRouteRead(given, REFERENCE_READ).route;
+  const nameOnly = options.read === "name";
   const blockReference = blockReferenceOf(route);
   const blockItem = route === undefined ? undefined : itemOfBlock(route);
+  const nameAddress = nameOnly && route !== undefined ? nameReadAddress(route) : undefined;
+  // For a block of a comment or message, a label also asks the names read for the post's own
+  // address in the same gathering (the same request): where the block's member is gone and the
+  // post's member carries `deleted_at`, the block is marked deleted and not missing, as at the
+  // base (INFRA-6706 R3).
+  const blockPostAddress =
+    nameOnly &&
+    route !== undefined &&
+    blockItem !== undefined &&
+    blockItem.kind !== "ask" &&
+    "block" in route
+      ? buildDispatchReference({ ...route, block: undefined })
+      : undefined;
+  const nameRead = useReferenceQuery(
+    nameAddress === undefined ? undefined : { ...referenceNameQuery(nameAddress), ...EVENT_FRESH }
+  );
+  const blockPostRead = useReferenceQuery(
+    blockPostAddress === undefined
+      ? undefined
+      : { ...referenceNameQuery(blockPostAddress), ...EVENT_FRESH }
+  );
+  const nameMember = nameRead?.data?.targets[0];
+  const blockPostMember = blockPostRead?.data?.targets[0];
+  // Under "whole" (cards and DispatchPicture), every kind reads its own record as at the base.
+  // Under "name" (labels), no per-record read is made at all: only the gathered names read above
+  // (and the page-wide registry/people reads below for parties).
+  const wholeRoute = nameOnly ? undefined : route;
   // A block of a comment or message is read from its graph node alone, which carries its text:
   // no issue, document, ask, comment or message read behind it, save the post's own read where
   // the block read answers that the block is gone (below).
-  const record = blockItem !== undefined ? undefined : route;
+  const record = blockItem !== undefined ? undefined : wholeRoute;
   const issueRoute =
-    route === undefined || !("key" in route) || blockReference !== undefined ? undefined : route;
+    wholeRoute === undefined || !("key" in wholeRoute) || blockReference !== undefined
+      ? undefined
+      : wholeRoute;
   // An ask, comment or message under an issue shows only its own record.
   const summaryKey =
     issueRoute === undefined ||
@@ -717,12 +763,12 @@ export function useReferenceData(
       : issueRoute.key;
   // An ask or comment on a project document shows only its own record, and a block its own text.
   const document =
-    route?.kind === "document" && route.item === undefined && blockReference === undefined
-      ? route
+    wholeRoute?.kind === "document" && wholeRoute.item === undefined && blockReference === undefined
+      ? wholeRoute
       : undefined;
-  const agentArtifact = route?.kind === "agent-artifact" ? route : undefined;
+  const agentArtifact = wholeRoute?.kind === "agent-artifact" ? wholeRoute : undefined;
   const block = useReferenceQuery(
-    blockReference === undefined ? undefined : blockQuery(blockReference)
+    nameOnly || blockReference === undefined ? undefined : blockQuery(blockReference)
   );
   // The answer that the block is gone: 404 `NOT_FOUND`, the code of every missing block, whatever
   // took it.
@@ -737,16 +783,20 @@ export function useReferenceData(
   // whose read answers still reads its node alone, and never for a part of an ask, which no
   // delete marks.
   const goneBlockPost =
-    blockGone && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
+    !nameOnly && blockGone && blockItem !== undefined && blockItem.kind !== "ask"
+      ? blockItem
+      : undefined;
   const message =
     record?.kind === "message"
       ? record
-      : goneBlockPost?.kind === "message" && route?.kind === "message"
-        ? route
+      : goneBlockPost?.kind === "message" && wholeRoute?.kind === "message"
+        ? wholeRoute
         : undefined;
   const version =
-    route?.kind === "artifact" || route?.kind === "document" || route?.kind === "agent-artifact"
-      ? route.version
+    wholeRoute?.kind === "artifact" ||
+    wholeRoute?.kind === "document" ||
+    wholeRoute?.kind === "agent-artifact"
+      ? wholeRoute.version
       : undefined;
   const askId =
     record?.kind === "ask"
@@ -784,23 +834,15 @@ export function useReferenceData(
       ? projectDocument?.data
       : agentArtifact !== undefined
         ? sessionArtifact?.data
-        : route?.kind === "artifact"
-          ? artifactAtAddress(issue?.data?.documents, route.slug)
+        : wholeRoute?.kind === "artifact"
+          ? artifactAtAddress(issue?.data?.documents, wholeRoute.slug)
           : undefined;
   const text = useReferenceQuery(
-    options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
+    !nameOnly && options.text && artifact?.kind === "doc"
+      ? artifactTextQuery(artifact.id, version)
+      : undefined
   );
-  // A label names an ask from the page's one names read, which gathers every label's reference
-  // into one request; a card reads the ask whole, at the act that opens it (INFRA-6706).
-  const askName = useReferenceQuery(
-    askId === undefined || record === undefined || options.ask === "whole"
-      ? undefined
-      : { ...referenceNameQuery(buildDispatchReference(record)), ...EVENT_FRESH }
-  );
-  const ask = useReferenceQuery(
-    askId === undefined || options.ask === "name" ? undefined : askQuery(askId)
-  );
-  const askMember = askName?.data?.targets[0];
+  const ask = useReferenceQuery(askId === undefined ? undefined : askQuery(askId));
   const comment = useReferenceQuery(commentId === undefined ? undefined : commentQuery(commentId));
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
   // edit deletes its block would go on showing text its document or item no longer holds. The
@@ -809,7 +851,7 @@ export function useReferenceData(
   // with the pin's `removed` state and keeps its pinned text; any other failure (a dropped
   // connection, a 5xx) leaves the last data shown.
   const blockData = blockGone ? undefined : block?.data;
-  const componentRoute = route?.kind === "component" ? route : undefined;
+  const componentRoute = wholeRoute?.kind === "component" ? wholeRoute : undefined;
   const architecture = useReferenceQuery(
     componentRoute === undefined ? undefined : architectureQuery(componentRoute.project)
   );
@@ -881,8 +923,15 @@ export function useReferenceData(
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
         : messageQueryResult?.data?.message;
-  const blockDeletion =
-    goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post);
+  const blockDeletion = nameOnly
+    ? blockReference === undefined
+      ? null
+      : nameMember?.gone === true
+        ? (postDeletion(blockPostMember) ?? postDeletion(nameMember))
+        : postDeletion(nameMember)
+    : goneBlockPost === undefined
+      ? postDeletion(blockData?.node)
+      : postDeletion(post);
   // A block a delete took with its comment or message is no missing target: the post stands,
   // marked deleted, so the link stays and its card says the post was deleted (deleted-post R3).
   // A gone block of a post is missing only once the post's own read has answered with no delete
@@ -890,6 +939,9 @@ export function useReferenceData(
   const blockMissing =
     answeredNotFound(block?.error) &&
     (goneBlockPost === undefined || (post !== undefined && blockDeletion === null));
+  const nameMissing =
+    nameMember?.gone === true &&
+    (blockPostAddress === undefined || (blockPostMember !== undefined && blockDeletion === null));
   return {
     issue: issue?.data,
     artifact,
@@ -897,7 +949,7 @@ export function useReferenceData(
     markdownTree:
       textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
     ask: ask?.data,
-    askName: askMember,
+    nameMember,
     comment: comment?.data,
     message: messageQueryResult?.data,
     component,
@@ -909,7 +961,7 @@ export function useReferenceData(
       (unlisted && recorded?.data?.known === false) ||
       roleUnknown ||
       blockMissing ||
-      askMember?.gone === true ||
+      nameMissing ||
       [
         issue,
         messageQueryResult,
@@ -922,7 +974,7 @@ export function useReferenceData(
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
-      (route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined),
+      (wholeRoute?.kind === "artifact" && issue?.data !== undefined && artifact === undefined),
     block: blockData,
     blockDeletion,
   };
@@ -1007,7 +1059,6 @@ export function useReferenceTarget(
   const {
     artifact,
     ask,
-    askName,
     block,
     blockDeletion,
     comment,
@@ -1017,11 +1068,13 @@ export function useReferenceTarget(
     markdownTree,
     message,
     missing,
+    nameMember,
     personKnown,
     roleKnown,
     sessionKnown,
     sessionTitle,
   } = useReferenceData(route, options);
+  const standing = nameMember?.gone === false ? nameMember : undefined;
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   let authored: string | undefined;
   let authoredTree: DisplayTree | undefined;
@@ -1030,20 +1083,20 @@ export function useReferenceTarget(
       // A card's ask is read whole; a label's is named by the names read, whose leading blocks
       // of the question hold every word the title draws and whether more follow
       // (`referenceNameQuery`).
-      authored = ask?.ask.question ?? askName?.name;
-      authoredTree = ask === undefined ? askName?.text_tree : ask.ask.question_tree;
+      authored = ask?.ask.question ?? standing?.name;
+      authoredTree = ask === undefined ? standing?.text_tree : ask.ask.question_tree;
       break;
     case "comment":
-      authored = comment?.comment.body;
-      authoredTree = comment?.comment.body_tree;
+      authored = comment?.comment.body ?? standing?.name;
+      authoredTree = comment === undefined ? standing?.text_tree : comment.comment.body_tree;
       break;
     case "block":
-      authored = block === undefined ? undefined : blockText(block.node);
-      authoredTree = block === undefined ? undefined : blockTextTree(block.node);
+      authored = block === undefined ? standing?.name : blockText(block.node);
+      authoredTree = block === undefined ? standing?.text_tree : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.message.body ?? standing?.name;
+      authoredTree = message === undefined ? standing?.text_tree : message.message.body_tree;
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
@@ -1055,9 +1108,14 @@ export function useReferenceTarget(
   // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
   const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
   const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+    kind === "comment"
+      ? (comment?.comment ?? standing)
+      : kind === "message"
+        ? (message?.message ?? standing)
+        : undefined;
   const deleted = kind === "block" ? blockDeletion : postDeletion(post);
-  const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
+  const edited =
+    (kind === "block" ? (block?.node.edited_at ?? standing?.edited_at) : post?.edited_at) ?? null;
 
   let shown: ShownTarget;
   if (kind === "message") {
@@ -1082,15 +1140,18 @@ export function useReferenceTarget(
     // the architecture read answers with Go's reading of it (`prose_tree`), as the component's
     // own page draws it (`ComponentDetails`).
     shown = {
-      title: component?.title,
+      title: component?.title ?? standing?.name,
       description: component?.prose,
       descriptionTree: component?.prose_tree,
       picture: undefined,
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
-    // An ask named by the names read holds the head of its question alone, which no card
-    // draws: only an ask read whole describes itself.
-    const whole = kind !== "ask" || ask !== undefined;
+    // A target named by the names read holds only what a label draws; only a target read whole
+    // describes itself for a card.
+    const whole =
+      (kind === "ask" && ask !== undefined) ||
+      (kind === "comment" && comment !== undefined) ||
+      (kind === "block" && block !== undefined);
     shown = {
       title: headline?.text,
       description: whole && headline?.cut === true ? authored : undefined,
@@ -1120,14 +1181,23 @@ export function useReferenceTarget(
   } else {
     const text = markdown !== undefined && markdown.trim() !== "" ? markdown : undefined;
     const named = route === undefined ? undefined : referencedArtifact(route);
+    const namedIssue = issue ?? (standing === undefined ? undefined : { title: standing.name });
+    const namedDocument =
+      artifact ??
+      (standing === undefined
+        ? undefined
+        : {
+            kind: standing.artifact_kind,
+            latest_version: standing.latest_version,
+            name: standing.name,
+          });
     shown = {
-      title: issueOrDocumentTitle(route, issue, artifact),
+      title: issueOrDocumentTitle(route, namedIssue, namedDocument),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
+      picture: named === undefined ? undefined : picturePath(named, namedDocument),
     };
   }
-  // Only a session can exist with no title of its own: every other target's title says it does.
   return {
     ...shown,
     deleted,
@@ -1189,7 +1259,9 @@ export function useReferenceLabel(
  *  version, since a document or another file is no picture the browser can draw. */
 function picturePath(
   named: ReferencedArtifact,
-  artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
+  artifact:
+    | { readonly kind: string | undefined; readonly latest_version: number | null | undefined }
+    | undefined
 ): string | undefined {
   const version = named.version ?? artifact?.latest_version;
   return artifact?.kind !== "image" || !version

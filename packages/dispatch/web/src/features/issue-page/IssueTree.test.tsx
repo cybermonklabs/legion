@@ -27,6 +27,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
@@ -1284,13 +1285,9 @@ test("f steps through a row's chips, links and then the controls no key presses"
   setViewport(1440);
   const user = userEvent.setup();
   const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-7",
-    project: "CORE",
-    status: "in_progress",
-    title: "Ship the flag",
-  });
+  const summary = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-7" ? issueNameMember(ref, "Ship the flag") : undefined
+  );
   const original = navigator.clipboard;
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const reference = buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" });

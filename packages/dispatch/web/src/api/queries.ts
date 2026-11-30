@@ -171,31 +171,31 @@ export const artifactBlocksQuery = (id: string) =>
     queryFn: () => api.getArtifactBlocks(id),
   });
 
-/** The batches `referenceTargetsQuery` reads `named` in, in its order: each at most
- *  `REFERENCE_TARGETS_MAX` references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters
- *  of query string, written as the client writes it - `ref=<encoded>` for each reference, joined
- *  by `&` - except a batch of one address longer than that budget, which goes alone and passes
- *  it. Every reference is in exactly one batch. */
-function referenceTargetBatches(named: readonly string[]): string[][] {
+/** The batches a names read reads `named` in, in its order: each at most `REFERENCE_TARGETS_MAX`
+ *  references and at most `REFERENCE_TARGETS_MAX_QUERY_CHARS` characters of query string, written
+ *  as the client writes it - `ref=<encoded>` for each reference, joined by `&`, plus `optionChars`
+ *  for any query option such as `leading_blocks=true` - except a batch of one address longer than
+ *  that budget, which goes alone and passes it. Every reference is in exactly one batch. */
+function referenceTargetBatches(named: readonly string[], optionChars = 0): string[][] {
   const batches: string[][] = [];
   let batch: string[] = [];
-  let written = 0;
+  let written = optionChars;
   for (const ref of named) {
     // What this address writes into the query string: `ref=<encoded>`, after the `&` that
-    // separates it from the address before it when the batch already holds one. Only such a
-    // batch can be full, so the check below counts that `&`.
+    // separates it from what is already in the query string.
     const length = new URLSearchParams({ ref }).toString().length;
+    const separator = written > 0 ? 1 : 0;
     const full =
       batch.length === REFERENCE_TARGETS_MAX ||
-      written + 1 + length > REFERENCE_TARGETS_MAX_QUERY_CHARS;
+      written + separator + length > REFERENCE_TARGETS_MAX_QUERY_CHARS;
     // An address longer than the whole budget still goes out, alone: a batch of none names
     // nothing at all, which is what this read is here to avoid.
     if (full && batch.length > 0) {
       batches.push(batch);
       batch = [];
-      written = 0;
+      written = optionChars;
     }
-    written += (batch.length > 0 ? 1 : 0) + length;
+    written += (written > 0 ? 1 : 0) + length;
     batch.push(ref);
   }
   if (batch.length > 0) batches.push(batch);
@@ -236,10 +236,19 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   });
 };
 
-/** How long a names read waits, from the first reference asked of it, for the references a page
- *  draws after it (`referenceNameQuery`): one frame, so the labels a page mounts over the commits
- *  of one draw are named by one request. */
-const NAME_GATHER_MS = 16;
+/** How long a names read waits with no new label asking before it sends (`referenceNameQuery`):
+ *  long enough to gather labels that mount across the data arrivals of one page draw into one
+ *  request (INFRA-6706 R2). */
+export const NAME_GATHER_QUIET_MS = 150;
+
+/** The longest a names read waits from the first label asking before it sends, even while more
+ *  labels keep asking (`referenceNameQuery`). */
+export const NAME_GATHER_CAP_MS = 1_000;
+
+/** Characters `leading_blocks=true` writes into the query string, counted in
+ *  `REFERENCE_TARGETS_MAX_QUERY_CHARS` beside the `&` before the first `ref=` parameter. */
+const LEADING_BLOCKS_OPTION_CHARS = new URLSearchParams({ leading_blocks: "true" }).toString()
+  .length;
 
 /** One query waiting on the names read for its reference. */
 interface NameWait {
@@ -250,29 +259,41 @@ interface NameWait {
 /** The references asked of the next names read, each with the queries waiting on it; undefined
  *  while no read is gathering. */
 let gatheringNames: Map<string, NameWait[]> | undefined;
-/** The timer that sends the gathered names read. */
-let gatheringTimer: ReturnType<typeof setTimeout> | undefined;
+/** The quiet timer that sends the gathered names read once no new label asks. */
+let gatheringQuietTimer: ReturnType<typeof setTimeout> | undefined;
+/** The cap timer that sends the gathered names read at most `NAME_GATHER_CAP_MS` after the first
+ *  label asked. */
+let gatheringCapTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Calls off the names read being gathered, and answers none of the queries waiting on it. The
  *  unit-test preload calls it around each test, since the read outlives the test that started
  *  it: sent inside a later test, after the test that mocked it put the client back, it would
  *  reach the network and fail that later test. */
 export function resetNameGathering(): void {
-  clearTimeout(gatheringTimer);
-  gatheringTimer = undefined;
+  clearTimeout(gatheringQuietTimer);
+  clearTimeout(gatheringCapTimer);
+  gatheringQuietTimer = undefined;
+  gatheringCapTimer = undefined;
   gatheringNames = undefined;
 }
 
 /** Sends one names read for every reference gathered, in as few requests as both bounds of one
- *  request allow (`referenceTargetBatches`), and answers each waiting query the member naming its
- *  own reference. A request that fails fails every query waiting on a reference it named. */
+ *  request allow (`referenceTargetBatches`, counting `leading_blocks=true`), and answers each
+ *  waiting query the member naming its own reference. A missing member fails that label's query;
+ *  a request that fails fails every query waiting on a reference it named. */
 function readGatheredNames(): void {
   const waiting = gatheringNames;
+  clearTimeout(gatheringQuietTimer);
+  clearTimeout(gatheringCapTimer);
+  gatheringQuietTimer = undefined;
+  gatheringCapTimer = undefined;
   gatheringNames = undefined;
-  gatheringTimer = undefined;
   if (waiting === undefined) return;
-  for (const batch of referenceTargetBatches([...waiting.keys()].sort())) {
-    api.getReferenceTargets(batch, { askLeadingBlocks: true }).then(
+  for (const batch of referenceTargetBatches(
+    [...waiting.keys()].sort(),
+    LEADING_BLOCKS_OPTION_CHARS
+  )) {
+    api.getReferenceTargets(batch, { leadingBlocks: true }).then(
       (answer) => {
         const members = new Map((answer.targets ?? []).map((member) => [member.ref, member]));
         for (const reference of batch) {
@@ -296,49 +317,33 @@ function readGatheredNames(): void {
 }
 
 /** The name of one `dispatch://` reference a label draws, read with every other reference asked
- *  within `NAME_GATHER_MS` of the first in one `GET /api/v1/reference-targets` (INFRA-6706 R2):
- *  a page that draws a hundred labels sends one names read for them, not one read of each
- *  target. The read asks for each ask's leading blocks (`ask_leading_blocks`), the tree a label
- *  titles the ask from. Its key is a names read of that one reference (`referenceTargetsQuery`)
- *  with the option written after the addresses, so the event refresh rules that keep every names
- *  read fresh keep it fresh too (`api/event-refresh.ts`'s `referenceNameTargets`, which read the
- *  addresses alone), a refresh of many of them at once is gathered into one request again, and
- *  no read of the same address without the option shares its answer. A label that unmounts
- *  before the read is sent asks nothing of it: TanStack aborts a read whose last observer left,
- *  and its wait leaves the gathering, which is called off once no wait is left. */
+ *  until `NAME_GATHER_QUIET_MS` pass with no new address (capped at `NAME_GATHER_CAP_MS` from
+ *  the first) in one `GET /api/v1/reference-targets?leading_blocks=true` (INFRA-6706 R2): a page
+ *  that draws a hundred labels sends one names read for them, not one read of each target. Its
+ *  key is a names read of that one reference (`referenceTargetsQuery`) with `"leading-blocks"`
+ *  written after the addresses, so a refresh of many labels at once gathers again into one
+ *  request and no read of the same address without the option shares its answer. The query
+ *  function reads no abort signal, so a label that unmounts before or after the read is sent
+ *  leaves its address in the read and its answer lands in the cache for any label that mounts
+ *  again. */
 export const referenceNameQuery = (reference: string) =>
   queryOptions({
-    queryKey: ["reference-targets", [reference], "ask-leading-blocks"],
-    queryFn: ({ signal }): Promise<ReferenceTargetsAnswer> => {
+    queryKey: ["reference-targets", [reference], "leading-blocks"],
+    queryFn: (): Promise<ReferenceTargetsAnswer> => {
       if (gatheringNames === undefined) {
         gatheringNames = new Map();
-        gatheringTimer = setTimeout(readGatheredNames, NAME_GATHER_MS);
+        gatheringCapTimer = setTimeout(readGatheredNames, NAME_GATHER_CAP_MS);
       }
-      const gathering = gatheringNames;
       const { promise, reject, resolve } = Promise.withResolvers<ReferenceTargetsAnswer>();
       const wait: NameWait = { reject, resolve };
-      const waits = gathering.get(reference);
+      const waits = gatheringNames.get(reference);
       if (waits === undefined) {
-        gathering.set(reference, [wait]);
+        gatheringNames.set(reference, [wait]);
       } else {
         waits.push(wait);
       }
-      signal.addEventListener(
-        "abort",
-        () => {
-          // Once the read is sent, its answer is the query's to ignore.
-          if (gatheringNames !== gathering) return;
-          const left = (gathering.get(reference) ?? []).filter((other) => other !== wait);
-          if (left.length > 0) {
-            gathering.set(reference, left);
-          } else {
-            gathering.delete(reference);
-          }
-          if (gathering.size === 0) resetNameGathering();
-          reject(signal.reason);
-        },
-        { once: true }
-      );
+      clearTimeout(gatheringQuietTimer);
+      gatheringQuietTimer = setTimeout(readGatheredNames, NAME_GATHER_QUIET_MS);
       return promise;
     },
   });

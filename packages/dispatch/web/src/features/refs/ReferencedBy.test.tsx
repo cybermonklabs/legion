@@ -3,10 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
+import { referenceNameQuery } from "../../api/queries";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -51,12 +53,8 @@ function blockEdge(
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], {
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Fix the thing",
+  client.setQueryData(referenceNameQuery("dispatch://CORE-1").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-1", "Fix the thing")],
   });
   const view = render(
     <MemoryRouter>

@@ -5,6 +5,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -410,6 +411,9 @@ const blockAskRead: AskRead = {
 };
 
 test("Unfurl cards an issue key written bare, once its issue exists", async () => {
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, coreSummary.title) : undefined
+  );
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
   const view = renderUnfurl("CORE-1");
 
@@ -418,6 +422,7 @@ test("Unfurl cards an issue key written bare, once its issue exists", async () =
     expect(card.getAttribute("href")).toBe("/issues/CORE-1");
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
   } finally {
+    names.mockRestore();
     getIssueSummary.mockRestore();
     view.unmount();
   }
@@ -427,6 +432,9 @@ test("Unfurl cards an issue key written bare, once its issue exists", async () =
 // grammar trims (`trimReference`) belong to the word that holds the reference, so each of
 // these bodies is one reference and cards as it did before the predicate read them.
 test("Unfurl cards a reference that ends in the punctuation the grammar trims", async () => {
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, coreSummary.title) : undefined
+  );
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     specQuestions
@@ -447,6 +455,7 @@ test("Unfurl cards a reference that ends in the punctuation the grammar trims", 
       name: "Which region do we deploy to?",
     });
   } finally {
+    names.mockRestore();
     getAsk.mockRestore();
     getReferenceQuestions.mockRestore();
     getIssueSummary.mockRestore();
@@ -493,6 +502,9 @@ test("Unfurl cards a #id against the document the body's text belongs to", async
 });
 
 test("Unfurl cards every reference of a body that holds several, in order", async () => {
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, coreSummary.title) : undefined
+  );
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
   const view = renderUnfurl("CORE-1 dispatch://CORE-1/ask/ask-1");
@@ -502,6 +514,7 @@ test("Unfurl cards every reference of a body that holds several, in order", asyn
     await within(view.container).findByRole("link", { name: "Which region do we deploy to?" });
     expect(within(view.container).getAllByRole("link")).toHaveLength(2);
   } finally {
+    names.mockRestore();
     getAsk.mockRestore();
     getIssueSummary.mockRestore();
     view.unmount();
@@ -509,16 +522,19 @@ test("Unfurl cards every reference of a body that holds several, in order", asyn
 });
 
 test("Unfurl shows no card for a bare key whose issue does not exist", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
-    new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-9" })
-  );
+  const names = answerReferenceNames(() => undefined, "issue");
+  const getIssueSummary = spyOn(api, "getIssueSummary");
   const view = renderUnfurl("CORE-9");
 
   try {
-    await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-9"));
+    await waitFor(() =>
+      expect(names.mock.calls.flatMap(([refs]) => refs)).toContain("dispatch://CORE-9")
+    );
     await waitFor(() => expect(view.container.querySelector("section")).toBeNull());
     expect(within(view.container).queryAllByRole("link")).toHaveLength(0);
+    expect(getIssueSummary).not.toHaveBeenCalled();
   } finally {
+    names.mockRestore();
     getIssueSummary.mockRestore();
     view.unmount();
   }

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { answerReferenceNames, documentNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { api } from "../../api/client";
@@ -248,14 +249,12 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
     }),
   });
   // The citing comment's excerpt is the head of its body, which the renderer draws, so the
-  // reference in it reads its issue's summary for the document's name.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Fix the thing",
-  });
+  // reference in it reads the page's names read for the document's name.
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1/artifact/diagram-png"
+      ? documentNameMember(ref, "diagram.png", { kind: "image", latestVersion: 1 })
+      : undefined
+  );
 
   try {
     const view = renderDetails(artifact);
@@ -269,7 +268,7 @@ test("ArtifactDetails links each inbound source to the record that cites it", as
     );
     view.unmount();
   } finally {
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     getReferences.mockRestore();
   }
 });

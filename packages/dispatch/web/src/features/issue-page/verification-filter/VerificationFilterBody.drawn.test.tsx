@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../../__tests__/ask-names";
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { api } from "../../../api/client";
@@ -305,9 +306,11 @@ const CORE_2 = {
   title: "Drain the queue",
 } as const;
 
-/** Answers the read of CORE-2's summary (`CORE_2`) until the returned spy is restored. */
+/** Answers the names read of CORE-2 (`CORE_2`) until the returned spy is restored. */
 function readsCore2() {
-  return spyOn(api, "getIssueSummary").mockResolvedValue({ ...CORE_2, documents: [] });
+  return answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-2" ? issueNameMember(ref, CORE_2.title) : undefined
+  );
 }
 
 // How many statements carry a check is drawn as covered, and no count, legend or heading reads

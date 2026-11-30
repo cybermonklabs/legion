@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { answerReferenceNames, documentNameMember } from "../../__tests__/ask-names";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -124,15 +125,12 @@ test("renders the header, the document, versions, and Referenced by for an unlin
     }),
   });
   // The citing comment's excerpt is the head of its body, which the renderer draws, so the
-  // reference in it reads the document's summary for its name.
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 1,
-    name: "design-notes",
-    project: "CORE",
-    slug: "design-notes",
-  });
+  // reference in it reads the page's names read for the document's name.
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE/artifact/design-notes"
+      ? documentNameMember(ref, "design-notes", { kind: "doc", latestVersion: 1 })
+      : undefined
+  );
   const { runtime, view } = renderDocumentPage();
 
   try {
@@ -157,7 +155,7 @@ test("renders the header, the document, versions, and Referenced by for an unlin
     );
   } finally {
     view.unmount();
-    getProjectDocumentSummary.mockRestore();
+    names.mockRestore();
     getArtifactText.mockRestore();
     getArtifactSubscribers.mockRestore();
     getArtifact.mockRestore();

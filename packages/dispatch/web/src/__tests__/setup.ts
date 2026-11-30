@@ -268,9 +268,9 @@ afterEach(resetTimestampTick);
 beforeEach(resetRowReferenceReadings);
 afterEach(resetRowReferenceReadings);
 // So is the names read the labels of a row gather (`api/queries.ts`'s `referenceNameQuery`): it is
-// sent a frame after the first label asks it, so a row that ends inside that frame would leave it
-// to be sent inside the next row, after this row put its mocked client back. It is called off
-// before and after each row, for the reason just above.
+// sent after a quiet window, so a row that ends inside that window would leave it to be sent
+// inside the next row, after this row put its mocked client back. It is called off before and
+// after each row, for the reason just above.
 beforeEach(resetNameGathering);
 afterEach(resetNameGathering);
 

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
+import { answerReferenceNames, blockNameMember, postNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -1721,11 +1722,24 @@ test("a block card marks its post's edit, and a block of a deleted post says the
  *  the block's own read answering 404 `NOT_FOUND` - what a block whose post's delete took it
  *  answers, and what a block id the post never held answers. The post's read decides which. */
 function drawGoneBlock(comment: CommentRead) {
+  const commentRef = `dispatch://CORE-1/comment/${comment.comment.id}`;
+  const blockRef = `${commentRef}#b-b3`;
+  const deletedAt = comment.comment.deleted_at ?? undefined;
+  const deletedBy = comment.comment.deleted_by ?? undefined;
   const getIssue = mockIssues();
   const getComment = spyOn(api, "getComment").mockResolvedValue(comment);
   const getReferences = spyOn(api, "getReferences").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "block gone" })
   );
+  const names = answerReferenceNames((ref) => {
+    if (ref === commentRef) {
+      return postNameMember("comment", ref, comment.comment.body, { deletedAt, deletedBy });
+    }
+    if (ref === blockRef) {
+      return blockNameMember(ref, "", { deletedAt, deletedBy, gone: true });
+    }
+    return undefined;
+  });
   const view = render(
     <Harness>
       <MarkdownBody
@@ -1735,9 +1749,11 @@ function drawGoneBlock(comment: CommentRead) {
   );
   return {
     getComment,
+    names,
     view,
     restore() {
       view.unmount();
+      names.mockRestore();
       getReferences.mockRestore();
       getComment.mockRestore();
       getIssue.mockRestore();
@@ -1760,11 +1776,12 @@ test("a reference to a block of a deleted post keeps its link and its card says 
     })
   );
   try {
-    await waitFor(() => expect(drawn.getComment).toHaveBeenCalledWith(deleted));
+    await waitFor(() => expect(drawn.names).toHaveBeenCalledTimes(1));
     const link = await screen.findByRole("link", { name: "the second step" });
     act(() => {
       link.focus();
     });
+    await waitFor(() => expect(drawn.getComment).toHaveBeenCalledWith(deleted));
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Deleted by alice"));
     expect(screen.getByRole("link", { name: "the second step" })).toBe(link);
     expect(drawn.view.container.querySelector("[data-dispatch-missing]")).toBeNull();

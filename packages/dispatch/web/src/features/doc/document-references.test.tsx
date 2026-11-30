@@ -7,7 +7,13 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { askNameMember } from "../../__tests__/ask-names";
+import {
+  askNameMember,
+  documentNameMember,
+  goneReferenceMember,
+  issueNameMember,
+  postNameMember,
+} from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -41,6 +47,10 @@ answerTextReadsWithTheSeededText();
  */
 beforeEach(() => {
   answerRequests(
+    http.get("/api/v1/reference-targets", ({ request }) => {
+      const refs = new URL(request.url).searchParams.getAll("ref");
+      return Response.json({ targets: refs.map((ref) => goneReferenceMember(ref)) });
+    }),
     http.get("/api/v1/issues/:key/summary", ({ params }) =>
       Response.json({ code: "NOT_FOUND", error: `no issue ${String(params.key)}` }, { status: 404 })
     ),
@@ -117,8 +127,15 @@ const referenced: IssueReferenceSummary = {
  *  the ask a `#id` declares, and the issue whose document the bare reference names. */
 function seededQueryClient(): QueryClient {
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
-  queryClient.setQueryData(["issue-summary", "CORE-2"], referenced);
+  queryClient.setQueryData(referenceNameQuery("dispatch://CORE-1").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-1", summary.title)],
+  });
+  queryClient.setQueryData(referenceNameQuery("dispatch://CORE-2").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-2", referenced.title)],
+  });
+  queryClient.setQueryData(referenceNameQuery(AUTOLINK).queryKey, {
+    targets: [documentNameMember(AUTOLINK, "design.md", { kind: "doc", latestVersion: 2 })],
+  });
   // The question map of this document, under the key the route's read is cached by: the
   // document is the source of its own text (`refs.ScopeOf`).
   queryClient.setQueryData(["references", "questions", "artifact", artifact.id], {
@@ -422,34 +439,24 @@ test("the live editor is told to draw a deleted comment as deleted and an edited
   const deleted = "5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b";
   const edited = "7d2a4e63-9f5c-4b8a-8c3d-4e5f6a7b8c9d";
   const queryClient = seededQueryClient();
-  queryClient.setQueryData(["comment", deleted], {
-    comment: {
-      author: { id: "alice", kind: "user" },
-      body: "",
-      deleted_at: "2026-11-13T12:00:00Z",
-      deleted_by: { id: "alice", kind: "user" },
-      edited_at: null,
-      id: deleted,
-      issue_key: "CORE-1",
-    },
-    replies: [],
-  });
-  queryClient.setQueryData(["issue-message", "CORE-1", edited], {
-    message: {
-      author: { id: "alice", kind: "user" },
-      body: "Shipped it, as corrected.",
-      deleted_at: null,
-      deleted_by: null,
-      edited_at: "2026-11-13T12:00:00Z",
-      id: edited,
-      issue_key: "CORE-1",
-    },
-    replies: [],
-  });
-  const { editors, sync, view } = renderProofDocument({ queryClient });
   const comment = `dispatch://CORE-1/comment/${deleted}`;
   const message = `dispatch://CORE-1/message/${edited}`;
-
+  queryClient.setQueryData(referenceNameQuery(comment).queryKey, {
+    targets: [
+      postNameMember("comment", comment, "", {
+        deletedAt: "2026-11-13T12:00:00Z",
+        deletedBy: { id: "alice", kind: "user" },
+      }),
+    ],
+  });
+  queryClient.setQueryData(referenceNameQuery(message).queryKey, {
+    targets: [
+      postNameMember("message", message, "Shipped it, as corrected.", {
+        editedAt: "2026-11-13T12:00:00Z",
+      }),
+    ],
+  });
+  const { editors, sync, view } = renderProofDocument({ queryClient });
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));

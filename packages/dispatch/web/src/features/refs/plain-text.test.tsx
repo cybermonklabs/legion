@@ -4,11 +4,14 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
+import {
+  answerAskNames,
+  answerReferenceNames,
+  askNameMember,
+  blockNameMember,
+} from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -113,15 +116,6 @@ test("a plain line is drawn once for each change of what it reads, and never for
   }
 });
 
-/** CORE-2, as its summary answers it. */
-const CORE_2: IssueReferenceSummary = {
-  documents: [],
-  key: "CORE-2",
-  project: "CORE",
-  status: "in_progress",
-  title: "Drain the queue",
-};
-
 // The architect's ruling on `publishedAnswer`, by R8: a batched read that answered for a target
 // and sent no words for it - another issue's block - has not answered that the target has no
 // name. A plain line reads the target itself, as the painted link to it does, by the same query,
@@ -129,22 +123,11 @@ const CORE_2: IssueReferenceSummary = {
 test("a plain line and a link name another issue's block the batch answered with no words alike, by one read", async () => {
   const block = "dispatch://CORE-2/spec#b-r1";
   const text = "Keep the queue drained.";
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: {
-      ...graphNodeFields(),
-      block_id: "r1",
-      document: "dispatch://CORE-2/spec",
-      id: "CORE-2/spec#r1",
-      issue_key: "CORE-2",
-      kind: "block",
-      project: "CORE",
-      ref: block,
-      text,
-      text_tree: displayTree(text),
-    },
-  });
-  spies.push(getReferences, spyOn(api, "getIssueSummary").mockResolvedValue(CORE_2));
+  const names = answerReferenceNames((ref) =>
+    ref === block ? blockNameMember(ref, text, { tree: displayTree(text) }) : undefined
+  );
+  const getReferences = spyOn(api, "getReferences");
+  spies.push(names, getReferences);
   const markdown = `See ${block} first`;
   const view = render(
     page(
@@ -161,7 +144,8 @@ test("a plain line and a link name another issue's block the batch answered with
   try {
     await within(view.container).findByRole("link", { name: text });
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(`See ${text} first`));
-    expect(getReferences, "the line and the link read the block twice").toHaveBeenCalledTimes(1);
+    expect(names, "the line and the link read the block twice").toHaveBeenCalledTimes(1);
+    expect(getReferences).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

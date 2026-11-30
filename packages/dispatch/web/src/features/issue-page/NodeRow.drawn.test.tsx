@@ -12,10 +12,16 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
+import {
+  answerReferenceNames,
+  blockNameMember,
+  documentNameMember,
+  issueNameMember,
+} from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
+import { referenceNameQuery } from "../../api/queries";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -968,29 +974,10 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
     }),
     { body: false, published: { ...targetNaming(reads), asked: new Set([block]) } }
   );
-  // The link to the block, which reads the block itself, as every rendered body's does.
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: {
-      ...graphNodeFields(),
-      block_id: "r1",
-      document: "dispatch://CORE-2/spec",
-      id: "CORE-2/spec#r1",
-      issue_key: "CORE-2",
-      kind: "block",
-      project: "CORE",
-      ref: block,
-      text,
-      text_tree: readingOf(text),
-    },
-  });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Drain the queue",
-  });
+  // The link to the block, which reads the page's names read, as every rendered body's does.
+  const names = answerReferenceNames((ref) =>
+    ref === block ? blockNameMember(ref, text, { tree: readingOf(text) }) : undefined
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const body = render(
     <QueryClientProvider client={queryClient}>
@@ -1008,8 +995,7 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
       expect(view.container.querySelector("[data-chip-name]")?.textContent).toBe("Keep it");
     });
   } finally {
-    getReferences.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     body.unmount();
     view.unmount();
   }
@@ -1062,20 +1048,15 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       published: { ...targetNaming(reads), asked: new Set([spec, notes, decisions]) },
     }
   );
-  // The links, which read the issue's summary, as every rendered body's do.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [notesFile, decisionsFile].map((file) => ({
-      id: file.id,
-      kind: "doc",
-      latest_version: 1,
-      name: file.name,
-      primary: false,
-      slug: file.slug,
-    })),
-    key: KEY,
-    project: "CORE",
-    status: "todo",
-    title,
+  // The links, which read the page's names read, as every rendered body's do.
+  const names = answerReferenceNames((ref) => {
+    if (ref === `dispatch://${KEY}`) return issueNameMember(ref, title);
+    if (ref === notes)
+      return documentNameMember(ref, notesFile.name, { kind: "doc", latestVersion: 1 });
+    if (ref === decisions) {
+      return documentNameMember(ref, decisionsFile.name, { kind: "doc", latestVersion: 1 });
+    }
+    return undefined;
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const body = render(
@@ -1103,7 +1084,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       ).toEqual(pageWords);
     });
   } finally {
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     body.unmount();
     view.unmount();
   }
@@ -1160,14 +1141,6 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       }),
     })
   );
-  // The link and a line's own read, which read the other issue's summary.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-9",
-    project: "CORE",
-    status: "todo",
-    title,
-  });
   const page = renderHook(() => useIssueTree(issue), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={reads}>{children}</QueryClientProvider>
@@ -1221,7 +1194,6 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     });
   } finally {
     getReferenceTargets.mockRestore();
-    getIssueSummary.mockRestore();
     for (const view of drawn) view.unmount();
     page.unmount();
   }
@@ -2760,12 +2732,8 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   const drawOptions = (answering: OutlineWriter | undefined, tabStops: boolean) => {
     // The reference names CORE-7, whose summary the cache holds, so it resolves at once.
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData(["issue-summary", "CORE-7"], {
-      documents: [],
-      key: "CORE-7",
-      project: "CORE",
-      status: "in_progress",
-      title: "Draw the header",
+    queryClient.setQueryData(referenceNameQuery("dispatch://CORE-7").queryKey, {
+      targets: [issueNameMember("dispatch://CORE-7", "Draw the header")],
     });
     return render(
       <QueryClientProvider client={queryClient}>

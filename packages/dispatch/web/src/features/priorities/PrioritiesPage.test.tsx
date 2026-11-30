@@ -21,6 +21,7 @@ import {
   useNavigate,
   useNavigationType,
 } from "react-router-dom";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -1327,13 +1328,9 @@ test("the start of a description shows on a closed row, its lines run together i
 // for the clamp to end in '…' (INFRA-2947, R7). The issue's summary is answered here, and the row
 // waits for the name it gives, so no read is left out when the row ends.
 test("a closed row runs a description's paragraphs together, a reference read as its target's name", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Ship the parser",
-  });
+  const summary = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, "Ship the parser") : undefined
+  );
   page(
     body({
       priorities: [

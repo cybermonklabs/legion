@@ -1,11 +1,11 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { snippetSource } from "../../__tests__/display-trees";
-import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -115,7 +115,9 @@ test("a hit inside bold or code text is marked inside the formatting, with no sy
 });
 
 test("a hit inside a dispatch:// reference keeps its highlight on the reference's resolved title", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   // q=CORE-1, as Postgres answers it: `Tracked as dispatch://<b>CORE</b><b>-1</b> since
   // Monday` - ts_headline marks the address's words one by one, so the reference stands in three
   // text nodes. The preview reads it whole, names the issue, and marks the name whole.
@@ -166,12 +168,14 @@ test("a hit inside a dispatch:// reference keeps its highlight on the reference'
     expect(preview().textContent).not.toContain("](");
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("a hit on a stored autolink's key reads as the reference it links to, its title marked whole", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   // q=CORE over the link a document stores for the autolink `<dispatch://CORE-1>`, as Postgres
   // answers it once the cut is widened back to the whole link: `See
   // [dispatch://<b>CORE</b>-1](dispatch://<b>CORE</b>-1) since Monday.` - ts_headline marks the
@@ -199,7 +203,7 @@ test("a hit on a stored autolink's key reads as the reference it links to, its t
     );
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -209,12 +213,9 @@ test("a hit on a stored autolink's key reads as the reference it links to, its t
 // drew them, and the mark among them takes the surface's class as every other mark the paint
 // drew does. The tree is written here, since the fixture holds no such snippet.
 test("a search mark inside a marked link keeps the surface's class", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    ...issue,
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    ],
-  });
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const link = { attrs: { href: "dispatch://CORE-1/spec" }, type: "link" };
   const tree: DisplayTree = {
     content: [
@@ -258,7 +259,7 @@ test("a search mark inside a marked link keeps the surface's class", async () =>
     expect(mark?.className, preview().innerHTML).toBe("hit");
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -267,7 +268,9 @@ test("a hit marks the word the server matched, not the same letters inside other
   // server marks whole lexemes, and the preview draws the marks of the tree and adds none of
   // its own, so `support` and `export` stay plain.
   // The last row's plain `CORE-1` is a reference, so the preview reads that issue's summary.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const hit = stored("a-mark-on-one-word-alone");
   const { preview, view } = renderPreview({
     highlightClassName: "hit",
@@ -280,7 +283,7 @@ test("a hit marks the word the server matched, not the same letters inside other
     expect(marks(preview())).toEqual(["port"]);
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -335,7 +338,9 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
 });
 
 test("a lead is the app's own words: syntax and a reference in it stay literal while the body formats", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   // A session titles itself; its title is the lead of every quote of its messages.
   const lead = "Replying to **Planner** (dispatch://CORE-1) — ";
   const { preview, view } = renderPreview({ lead, lines: 1, markdown: "*body*" });
@@ -346,7 +351,7 @@ test("a lead is the app's own words: syntax and a reference in it stay literal w
     expect(preview().querySelector("[data-dispatch-ref]")).toBeNull();
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 

@@ -4,9 +4,16 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
+import {
+  answerAskNames,
+  answerReferenceNames,
+  askNameMember,
+  documentNameMember,
+  issueNameMember,
+} from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
+import { referenceNameQuery } from "../../api/queries";
 import type { Agent, IssueCollaborators, IssueReferenceSummary, MyReplyRow } from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
@@ -38,10 +45,12 @@ const summary: IssueReferenceSummary = {
   title: "Fix the thing",
 };
 
-/** A query client holding CORE-1's summary, so every reference below resolves at once. */
+/** A query client holding CORE-1's names read, so every reference below resolves at once. */
 function clientWithIssue(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], summary);
+  client.setQueryData(referenceNameQuery("dispatch://CORE-1").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-1", summary.title)],
+  });
   return client;
 }
 
@@ -743,11 +752,7 @@ test("a role keeps its link in its words while Legion's record of the issue cann
 // wrote, bare or as its own link's words, as the painted line reads it - never its short form,
 // which would pass for a name.
 test("an address whose target does not exist projects as the words written", async () => {
-  spies.push(
-    spyOn(api, "getIssueSummary").mockRejectedValue(
-      new ApiError(404, { code: "NOT_FOUND", error: "no issue" })
-    )
-  );
+  spies.push(answerReferenceNames(() => undefined, "issue"));
   const markdown =
     "Tied to dispatch://CORE-404 and [dispatch://CORE-404](dispatch://CORE-404) here.";
   const written = "Tied to dispatch://CORE-404 and dispatch://CORE-404 here.";
@@ -1127,15 +1132,23 @@ function wordsBefore(element: Element, image: Element): string {
 // their marks and no link, and one to a picture draws its thumbnail before them, inside the link.
 test("a link whose words hold a mark is one link with its words and marks", async () => {
   spies.push(
-    spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
-      if (key === "CORE-1") {
-        return documented;
-      }
-      throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
-    })
+    answerReferenceNames((ref) =>
+      ref === "dispatch://CORE-1"
+        ? issueNameMember(ref, documented.title)
+        : ref === "dispatch://CORE-1/artifact/shot-png@v1"
+          ? documentNameMember(ref, "shot.png", { kind: "image", latestVersion: 2 })
+          : undefined
+    )
   );
   const client = clientWithIssue();
-  client.setQueryData(["issue-summary", "CORE-1"], documented);
+  client.setQueryData(referenceNameQuery("dispatch://CORE-1/artifact/shot-png@v1").queryKey, {
+    targets: [
+      documentNameMember("dispatch://CORE-1/artifact/shot-png@v1", "shot.png", {
+        kind: "image",
+        latestVersion: 2,
+      }),
+    ],
+  });
   const marked = [
     { marks: ["STRONG:spec"], plain: ["the ", " rule"], written: "[the **spec** rule]" },
     { marks: ["EM:spec"], plain: ["the ", " rule"], written: "[the *spec* rule]" },

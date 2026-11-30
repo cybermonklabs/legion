@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerReferenceNames, blockNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
@@ -80,11 +81,14 @@ const blocks: ArtifactBlock[] = [
   },
 ];
 
+let restoreNames: (() => void) | undefined;
 function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock[] = blocks) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(artifactBlocks);
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
     references(reference)
   );
+  const names = answerReferenceNames((ref) => blockNameMember(ref, BLOCK_TEXT[ref] ?? ""));
+  restoreNames = () => names.mockRestore();
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -95,13 +99,15 @@ function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getArtifactBlocks, getReferences, view };
+  return { getArtifactBlocks, getReferences, names, view };
 }
 
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+  restoreNames?.();
+  restoreNames = undefined;
 });
 
 test("a plan task shows the requirements it serves and the tasks it needs", async () => {
@@ -153,7 +159,7 @@ test("a task that serves and needs nothing says so", async () => {
 // and no size, which a reader could neither see nor click.
 test("a pointer to a block whose text is empty reads as the reference's short form", async () => {
   const empty = "dispatch://CORE-1/artifact/plan-md#b-t8";
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  const { getArtifactBlocks, getReferences, names, view } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
@@ -179,7 +185,7 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
   await within(task.getByTestId("plan-task-serves")).findByRole("link", {
     name: "Every issue page shows a Plan tab.",
   });
-  expect(getReferences).toHaveBeenCalledWith(empty);
+  expect(names.mock.calls.flatMap(([refs]) => refs)).toContain(empty);
   const needs = within(task.getByTestId("plan-task-needs"));
   expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
 });
@@ -191,7 +197,7 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
   const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  const { getArtifactBlocks, getReferences, names, view } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: comment },
@@ -218,6 +224,8 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
   expect(getReferences).not.toHaveBeenCalledWith(comment);
   expect(getReferences).not.toHaveBeenCalledWith(message);
+  expect(names.mock.calls.flatMap(([refs]) => refs)).not.toContain(comment);
+  expect(names.mock.calls.flatMap(([refs]) => refs)).not.toContain(message);
 });
 
 // A plan is approved by its plan review, never by a person, and the chip beside it says so.

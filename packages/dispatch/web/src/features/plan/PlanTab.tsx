@@ -31,7 +31,7 @@ function BlockLink({ reference }: { reference: string }): ReactNode {
   const route = parseNodeReference(reference);
   const { text } = useReferenceLabel(
     route,
-    useReferenceTarget(route, { ask: "name", text: false })
+    useReferenceTarget(route, { read: "name", text: false })
   );
   return <ReferenceLink label={text} reference={reference} />;
 }

@@ -5,9 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
+import { referenceNameQuery } from "../../api/queries";
 import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -114,7 +116,9 @@ function draw(node: ReactNode) {
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(["issue-summary", "CORE-2"], summary);
+  client.setQueryData(referenceNameQuery("dispatch://CORE-2").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-2", summary.title)],
+  });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

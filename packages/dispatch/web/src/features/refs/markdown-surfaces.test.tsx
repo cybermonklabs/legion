@@ -22,6 +22,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
@@ -246,7 +247,9 @@ afterEach(() => {
 });
 
 test("the agent transcript renders assistant and reasoning text as Markdown", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const messages: KeyedMessage[] = [
     {
       content: [
@@ -279,12 +282,14 @@ test("the agent transcript renders assistant and reasoning text as Markdown", as
     }
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("the agent transcript renders the viewer's turn, another sender's turn and a Dispatch reply as Markdown", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const messages: KeyedMessage[] = [
     {
       content: [{ text: FIXTURE, type: "text" }],
@@ -325,7 +330,7 @@ test("the agent transcript renders the viewer's turn, another sender's turn and 
     }
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -394,7 +399,9 @@ test("a transcript turn keeps single newlines as line breaks and still formats b
 
 test("the reference hover card renders a comment's body and an ask's question formatted", async () => {
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   jest.useFakeTimers();
   const view = render(
     <Providers>
@@ -428,7 +435,7 @@ test("the reference hover card renders a comment's body and an ask's question fo
   } finally {
     view.unmount();
     getComment.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -440,9 +447,11 @@ test("the unfurl card under a bare reference renders the target's text formatted
     comment: { ...comment, body: long, body_tree: displayTree(long) },
     replies: [],
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   // Both spies are restored however the rows below end: the second render would otherwise leave
-  // `api.getComment` and `api.getIssueSummary` stubbed for every later test in this file.
+  // `api.getComment` and `api.getReferenceTargets` stubbed for every later test in this file.
   try {
     const view = render(
       <Providers>
@@ -505,12 +514,14 @@ test("the unfurl card under a bare reference renders the target's text formatted
     }
   } finally {
     getComment.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("a reply quote renders the quoted parent formatted on one line after the app's own prefix", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const view = render(
     <Providers>
       <ReplyQuote author={undefined} excerpt={FIXTURE} to="/issues/CORE-1/messages/message-1" />
@@ -529,12 +540,14 @@ test("a reply quote renders the quoted parent formatted on one line after the ap
     expectOneLine(body);
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("the margin's collapsed thread preview renders the root formatted on one line", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const thread: Thread = {
     anchor: null,
     key: comment.id,
@@ -574,13 +587,15 @@ test("the margin's collapsed thread preview renders the root formatted on one li
     expectOneLine(body);
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("a search hit's snippet renders formatted with the matched words still highlighted", async () => {
   const user = userEvent.setup();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   // The server reads the hit's snippet and marks what it matched; this is its reading of this
   // very body, from the fixture `pmdoc`'s `TestWebDisplayFixture` writes.
   const marked = storedSnippet("surfaces-fixture-marked");
@@ -617,12 +632,14 @@ test("a search hit's snippet renders formatted with the matched words still high
   } finally {
     view.unmount();
     search.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("the broadcasts list shows each broadcast's first line formatted", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const sent: BroadcastSummary = {
     author: { id: "alice", kind: "user" },
     body: FIXTURE,
@@ -650,7 +667,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
     view.unmount();
     listBroadcasts.mockRestore();
     listAgents.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -729,15 +746,15 @@ describe("a Dispatch picture on every surface", () => {
   // (`MarkdownBody.test.tsx`). The test DOM is happy-dom's window (`__tests__/setup.ts`).
   const testWindow = window as unknown as HappyDOMWindow;
   let pageBefore = "about:blank";
-  let getIssueSummary: Mock<typeof api.getIssueSummary>;
+  let names: Mock<typeof api.getReferenceTargets>;
   let whoAmI: Mock<typeof api.whoAmI>;
 
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    // A picture that fell back to its reference resolves it against this issue's summary, which
-    // lists no document, rather than reaching the network.
-    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    // A picture that fell back to its reference resolves it against the page's names read, which
+    // answers gone here rather than reaching the network.
+    names = answerReferenceNames(() => undefined);
     // This page's origin is not the suite's, so the shell's own `/auth/whoami` answer does not
     // resolve against it: the viewer read is answered here at the api client, as it answers
     // signed out - no identity - everywhere else in this suite.
@@ -747,7 +764,7 @@ describe("a Dispatch picture on every surface", () => {
   });
 
   afterEach(() => {
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     whoAmI.mockRestore();
     testWindow.happyDOM.setURL(pageBefore);
   });

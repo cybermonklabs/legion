@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { snippetSource } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -136,7 +137,9 @@ test("a preview's clamp is its own display: no display utility that outranks lin
 // preview and in a full body: every character stays in its source order, the marks land on the
 // words the author marked, and no syntax survives.
 test("right-to-left text keeps its characters in order, its marks on the words marked, and no syntax", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const source = "שלום **עולם**, ראה `kubectl get pods` ו-dispatch://CORE-1. مرحبا *بالعالم*";
   const view = render(
     <Providers>
@@ -163,13 +166,15 @@ test("right-to-left text keeps its characters in order, its marks on the words m
     }
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("a preview inside a link holds no link of its own, and a click on its reference follows the host", async () => {
   const user = userEvent.setup();
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   const view = render(
     <Providers>
       <Routes>
@@ -214,12 +219,14 @@ test("a preview inside a link holds no link of its own, and a click on its refer
     expect(screen.queryByText("Reference page")).not.toBeInTheDocument();
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
 test("search hits mark the runs the server matched, and a reference it matched is marked whole", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
+  );
   // What the server's ts_headline marked for `port CORE-1` over this body, read and marked by
   // the server itself (`pmdoc.DisplaySnippetJSON`, the fixture `TestWebDisplayFixture` writes):
   // `port` as a word - not the `port` in `Report`, `support` or `export` - and the reference.
@@ -248,7 +255,7 @@ test("search hits mark the runs the server matched, and a reference it matched i
     expect(element.textContent).not.toContain("dispatch://");
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 

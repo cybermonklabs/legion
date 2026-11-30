@@ -6,11 +6,17 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
+import {
+  answerAskNames,
+  answerReferenceNames,
+  askNameMember,
+  blockNameMember,
+  documentNameMember,
+  postNameMember,
+} from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import type { IssueReferenceSummary, IssueReferenceSummaryDocument } from "../../api/types";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { MarkdownBody } from "./MarkdownBody";
@@ -225,6 +231,11 @@ describe("Dispatch pictures", () => {
       slug: "notes-md",
     };
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([notes]));
+    const names = answerReferenceNames((ref) =>
+      ref === "dispatch://CORE-1/artifact/notes-md"
+        ? documentNameMember(ref, notes.name, { kind: "doc", latestVersion: 4 })
+        : undefined
+    );
     const view = render(
       withQueries(<MarkdownBody markdown="![notes](dispatch://CORE-1/artifact/notes-md)" />)
     );
@@ -234,6 +245,7 @@ describe("Dispatch pictures", () => {
       expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/notes-md");
       expect(view.container.querySelector("img")).toBeNull();
     } finally {
+      names.mockRestore();
       getIssueSummary.mockRestore();
       view.unmount();
     }
@@ -270,8 +282,10 @@ describe("Dispatch pictures", () => {
   });
 
   test("a plain reference whose thumbnail cannot load drops it and keeps the title", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([picture])
+    const names = answerReferenceNames((ref) =>
+      ref === "dispatch://CORE-1/artifact/shot-png@v99"
+        ? documentNameMember(ref, picture.name, { kind: "image", latestVersion: 2 })
+        : undefined
     );
     // A hand-written or stale reference can pin a version the server does not serve; the
     // thumbnail's load then fails, and the reference reads as its title with no broken glyph.
@@ -294,14 +308,16 @@ describe("Dispatch pictures", () => {
       expect(link.textContent).toBe("shot.png");
       expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/shot-png?v=99");
     } finally {
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });
 
   test("a plain reference to a non-image artifact shows no thumbnail", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
+    const names = answerReferenceNames((ref) =>
+      ref === "dispatch://CORE-1/artifact/notes-pdf"
+        ? documentNameMember(ref, "notes.pdf", { kind: "file", latestVersion: 2 })
+        : undefined
     );
     const view = render(
       withQueries(<MarkdownBody markdown="See dispatch://CORE-1/artifact/notes-pdf" />)
@@ -311,14 +327,16 @@ describe("Dispatch pictures", () => {
       const link = await within(view.container).findByRole("link", { name: "notes.pdf" });
       expect(link.querySelector("img")).toBeNull();
     } finally {
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });
 
   test("a version that is no picture falls back to the reference's title", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
+    const names = answerReferenceNames((ref) =>
+      ref === "dispatch://CORE-1/artifact/notes-pdf@v1"
+        ? documentNameMember(ref, "notes.pdf", { kind: "file", latestVersion: 2 })
+        : undefined
     );
     const view = render(
       withQueries(<MarkdownBody markdown="![notes](dispatch://CORE-1/artifact/notes-pdf@v1)" />)
@@ -332,7 +350,7 @@ describe("Dispatch pictures", () => {
       expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/notes-pdf?v=1");
       expect(within(view.container).queryByRole("img")).not.toBeInTheDocument();
     } finally {
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });
@@ -343,15 +361,11 @@ describe("Dispatch pictures", () => {
   // `dispatch://` source the browser cannot fetch or a dead link.
   test("a long-named picture is drawn and an explicit link to a long-named document opens it", async () => {
     const slug = "a".repeat(2683);
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([{ ...picture, kind: "doc", name: "design.md", slug }])
+    const names = answerReferenceNames((ref) =>
+      ref === `dispatch://CORE-1/artifact/${slug}`
+        ? documentNameMember(ref, "design.md", { kind: "doc", latestVersion: 2 })
+        : undefined
     );
-    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown: "The design.",
-      token: "sha256:design",
-      version: 1,
-      unsettled: false,
-    });
     const view = render(
       withQueries(
         <MarkdownBody
@@ -371,8 +385,7 @@ describe("Dispatch pictures", () => {
       expect(link).toHaveAttribute("href", `/issues/CORE-1/artifacts/${slug}`);
       expect(link).toHaveAttribute("data-dispatch-ref", `dispatch://CORE-1/artifact/${slug}`);
     } finally {
-      getArtifactText.mockRestore();
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });
@@ -383,18 +396,13 @@ describe("Dispatch pictures", () => {
   // same long-named document.
   test("a bare dashboard URL past the bounds stays a plain link; an author's link to it still opens the document", async () => {
     const slug = "a".repeat(2683);
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([
-        { ...picture, kind: "doc", name: "design.md", slug },
-        { ...picture, id: "artifact-plan", kind: "doc", name: "plan.md", slug: "plan-md" },
-      ])
+    const names = answerReferenceNames((ref) =>
+      ref === `dispatch://CORE-1/artifact/${slug}`
+        ? documentNameMember(ref, "design.md", { kind: "doc", latestVersion: 2 })
+        : ref === "dispatch://CORE-1/artifact/plan-md"
+          ? documentNameMember(ref, "plan.md", { kind: "doc", latestVersion: 2 })
+          : undefined
     );
-    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown: "The design.",
-      token: "sha256:design",
-      version: 1,
-      unsettled: false,
-    });
     const page = `https://dispatch.test/issues/CORE-1/artifacts/${slug}`;
     const plan = "https://dispatch.test/issues/CORE-1/artifacts/plan-md";
     const view = render(
@@ -423,8 +431,7 @@ describe("Dispatch pictures", () => {
       expect(bare).toHaveAttribute("href", page);
       expect(bare.getAttribute("data-dispatch-ref")).toBeNull();
     } finally {
-      getArtifactText.mockRestore();
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });
@@ -436,21 +443,16 @@ describe("Dispatch pictures", () => {
   // gave words of its own still opens the long-named document.
   test("a dispatch:// URL left as text past the bounds stays plain; an author's dispatch:// link with its own words still opens", async () => {
     const slug = "a".repeat(2683);
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([
-        { ...picture, kind: "doc", name: "design.md", slug },
-        { ...picture, id: "artifact-plan", kind: "doc", name: "plan.md", slug: "plan-md" },
-      ])
-    );
-    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown: "The design.",
-      token: "sha256:design",
-      version: 1,
-      unsettled: false,
-    });
     const long = `dispatch://CORE-1/artifact/${slug}`;
     const plan = "dispatch://CORE-1/artifact/plan-md";
     const block = `${plan}#b-${"b".repeat(257)}`;
+    const names = answerReferenceNames((ref) =>
+      ref === long
+        ? documentNameMember(ref, "design.md", { kind: "doc", latestVersion: 2 })
+        : ref === plan
+          ? documentNameMember(ref, "plan.md", { kind: "doc", latestVersion: 2 })
+          : undefined
+    );
     const view = render(
       withQueries(
         <MarkdownBody
@@ -483,8 +485,7 @@ describe("Dispatch pictures", () => {
         expect(paragraph.querySelector("[data-dispatch-href],[data-dispatch-ref]")).toBeNull();
       }
     } finally {
-      getArtifactText.mockRestore();
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });
@@ -930,7 +931,7 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
     await waitFor(() => expect(link.textContent).toBe("Ship it?"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
     // The link names the ask from the page's names read, and reads no ask whole.
-    expect(names.mock.calls).toEqual([[[ask], { askLeadingBlocks: true }]]);
+    expect(names.mock.calls).toEqual([[[ask], { leadingBlocks: true }]]);
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     names.mockRestore();
@@ -949,37 +950,14 @@ test("a block reference reads as the headline of its text: the pinned version's,
     ])
   );
   const getIssue = spyOn(api, "getIssue");
-  const node = {
-    ...graphNodeFields(),
-    block_id: "p1",
-    changed_version: 3,
-    document: "dispatch://CORE-1/spec",
-    id: "CORE-1/spec#p1",
-    issue_key: "CORE-1",
-    kind: "block" as const,
-    project: "CORE",
-    ref: "dispatch://CORE-1/spec#b-p1",
-    text: "Ship it on **Monday**.",
-    text_tree: displayTree("Ship it on **Monday**."),
-  };
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
-    Promise.resolve(
-      reference.endsWith("@v2")
-        ? {
-            edges: [],
-            node: {
-              ...node,
-              pin: {
-                ref: reference,
-                state: "changed",
-                text: "Ship it on Friday.",
-                text_tree: displayTree("Ship it on Friday."),
-                version: 2,
-              },
-            },
-          }
-        : { edges: [], node }
-    )
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1/spec#b-p1@v2"
+      ? blockNameMember(ref, "Ship it on Friday.", { tree: displayTree("Ship it on Friday.") })
+      : ref === "dispatch://CORE-1/spec#b-p1"
+        ? blockNameMember(ref, "Ship it on **Monday**.", {
+            tree: displayTree("Ship it on **Monday**."),
+          })
+        : undefined
   );
   const view = render(
     withQueries(
@@ -997,7 +975,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
     expect(pinned).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/spec#b-p1@v2");
     expect(getIssue).not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    names.mockRestore();
     getIssue.mockRestore();
     getIssueSummary.mockRestore();
     view.unmount();
@@ -1013,50 +991,29 @@ test("a block reference reads as the headline of its text: the pinned version's,
 test("a block reference to a deleted post keeps the words its author wrote, and one to an edited post marks it", async () => {
   await warmMarkdownRenderer();
   const comment = "11111111-1111-4111-8111-111111111111";
-  const block = (id: string) => `dispatch://CORE-1/comment/${comment}#b-${id}`;
-  const node = (id: string, fields: Record<string, unknown>) => ({
-    edges: [],
-    node: {
-      ...graphNodeFields(),
-      block_id: id,
-      id: `comment/${comment}#${id}`,
-      issue_key: "CORE-1",
-      kind: "block" as const,
-      parent: { id: comment, kind: "comment", ref: `dispatch://CORE-1/comment/${comment}` },
-      project: "CORE",
-      ref: block(id),
-      ...fields,
-    },
-  });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) => {
-    if (reference === block("b1")) {
-      return Promise.resolve(
-        node("b1", { edited_at: "2026-11-13T12:00:00Z", text: "Keep the export at noon." })
-      );
+  const commentRef = `dispatch://CORE-1/comment/${comment}`;
+  const block = (id: string) => `${commentRef}#b-${id}`;
+  const names = answerReferenceNames((ref) => {
+    if (ref === block("b1")) {
+      return blockNameMember(ref, "Keep the export at noon.", {
+        editedAt: "2026-11-13T12:00:00Z",
+      });
     }
-    if (reference === block("b2")) {
-      return Promise.resolve(
-        node("b2", {
-          deleted_at: "2026-11-13T12:00:00Z",
-          deleted_by: { id: "alice", kind: "user" },
-          text: "",
-        })
-      );
+    if (ref === block("b2")) {
+      return blockNameMember(ref, "", {
+        deletedAt: "2026-11-13T12:00:00Z",
+        deletedBy: { id: "alice", kind: "user" },
+        gone: true,
+      });
     }
-    return Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "block gone" }));
+    if (ref === commentRef) {
+      return postNameMember("comment", ref, "", {
+        deletedAt: "2026-11-13T12:00:00Z",
+        deletedBy: { id: "alice", kind: "user" },
+      });
+    }
+    return blockNameMember(ref, "", { gone: true });
   });
-  const getComment = spyOn(api, "getComment").mockResolvedValue({
-    comment: {
-      author: { id: "alice", kind: "user" },
-      body: "",
-      deleted_at: "2026-11-13T12:00:00Z",
-      deleted_by: { id: "alice", kind: "user" },
-      edited_at: null,
-      id: comment,
-      issue_key: "CORE-1",
-    },
-    replies: [],
-  } as never);
   const view = render(
     withQueries(
       <MarkdownBody markdown={`One ${block("b1")}\n\nTwo ${block("b2")}\n\nThree ${block("b3")}`} />
@@ -1067,13 +1024,13 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
 
   try {
     await waitFor(() => expect(link("b1")).toBe("Keep the export at noon. · edited"));
-    await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
-    expect(getReferences).toHaveBeenCalledWith(block("b2"));
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(1));
+    expect(names.mock.calls[0]?.[0]).toContain(commentRef);
+    expect(names.mock.calls[0]?.[0]).toContain(block("b2"));
     expect(link("b2")).toBe(block("b2"));
     expect(link("b3")).toBe(block("b3"));
   } finally {
-    getComment.mockRestore();
-    getReferences.mockRestore();
+    names.mockRestore();
     view.unmount();
   }
 });
@@ -1124,20 +1081,15 @@ test("a bare email in text renders as a link to its mailto: address", async () =
 
 test("two references in one body each resolve their own inline link and title, reading only what each shows", async () => {
   await warmMarkdownRenderer();
-  const names = answerAskNames((ref) =>
+  const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-1/ask/ask-1"
       ? askNameMember(ref, "Ship it?", displayTree("Ship it?"))
-      : undefined
+      : ref === "dispatch://CORE/artifact/runbook-md"
+        ? documentNameMember(ref, "Runbook.md", { kind: "doc", latestVersion: 4 })
+        : undefined
   );
   const getAsk = spyOn(api, "getAsk");
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 4,
-    name: "Runbook.md",
-    project: "CORE",
-    slug: "runbook-md",
-  });
+  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary");
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getArtifactText = spyOn(api, "getArtifactText");
@@ -1154,10 +1106,9 @@ test("two references in one body each resolve their own inline link and title, r
     expect(askLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
     expect(within(view.container).getAllByRole("link")).toHaveLength(2);
-    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
-    // An ask link reads its name alone, from the page's names read and not the ask whole, and an
-    // inline document link shows no text, so reads none.
+    // Both links name from the page's one gathered names read and read neither record whole.
     expect(names).toHaveBeenCalledTimes(1);
+    expect(getProjectDocumentSummary).not.toHaveBeenCalled();
     expect(getAsk).not.toHaveBeenCalled();
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
@@ -1216,9 +1167,7 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
     expect(link).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/ask/ask-1");
     // The read is gathered for a frame before it is sent (`referenceNameQuery`).
     await waitFor(() =>
-      expect(names.mock.calls).toEqual([
-        [["dispatch://CORE-1/ask/ask-1"], { askLeadingBlocks: true }],
-      ])
+      expect(names.mock.calls).toEqual([[["dispatch://CORE-1/ask/ask-1"], { leadingBlocks: true }]])
     );
   } finally {
     names.mockRestore();
@@ -1490,8 +1439,10 @@ describe("A long body parsed in the worker", () => {
     // This row's page is at `about:blank`, where the picture's bytes cannot load: it falls back
     // to its reference, which resolves against CORE-1's summary, answered here as the rows above
     // answer it.
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([picture])
+    const names = answerReferenceNames((ref) =>
+      ref === "dispatch://CORE-1/artifact/shot-png@v1"
+        ? documentNameMember(ref, picture.name, { kind: "image", latestVersion: 2 })
+        : undefined
     );
     const markdown = longBody(
       "A picture over a list\n\n![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
@@ -1509,7 +1460,7 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
     } finally {
-      getIssueSummary.mockRestore();
+      names.mockRestore();
       view.unmount();
     }
   });

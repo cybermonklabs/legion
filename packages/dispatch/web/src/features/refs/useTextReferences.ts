@@ -2,10 +2,11 @@ import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import { referenceNameQuery } from "../../api/queries";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import {
-  issueSummaryQuery,
+  EVENT_FRESH,
   questionReferences,
   REFERENCE_READ,
   referencesQuery,
@@ -87,13 +88,19 @@ export function useTextReferences(
   );
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
-  // while the set of issues that exist is unchanged, however often the queries report.
+  // while the set of issues that exist is unchanged, however often the queries report. Each bare
+  // issue key joins the page's one gathered names read (`referenceNameQuery`) instead of reading
+  // the issue's summary on its own (INFRA-6706 R2), and links once its member answers not gone.
   const issues = useQueries({
-    queries: keys.map((key) => ({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false })),
-    combine: (summaries): readonly string[] =>
-      keys.filter((_, index) => summaries[index]?.isSuccess === true),
+    queries: keys.map((key) => ({
+      ...REFERENCE_READ,
+      ...referenceNameQuery(`dispatch://${key}`),
+      ...EVENT_FRESH,
+      retry: false,
+    })),
+    combine: (answers): readonly string[] =>
+      keys.filter((_, index) => answers[index]?.data?.targets[0]?.gone === false),
   });
-
   // Only a text that writes a `#id` asks for the map (`needs.questions`), and only one that
   // names the record its text is can: the route answers for a source, not for a page. The map
   // drawn is the one read of the document that source belongs to (`useQuestionMap`). A `#id`

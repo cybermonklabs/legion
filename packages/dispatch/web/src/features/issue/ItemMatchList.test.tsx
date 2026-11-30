@@ -2,8 +2,10 @@ import { afterEach, beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { issueNameMember } from "../../__tests__/ask-names";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { referenceNameQuery } from "../../api/queries";
 import type { IDCandidate } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ItemMatchList } from "./ItemMatchList";
@@ -21,12 +23,8 @@ afterEach(cleanup);
 // `**Warm** dispatch://CORE-2 first.`.
 test("a match's first line reads its plain-text projection", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-2"], {
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
+  client.setQueryData(referenceNameQuery("dispatch://CORE-2").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-2", "Cut the release")],
   });
   const candidates: IDCandidate[] = [
     {

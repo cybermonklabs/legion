@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { issueNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -29,6 +30,7 @@ import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { referenceNameQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -4168,12 +4170,8 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
   try {
     unmount = (
       await drawHandoffs(near, ["handoff-1"], (queryClient) =>
-        queryClient.setQueryData(["issue-summary", "CORE-2"], {
-          documents: [],
-          key: "CORE-2",
-          project: "CORE",
-          status: "in_progress",
-          title: "Warm the cache",
+        queryClient.setQueryData(referenceNameQuery("dispatch://CORE-2").queryKey, {
+          targets: [issueNameMember("dispatch://CORE-2", "Warm the cache")],
         })
       )
     ).unmount;

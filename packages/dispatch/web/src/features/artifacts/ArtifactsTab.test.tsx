@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -817,15 +818,11 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     truncated: false,
   };
   // The row's name is drawn as its plain-text projection, which reads the bare key in it, CORE-1,
-  // by CORE-1's summary: the read is answered here, and the row waits for the name it gives, so no
+  // from the page's names read: answered here, and the row waits for the name it gives, so no
   // read is left out when the row ends.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Ship the parser",
-  });
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-1" ? issueNameMember(ref, "Ship the parser") : undefined
+  );
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
@@ -844,7 +841,7 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -892,13 +889,9 @@ async function withAddressedRow(
   answer: IssueReferences,
   check: (link: HTMLElement) => void
 ): Promise<void> {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  });
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-2" ? issueNameMember(ref, "Cut the release") : undefined
+  );
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
   try {
     check(
@@ -907,12 +900,12 @@ async function withAddressedRow(
         name: "Decided in CORE-2 Cut the release on Friday.",
       })
     );
-    expect(getIssueSummary).toHaveBeenCalledWith("CORE-2");
+    expect(names.mock.calls.flatMap(([refs]) => refs)).toContain("dispatch://CORE-2");
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 }
 

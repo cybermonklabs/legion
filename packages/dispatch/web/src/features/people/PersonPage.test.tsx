@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -47,7 +48,9 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     rows: [node],
     total: 1,
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
+  const names = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-9" ? issueNameMember(ref, named.title) : undefined
+  );
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -73,7 +76,7 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     expect(row.querySelector("strong")?.textContent).toBe("CORE-9 Warm the cache");
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
     listPersonNodes.mockRestore();
   }
 });

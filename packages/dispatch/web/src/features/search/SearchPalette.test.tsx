@@ -19,6 +19,7 @@ import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -105,9 +106,14 @@ afterEach(realClock);
  * No test here is about that read, so every key is answered with the issue the row names and no
  * documents.
  */
+let namesRead: Mock<typeof api.getReferenceTargets>;
 let getIssueSummary: Mock<typeof api.getIssueSummary>;
 
 beforeEach(() => {
+  namesRead = answerReferenceNames((ref) => {
+    const match = ref.match(/^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/);
+    return match?.[1] === undefined ? undefined : issueNameMember(ref, `Instrument ${match[1]}`);
+  });
   getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
     Promise.resolve({
       documents: [],
@@ -120,6 +126,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  namesRead.mockRestore();
   getIssueSummary.mockRestore();
 });
 

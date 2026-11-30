@@ -194,7 +194,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     isPages<PersonNodes>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
-  /** Each names read (`referenceTargetsQuery`): every member naming the post or a block of it. */
+  /** Each names read (`referenceTargetsQuery` and `referenceNameQuery`): every member naming the post or a block of it. */
   "reference-targets": (answer, post) =>
     post.names === undefined
       ? undefined

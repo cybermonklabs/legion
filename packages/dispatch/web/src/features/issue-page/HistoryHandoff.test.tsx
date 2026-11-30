@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type IntersectionControl,
@@ -38,7 +39,7 @@ const LISTED: HandoffSummary = {
 
 // The reads a row spies on, each put back after it.
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
-let summaries: Mock<typeof api.getIssueSummary> | undefined;
+let summaries: Mock<typeof api.getReferenceTargets> | undefined;
 beforeEach(() => {
   getHandoff = undefined;
   summaries = undefined;
@@ -355,14 +356,8 @@ describe("a handoff's values are drawn as lists and keys", () => {
   test("H5: each shape of the captured bodies draws every key", async () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
-    // The bodies cite issues by their addresses, which the renderer names by each one's title.
-    summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-      documents: [],
-      key,
-      project: "ACME",
-      status: "in_progress",
-      title: "An issue",
-    }));
+    // The bodies cite issues by their addresses, which the renderer names from the names read.
+    summaries = answerReferenceNames((ref) => issueNameMember(ref, "An issue"));
     for (const captured of capturedBodies) {
       const body: Record<string, unknown> = JSON.parse(captured.body);
       const drawn = await drawBody(body);

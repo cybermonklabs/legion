@@ -4,11 +4,17 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
+import {
+  answerAskNames,
+  answerReferenceNames,
+  askNameMember,
+  issueNameMember,
+  postNameMember,
+} from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import { referenceNameQuery } from "../../api/queries";
-import type { CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
+import type { IssueReferenceSummary } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
@@ -51,11 +57,12 @@ afterEach(() => {
 
 test("an issue reference reads as its key then its title", async () => {
   const queryClient = freshClient();
-  queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
+  queryClient.setQueryData(referenceNameQuery("dispatch://CORE-1").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-1", summary.title)],
+  });
   const view = render(
     withQueries(queryClient, <MarkdownBody markdown="Tied to dispatch://CORE-1 here." />)
   );
-
   try {
     const link = await within(view.container).findByRole("link", { name: "CORE-1 Fix the thing" });
     expect(link.getAttribute("href")).toBe("/issues/CORE-1");
@@ -65,19 +72,14 @@ test("an issue reference reads as its key then its title", async () => {
 });
 
 test("a message reference reads as the headline of its body, as a comment's does", async () => {
-  const message: MessageRead = {
-    message: {
-      author: { id: "planner", kind: "session" },
-      body: "## Shipped it\n\nThe deploy went out at noon.",
-      created_at: "2026-01-01T00:00:00Z",
-      deliveries: [],
-      id: "4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d",
-      in_reply_to: null,
-      issue_key: "CORE-1",
-    },
-    replies: [],
-  } as unknown as MessageRead;
-  spies.push(spyOn(api, "getMessage").mockResolvedValue(message));
+  const ref = "dispatch://CORE-1/message/4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d";
+  spies.push(
+    answerReferenceNames((address) =>
+      address === ref
+        ? postNameMember("message", address, "## Shipped it\n\nThe deploy went out at noon.")
+        : undefined
+    )
+  );
   const view = render(
     withQueries(
       freshClient(),
@@ -106,50 +108,17 @@ const DELETED_COMMENT = "5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b";
 const DELETED_MESSAGE = "6c1f3d52-8e4b-4a7f-9b2c-3d4e5f6a7b8c";
 const EDITED_MESSAGE = "7d2a4e63-9f5c-4b8a-8c3d-4e5f6a7b8c9d";
 const DELETED_AT = "2026-11-13T12:00:00Z";
-
-function messageRead(id: string, fields: Record<string, unknown>): MessageRead {
-  return {
-    message: {
-      author: { id: "planner", kind: "session" },
-      body: "",
-      created_at: "2026-01-01T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [],
-      edited_at: null,
-      id,
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      ...fields,
-    },
-    replies: [],
-  } as unknown as MessageRead;
-}
-
 test("a reference to a deleted comment says it is deleted and never reads as an empty link", async () => {
+  const ref = `dispatch://CORE-1/comment/${DELETED_COMMENT}`;
   spies.push(
-    spyOn(api, "getComment").mockResolvedValue({
-      comment: {
-        anchor: null,
-        ask_id: null,
-        author: { id: "alice", kind: "user" },
-        body: "",
-        created_at: "2026-01-01T00:00:00Z",
-        deleted_at: DELETED_AT,
-        deleted_by: { id: "alice", kind: "user" },
-        deliveries: [],
-        edited_at: null,
-        id: DELETED_COMMENT,
-        issue_key: "CORE-1",
-        reply_to: null,
-        resolved: false,
-        resolved_at: null,
-        resolved_by: null,
-        suggestion: null,
-        turn: null,
-      },
-      replies: [],
-    } as unknown as CommentRead)
+    answerReferenceNames((address) =>
+      address === ref
+        ? postNameMember("comment", address, "", {
+            deletedAt: DELETED_AT,
+            deletedBy: { id: "alice", kind: "user" },
+          })
+        : undefined
+    )
   );
   const view = render(
     withQueries(
@@ -169,12 +138,15 @@ test("a reference to a deleted comment says it is deleted and never reads as an 
 });
 
 test("a reference to a deleted message says it is deleted and never reads as an empty link", async () => {
+  const ref = `dispatch://CORE-1/message/${DELETED_MESSAGE}`;
   spies.push(
-    spyOn(api, "getMessage").mockResolvedValue(
-      messageRead(DELETED_MESSAGE, {
-        deleted_at: DELETED_AT,
-        deleted_by: { id: "alice", kind: "user" },
-      })
+    answerReferenceNames((address) =>
+      address === ref
+        ? postNameMember("message", address, "", {
+            deletedAt: DELETED_AT,
+            deletedBy: { id: "alice", kind: "user" },
+          })
+        : undefined
     )
   );
   const view = render(
@@ -196,13 +168,15 @@ test("a reference to a deleted message says it is deleted and never reads as an 
 
 test("a reference to an edited message marks it as edited, and one to a standing message does not", async () => {
   const standing = "8e3b5f74-af6d-4c9b-9d4e-5f6a7b8c9d0e";
+  const editedRef = `dispatch://CORE-1/message/${EDITED_MESSAGE}`;
+  const standingRef = `dispatch://CORE-1/message/${standing}`;
   spies.push(
-    spyOn(api, "getMessage").mockImplementation((_key: string, id: string) =>
-      Promise.resolve(
-        id === EDITED_MESSAGE
-          ? messageRead(id, { body: "Shipped it, as corrected.", edited_at: DELETED_AT })
-          : messageRead(id, { body: "Shipped it." })
-      )
+    answerReferenceNames((address) =>
+      address === editedRef
+        ? postNameMember("message", address, "Shipped it, as corrected.", { editedAt: DELETED_AT })
+        : address === standingRef
+          ? postNameMember("message", address, "Shipped it.")
+          : undefined
     )
   );
   const view = render(
@@ -268,7 +242,7 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
     expect(getReferences).toHaveBeenCalledWith(prefix);
     // The label names the ask from the page's names read, under the whole id, and reads no
     // ask whole.
-    expect(names.mock.calls).toEqual([[[whole], { askLeadingBlocks: true }]]);
+    expect(names.mock.calls).toEqual([[[whole], { leadingBlocks: true }]]);
     expect(getAsk).not.toHaveBeenCalled();
     // One cache entry per record, under the whole id: nothing is kept under the prefix.
     expect(queryClient.getQueryData(referenceNameQuery(whole).queryKey)).toBeDefined();
@@ -278,17 +252,16 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
   }
 });
 
-/** The issue summary reads a body draws `markdown` with - painted, or as its plain-text
+/** The issue names reads a body draws `markdown` with - painted, or as its plain-text
  *  projection - once its one real key has drawn. */
 async function summaryReads(
   markdown: string,
   projects: readonly string[] | undefined,
   drawn: "painted" | "projected" = "painted"
 ): Promise<string[]> {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key: string) =>
-    key === "CORE-1"
-      ? Promise.resolve(summary)
-      : Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: `no issue ${key}` }))
+  const names = answerReferenceNames(
+    (ref) => (ref === "dispatch://CORE-1" ? issueNameMember(ref, summary.title) : undefined),
+    "issue"
   );
   const queryClient = freshClient();
   if (projects !== undefined) {
@@ -319,10 +292,19 @@ async function summaryReads(
         expect(view.getByTestId("line").textContent).toContain("CORE-1 Fix the thing")
       );
     }
-    return getIssueSummary.mock.calls.map(([key]) => key);
+    return names.mock.calls
+      .flatMap(([refs]) => refs.map((ref) => ref.replace(/^dispatch:\/\//, "")))
+      .sort((a, b) => {
+        const atA = markdown.indexOf(a);
+        const atB = markdown.indexOf(b);
+        return (
+          (atA === -1 ? Number.MAX_SAFE_INTEGER : atA) -
+          (atB === -1 ? Number.MAX_SAFE_INTEGER : atB)
+        );
+      });
   } finally {
     view.unmount();
-    getIssueSummary.mockRestore();
+    names.mockRestore();
   }
 }
 

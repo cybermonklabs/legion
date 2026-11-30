@@ -503,7 +503,7 @@ function documentOwner(route: DispatchReferenceRoute): ReactNode {
 
 function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { artifact, markdown, markdownTree } = useReferenceData(route, {
-    ask: "whole",
+    read: "whole",
     text: true,
   });
   if (artifact === undefined) {
@@ -551,7 +551,7 @@ const BLOCK_HOLDER_LABELS: Record<BlockItemKind, string> = {
  *  (`blockDeletion`): the block read answers 404 and the post's own read carries the mark, and
  *  a node that carried the mark itself would read the same. */
 function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
-  const { block, blockDeletion } = useReferenceData(route, { ask: "whole", text: false });
+  const { block, blockDeletion } = useReferenceData(route, { read: "whole", text: false });
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
   // The post a block of a comment or message is of, whose delete the card says in its place.
@@ -621,7 +621,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
 }
 
 function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
-  const { ask } = useReferenceData(route, { ask: "whole", text: false });
+  const { ask } = useReferenceData(route, { read: "whole", text: false });
   if (ask === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
@@ -646,7 +646,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
 }
 
 function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
-  const { comment } = useReferenceData(route, { ask: "whole", text: false });
+  const { comment } = useReferenceData(route, { read: "whole", text: false });
   if (comment === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
@@ -667,7 +667,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
 }
 
 function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
-  const { message } = useReferenceData(route, { ask: "whole", text: false });
+  const { message } = useReferenceData(route, { read: "whole", text: false });
   if (message === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }

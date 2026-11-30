@@ -6,9 +6,11 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { componentNameMember, issueNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "../../api/types";
+import { referenceNameQuery } from "../../api/queries";
+import type { GraphReferences, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -34,16 +36,6 @@ beforeEach(() => {
 afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
 });
-
-function summaryOf(key: string): IssueReferenceSummary {
-  return {
-    documents: [],
-    key,
-    project: key.slice(0, key.lastIndexOf("-")),
-    status: "in_progress",
-    title: `Title of ${key}`,
-  };
-}
 
 /** A read the server has not answered yet, which is what each title read below is for the
  *  length of a row: never a 404, since a record the server answers does not exist reads as its
@@ -119,22 +111,20 @@ function prefixAnswer(
 function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string): QueryClient {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of row.issues ?? []) {
-    queryClient.setQueryData(["issue-summary", key], summaryOf(key));
+    const address = `dispatch://${key}`;
+    queryClient.setQueryData(referenceNameQuery(address).queryKey, {
+      targets: [issueNameMember(address, `Title of ${key}`)],
+    });
   }
-  // A component reference reads its project's architecture for the component's own title
-  // (`reference-target.ts`), so the cache holds one for every project a row's body names, listing
-  // each component it names: an architecture that lists no such component says the component
-  // does not exist, which draws it as its words with no link.
-  const components = new Map<string, Set<string>>();
+  // A component reference reads the page's names read (`referenceNameQuery`), so the cache holds
+  // each component a row's body names.
   for (const match of row.body.matchAll(
     /dispatch:\/\/([A-Z][A-Z0-9]*)\/component\/([a-z0-9-]+)/gu
   )) {
     const [, project = "", id = ""] = match;
-    components.set(project, (components.get(project) ?? new Set()).add(id));
-  }
-  for (const [project, ids] of components) {
-    queryClient.setQueryData(["architecture", project], {
-      components: [...ids].map((id) => ({ id, prose: "", title: `Component ${id}` })),
+    const address = `dispatch://${project}/component/${id}`;
+    queryClient.setQueryData(referenceNameQuery(address).queryKey, {
+      targets: [componentNameMember(address, `Component ${id}`)],
     });
   }
   if (row.questions !== undefined) {

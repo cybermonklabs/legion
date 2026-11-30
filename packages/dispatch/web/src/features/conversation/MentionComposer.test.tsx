@@ -7,7 +7,13 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
+import {
+  answerReferenceNames,
+  askNameMember,
+  componentNameMember,
+  goneReferenceMember,
+  issueNameMember,
+} from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -20,6 +26,7 @@ import {
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { NAME_GATHER_QUIET_MS } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -226,6 +233,7 @@ let architectureRead: Mock<typeof api.getArchitecture>;
 let searchRead: Mock<typeof api.search>;
 let knownRead: Mock<typeof api.getKnownSessions>;
 let summaryRead: Mock<typeof api.getIssueSummary>;
+let namesRead: Mock<typeof api.getReferenceTargets>;
 // The pills read the draft through the parse (`draftReading`), and a quote is drawn by the lazy
 // Markdown engine, and several rows read them on the fake clock, where the engine's load cannot
 // land. The rows run in random order, so the file loads the engine before its first row,
@@ -242,6 +250,16 @@ beforeEach(() => {
   summaryRead = spyOn(api, "getIssueSummary").mockImplementation((key) =>
     Promise.resolve(summaryOf(key))
   );
+  namesRead = answerReferenceNames((ref) => {
+    const issue = ref.match(/^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/);
+    if (issue?.[1] !== undefined) return issueNameMember(ref, summaryOf(issue[1]).title);
+    const comp = ref.match(/^dispatch:\/\/[A-Z][A-Z0-9]*\/component\/([a-z0-9-]+)$/);
+    if (comp?.[1] !== undefined) {
+      const found = architectureTree().components?.find((c) => c.id === comp[1]);
+      if (found !== undefined) return componentNameMember(ref, found.title);
+    }
+    return undefined;
+  });
 });
 afterEach(() => {
   collaboratorsRead.mockRestore();
@@ -249,8 +267,8 @@ afterEach(() => {
   searchRead.mockRestore();
   knownRead.mockRestore();
   summaryRead.mockRestore();
+  namesRead.mockRestore();
 });
-
 // Whether a typed `/btw` is a command is decided by the parties the shared reader finds in the
 // draft: with nobody named it is the reader's own first word, and with a person named - who is
 // delivered nothing - it is the command it looks like.
@@ -393,8 +411,8 @@ test("a key typed letter by letter reads only the summary of the key the typing 
     await user.click(field);
     await user.keyboard("See CORE-123");
     await settleRefPickerSearch("fake");
-    await tick(20);
-    expect(summaryRead.mock.calls.map(([key]) => key)).toEqual(["CORE-123"]);
+    await tick(NAME_GATHER_QUIET_MS);
+    expect(namesRead.mock.calls.flatMap(([refs]) => refs)).toEqual(["dispatch://CORE-123"]);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([
       { href: "/issues/CORE-123", name: "CORE-123 Warm the cache" },
     ]);
@@ -416,7 +434,7 @@ test("an emptied draft takes its pills with it at once", async () => {
     await user.click(field);
     await user.paste("See CORE-2");
     await settleRefPickerSearch("fake");
-    await tick(20);
+    await tick(NAME_GATHER_QUIET_MS);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([
       { href: "/issues/CORE-2", name: "CORE-2 Warm the cache" },
     ]);
@@ -434,17 +452,20 @@ test("an emptied draft takes its pills with it at once", async () => {
 // pills the stored comment's links are, and a key no issue holds gets none, as it gets no link.
 test("a draft's bare key and #id get the titled pills a reader of the stored text sees", async () => {
   const user = userEvent.setup();
-  summaryRead.mockImplementation((key) =>
-    key === "CORE-9"
-      ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }))
-      : Promise.resolve(summaryOf(key))
-  );
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
     document: "spec-1",
     questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
   });
-  // The page's names read of the ask `#q2` names, which its reference titles itself from.
-  const names = answerAskNames((ref) => askNameMember(ref, "Which way round?"));
+  // The page's names read of the bare keys and the ask `#q2` names, which their labels title from.
+  namesRead.mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => {
+      if (ref === "dispatch://CORE-9") return goneReferenceMember(ref, "issue");
+      if (ref === "dispatch://CORE-1/ask/ask-2") return askNameMember(ref, "Which way round?");
+      const issue = ref.match(/^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/);
+      if (issue?.[1] !== undefined) return issueNameMember(ref, summaryOf(issue[1]).title);
+      return goneReferenceMember(ref);
+    }),
+  }));
   const text = "See CORE-2, CORE-9 and #q2 here.";
   const { view } = renderComposer();
   const stored = render(
@@ -484,7 +505,6 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     view.unmount();
     stored.unmount();
     getReferenceQuestions.mockRestore();
-    names.mockRestore();
   }
 });
 
@@ -506,11 +526,12 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
             questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
           }
   );
-  const names = answerAskNames((ref) => askNameMember(ref, "Which way round?"));
+  namesRead.mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => askNameMember(ref, "Which way round?")),
+  }));
   const { view } = renderComposer({
     replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
   });
-
   try {
     const field = screen.getByLabelText("Comment");
     await user.click(field);
@@ -528,7 +549,6 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
   } finally {
     view.unmount();
     getReferenceQuestions.mockRestore();
-    names.mockRestore();
   }
 });
 

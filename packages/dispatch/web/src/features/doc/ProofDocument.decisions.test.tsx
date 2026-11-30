@@ -3,6 +3,7 @@ import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
+import { issueNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -14,6 +15,7 @@ import {
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
+import { referenceNameQuery } from "../../api/queries";
 import type { Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
@@ -372,12 +374,8 @@ test("the open-decision link reads its question's plain-text projection", async 
   const decision: Ask = { ...blockAsk, question };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["asks", "CORE-1"], [decision]);
-  queryClient.setQueryData(["issue-summary", "CORE-2"], {
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
+  queryClient.setQueryData(referenceNameQuery("dispatch://CORE-2").queryKey, {
+    targets: [issueNameMember("dispatch://CORE-2", "Cut the release")],
   });
   issueAskRows = [{ ...decision, last_reply: null }];
   const { editors, sync, view } = renderProofDocument({ queryClient });

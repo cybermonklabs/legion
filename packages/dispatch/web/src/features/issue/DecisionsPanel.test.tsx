@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -387,13 +388,9 @@ test("an open question and the Change's name read their text's plain-text projec
     ],
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  }));
+  const summary = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-2" ? issueNameMember(ref, "Cut the release") : undefined
+  );
   try {
     renderPanel();
     const open = await screen.findByRole("region", { name: "Open questions" });
@@ -446,13 +443,9 @@ test("a shaped block's link reads its first line as plain words, never by the bl
     open_questions: [],
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  }));
+  const summary = answerReferenceNames((ref) =>
+    ref === "dispatch://CORE-2" ? issueNameMember(ref, "Cut the release") : undefined
+  );
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
@@ -682,16 +675,10 @@ test("a decision's references are read from its own markdown, not from the words
       text: `## Read the keys\n\nIt answers [the earlier ask](dispatch://CORE-1/ask/${askId}), and a \`CORE-9\`-style key names the issue it shaped.`,
     })
   );
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "The ninth issue",
-  }));
-  // The link names the ask from the page's names read, which this row does not answer.
+  // Both the ask link and the bare `CORE-9` key join the page's one gathered names read, which
+  // this row does not answer.
   const names = spyOn(api, "getReferenceTargets").mockRejectedValue(
-    new Error("the ask's name is not read here")
+    new Error("the names read is not answered here")
   );
   try {
     renderPanel();
@@ -705,13 +692,11 @@ test("a decision's references are read from its own markdown, not from the words
     });
     expect(link.getAttribute("data-dispatch-ref")).toBe(`dispatch://CORE-1/ask/${askId}`);
     expect(link.getAttribute("href")).toBe(`/issues/CORE-1/asks/${askId}`);
-    await waitFor(() => expect(summary).toHaveBeenCalledWith("CORE-9"));
-    // The names read is sent a frame after the link mounts, and is refused.
     await waitFor(() => expect(names).toHaveBeenCalledTimes(1));
+    expect(names.mock.calls[0]?.[0]).toContain("dispatch://CORE-9");
   } finally {
     names.mockRestore();
     read.mockRestore();
-    summary.mockRestore();
   }
 });
 
