@@ -14,9 +14,8 @@ import (
 // The requests the store's two calls of 1Password spend of the account's daily limit, which the
 // store spends from its Budget. 1 is the largest cost a List or a GetAll was measured at, by a
 // program of its own reading `op service-account ratelimit` before and after each call against the
-// test vault (dispatch://INFRA-3928/comment/3d9ce6e3-0467-471c-a81b-3d0c06fb337c): a client's
-// later calls counted 0, so the budget holds early, never late. The writer's calls spend from no
-// Budget.
+// test vault: a client's later calls counted 0, so the budget holds early, never late. The
+// writer's calls spend from no Budget.
 const ListRequests = 1
 
 // GetRequests is the requests one Get of n items spends.
