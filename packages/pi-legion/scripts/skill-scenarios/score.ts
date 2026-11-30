@@ -1159,10 +1159,15 @@ const EVAL_EXIT =
 const HOST_SHELL =
   /\b(?:sh|tool\.bash)\s*(?:(`)|\(\s*(?:\{\s*["']?command["']?\s*:\s*)?(?:([rRuUfFbB]{1,2})(?=["']))?("""|'''|"|'|`)?)/g;
 /** Where an eval cell's kernel runs one string as a command line: Bun's `$` template, and the first
- * argument of a Python `subprocess` or `os` call that takes one (`subprocess.run("…", shell=True)`,
- * `os.system("…")`). The captures are HOST_SHELL's. A list call is listCommands'. */
+ * argument of a Python `subprocess` or `os` call that takes one: `subprocess.getoutput`,
+ * `subprocess.getstatusoutput`, `os.system` and `os.popen` always, and RUNS_PROGRAM's functions when
+ * the call may run a shell (runsNoShell). The captures are HOST_SHELL's. A list call is
+ * listCommands'. */
 const KERNEL_SHELL =
   /(?<![\w$])\$(`)|\b(?:subprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|os\.(?:system|popen))\s*\(\s*(?:([rRuUfFbB]{1,2})(?=["']))?("""|'''|"|')/g;
+/** The `subprocess` functions that run a string as one program's path, `dispatch read …` whole,
+ * which names no program, unless the call runs a shell (`shell=True`). */
+const RUNS_PROGRAM = /^subprocess\.(?:run|call|check_call|check_output|Popen)\b/;
 /** Text with the place of each of its characters in the code it was read from, and one more place
  * for its end. */
 interface Placed {
@@ -1206,12 +1211,14 @@ const BEFORE_REGEX = new Set(
  * Every reading of the cell after it takes its hits from this one pass.
  * - Python (`js` false): `#` starts a comment to its line's end. A string opens with `'`, `"` or
  *   three of either, after a prefix of one or two of `rRuUfFbB`. An f-string's `{…}` is code, and its
- *   `{{` and `}}` are its text.
+ *   `{{` and `}}` are its text. A `:` outside every bracket of a `{…}` starts its format spec
+ *   (`{n:#x}`, `{s:'>8}`), which is text to the `}` that closes the `{…}`, but for each `{…}` in it.
  * - JavaScript: `//` starts a comment to its line's end, and `/*` one to `*\/`. A string opens with
  *   `'`, `"` or a backquote, and a template's `${…}` is code. A `/` starts a regular expression at a
- *   line's start, or after an operator, an opening bracket, a comma or a keyword such as `return`;
- *   one runs to its closing `/` outside a class (`[…]`), then its flags, on its line. After a name,
- *   a number, a string, a regular expression or a closing bracket, a `/` is a division.
+ *   line's start, or after an operator, an opening bracket, a comma, a keyword such as `return`, or
+ *   the `)` that closes an `if`, `while` or `for` condition; one runs to its closing `/` outside a
+ *   class (`[…]`), then its flags, on its line. After a name, a number, a string, a regular
+ *   expression or another closing bracket, a `/` is a division.
  * - A `\` takes the character after it into its string or regular expression. A string quoted with
  *   one `'` or `"` ends at its line's end, closed or not; anything else the code does not close
  *   runs to its end.
@@ -1276,11 +1283,18 @@ function lexed(code: string, js: boolean): Lexed {
   // it, whose place it returns.
   const codeFrom = (from: number, hole: boolean): number => {
     let depth = 0;
+    let squares = 0;
+    // For each `(` still open, whether it opens an `if`, `while` or `for` condition.
+    const conditions: boolean[] = [];
     // Whether a `/` here starts a regular expression.
     let regex = true;
+    // The name just read, while only white space follows it.
+    let last: string | undefined;
     let at = from;
     while (at < code.length) {
       const char = code[at] ?? "";
+      const before = last;
+      last = undefined;
       const comment = js ? code.startsWith("//", at) || code.startsWith("/*", at) : char === "#";
       const pattern = js && char === "/" && regex && !comment ? regexEnd(at) : undefined;
       name.lastIndex = at;
@@ -1304,20 +1318,46 @@ function lexed(code: string, js: boolean): Lexed {
           at = quoted(at + word.length, word);
         else at += word.length;
         regex = BEFORE_REGEX.has(word);
+        last = word;
       } else if (/\d/.test(char)) {
         while (/[\w.]/.test(code[at] ?? "")) at++;
         regex = false;
       } else if (char === "}" && hole && depth === 0) {
         return at;
+      } else if (
+        char === ":" &&
+        hole &&
+        !js &&
+        depth === 0 &&
+        squares === 0 &&
+        conditions.length === 0
+      ) {
+        return formatSpec(at + 1);
       } else {
         if (char === "{") depth++;
         else if (char === "}") depth--;
+        else if (char === "[") squares++;
+        else if (char === "]") squares--;
+        else if (char === "(")
+          conditions.push(before === "if" || before === "while" || before === "for");
         at++;
-        if (char === "\n" || !/[\s)\]}]/.test(char)) regex = true;
-        else if (/[)\]}]/.test(char)) regex = false;
+        if (/\s/.test(char)) last = before;
+        if (char === ")") regex = conditions.pop() === true;
+        else if (char === "\n" || !/[\s\]}]/.test(char)) regex = true;
+        else if (/[\]}]/.test(char)) regex = false;
       }
     }
     return at;
+  };
+  // An f-string `{…}`'s format spec, from `from` to the `}` that closes the `{…}`, whose place it
+  // returns: text, but for each `{…}` in it, which is code.
+  const formatSpec = (from: number): number => {
+    let at = from;
+    while (at < code.length && code[at] !== "}") {
+      if (code[at] === "{") at = codeFrom(at + 1, true) + 1;
+      else kinds[at++] = "string";
+    }
+    return Math.min(at, code.length);
   };
   codeFrom(0, false);
   return { kinds, strings };
@@ -1330,28 +1370,90 @@ function runsHostShell(step: Step): boolean {
   return [...code.matchAll(HOST_SHELL)].some((hit) => kinds[hit.index ?? 0] === "code");
 }
 /**
- * Each command an eval cell runs as a literal, in the order of the code: a string HOST_SHELL runs in
- * the session's shell, or KERNEL_SHELL in the kernel (`kernel`). A literal is a hit in the cell's
- * code (lexed) whose quote opens a string the code closes: a hit in a string or a comment is no call,
- * nor is one whose quote opens no string (a backquote in Python), nor one whose string never closes.
- * Each gives its extent (`start` to `end`, its quotes left out) and its text as the shell receives
- * it, placed in the code.
- * - A tagged template and a raw string keep every escape as written: the JavaScript `sh` reads a
- *   template's raw text.
- * - Any other string decodes `\n`, `\t` and `\r` to their characters, drops a `\` before a line
- *   break with the break, and drops the `\` before a quote or a `\`. JavaScript (`js`) also drops
- *   it before a backquote or `$`, which Python keeps. Every other escape keeps its `\` (`\0`, `\b`,
+ * A string of an eval cell's code (lexed) as the text a shell receives, each character placed in the
+ * code, with its extent (`start` to `end`, its quotes left out).
+ * - Not `cooked` (a tagged template, a raw string), it keeps every escape as written: the
+ *   JavaScript `sh` reads a template's raw text.
+ * - Cooked, it decodes `\n`, `\t` and `\r` to their characters, drops a `\` before a line break
+ *   with the break, and drops the `\` before a quote or a `\`. JavaScript (`js`) also drops it
+ *   before a backquote or `$`, which Python keeps. Every other escape keeps its `\` (`\0`, `\b`,
  *   `\f`, `\v`, `\xNN`, `\uNNNN`).
  * - An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as listCommands writes
  *   one.
+ */
+function decoded(
+  code: string,
+  js: boolean,
+  string: Quoted,
+  cooked: boolean
+): Placed & { start: number; end: number } {
+  const dropped = js ? /["'`\\$]/ : /["'\\]/;
+  const fstring = string.prefix.toLowerCase().includes("f");
+  const holes = new Map(string.holes.map((hole) => [hole.start, hole.end]));
+  const text: Placed & { start: number; end: number } = {
+    start: string.start,
+    end: string.end,
+    text: "",
+    place: [],
+  };
+  const put = (chars: string, from: number) => {
+    for (const char of chars) {
+      text.text += char;
+      text.place.push(from);
+    }
+  };
+  let at = string.start;
+  while (at < string.end) {
+    const hole = holes.get(at);
+    if (hole !== undefined) {
+      put("__EXPR__", at);
+      at = hole;
+    } else if (fstring && /^(?:\{\{|\}\})/.test(code.slice(at, at + 2))) {
+      put(code[at] ?? "", at);
+      at += 2;
+    } else if (code[at] === "\\") {
+      const next = code[at + 1] ?? "";
+      put(!cooked ? `\\${next}` : (ESCAPES[next] ?? (dropped.test(next) ? next : `\\${next}`)), at);
+      at += 2;
+    } else {
+      put(code[at] ?? "", at);
+      at += 1;
+    }
+  }
+  text.place.push(string.end);
+  return text;
+}
+/** Whether the Python call whose arguments go on at `from` surely runs no shell: its code (lexed),
+ * up to the `)` that closes the call, passes no `shell=` other than `shell=False`, and no `**`
+ * mapping, which may hold `shell=True`. */
+function runsNoShell(code: string, cell: Lexed, from: number): boolean {
+  let args = "";
+  let depth = 0;
+  for (let at = from; at < code.length; at++) {
+    const char = cell.kinds[at] === "code" ? (code[at] ?? "") : " ";
+    if (char === ")" && depth === 0) break;
+    if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) depth--;
+    args += char;
+  }
+  return !/\bshell\s*=(?!=)(?!\s*False\b)|\*\*/.test(args);
+}
+/**
+ * Each command an eval cell runs as a literal, in the order of the code: a string HOST_SHELL runs in
+ * the session's shell, or KERNEL_SHELL in the kernel (`kernel`), decoded (`decoded`), cooked unless
+ * it is a tagged template or a raw string. A literal is a hit in the cell's code (lexed) whose quote
+ * opens a string the code closes: a hit in a string or a comment is no call, nor is one whose quote
+ * opens no string (a backquote in Python), nor one whose string never closes. `own` holds the quote
+ * of each such string, a call's own: each literal's, and each string RUNS_PROGRAM's call runs as a
+ * program's path when it surely runs no shell (runsNoShell), which runs no command.
  */
 function shellLiterals(
   code: string,
   js: boolean,
   cell: Lexed
-): (Placed & { start: number; end: number; kernel: boolean })[] {
-  const dropped = js ? /["'`\\$]/ : /["'\\]/;
-  return [HOST_SHELL, KERNEL_SHELL]
+): { literals: (Placed & { start: number; end: number; kernel: boolean })[]; own: Set<number> } {
+  const own = new Set<number>();
+  const literals = [HOST_SHELL, KERNEL_SHELL]
     .flatMap((runs) =>
       [...code.matchAll(runs)].flatMap((hit) => {
         const quote = hit[1] ?? hit[3];
@@ -1360,48 +1462,20 @@ function shellLiterals(
         const open = index + hit[0].length - quote.length;
         const string = cell.strings.find((one) => one.open === open);
         if (string?.closed !== true) return [];
-        const prefix = string.prefix.toLowerCase();
-        const cooked = hit[1] === undefined && !prefix.includes("r");
-        const holes = new Map(string.holes.map((hole) => [hole.start, hole.end]));
-        const literal = {
-          start: string.start,
-          end: string.end,
-          text: "",
-          place: [] as number[],
-          kernel: runs === KERNEL_SHELL,
-        };
-        const put = (chars: string, from: number) => {
-          for (const char of chars) {
-            literal.text += char;
-            literal.place.push(from);
-          }
-        };
-        let at = string.start;
-        while (at < string.end) {
-          const hole = holes.get(at);
-          if (hole !== undefined) {
-            put("__EXPR__", at);
-            at = hole;
-          } else if (prefix.includes("f") && /^(?:\{\{|\}\})/.test(code.slice(at, at + 2))) {
-            put(code[at] ?? "", at);
-            at += 2;
-          } else if (code[at] === "\\") {
-            const next = code[at + 1] ?? "";
-            put(
-              !cooked ? `\\${next}` : (ESCAPES[next] ?? (dropped.test(next) ? next : `\\${next}`)),
-              at
-            );
-            at += 2;
-          } else {
-            put(code[at] ?? "", at);
-            at += 1;
-          }
-        }
-        literal.place.push(string.end);
-        return [literal];
+        own.add(open);
+        const kernel = runs === KERNEL_SHELL;
+        if (
+          kernel &&
+          RUNS_PROGRAM.test(hit[0]) &&
+          runsNoShell(code, cell, string.end + quote.length)
+        )
+          return [];
+        const cooked = hit[1] === undefined && !string.prefix.toLowerCase().includes("r");
+        return [{ ...decoded(code, js, string, cooked), kernel }];
       })
     )
     .sort((a, b) => a.start - b.start);
+  return { literals, own };
 }
 
 /** A `dispatch` command's flags, read from its text. */
@@ -1568,9 +1642,11 @@ function listCommands(code: string, cell: Lexed): { at: number; line: string }[]
  * - A `bash` command or an `eval` cell runs each `dispatch` command DISPATCH_COMMAND finds in it
  *   (here-document bodies left out), and reads each skill file it names outside them: in its
  *   text, or in a here-document a command other than `dispatch` reads, at that command's place.
- *   An eval cell's commands are its literals (shellLiterals), its list calls (listCommands) and its
- *   code with its strings, comments and regular expressions blanked (lexed); the skill files it
- *   names are in its code, its literals and its other strings.
+ *   An eval cell's commands are its literals (shellLiterals), its list calls (listCommands), its
+ *   code with its strings, comments and regular expressions blanked (lexed), and the `dispatch`
+ *   commands of each of its other strings, decoded: the kernel may run one as a command line (a
+ *   variable a call runs with `shell=True`, a `bash -c` list's argument), so each is the kernel's.
+ *   The skill files it names are in its code, its literals and its other strings.
  * - Another tool reads the first skill file its arguments name.
  *
  * One result holds the output of every command of the call, with nothing to tell one command's
@@ -1622,7 +1698,8 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const raw = (step.tool === "bash" ? strings(step.args.command) : strings(step.args)).join("\n");
   const js = step.args.language === "js";
   const cell = step.tool === "eval" ? lexed(raw, js) : undefined;
-  const literals = cell === undefined ? [] : shellLiterals(raw, js, cell);
+  const { literals, own } =
+    cell === undefined ? { literals: [], own: new Set<number>() } : shellLiterals(raw, js, cell);
   const written = cell === undefined ? [] : listCommands(raw, cell);
   // The cell's code with the characters `keep` refuses blanked, and each list call written out.
   const kept = (keep: (kind: Lexeme, at: number) => boolean) => {
@@ -1657,7 +1734,14 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
       return { ...read, names: read, kernel: literal.kernel };
     }),
   ];
-  const spans = parts
+  // Each string no call takes as its own, the kernel's, read for `dispatch` commands alone.
+  const loose = (cell?.strings ?? []).flatMap((string) => {
+    if (own.has(string.open)) return [];
+    const text = decoded(raw, js, string, !string.prefix.toLowerCase().includes("r"));
+    const { code } = withoutBodies({ text: text.text, place: text.place.map(shift) });
+    return [{ code, kernel: true }];
+  });
+  const spans = [...parts, ...loose]
     .flatMap(({ code, kernel }) =>
       [...code.text.matchAll(DISPATCH_COMMAND)].map((hit) => {
         const index = hit.index ?? 0;

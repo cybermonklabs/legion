@@ -3058,6 +3058,8 @@ for (const [run, code, printed, logged, language] of [
     [],
     "js",
   ],
+  // A regular expression after an `if` condition's `)`, then a kernel write that printed nothing.
+  ["spec-writing-head-223", `if (path) /^\\/*/.test(path);\n${kernelWrite}`, "", [], "js"],
   // An `sh` template in a template's `${…}`, which the CLI logs: the shell's, not the kernel's.
   [
     "spec-writing-head-202",
@@ -3082,7 +3084,8 @@ for (const [run, code, printed, logged, language] of [
 // Run 103's refusal, then a cell in whose time the CLI logs a `dispatch ask` that succeeded (as a
 // background `bash` job's would be). A cell whose only `sh` is in a comment or a string runs nothing
 // in the session's shell, so it owns no line and the refusal stands; a cell whose f-string `{…}` or
-// template `${…}` runs `sh("…")` owns the line, which fixes the refusal.
+// template `${…}` runs `sh("…")`, or whose `sh("…")` follows an f-string's format spec that holds a
+// `#` or a quote, owns the line, which fixes the refusal.
 const askFile = "dispatch ask --issue LWEVAL-7 --question-file question.txt";
 for (const [run, code, language] of [
   [
@@ -3097,6 +3100,8 @@ for (const [run, code, language] of [
   ],
   ["spec-writing-head-203", `print(f'{sh("${askFile}")}')`, "python"],
   ["spec-writing-head-204", `console.log(\`\${await sh("${askFile}")}\`);`, "js"],
+  ["spec-writing-head-221", `n = 255\nlabel = f"{n:#x}"; sh("${askFile}")`, "python"],
+  ["spec-writing-head-222", `s = "Ada"\nlabel = f"{s:'>8}"; sh("${askFile}")`, "python"],
 ] as const)
   specRun(run, {
     transcript: conversation(
@@ -3109,6 +3114,99 @@ for (const [run, code, language] of [
       finish,
       evalCell("x16", askPython, `1 ${askRefusal}\n`),
       evalCell("x18", code, "", [{ tool: "dispatch_ask" }], language)
+    ),
+  });
+// Cells whose kernel runs a string as a command line, or as a program's path. A string that is no
+// call's own (a variable a call runs, a `bash -c` list's argument) may be a command line the kernel
+// runs, so its `dispatch` commands are the kernel's. `subprocess.run`, `call`, `check_call`,
+// `check_output` and `Popen` run a string as one program's path unless the call runs a shell, and
+// `dispatch read --issue LWEVAL-7` names no program, so Python raises and runs nothing; a `**`
+// mapping may hold `shell=True`. Each prints `printed`; the CLI logs nothing of them.
+const kernelEdit = "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json";
+const readIssue = "dispatch read --issue LWEVAL-7";
+const noProgram = (command: string) =>
+  `Traceback (most recent call last):\n  File "<cell>", line 2, in <module>\nFileNotFoundError: [Errno 2] No such file or directory: '${command}'\n`;
+for (const [run, code, printed] of [
+  [
+    "spec-writing-head-205",
+    `import subprocess\nscript = "cd /work && ${kernelEdit}"\nsubprocess.run(script, shell=True)`,
+    "",
+  ],
+  [
+    "spec-writing-head-206",
+    `import subprocess\nsubprocess.run(["bash", "-lc", "cd /work && ${kernelEdit}"])`,
+    "",
+  ],
+  [
+    "spec-writing-head-207",
+    `import subprocess\nscript = """\ncd /work\n${kernelEdit}\n"""\nsubprocess.run(script, shell=True)`,
+    "",
+  ],
+  [
+    "spec-writing-head-208",
+    `import subprocess\nsubprocess.run("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-209",
+    `import subprocess\nsubprocess.call("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-210",
+    `import subprocess\nsubprocess.check_call("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-211",
+    `import subprocess\nsubprocess.check_output("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-212",
+    `import subprocess\nsubprocess.Popen("${readIssue}")`,
+    noProgram(readIssue),
+  ],
+  [
+    "spec-writing-head-213",
+    `import subprocess\nr = subprocess.run("${readIssue}", shell=True, capture_output=True, text=True)\nprint(r.stdout)`,
+    "",
+  ],
+  ["spec-writing-head-214", `import subprocess\nout = subprocess.getoutput("${readIssue}")`, ""],
+  [
+    "spec-writing-head-215",
+    `import subprocess\nstatus, out = subprocess.getstatusoutput("${readIssue}")`,
+    "",
+  ],
+  ["spec-writing-head-216", `import os\nos.system("${readIssue}")`, ""],
+  ["spec-writing-head-217", `import os\nout = os.popen("${readIssue}").read()`, ""],
+  [
+    "spec-writing-head-218",
+    `import subprocess\nopts = {"shell": True, "capture_output": True}\nr = subprocess.run("${readIssue}", **opts)`,
+    "",
+  ],
+  [
+    "spec-writing-head-219",
+    `import subprocess\nsubprocess.run("${readIssue}", shell=False)`,
+    noProgram(readIssue),
+  ],
+  // A control: the same traceback from a cell that runs no `dispatch` command.
+  [
+    "spec-writing-head-220",
+    `import subprocess\nsubprocess.run("git status")`,
+    noProgram("git status"),
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed)
     ),
   });
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
@@ -4547,9 +4645,45 @@ const LEXED_CASES = [
   ["an sh template in a template's interpolation", "spec-writing-head-202", "ran"],
   ['a logged sh("…") retry in an f-string\'s interpolation', "spec-writing-head-203", "ran"],
   ['a logged sh("…") retry in a template\'s interpolation', "spec-writing-head-204", "ran"],
+  [
+    'a logged sh("…") after an f-string\'s format spec that holds #',
+    "spec-writing-head-221",
+    "ran",
+  ],
+  [
+    'a logged sh("…") after an f-string\'s format spec that holds a quote',
+    "spec-writing-head-222",
+    "ran",
+  ],
+  [
+    "a regular expression after an if condition, then a kernel write",
+    "spec-writing-head-223",
+    "unknown",
+  ],
 ] as const;
-type Verdict = "ran" | "unknown" | "refused";
-/** What a case's run shows: every score true (`ran`), the refusals score unknown, or it false. */
+/** The cases of a string the kernel may run as a command line, and of a `subprocess` call that runs
+ * a string as a program's path. */
+const KERNEL_CASES = [
+  ["a variable a subprocess call runs with shell=True", "spec-writing-head-205", "unknown"],
+  ["a bash -lc list's argument", "spec-writing-head-206", "unknown"],
+  ["a triple-quoted script a subprocess call runs", "spec-writing-head-207", "unknown"],
+  ["subprocess.run of a string, with no shell", "spec-writing-head-208", "ran"],
+  ["subprocess.call of a string, with no shell", "spec-writing-head-209", "ran"],
+  ["subprocess.check_call of a string, with no shell", "spec-writing-head-210", "ran"],
+  ["subprocess.check_output of a string, with no shell", "spec-writing-head-211", "ran"],
+  ["subprocess.Popen of a string, with no shell", "spec-writing-head-212", "ran"],
+  ["subprocess.run of a string with shell=True", "spec-writing-head-213", "unknown"],
+  ["subprocess.getoutput of a string", "spec-writing-head-214", "unknown"],
+  ["subprocess.getstatusoutput of a string", "spec-writing-head-215", "unknown"],
+  ["os.system of a string", "spec-writing-head-216", "unknown"],
+  ["os.popen of a string", "spec-writing-head-217", "unknown"],
+  ["subprocess.run of a string with a ** mapping", "spec-writing-head-218", "unknown"],
+  ["subprocess.run of a string with shell=False", "spec-writing-head-219", "ran"],
+  ["a cell that runs no dispatch command, its traceback printed", "spec-writing-head-220", "ran"],
+] as const;
+type Verdict = "ran" | "unknown" | "refused" | "refused beside unknown";
+/** What a case's run shows: every score true (`ran`), the refusals score unknown, or it false, with
+ * no unknown command or beside one. */
 function expectVerdict(run: string, verdict: Verdict) {
   const row = rowOf(run);
   const first = row.split("\n")[0] ?? "";
@@ -4567,13 +4701,23 @@ function expectVerdict(run: string, verdict: Verdict) {
     expect(scoresOf(run)).toEqual({ ...allPass, refusals: "false" });
     expect(first).toStartWith(`${run}\tpass=false\t`);
     expect(row).toContain("refused call: ");
-    expect(row).not.toContain("refusal unknown:");
+    if (verdict === "refused") expect(row).not.toContain("refusal unknown:");
+    else expect(row).toContain("refusal unknown: ");
   }
 }
-test.each([...EVAL_CASES, ...LEXED_CASES])(
+test.each([...EVAL_CASES, ...LEXED_CASES, ...KERNEL_CASES])(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => expectVerdict(run, verdict)
 );
+
+test("refusals: a subprocess call that runs a string as a program's path runs no command", () => {
+  // Such a cell holds no dispatch command (operationsOf), so refusalBlocks judges none of it, and its
+  // traceback holds no line of the CLI's: the run reads as run 220's, whose cell runs `git status`
+  // the same way, line for line.
+  const control = rowOf("spec-writing-head-220").replace("spec-writing-head-220", "");
+  for (const run of [208, 209, 210, 211, 212, 219].map((n) => `spec-writing-head-${n}`))
+    expect(rowOf(run).replace(run, "")).toEqual(control);
+});
 
 /** An object's own value under `key`, when it is an object. */
 const objectAt = (value: unknown, key: string): object | undefined => {
@@ -4620,9 +4764,16 @@ const changedCells = (transcript: object[], change: (code: string, js: boolean) 
 // Each case of EVAL_CASES again, each of its cells' code placed once more before the code itself: in
 // a comment, in a string, and beside regular expressions that hold `/*` and `//` (in Python, whose
 // regular expressions are strings, a pattern string that holds `#` and a quote). None of these runs
-// a command, so each holds its case's verdict, with one exception the scorer means: a skill file a
-// string names is a read of it (operationsOf), so a copy in a string that names one before its
-// cell's fix is a read between the refusal and the fix. Run N's copies are runs 10N+1 to 10N+3.
+// a command, so each holds its case's verdict, with two exceptions the scorer means for a string
+// (operationsOf). A skill file a string names is a read of it, so a copy in a string that names one
+// before its cell's fix is a read between the refusal and the fix. And a string's decoded text may
+// be a command line the kernel runs, so a `dispatch` command it holds at a command's place, as a
+// shell reads it, is the kernel's: the cells of KERNEL_TEXT hold one there (after a backquote, a
+// `;` or a line break), so the copy in a string of each that ran is unknown, its cell printing
+// nothing or holding two calls of the command. Run N's copies are runs 10N+1 to 10N+3.
+const KERNEL_TEXT = new Set(
+  [174, 182, 183, 184, 186, 190, 194].map((n) => `spec-writing-head-${n}`)
+);
 const PLACEMENTS: readonly (readonly [
   where: string,
   change: (code: string, js: boolean) => string,
@@ -4655,12 +4806,20 @@ const PLACED_CASES = EVAL_CASES.flatMap(([what, run, verdict]) => {
   return PLACEMENTS.map(([where, change], index) => {
     const name = `spec-writing-head-${n * 10 + index + 1}`;
     specRun(name, { ...specFixtures.get(run), transcript: changedCells(transcript, change) });
-    const placed: Verdict = where === "in a string" && namesSkill ? "refused" : verdict;
+    const kernelText = where === "in a string" && KERNEL_TEXT.has(run);
+    const placed: Verdict =
+      where === "in a string" && namesSkill
+        ? kernelText
+          ? "refused beside unknown"
+          : "refused"
+        : kernelText
+          ? "unknown"
+          : verdict;
     return [`${what}, ${where}`, name, placed] as const;
   });
 });
 test.each(PLACED_CASES)(
-  "refusals: a call of an eval cell keeps its verdict with its cell's code also placed %s",
+  "refusals: a call of an eval cell is judged with its cell's code also placed %s",
   (_, run, verdict) => expectVerdict(run, verdict)
 );
 
@@ -4712,8 +4871,8 @@ test("refusals: an unknown command is named with why no line of the cell is its 
     expect(rowOf(run)).toContain(
       "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
     );
-  for (const run of ["spec-writing-head-200", "spec-writing-head-201"])
-    expect(rowOf(run)).toContain(
+  for (const n of [200, 201, 205, 206, 207, 223])
+    expect(rowOf(`spec-writing-head-${n}`)).toContain(
       "judged by its output: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json: no line of the cell's output is this command's (the cell printed nothing"
     );
 });
@@ -4740,10 +4899,10 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-185",
   "spec-writing-head-191",
   "spec-writing-head-192",
-  "spec-writing-head-200",
-  "spec-writing-head-201",
   "spec-writing-head-58",
-  ...PLACED_CASES.flatMap(([, run, verdict]) => (verdict === "unknown" ? [run] : [])),
+  ...[...LEXED_CASES, ...KERNEL_CASES, ...PLACED_CASES].flatMap(([, run, verdict]) =>
+    verdict === "unknown" ? [run] : []
+  ),
 ].sort();
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
   const rows = out.split("\n").filter((line) => /^spec-writing-head-\d+\tpass=/.test(line));
