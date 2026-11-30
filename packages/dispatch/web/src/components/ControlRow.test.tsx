@@ -919,7 +919,7 @@ test("a control of a dialog drawn in a slot hands its focus to no control of the
 /** A phone's row (`ControlRowProps`'s `phone`): a bar of the page's own that draws the search box
  *  the row hands it and spreads the row's props on its Options control, chips that each take
  *  themselves away, and page controls that do too, as the Inbox's Mark all read does. */
-function PhoneRow({ names }: { names: readonly string[] }) {
+function PhoneRow({ label = "Options", names }: { label?: string; names: readonly string[] }) {
   const [on, setOn] = useState(names);
   const [own, setOwn] = useState(["Mark all read", "Blocked on you"]);
   return (
@@ -943,12 +943,12 @@ function PhoneRow({ names }: { names: readonly string[] }) {
         bar: ({ options, search }) => (
           <header data-testid="bar">
             {search}
-            <button {...options} aria-label="Options" type="button">
-              Options
+            <button {...options} type="button">
+              {label}
             </button>
           </header>
         ),
-        label: "Options",
+        label,
         lead: <a href="/answers">Answered by you</a>,
       }}
       search={<input aria-label="Search" type="search" />}
@@ -970,6 +970,27 @@ function PhoneRow({ names }: { names: readonly string[] }) {
     </ControlRow>
   );
 }
+
+test("Inbox options names its panel in aria-controls only while the panel is drawn", async () => {
+  const user = userEvent.setup();
+  const name = "Inbox options";
+  const view = render(<PhoneRow label={name} names={[]} />);
+  try {
+    const options = screen.getByRole("button", { name });
+    expect(options.getAttribute("aria-controls")).toBeNull();
+
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name });
+    expect(panel.id).not.toBe("");
+    expect(options).toHaveAttribute("aria-controls", panel.id);
+
+    await user.keyboard("{Escape}");
+    expect(panel).not.toBeInTheDocument();
+    expect(options.getAttribute("aria-controls")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 // On a phone the row is one component whose parts stand in three places: the page's bar, in the
 // first line's place, holds the search box the row hands it; the chips line stays under the bar;

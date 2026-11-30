@@ -258,10 +258,10 @@ function triggerOf(root: Element): HTMLElement | null {
 /** The parts of the row a phone's bar draws (`ControlRowPhone`'s `bar`). */
 export interface PhoneRowParts {
   /** What the bar spreads on its control that opens the panel the row's first line stands in,
-   *  which is that panel's anchor: it names the panel it opens and says whether it is open, and
-   *  a press opens it or shuts it. */
+   *  which is that panel's anchor: it names the panel while open and says whether it is open.
+   *  A press opens it or shuts it. */
   readonly options: {
-    readonly "aria-controls": string;
+    readonly "aria-controls"?: string;
     readonly "aria-expanded": boolean;
     readonly "aria-haspopup": "dialog";
     readonly onClick: () => void;
@@ -606,7 +606,7 @@ export function ControlRow({
         // chips line under it is the row's 8 px gap and one 44 px line, 52 px.
         phone.bar({
           options: {
-            "aria-controls": optionsId,
+            "aria-controls": optionsOpen ? optionsId : undefined,
             "aria-expanded": optionsOpen,
             "aria-haspopup": "dialog",
             onClick: () => setOptionsOpen((was) => !was),
