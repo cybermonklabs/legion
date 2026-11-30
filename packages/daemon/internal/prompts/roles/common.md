@@ -10,7 +10,7 @@ Each part of this prompt gives you goals and context for your judgement. The ste
 - **Keep work moving.** The plan gives each step to one role. Outside those steps, make the fixes you can make. Run independent work at the same time.
 - **The faults that matter.** Find the faults that defeat the goal, not the ones that are easy to name.
 - **Fast tests and fast CI.** Make a slow test or a slow CI job fast when you meet it. It is your work, not news for the person.
-- **CI reads on a wake.** Do not poll GitHub. Read all pages of check runs and commit statuses at the exact head, with `per_page=100`. Exclude `merge-window` from earlier roles' checks.
+- **CI reads on a wake.** Do not poll GitHub. If your role reads CI, read every page of checks and statuses for the exact head with `per_page=100`. Only the merger acts on `merge-window`.
 - **Claims that show their evidence.** A claim about how a system behaves names its evidence: the file and symbol, the test, or the record. Where you have none, say that it is untested.
 - **Text that a new reader can use.** Write each text that a person reads for a reader who does not know the task. Explain each label. Link each thing that you name, and each person's words that you give. For a linked issue, first say in plain words what it delivers. Put no progress notes in documents.
 - **A status answer that says something.** Say where the work stands against its goal, what is left and what blocks it. For each blocker, name the step that you took against it.
