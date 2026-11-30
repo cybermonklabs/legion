@@ -131,7 +131,9 @@ export interface DispatchBlockReference {
 const PROJECT_KEY = PROJECT_KEY_PATTERN.source.slice(1, -1);
 const ISSUE_KEY = `${PROJECT_KEY}-[1-9][0-9]*`;
 const DOCUMENT_SLUG = "[a-z0-9]+(?:-[a-z0-9]+)*";
-const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
+/** A whole issue key, as Dispatch writes one: a project key (`PROJECT_KEY_PATTERN`), a dash and a
+ *  number from 1. */
+export const ISSUE_KEY_PATTERN = new RegExp(`^${ISSUE_KEY}$`);
 const BLOCK_REFERENCE = new RegExp(
   `^dispatch://(?:(${ISSUE_KEY})/spec|(${ISSUE_KEY}|${PROJECT_KEY})/artifact/(${DOCUMENT_SLUG}))#b-(.*)$`,
   "s"
@@ -219,7 +221,7 @@ export function parseCanonicalBlockReference(value: string): DispatchBlockRefere
     return undefined;
   }
   const reference: DispatchBlockReference = {
-    ...(ISSUE_KEY_ONLY.test(key) ? { issue: key } : { project: key }),
+    ...(ISSUE_KEY_PATTERN.test(key) ? { issue: key } : { project: key }),
     document,
     ...parsed,
   };
