@@ -64,11 +64,15 @@ jobs:
     # fixed and why the slowest files start first), one per CPU of this runner, so it lasts as long
     # as its slowest worker. That is the one that runs scripts/skill-scenarios/rig.test.ts, whose
     # row "a notice kept before the launch reaches a child owner's RPC session as a card and starts
-    # its turn, and one kept for another role does not" runs a child owner's whole run, the
-    # label's build included, and then its control's one run, which waits out its 60 s bound: the
-    # row took 243 s to 328 s, and the file ended 306 s to 398 s into steps of 308 s to 398 s, in
-    # the five runs of probe run 46049571159 (2026-11-27, jobs 140677236784, 140677236930,
-    # 140677236584, 140677236787 and 140677236872); the 500 above is over the slowest of them.
+    # its turn, and one kept for another role does not" runs one rig batch of two cells: a child
+    # owner's whole run, the labels' one build included, and then its control's one run, which
+    # waits out its 10 s bound; both owners claim their role 1 s after claims/ready. When it ran
+    # two batches in series, both owners claimed at the plugin's 30 s first-turn bound and the
+    # control waited out a 60 s bound: the row took 243 s to 328 s, and the file ended 306 s to
+    # 398 s into steps of 308 s to 398 s, in the five runs of probe run 46049571159 (2026-11-27,
+    # jobs 140677236784, 140677236930, 140677236584, 140677236787 and 140677236872); the 500 above
+    # is over the slowest of them. Run alone on a dev box beside the two-batch row, the one batch
+    # took a median 109 s against 201 s, ten runs each (2026-11-30).
     # Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
