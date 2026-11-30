@@ -870,9 +870,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				return 0, 0, err
 			}
 			defer func() { _ = nested.Rollback(ctx) }()
+			// Plan D2's settings sent by hand, in the transaction that replaced the node rules as
+			// the owner, which a request store's transaction cannot be: every setting of a viewer
+			// with no credential, viewer_private the read's own.
 			if _, err := nested.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 				set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', 'true', true),
-				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', $2, true)`, rlsMember, private); err != nil {
+				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', $2, true),
+				set_config('dispatch.viewer_credential', '', true)`, rlsMember, private); err != nil {
 				return 0, 0, err
 			}
 			err = nested.QueryRow(ctx, `select (select count(*) from graph_nodes), (select count(*) from graph_tuples)`).Scan(&nodes, &tuples)
@@ -1188,6 +1192,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
+		// Every setting of plan D2 but dispatch.viewer_credential, which this case leaves unset
+		// on purpose: it is the reader's answer with the credential never set that it holds.
 		if _, err := tx.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 			set_config('dispatch.viewer_person', 'bob', true), set_config('dispatch.viewer_open', 'true', true),
 			set_config('dispatch.viewer_session', 'ses_a1', true), set_config('dispatch.viewer_private', 'true', true)`); err != nil {

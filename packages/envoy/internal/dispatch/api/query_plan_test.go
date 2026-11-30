@@ -33,7 +33,7 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 	return explaintest.OnePlan(t, raw)
 }
 
-// An ask's reads of its own events by the payload id, its edit history (askEditsStatement) and
+// An ask's reads of its own events by the payload id, its edit history (inboxAskEditsStatement) and
 // its answers (askAnswersStatement), must use the partial events payload index rather than scale
 // with global event history. Under row security that index is read by an owner lookup given the
 // ask's id (plan D6, form F2: dispatch_ask_edit_events, dispatch_ask_answered_events), so each
@@ -50,7 +50,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 		name, sql, lookup string
 		args, lookupArgs  []any
 	}{
-		{name: "load ask edits", sql: askEditsStatement, args: []any{ask},
+		{name: "load ask edits", sql: inboxAskEditsStatement, args: []any{[]string{ask}},
 			lookup: "dispatch_ask_edit_events", lookupArgs: []any{ask}},
 		{name: "load ask answers", sql: askAnswersStatement, args: []any{[]string{ask}},
 			lookup: "dispatch_ask_answered_events", lookupArgs: []any{[]string{ask}}},

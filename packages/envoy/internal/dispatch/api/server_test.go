@@ -538,7 +538,7 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // server's (store.WithSystemWork): a related-item check it runs starts a statistics refresh and
 // may retry its record on that lifetime, which nothing here cancels. A handler it serves runs
 // under its caller's viewer only behind viewed, and a method that does request work takes a
-// context from testViewer.
+// context carrying its caller's viewer (store.WithViewer).
 func directServer(deps Deps) *server {
 	return &server{deps: deps, lifetime: store.WithSystemWork(context.Background())}
 }

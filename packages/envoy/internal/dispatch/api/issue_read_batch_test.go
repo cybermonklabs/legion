@@ -144,7 +144,7 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
-	ctx := testViewer(t, context.Background(), personViewer(t, deps.System, "alice"))
+	ctx := store.WithViewer(context.Background(), personViewer(t, deps.System, "alice"))
 	pool := deps.Store.Pool
 	issue, progress, err := served.loadIssueWithProgress(ctx, pool, key)
 	if err != nil {
@@ -545,7 +545,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	// opens it no larger than the pool beside it).
 	deps.Store = testDeps(t, storetest.SingleConnection(t, database)).Store
 	served := directServer(deps)
-	ctx := testViewer(t, context.Background(), personViewer(t, database, "alice"))
+	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 
 	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false); err != nil {
 		t.Fatalf("read the issue: %v", err)

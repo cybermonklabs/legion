@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type adviceAsk struct {
@@ -881,16 +881,16 @@ func movedApprovalArtifacts(
 	for index, document := range documents {
 		ids[index] = document.ArtifactID
 	}
-	// An id is compared as the uuid its canonical spelling names, the one spelling id::text has,
-	// so a stored id in any other spelling, or one that is no uuid, reads no row, as the text
-	// comparison of the graph's own artifact read reads none (refs.loadArtifactNodes), rather
-	// than fail the cast and cost the whole report; and artifacts' primary key serves the read
-	// under row security (plan D6, form F1), which a cast of the column to text, calling uuid_out,
-	// would not.
+	// An id is compared as the uuid its canonical spelling names, the one spelling id::text has:
+	// refs.CanonicalUUIDs keeps only those, so a stored id in any other spelling, or one that is
+	// no uuid, reads no row, as in the graph's own artifact read (refs.loadArtifactNodes), rather
+	// than fail the cast and cost the whole report; and the column itself is compared, so
+	// artifacts' primary key serves the read under row security (plan D6, form F1), which a cast
+	// of the column to text, calling uuid_out, would not.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id = any(array(select `+store.CanonicalUUID("named")+` from unnest($1::text[]) named))
-	`, ids)
+		from artifacts where id = any($1::text[]::uuid[])
+	`, refs.CanonicalUUIDs(ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)
 	}

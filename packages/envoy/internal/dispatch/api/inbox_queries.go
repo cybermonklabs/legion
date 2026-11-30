@@ -17,9 +17,10 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
-// loadInboxAskEdits reads the edits of each ask askIDs names, as loadAskEdits reads one ask's: the
-// asks are read under row security, and their ask.edited events through dispatch_ask_edit_events,
-// an owner lookup given each ask's id alone (plan D6, form F2), each event read by its id.
+// loadInboxAskEdits reads the edits of each ask askIDs names, oldest first, keyed by the ask's
+// canonical id (loadAskEdits reads one ask's through it): the asks are read under row security,
+// and their ask.edited events through dispatch_ask_edit_events, an owner lookup given each ask's
+// id alone (plan D6, form F2), each event read by its id.
 func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {

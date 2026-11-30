@@ -387,18 +387,29 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// syncProjectSources imports every source of the request's project and answers the rows in id
-// order, at least one. When there is nothing to answer it writes the error itself and reports
-// false: 404 SOURCE_NOT_FOUND for a project with no source, or one the caller does not see
-// (projectSeen), and the handler error for a failure that could not be recorded on its row.
+// syncProjectSources imports every source of the request's project for a route of /api/v1, which
+// has not asked whether the caller sees the project: it asks projectSeen, then imports as
+// importProjectSources does, so a project the caller does not see is the 404 SOURCE_NOT_FOUND of
+// a project with no source.
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
-	key := r.PathValue("key")
-	seen, err := s.projectSeen(r.Context(), key)
+	seen, err := s.projectSeen(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
+	return s.importProjectSources(w, r, seen)
+}
+
+// importProjectSources imports every source of the request's project, when the caller sees it
+// (seen), and answers the rows in id order, at least one. When there is nothing to answer it
+// writes the error itself and reports false: 404 SOURCE_NOT_FOUND for a project with no source, or
+// one the caller does not see, and the handler error for a failure that could not be recorded on
+// its row. syncArchitectureV2 passes seen as true, having held the project to exist under the
+// caller's viewer (requireProjectV2).
+func (s *server) importProjectSources(w http.ResponseWriter, r *http.Request, seen bool) ([]model.ArchitectureSource, bool) {
+	key := r.PathValue("key")
 	var results []architecture.SyncResult
+	var err error
 	if seen {
 		results, err = s.deps.Architecture.SyncProject(r.Context(), key)
 	}

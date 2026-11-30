@@ -299,9 +299,10 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	// expression would count it zero times and pass.
 	//
 	// The joins the rule needs are counted by the one that makes them its own, the project reached
-	// through either owner: the other two left joins are ordinary beside any ask. Both spellings of
-	// that join count: the case over null tests ownerProjectJoin writes (plan D6, form F1) and the
-	// coalesce it wrote before, so a copy of the join from before that rewrite counts too.
+	// through either owner: the other two left joins are ordinary beside any ask. Three spellings of
+	// that join count: ownerProjectJoin's own, the join built from ownerProjectKey, the case over
+	// null tests that key is (plan D6, form F1) written out, and the coalesce it wrote before, so a
+	// copy of the join, from before that rewrite or after it, counts too.
 	copies := []string{}
 	joins := []string{}
 	for _, source := range sources {
@@ -312,7 +313,8 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		if spelled := goRuleCount(string(text)); spelled > 0 {
 			copies = append(copies, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), spelled))
 		}
-		joined := strings.Count(string(text), "left join projects p on p.key = case when i.project_key is not null then i.project_key else ar.project_key end") +
+		joined := strings.Count(string(text), "left join projects p on p.key = ` + ownerProjectKey") +
+			strings.Count(string(text), "left join projects p on p.key = case when i.project_key is not null then i.project_key else ar.project_key end") +
 			strings.Count(string(text), "left join projects p on p.key = coalesce(i.project_key, ar.project_key)")
 		if joined > 0 {
 			joins = append(joins, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), joined))

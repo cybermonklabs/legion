@@ -627,8 +627,6 @@ var indexDisposition = map[string]indexUse{
 	// (F3). The reads at a past time (asof's shadows) are the statements of asof's
 	// TestTheShadowsUseTheirIndexes, each named by the lookup it reads the index through.
 	"events_ask_payload_id": {group: "D", readers: []indexReader{
-		{at: "api/asks.go const askEditsStatement (loadAskEdits)", form: indexFormOwnerLookup,
-			explain: withLookup(groupDStatement(askEditsStatement, groupCAsk), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/inbox_queries.go const inboxAskEditsStatement (loadInboxAskEdits)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(inboxAskEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,

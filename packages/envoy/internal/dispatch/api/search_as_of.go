@@ -364,7 +364,7 @@ func searchAsOfEditedAt(table, post string) string {
 // with the other joins off showed the case as the nested loop's join filter over an index scan
 // with no condition). Joined on the column, the condition is uuid_eq over a value already
 // computed, which is leakproof, and artifacts_pkey serves it.
-const searchAsOfAskDocument = `cross join lateral (select case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end as id offset 0) k_document`
+const searchAsOfAskDocument = `cross join lateral (select ` + askDocumentID + ` as id offset 0) k_document`
 
 // searchAsOfAskProject is the project the ask aliased k (a row of text_posts) belongs to at the
 // cut, as the present ask arm reads it, coalesce(i.project_key, p.key): its issue's (i, a row of

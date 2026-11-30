@@ -63,7 +63,7 @@ var relatedOtherProjectsSQL = `with candidates as (
     ` + windowItemRow + `
     join asks k on k.id = window_item.uuid
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end
+    left join artifacts a on a.id = ` + askDocumentID + `
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
      and k.kind = 'question' and k.state = 'answered'
      and btrim(coalesce(k.answer->>'text', '')) <> ''

@@ -126,7 +126,7 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 // coalesce the request role read every project and sorted the joined rows by that key to merge
 // them, where the owner read each row's project by its key (replies_plan_test.go).
 const ownerProjectJoin = `
-	left join projects p on p.key = case when i.project_key is not null then i.project_key else ar.project_key end`
+	left join projects p on p.key = ` + ownerProjectKey
 
 // ownerProjectKey is the key ownerProjectJoin joins by, for a read that groups, filters or selects
 // by the project of a row already joined to its issue as i and its document as ar without joining
@@ -136,6 +136,14 @@ const ownerProjectJoin = `
 // security is no condition PostgreSQL can prove leakproof, so the key it compares with can key no
 // index of the table that holds it.
 const ownerProjectKey = `case when i.project_key is not null then i.project_key else ar.project_key end`
+
+// askDocumentID is the document the ask aliased k is in - its own, else the one its typed block
+// is in - which the ask arms of search (searchKeywordLegs, meaning_ask_candidates, and at a cut
+// searchAsOfAskDocument) and of the related reads join artifacts on. It is a case over a null test
+// rather than coalesce(k.artifact_id, k.block_artifact_id) for ownerProjectKey's reason:
+// PostgreSQL proves no coalesce leakproof, so under row security a join on it read artifacts
+// whole, where the case keeps artifacts_pkey.
+const askDocumentID = `case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end`
 
 // askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
 // a: its issue as i, its own document as ar, and the project of whichever of the two owns it as

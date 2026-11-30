@@ -40,15 +40,13 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // unreadDirectRepliesArgs builds them, so no call site spells the canonical login itself.
 //
 // The roots are found by their author's lower-cased login, which messages_direct_roots keys and
-// which no condition under row security keeps an index for, so direct_roots takes their ids from
-// dispatch_person_direct_roots (plan D6, form F3, migration 20261129182417), which reads that
-// index as the owner and applies messages' own rule to each root, and reads each root by its id
-// under row security.
+// which no condition under row security keeps an index for, so direct_roots reads them through
+// myAgentFoundRoots, the Inbox's own source of them: dispatch_person_direct_roots (plan D6, form
+// F3, migration 20261129182417) reads that index as the owner and applies messages' own rule to
+// each root, and each root is read by its id under row security. Both bind $1 and $3 alike.
 const unreadDirectRepliesCTE = `
 	direct_roots as (
-		select m.id as root_id, substr(m.target, length('session:') + 1) as session_id
-		from public.dispatch_person_direct_roots($1, $3::text) found
-		join messages m on m.id = found.id
+		select m.id as root_id, substr(m.target, length('session:') + 1) as session_id` + myAgentFoundRoots + `
 	),
 	direct_thread as (
 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id

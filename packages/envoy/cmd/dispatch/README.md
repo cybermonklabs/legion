@@ -5810,7 +5810,10 @@ The route list further below (each path with its method, identity and purpose) i
 It resolves the request's own caller once, reads what that caller sees on the system store (`access.Resolve`), and serves the request with that viewer on its context (`store.WithViewer`), so every statement the request makes runs as `dispatch_app` under it (Database migrations, above).
 A caller that resolves to nobody, an anonymous request or a refused credential, is served under a viewer that sees no project, and the layer that needs a caller refuses as before.
 No route opts out: `TestEveryRouteResolvesItsViewer` serves one request to every route and counts one resolution each.
-`GET /ws/live` resolves its caller's viewer at the upgrade, and each subscription reads under it; `GET /ws/doc/{room}` reads its room under the viewer of the person its browser signed in as, so a room that person does not see answers `404` as a room nobody holds.
+`GET /ws/live` resolves its caller's viewer at the upgrade, and its events and agent subscriptions read under it.
+Its delivery and Legion views (`timeline`, `measures`, `pipeline`, `legion`, `legion_issue`) are shared instead: one view serves every socket that subscribes to it, reads under the viewer of the subscriber who opened it, and sends each later subscriber the same frames until its last subscriber leaves.
+So while no project is private and no member is limited, every subscriber of a view sees the rows its own viewer would; once one is, a later subscriber of a view sees what the subscriber who opened it sees.
+`GET /ws/doc/{room}` reads its room under the viewer of the person its browser signed in as, so a room that person does not see answers `404` as a room nobody holds.
 `/auth/*` and the dashboard's files read no project's row.
 A row that row security hides gets the answer a missing row gets from the same caller.
 A read that finds no row takes the route's answer for a missing object, and a write whose row a policy refuses, PostgreSQL's `42501` naming a row-level security policy, answers as a missing object too.
@@ -8495,7 +8498,7 @@ One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadli
 
 Every test server of `internal/dispatch/api` runs on the stores production runs on: `testDeps(t, database)` answers the request store of the test's database as `Store` (`storetest.Request`, whose statements run as `dispatch_app` under the viewer each context carries) and the database itself as `System`.
 So each existing test of a route runs every statement under its caller's viewer, writes included, and the other packages whose tests build the API's dependencies take their request store from `storetest.Request` the same way.
-A test that serves a handler with no route table wraps it in `viewed`, the `withViewer` that production mounts, and one that calls a method with a bare context gives it the viewer its caller has (`testViewer`, `personViewer`) or, for a background loop, the mark of the server's own work (`loopContext`).
+A test that serves a handler with no route table wraps it in `viewed`, the `withViewer` that production mounts, and one that calls a method with a bare context gives it the viewer its caller has (`store.WithViewer`, with `personViewer` or `asPerson` for a signed-in person) or, for a background loop, the mark of the server's own work (`store.WithSystemWork`).
 `storetest.RequestAsOwner` is the same request store run as the owner, for the baseline server of `TestAllPublicDeploymentUnchanged` alone.
 
 Three suites build only under a tag, and the commands above run none of them.

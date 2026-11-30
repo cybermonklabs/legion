@@ -175,9 +175,9 @@ const (
 // as it carries 'keyword' as list, so the two unions have one column shape. The ask arm's anchor
 // cast is store.CastableUUID's, which answers the document every spelling of an artifact_id
 // Postgres casts names. The ask arms, this one and meaning_ask_candidates, join an ask's document
-// on `case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end` rather
-// than coalesce of the two: PostgreSQL proves no coalesce leakproof, so under row security that
-// join condition read artifacts whole, where the case, which it does prove, keeps artifacts_pkey.
+// on askDocumentID, a case over a null test, rather than coalesce of the two columns: PostgreSQL
+// proves no coalesce leakproof, so under row security that join condition read artifacts whole,
+// where the case, which it does prove, keeps artifacts_pkey.
 //
 // The document arm is a named piece of its own (searchDocumentKeywordLeg), so that it can be
 // ranked, read and measured apart from the four arms beside it.
@@ -287,7 +287,7 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
     from q cross join lateral dispatch_ask_matches(q.tsq, ` + projects.matchesProject() + `) found
     join asks k on k.id = found.id
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end
+    left join artifacts a on a.id = ` + askDocumentID + `
     left join projects p on p.key = a.project_key
    where true` + projects.matchesFilter("coalesce(i.project_key, p.key)") +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window) + `
@@ -1284,7 +1284,7 @@ meaning_ask_candidates as (
     ` + windowItemRow + `
     join asks k on k.id = window_item.uuid
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end
+    left join artifacts a on a.id = ` + askDocumentID + `
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11` + scope.candidateProject("coalesce(i.project_key, p.key)") + `
      and ` + refs.VisibleKind("ask", "k.id::text", searchParam(seen)) +
