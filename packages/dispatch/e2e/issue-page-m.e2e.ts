@@ -3067,15 +3067,16 @@ test("a person hands an ask to another person and it moves between the two Inbox
     ).toBeVisible();
 
     // 2. Alice hands it to bob with the control on the question's card, in the column her row
-    // opens. The hand-on is her own write, so the column then reads her next question.
+    // opens. The hand-on is her own write, so once her hand leaves the list, which keeps the row
+    // while it is there, the column reads her next question.
     await selectRow(alicePage, moved.id);
     const rowControl = handOnControl(inboxPane(alicePage), moved.id);
     await expect(rowControl).toHaveCount(1);
     await expect(rowControl).toHaveValue("alice");
     await expect(inboxPane(alicePage)).toContainText("Asked of alice");
     await handTo(rowControl, "bob");
-    await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
     await handsOff(alicePage);
+    await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
 
     // 3. Without a reload, the row leaves her list and enters his, and every count follows.
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
