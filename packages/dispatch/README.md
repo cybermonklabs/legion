@@ -819,21 +819,27 @@ who has signed in, so the project may name her.
 was written `bun e2e/run.ts -- <command>`; that program is gone, and the browser suite starts its
 stacks through Playwright's own global setup now, which no shell driver can reach.
 
-Twenty-six of the thirty drivers in `e2e/acceptance/` source `e2e/acceptance/lib.sh`, the
-preamble and the check vocabulary they share: it refuses an unset input or a missing command with
-exit 2, reads the bearer from `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it,
-unsetting both so no process the script starts inherits it, and holds the `pass`, `fail`, `skip`,
-`want_status`, `expect` and `query` each of them checks with. Twenty-four source it themselves,
-and four of those (`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh`) source `lib-baseline.sh` beside it; `lens-schema.sh` and
-`node-visibility-census.sh` source `lib-processes.sh`, which sources `lib-baseline.sh`, which
-sources `lib.sh`. The other four source none of it:
+`e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
+share: it refuses an unset input or a missing command with exit 2, reads the bearer from
+`DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
+script starts inherits it, and holds the `pass`, `fail`, `skip`, `want_status`, `expect` and
+`query` each of them checks with.
+Every driver sources it but those named below, most of them directly.
+`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
+`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
+which sources `lib.sh`.
+These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
-`outside-path-reach.sh` is handed to a person as one file (below), and `outside-edge-refusals.sh`
-is one file that sources nothing (below). `with-harness.sh` is no driver
-and sources none of it, and `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` and `node-visibility-census-stages.sh`
-(which `node-visibility-census.sh` sources) are files the drivers source, not drivers.
+`outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
+is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
+`outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since they
+run on a runner on the public internet and a developer box on the private network rather than
+beside the harness.
+`with-harness.sh` is no driver and sources none of it, and a file another script of the directory
+sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
+`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file the drivers share, not a
+driver.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
 measures which of our listed addresses a machine reaches over the path given to a person from
