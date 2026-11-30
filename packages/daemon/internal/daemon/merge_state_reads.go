@@ -20,9 +20,9 @@ import (
 // the head. A few seconds is the usual wait, so five reads half a minute apart cover it with room
 // over.
 //
-// Two ladders climb. A fact of one pull request - a review round waiting on GitHub, a head move of
-// an issue in implementing through merging - climbs with reads of that pull request alone
-// (climbMergeState, one GET /pulls/{number} each). A push to a base climbs with reads of every pull
+// Two ladders climb. A read of one pull request, for a review round or a head move on an active
+// issue, climbs with reads of that pull request alone (climbMergeState, one GET /pulls/{number}
+// each). A push to a base climbs with reads of every pull
 // request on that base the push owes a read, in one batch: GraphQL queries that ask for those pull
 // requests alone, by number, baseReadChunk to a query (climbBase, readBase), which every base of
 // an installation makes one at a time, paced and held by that installation's gate (queryGate).
@@ -70,18 +70,16 @@ const (
 // queueMergeState is what the workflow asks for when a fact of one pull request owes a read of
 // GitHub's merge state for an issue's open pull request (workflow's askMergeState, the engine's
 // Config.ReadMergeState): a review round the fact leaves waiting on GitHub's answer for the head,
-// or ended by an approval the fact did not move on (a CI settlement, which moves no issue), and,
-// by the gate classify.MergeStateReadOwed, a fact that moves the head of an issue where a merge
-// forward stands (classify.MergeForwardStands: its task at the implementer's place, or a place
-// after it on the task's line, a step of a role the deployment defines among them), which can turn
-// the head conflicting with its base (dispatch://INFRA-4374 R0). A push to a base asks for its pull
-// requests' reads all at once instead (queueBaseMergeStates). The daemon's start asks for it too,
-// for each issue whose start read GitHub answered `unknown` (readIssuesAtStart). It queues a ladder
-// of reads for issue that starts with a climb (queueMergeStateFollow, with no pull request to
-// follow). It only records the issue and wakes the reader, so the fact's own transaction waits for
-// no GitHub call, and a second fact of the same issue queued before the reader takes it is one
-// ladder rather than two. A runtime with no reader - the API-only daemon, and a test that drives
-// the ladder itself - queues nothing.
+// or ended by an approval the fact did not move on, a recorded technical review on a confirmed
+// conflicting head, or a head move on an active issue. A push to a base asks for its reads all
+// at once
+// instead (queueBaseMergeStates). The daemon's start asks for it too, for each issue whose start
+// read GitHub answered `unknown` (readIssuesAtStart). It queues a ladder of reads for issue that
+// starts with a climb (queueMergeStateFollow, with no pull request to follow). It only records the
+// issue and wakes the reader, so the fact's own transaction waits for no GitHub call, and a second
+// fact of the same issue queued before the reader takes it is one ladder rather than two. A
+// runtime with no reader - the API-only daemon, and a test that drives the ladder itself - queues
+// nothing.
 func (w *workflowRuntime) queueMergeState(issue string) {
 	w.queueMergeStateFollow(issue, nil)
 }

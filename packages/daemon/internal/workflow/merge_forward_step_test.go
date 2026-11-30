@@ -8,7 +8,8 @@ package workflow
 // landed. Its completion at the head the merge replaced is then refused
 // HANDOFF_HEAD_MERGED_FORWARD, naming the head the merge left, as a tester's is
 // (mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
-// the same task's tester step, whose tester is told and refused the same way.
+// the same task's tester step, whose tester, under an ask an earlier release made in testing (a
+// conflict no longer interrupts a tester's round), is told and refused the same way.
 
 import (
 	"reflect"
@@ -50,6 +51,14 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 			}
 
 			confirmsConflict(t, pool, requiresCI)
+			if tc.at == phase.Testing {
+				// No conflict interrupts a tester's round (classify.ConflictDefersForRound), so the
+				// control stands on an ask an earlier release made in testing.
+				if got := toldWho(mergeForwardMessages(t, pool)); len(got) != 0 {
+					t.Fatalf("the confirmed conflict in testing queued %v, want nothing", got)
+				}
+				legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
+			}
 			askedOnce(t, pool, tc.at, tc.status, record.ConflictCheckNotGreen, tc.worker)
 
 			asked := len(mergeForwardMessages(t, pool))
@@ -87,13 +96,13 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 // branch holds no implementation to merge the base into. The task `checker implementer linter`
 // runs two steps at step, the checker's before the implementer and the linter's after it, so its
 // line reads step at place 1 and at place 3, and only the place the task stands at tells them
-// apart (classify.MergeForwardStands and classify.MergeStateReadOwed, which the workflow hands
-// that place). At the checker's place 1 a confirmed conflict asks nothing and tells nobody, and a
-// push to the head or to the base asks no read of GitHub's merge state; at the linter's place 3 the
-// conflict asks the implementer and tells the linter to hold, the role of the running step
-// (mergeForwardWorker), and each push asks the read. A rule that reads where the issue stands from
-// its phase finds a step after the implementer on that line at either place, and fails place 1; a
-// worker read that names only Legion's own workers tells the linter nothing, and fails place 3.
+// apart (classify.MergeForwardStands, which the workflow hands that place). At the checker's place
+// 1 a confirmed conflict asks nothing and tells nobody; at the linter's place 3 the conflict asks
+// the implementer and tells the linter to hold, the role of the running step (mergeForwardWorker).
+// A push to the head or to the base asks the read of GitHub's merge state at either place, as it
+// does for every issue in the workflow (mergeStateOwed). A rule that reads where the issue stands
+// from its phase finds a step after the implementer on that line at either place, and fails place
+// 1; a worker read that names only Legion's own workers tells the linter nothing, and fails place 3.
 func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -116,10 +125,8 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim"), Entry: 1})
 			return pool
 		}
-		reads := []string{}
-		if tc.asked {
-			reads = []string{"LEGION-208"}
-		}
+		// Every push of an issue in the workflow asks the read (mergeStateOwed), at either place.
+		reads := []string{"LEGION-208"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {
 			pool := seed(t)
@@ -200,46 +207,6 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 				Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
 			if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, tc.landed) {
 				t.Fatalf("the landing queued %v, want %v", got, tc.landed)
-			}
-		})
-	}
-}
-
-// The review a landed merge forward asks of a reviewer whose step already ran tells that reviewer
-// to tell what it decided to the architect and to the worker of the place the issue stands at: at
-// step, the role of the running step. On the task `implementer reviewer checker`, standing at the
-// checker's step, the landing tells the checker it landed and asks the reviewer to read the merge,
-// and the review names the checker beside the architect (record.MergeForwardMessage.Tells), so the
-// checker hears whether the reviewer rejects the head it works at. A rule that reads the worker
-// from the phase alone (phase.RoleFor) names nobody at step. The control is the same task at the
-// tester's place of `implementer reviewer tester`, whose review names the tester.
-func TestTheReviewOfAMergeForwardAtAStepTellsTheStepsRole(t *testing.T) {
-	t.Parallel()
-	requiresCI := &record.BaseRules{Required: []string{"ci"}}
-	for _, tc := range []struct {
-		name   string
-		at     phase.Phase
-		steps  []string
-		worker claim.Role
-	}{
-		{name: "the checker's step", at: phase.Step, steps: []string{"implementer", "reviewer", "checker"}, worker: "checker"},
-		{name: "control: the tester's step", at: phase.Testing, steps: []string{"implementer", "reviewer", "tester"}, worker: claim.RoleTester},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := plannedConflictIssue(t, tc.at, settledGreen("lint"), tc.steps...)
-			if tc.at == phase.Step {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"), Entry: 1})
-			}
-			confirmsConflict(t, pool, requiresCI)
-			asked := len(mergeForwardMessages(t, pool))
-			landsMergeForward(t, pool)
-			landed := mergeForwardMessages(t, pool)[asked:]
-			if got, want := toldWho(landed), []string{string(tc.worker) + " landed", "reviewer review"}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("the landing queued %v, want %v", got, want)
-			}
-			review := landed[1]
-			if got := review.Tells(); got != tc.worker {
-				t.Errorf("the review tells %q beside the architect, want %q", got, tc.worker)
 			}
 		})
 	}

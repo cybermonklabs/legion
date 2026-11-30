@@ -9,7 +9,8 @@ import {
 } from "../features/inbox/ask-thread-freshness";
 
 import { markCorrectedPost } from "./corrected-post";
-import { askThreadsIssue, eventRefreshTargets } from "./event-refresh";
+import { requireEventReload } from "./event-compatibility";
+import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
@@ -69,16 +70,9 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
 
-// A whole-cache refresh reaches every query the app holds, the GitHub proxy queries included,
-// and two callers ask for one: an event this client cannot parse, and a gap in the feed that its
-// resume did not replay. Neither is rate-limited on its own - a mid-deploy stream of a new event
-// type arrives at the frame rate, and a Dispatch restarting node by node can close the socket
-// again and again - so the throttle belongs to "refresh everything" rather than to either caller.
-// Every request schedules the one pending refresh: a request a window or more after the last one
-// schedules it for now, and any inside the window joins that same pending refresh, so a change no
-// target can be derived from always arrives within the window of the request that asked for it.
-// The backlink panels' own `["references", "to", …]` queries are part of "everything", so such a
-// gap refreshes them too.
+// Only an incomplete replay refreshes the whole cache, including backlink and GitHub proxy
+// reads. Repeated gaps share one leading/trailing throttle so a rolling restart cannot refetch
+// everything at each reconnect. Unknown event types use the scope ids in their JSON instead.
 // Exported for the one test that deliberately runs at the production window rather than an
 // injected one, so it reads the real number instead of keeping a copy that drifts.
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
@@ -166,8 +160,7 @@ export function useEventFeed({
     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
     let flush: number | undefined;
-    // `pendingAll` is the whole-cache entry of the pending batch: it means "something changed
-    // that no target can be derived from", and it subsumes every target already queued.
+    // `pendingAll` represents an incomplete replay and subsumes the batch's scoped targets.
     let pendingAll = false;
     // `performance.now()`, not `Date.now()`: a monotonic clock, so a backwards system-clock
     // step cannot park the throttle for the length of the step.
@@ -262,9 +255,8 @@ export function useEventFeed({
         const type =
           typeof raw === "object" && raw !== null && "type" in raw ? raw.type : undefined;
         if (typeof type !== "string" || !isEventType(type)) {
-          // The server may add an event this client cannot parse. Refresh everything rather than
-          // leaving a rendered field stale until the next gap.
-          refreshEverything();
+          requireEventReload();
+          queueRefresh(unknownEventTargets(raw));
           return;
         }
         // The socket hands the event over as the JSON Dispatch sent, whose type is now known.
@@ -272,23 +264,34 @@ export function useEventFeed({
         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
         // payload, which the route table carries as `unknown`.
         const event = raw as DispatchEvent;
+        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        let targets: RefreshTarget[];
+        try {
+          targets = eventRefreshTargets(event, viewer);
+        } catch (error) {
+          // Even a known type can carry a payload this build cannot read. Its raw scope ids
+          // remain useful; an unreadable payload is not evidence of a missing replay. The event
+          // stays out of the log.
+          console.error("event feed: an event this page cannot read", raw, error);
+          requireEventReload();
+          queueRefresh(unknownEventTargets(raw));
+          return;
+        }
         try {
           prependEventToLog(queryClient, event);
-          const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
           // A write's own event ends its hold on its queries' reads, so the refresh this event asks
           // for, and every read after it, is asked past the hold (`hearLiveEvent`).
           hearLiveEvent(queryClient, event, viewer);
           // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
           // read of the post whose refetch fails keeps the answer this marks.
           markCorrectedPost(queryClient, event);
-          const targets = eventRefreshTargets(event, viewer);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
-          queueRefresh(targets);
         } catch (error) {
-          // A known type whose payload this page cannot map: no target can be derived from it.
-          console.error("event feed: an event this page cannot read", raw, error);
-          refreshEverything();
+          // A fault of this page's own cache writes, not of the event, which it read: the
+          // event's reads still refresh, and no newer build is announced for it.
+          console.error("event feed: an event this page could not apply", raw, error);
         }
+        queueRefresh(targets);
       },
     });
 

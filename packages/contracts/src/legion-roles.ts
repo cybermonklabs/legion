@@ -3,8 +3,7 @@ import { ROLE_TOPIC_PREFIX } from "./subject";
 /** A Legion issue key: a Dispatch key (`^[A-Z][A-Z0-9]*-[0-9]+$`, e.g. `LEGION-7`). Owner/repo
  * comes from `DaemonConfig`, never from this key — GitHub issues are never part of Legion's
  * lifecycle (see the T20 design). Not a template-literal union so it stays ergonomic as a plain
- * string through roles/state; every value at runtime matches `ISSUE_KEY_PATTERN`
- * (`legion-state.ts`). */
+ * string through roles/state; every value at runtime matches `DISPATCH_KEY_PATTERN` (below). */
 export type IssueKey = string;
 
 export const LEGION_ROLES = [
