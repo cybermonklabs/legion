@@ -23,15 +23,21 @@ import (
 // left that tries a tag at each `<` and steps past each tag it reads finds the tags the parser
 // reads, and nothing else is a tag.
 //
-// Outside ASCII the parser asks the database's ctype what a character is. The deployment's
-// database was created under glibc's en_US (internal/dispatch/api/advances_collation_test.go),
-// and the pod's test server's ctype is C, which reads every non-ASCII character as a letter. This
-// port takes a non-ASCII letter or digit (unicode.IsLetter, unicode.IsDigit) to continue a tag's
-// name and nothing non-ASCII to be whitespace. Where a server's ctype reads a character otherwise,
-// it writes a space the view does not hold or text where the view holds a space, so a headline
-// across that place stands nowhere in the view and SearchSnippet reads it alone, its fallback for
-// a headline it cannot place: a disagreement only ever costs the tags' placement, never puts other
-// text in the snippet.
+// Outside ASCII the parser asks the database's ctype what a character is, and this port reads a
+// character as the ctype of Dispatch's own database does. infra/gcp/dispatch_cloud.go declares
+// the `dispatch` database with sql.NewDatabase and no charset or collation, and Cloud SQL gives
+// such a database character set UTF8 and collation en_US.UTF8 ("Create and manage databases",
+// https://cloud.google.com/sql/docs/postgres/create-manage-databases), a glibc locale. Under it a
+// non-ASCII character of glibc's alpha class, Unicode's Alphabetic and its digits, continues a
+// tag's name, one of glibc's space class (glibcSpace) stands in a tag where whitespace does, and
+// any other stands in a tag only inside a quoted value or a comment. The pod's test server's
+// ctype is C, which reads every non-ASCII character as a letter and none as a space, and a glibc
+// whose Unicode is older than Go's does not know the newest letters (glibc 2.41 reads none of the
+// eight letters Unicode 17 added to the BMP, such as U+A7CE, as a letter). Where a server's ctype
+// reads a character otherwise, it writes a space the view does not hold or text where the view
+// holds a space, so a headline across that place stands nowhere in the view and SearchSnippet
+// reads it alone, its fallback for a headline it cannot place: a disagreement only ever costs the
+// tags' placement, never puts other text in the snippet.
 
 // headlineTagMaxBytes is the longest tag ts_headline writes a space for. hlparsetext (ts_parse.c)
 // drops every token longer than MAXSTRLEN, 2047 bytes, before a headline is chosen, so a longer
@@ -211,8 +217,10 @@ func headlineTagEnd(source string, at int) int {
 // headlineTagName is where a tag ends read from offset inside its name (TPS_InTagName). The name
 // runs on over letters, digits, `:`, `_`, `.` and `-`; `>` ends the tag, `/` ends it only right
 // before its `>` (TPS_InTagBeginEnd: `<br/>`), and whitespace starts its attributes (TPS_InTag).
-// Anything else is no tag. A non-ASCII letter or digit continues the name, and nothing non-ASCII
-// is whitespace (the ctype note at the top of this file).
+// Anything else is no tag. Above ASCII a letter or digit is a character of glibc's alpha class,
+// Unicode's Alphabetic (unicode.Letter, unicode.Other_Alphabetic and unicode.Nl) and its digits
+// (unicode.Digit), and whitespace is one of glibc's space class (glibcSpace), as the ctype note
+// at the top of this file says.
 func headlineTagName(source string, offset int) int {
 	for offset < len(source) {
 		char := source[offset]
@@ -229,8 +237,11 @@ func headlineTagName(source string, offset int) int {
 		case isASCIIAlphaNumeric(char) || strings.IndexByte(":_.-", char) >= 0:
 			offset++
 		case char >= utf8.RuneSelf:
-			letter, size := utf8.DecodeRuneInString(source[offset:])
-			if !unicode.IsLetter(letter) && !unicode.IsDigit(letter) {
+			wide, size := utf8.DecodeRuneInString(source[offset:])
+			switch {
+			case glibcSpace(wide):
+				return headlineTagBody(source, offset+size)
+			case !unicode.In(wide, unicode.Letter, unicode.Digit, unicode.Other_Alphabetic, unicode.Nl):
 				return -1
 			}
 			offset += size
@@ -243,8 +254,9 @@ func headlineTagName(source string, offset int) int {
 
 // headlineTagBody is where a tag ends read from offset inside its attributes (TPS_InTag), which
 // is also where `<!D` and `<?x` go on. Attributes run on over ASCII letters and digits, the
-// characters `= - _ # / : . & ? % ~`, whitespace (C's isspace, which snippetSpace is), and quoted
-// values; `>` ends the tag, and anything else, a non-ASCII character among them, is no tag.
+// characters `= - _ # / : . & ? % ~`, whitespace (C's isspace, which snippetSpace is, and above
+// ASCII glibc's space class, glibcSpace), and quoted values; `>` ends the tag, and anything else,
+// any other non-ASCII character among them, is no tag.
 func headlineTagBody(source string, offset int) int {
 	for offset < len(source) {
 		char := source[offset]
@@ -257,11 +269,30 @@ func headlineTagBody(source string, offset int) int {
 			}
 		case isASCIIAlphaNumeric(char) || snippetSpace(char) || strings.IndexByte("=-_#/:.&?%~", char) >= 0:
 			offset++
+		case char >= utf8.RuneSelf:
+			wide, size := utf8.DecodeRuneInString(source[offset:])
+			if !glibcSpace(wide) {
+				return -1
+			}
+			offset += size
 		default:
 			return -1
 		}
 	}
 	return -1
+}
+
+// glibcSpace reports whether char, a character above ASCII, is one of glibc's space class above
+// ASCII, which the parser reads as whitespace under en_US.UTF8 (the ctype note at the top of this
+// file): U+1680, U+2000 to U+2006, U+2008 to U+200A, U+2028, U+2029, U+205F and U+3000. Inside
+// ASCII whitespace is C's isspace, which snippetSpace is.
+func glibcSpace(char rune) bool {
+	switch char {
+	case '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2008',
+		'\u2009', '\u200a', '\u2028', '\u2029', '\u205f', '\u3000':
+		return true
+	}
+	return false
 }
 
 // headlineTagQuoted is where a quoted value ends, past its closing quote, read from offset just

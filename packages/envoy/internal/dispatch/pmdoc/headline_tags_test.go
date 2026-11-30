@@ -15,6 +15,7 @@ import (
 func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 	t.Parallel()
 	longComment := "<!-- " + strings.Repeat("x", 2100) + " -->"
+	bareComment := "<!--" + strings.Repeat("x", 2100) + "-->"
 	for _, test := range []struct {
 		name, source, headline, want string
 		checks                       []func(t *testing.T, snippet string)
@@ -82,6 +83,24 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 			headline: snippetStart + "zqai" + snippetStop + "  kept",
 			want:     snippetStart + "zqai" + snippetStop + " " + longComment + " kept now",
 			checks:   []func(*testing.T, string){readsText("zqai  kept now"), readsHTML(longComment)},
+		},
+		{
+			// A comment too long for ts_headline to write stands right before the matched word:
+			// the start mark goes past it, onto the word it marks.
+			name:     "a dropped tag right before the matched word",
+			source:   "alpha " + bareComment + "zqai kept now",
+			headline: "alpha " + snippetStart + "zqai" + snippetStop + " kept",
+			want:     "alpha " + bareComment + snippetStart + "zqai" + snippetStop + " kept now",
+			checks:   []func(*testing.T, string){readsText("alpha zqai kept now"), readsHTML(bareComment)},
+		},
+		{
+			// A comment too long for ts_headline to write stands right after the matched word:
+			// the stop mark goes ahead of it, right after the word it marks.
+			name:     "a dropped tag right after the matched word",
+			source:   "alpha zqai" + bareComment + " kept now",
+			headline: "alpha " + snippetStart + "zqai" + snippetStop + " kept",
+			want:     "alpha " + snippetStart + "zqai" + snippetStop + bareComment + " kept now",
+			checks:   []func(*testing.T, string){readsText("alpha zqai kept now"), readsHTML(bareComment)},
 		},
 		{
 			// `< 3 then` opens no tag and is the source's text; `<b>` and `</b>` are tags.
@@ -197,7 +216,8 @@ func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
 		{source: `a <a href="x"`},
 		{source: "a <!-- c"},
 		{source: `a <a t="x\`},
-		// Outside ASCII: a letter continues a name, and nothing but a quoted value holds one.
+		// Outside ASCII: a letter continues a name but starts none, one of glibc's spaces stands
+		// where whitespace does, and an attribute holds any other character only in quotes.
 		{source: "a <aé> b", tags: []string{"<aé>"}},
 		{source: `a <a t="é"> b`, tags: []string{`<a t="é">`}},
 		{source: "a <é> b"},
