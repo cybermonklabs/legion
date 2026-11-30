@@ -4842,6 +4842,12 @@ The bound is what keeps that second search a search:
 ORing all thirty of one ask's own words matched about 43,000 items of a corpus of 79,555, where the AND of them matched the one ask the question was written from, and with each leg read `contracts.SearchKindDepth` deep that ask left the page altogether.
 `ts_rank_cd` ranks what either search matched, which puts a row holding all of the words first.
 The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading throughout, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`) and whether that second search is what answered (`query.broadened`).
+The meaning leg embeds the query's plain words alone, joined by single spaces (`readSearchQuery`, `runSearch`).
+A plain word is one the query neither excludes nor writes as an operator: the quotes and `OR` are dropped, and each `-word` and each negated `-"phrase"` is left out with its words, so `alpha -beta "gamma delta" OR epsilon` embeds `alpha gamma delta epsilon`.
+Given the text as typed, the model would read `beta` as one more word the query is about.
+A full search of the present whose query holds no plain word, such as `-beta` or `-"two words"` alone, answers no results and runs no statement, so it embeds nothing:
+`websearch_to_tsquery` reads such a query as every item that lacks those words, which is nothing the person asked for.
+The keystroke request (`keywords_only=true`) still answers it with the items that lack those words, and so does a search at a past time, which runs its keyword statement at the cut for it and calls no embedder.
 
 Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
 `status` is the status of the issue a row belongs to, and a row whose kind has no issue — a project document, and a comment or ask on one — matches no status at all;
@@ -5006,6 +5012,12 @@ That project is `project` when the request narrows by one, since an issue the fi
 It is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
+In a search of the present a key in its hyphen form, in any case, also names its issue wherever it stands among the query's plain words (`searchKeysIn`): `CORE-12 follow-up`, a pasted link such as `dispatch://CORE-12/spec`, or `CORE-12 CORE-9`, which names both.
+Beside other words, `INFRA 1042` and a number alone name no issue, since there they are far more often a version, a count or a date (`linux 5 kernel`, `deploy 3 now`).
+A key inside a `-word` or a negated `-"phrase"` names nothing, since the person asked to leave it out, and a word that only looks like a key, such as `gpt-4`, matches no issue and leads nothing.
+The issues a query names lead the page in the order the query names them, and the issues of a number alone lead it in project order (`searchPageAndTailSQL`).
+A key lifts no filter: an issue that `project`, `kind`, `status`, `author` or `updated_since` leaves out is not on the page.
+A search at a past time (`as_of`) reads the whole query alone, so there only a query that is one key or one number names an issue.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
 the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
@@ -5396,7 +5408,7 @@ Each item below names a field of the line, then what it holds.
 - `search_shape`
 
   Only on a search's line: the statement the search chose, named before it ran, so a search answered `503 SEARCH_TIMEOUT` or closed by its client names it too.
-  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement.
+  `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, and for a full search of the present whose query holds no plain word (`-beta` alone), neither of which runs a statement.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and `meaning-as-of` for the one meaning statement it runs at its cut, and is never broadened.
 
 - `search_fallback`
@@ -6443,7 +6455,7 @@ Each item below names a path with its method and identity, then its purpose.
   a block of the document, of the comment's or the message's body, or the part of an ask's question, options or answer.
   It is absent on an issue hit, which has no blocks, and on a hit only the keyword list found.
   An under-two-character query returns `400 INVALID_QUERY`, whatever `kind` names, as does a `kind` outside the five;
-  a stop-word-only query returns `200` with no results;
+  a stop-word-only query returns `200` with no results, and so does a query of excluded terms alone, such as `-beta`, unless it carries `keywords_only=true` or `as_of` ([Search](#search));
   `400 CAP_EXCEEDED` over 1,000 characters (`contracts.SearchQueryMax`, UTF-16 units after trimming), since the query rides in the URL;
   `400 INVALID_PROJECT` for a project that is not a project key (none searches every project); `400 INVALID_LIMIT`; `400 INVALID_OFFSET`.
   Each keyword and meaning statement runs in a read transaction of its own under a `statement_timeout` of 15 s and a `client_connection_check_interval` of 1 s, and the second search for the rarest words runs its statement under a bound of its own.

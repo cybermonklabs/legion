@@ -239,10 +239,18 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
-	"number_project, the project of the page the search was made from, which narrows nothing. A q is searched as "+
+	"number_project, the project of the page the search was made from, which narrows nothing. A key written "+
+	"INFRA-1042, in any case, also puts its issue first wherever it stands among the q's words, a link such as "+
+	"dispatch://INFRA-1042/spec included, and the issues a q names this way head the list in the order the q names "+
+	"them; INFRA 1042 and a number alone name an issue only as the whole q, and a key inside a -word or a negated "+
+	"\"phrase\" names nothing. A key lifts no filter: an issue that project=, kind=, status=, author=, from or to "+
+	"leaves out is not listed. A q is searched as "+
 	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
 	"for its %d rarest words ORed, and the answer's query names the forms it read and whether "+
-	"that second search answered. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"that second search answered. The meaning leg embeds the q's words without its operators: the quotes and OR are "+
+	"dropped, and each -word and each negated \"phrase\" is left out with its words. A q whose every word is "+
+	"excluded, such as -beta alone, answers no results and embeds nothing; keywords_only=true still answers it with "+
+	"the items that lack those words. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+

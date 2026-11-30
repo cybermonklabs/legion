@@ -3144,7 +3144,13 @@ export const dispatchToolSpecs = [
       "Use it before creating an issue or a design document, and to find where a word was written. " +
       'Websearch syntax: "quoted phrase", -excluded, OR. ' +
       "Each kind of content is ranked on its own and the lists are merged, so the top holds the best " +
-      "issue, document, ask, comment and message; an issue key searched alone lists that issue first. " +
+      "issue, document, ask, comment and message. " +
+      "An issue key such as CORE-12 lists that issue first wherever it stands in the query, a link " +
+      "such as dispatch://CORE-12/spec included, and several keys list their issues first in the " +
+      "order the query names them. CORE 12, with a space, and a number alone are read as a key only " +
+      "when they are the whole query, and with as_of only a query that is one key lists its issue " +
+      "first. A key inside an -excluded term lists nothing, and a key does not override project or " +
+      "kind: an issue they leave out is not listed. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
