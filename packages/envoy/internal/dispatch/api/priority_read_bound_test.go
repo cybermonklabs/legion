@@ -56,6 +56,21 @@ const (
 // events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). The seed ran
 // the fill, so this is the steady state: the test fails where a form sends other than 2
 // statements in 2 round trips, and where it probes an event.
+//
+// Last, it holds each form's own statement to the two plans reading alike, the rule
+// dispatch://INFRA-5362 set for this read (planBuffersRatio) and the architect asked of this
+// test too (the reply under dispatch://INFRA-5791/comment/39a78982-ae4a-43dc-8140-6f1c731fb12a):
+// with no project named, the statement reads at most twice the shared buffers on the generic plan
+// that it reads on the plan made for its values. The counts are the top node's, hit plus read, of
+// the plan each form's statement was read under above - the EXPLAIN (ANALYZE, BUFFERS) that runs
+// on each plan's one connection after that plan's warm reads - so nothing is read twice, and it
+// prints one line a form:
+//
+//	c-both-forms: buffers: form=<full|summary> generic=<n> custom=<n> ratio=<generic/custom>
+//
+// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds every statement of both forms to the
+// same ratio with the largest project named; this holds the statement each form sends with none,
+// which is what the pages send.
 func TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	// Not parallel: it times reads with a wall clock and reads shared-buffer counts, and the
 	// clock, the cores and Postgres's shared buffers are the whole process's and server's, which
@@ -63,19 +78,51 @@ func TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
+	buffers := map[string]map[string]float64{}
 	for _, plan := range prioritiesReadPlans {
+		read := map[string]float64{}
+		buffers[plan.name] = read
 		t.Run(plan.called, func(t *testing.T) {
 			served := newPrioritiesReadServer(t, corpus.database, plan)
 			for _, form := range prioritiesReadForms {
-				measurePrioritiesRead(t, corpus, served, form)
+				read[form.name] = measurePrioritiesRead(t, corpus, served, form)
 			}
 		})
 	}
+	holdPrioritiesReadBuffers(t, buffers)
 }
 
-// measurePrioritiesRead reads form with no project named on served's connection and prints its
-// reading.
-func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesReadServer, form prioritiesReadForm) {
+// holdPrioritiesReadBuffers prints what each form's own statement read under the two plans and
+// holds the two to planBuffersRatio, from buffers, which the readings above filled: the shared
+// buffers of each plan's top node by the plan's name and the form's. A form whose reading is
+// missing is one whose subtest stopped, and it is named rather than passed over.
+func holdPrioritiesReadBuffers(t *testing.T, buffers map[string]map[string]float64) {
+	t.Helper()
+	for _, form := range prioritiesReadForms {
+		generic, readGeneric := buffers["generic"][form.name]
+		custom, readCustom := buffers["custom"][form.name]
+		if !readGeneric || !readCustom {
+			t.Errorf("%s was not read under both plans (read under the generic plan: %t, under the plan made for its values: %t), so its buffers hold nothing",
+				form.called, readGeneric, readCustom)
+			continue
+		}
+		if custom <= 0 {
+			t.Errorf("%s reads %.0f shared buffers under the plan made for its values, so the ratio to the generic plan's %.0f is no ratio", form.called, custom, generic)
+			continue
+		}
+		ratio := generic / custom
+		fmt.Printf("c-both-forms: buffers: form=%s generic=%.0f custom=%.0f ratio=%.2f\n", form.name, generic, custom, ratio)
+		if ratio > planBuffersRatio {
+			t.Errorf("%s reads %.0f shared buffers on the generic plan, %.2f times the %.0f it reads on the plan made for its values, want at most %dx",
+				form.called, generic, ratio, custom, planBuffersRatio)
+		}
+	}
+}
+
+// measurePrioritiesRead reads form with no project named on served's connection, prints its
+// reading, and answers the shared buffers, hit plus read, that the form's own statement read
+// under the plan served forces (prioritiesReadFormBuffers).
+func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesReadServer, form prioritiesReadForm) float64 {
 	t.Helper()
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
@@ -153,4 +200,25 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	if probes != 0 {
 		t.Errorf("%s under %s probes %s %.0f times, want 0 in steady state", form.called, served.plan.called, newestEventIndex, probes)
 	}
+	return prioritiesReadFormBuffers(t, form, statements, plans)
+}
+
+// prioritiesReadFormBuffers is the shared buffers, hit plus read, that the top node of form's own
+// statement read under EXPLAIN (ANALYZE, BUFFERS) on the plan's connection: of the statements the
+// read sent, the one whose text is the form's (priorityReadQuery or prioritySummaryQuery), which
+// is the statement prioritiesReadStatements names the full or the summary statement. A read that
+// sent no such statement is one whose buffers would be another statement's, and stops the test.
+func prioritiesReadFormBuffers(t *testing.T, form prioritiesReadForm, statements []prioritiesReadStatement, plans []prioritiesStatementPlan) float64 {
+	t.Helper()
+	own := priorityReadQuery
+	if form.summary {
+		own = prioritySummaryQuery
+	}
+	for index, statement := range statements {
+		if statement.sql == own {
+			return plans[index].buffers()
+		}
+	}
+	t.Fatalf("%s sent none of its own statement's text, so the buffers held would be another statement's", form.called)
+	return 0
 }

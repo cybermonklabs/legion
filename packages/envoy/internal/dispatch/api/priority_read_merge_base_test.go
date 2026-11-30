@@ -27,28 +27,28 @@ import (
 
 // The read below this change (R2 of dispatch://INFRA-5791): GET /api/v1/priorities as
 // readPriorities answered it at prioritiesReadMergeBase, the commit this branch is built on,
-// frozen here letter for letter. It holds readPriorities and readPriorityRelations, the text of
-// every statement they send, prioritystore.List's among them, every term those texts splice
-// (priorityRelationSeed, priorityMemberTerms, priorityProjectFilter, advancesOriginTerms,
-// backlogMoveLateral, issueAdvancesTerms, prioritystore.AdvancesTupleRead, the status lists, the
-// depth cap and the window), and every function that scans their answers (scanPriorityCounts,
-// scanPriorityNewestEvents, queuePriorityFault, scanPriorityFault with its row, claimScan,
-// advancesScan, prioritystore's scanNode and priorityFrom). Each is that commit's code with its
-// name prefixed by mergeBase and each constant it read written out as the value it held there.
-// Nothing here reads the package's own constants, which move with the change and would carry a
-// break into both sides. When the base of this branch moves, the copy is frozen again at the new
-// base.
+// frozen here letter for letter. It holds readPriorities, the text of both statements it sends,
+// prioritystore.List's among them, every term those texts splice (priorityMemberTerms,
+// priorityProjectFilter, priorityBacklogTerms, backlogMoveLateral, issueAdvancesTerms,
+// prioritystore.AdvancesTupleRead, priorityFaultRowColumns, the status lists, the depth cap and
+// the window), and everything that reads the one row back (priorityReadAnswer with its fill and
+// its counts and newest events, priorityFault with its row and that row's advances,
+// zeroPriorityStatusCounts, inUTC, comparePriorityTimes, advancesScan, and prioritystore's
+// scanNode and priorityFrom). Each is that commit's code with its name prefixed by mergeBase and
+// each constant it read written out as the value it held there. Nothing here reads the package's
+// own constants, which move with the change and would carry a break into both sides. When the
+// base of this branch moves, the copy is frozen again at the new base.
 //
 // The copy is read once, by TestThePrioritiesReadAnswersAsTheMergeBaseAnswers.
 
-// prioritiesReadMergeBase is the commit the copy below is frozen at: fd667283, main, on which this
-// branch is built. It holds cybermonklabs/legion#5316 as the squash ef29c846, with main's #4316,
-// #5302 and #5361 and the second fault's rule that an issue in backlog or icebox is a fault only
-// where it states a priority no issue above it carries (priorityBacklogQuery there). The read's
-// statements and the terms they splice (priorities.go, priority_queries.go, prioritystore,
-// issueAdvancesTerms and the status lists) are the same text at it as at d7528aa8, where the copy
-// was first frozen; only their comments differ.
-const prioritiesReadMergeBase = "fd6672838028fb33ee91c9e8fce682edb316167c"
+// prioritiesReadMergeBase is the commit the copy below is frozen at: 36267ca7, main, on which
+// this branch is built. The read's statements and the terms they splice (priorities.go,
+// priority_queries.go, prioritystore, issueAdvancesTerms and the status lists) are the same text
+// at it as at 90ad5088. The copy before this one was frozen at fd667283, which is older than
+// cybermonklabs/legion#5532, where each form of the read became one statement over one walk: it
+// held a read of two round trips whose faults were statements of their own, so it compared this
+// branch against a read main no longer runs.
+const prioritiesReadMergeBase = "36267ca7f326fe9dc622d65c27a76e24c028df27"
 
 var (
 	mergeBasePriorityInFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
@@ -96,158 +96,163 @@ const mergeBasePriorityListQuery = `
 		order by attributes->>'rank' collate "C", id
 	`
 
-var mergeBasePriorityRelationsQuery = `select newest.from_id, newest.to_id
-	from (
-		` + mergeBaseAdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
-	) newest
-	where newest.asserted
-	order by newest.from_id, newest.to_id`
-
-const mergeBasePriorityRelationSeed = `select ($1::text[])[i] as key, ($2::text[])[i] as priority
-		from generate_subscripts($1::text[], 1) as seed(i)`
-
+// mergeBasePriorityMemberTerms is priorityMemberTerms at the merge base: the relations of the
+// live priorities ($1) read from the tuple log, and the descent from each stated issue down the
+// parent links, each step joining issues on parent_key.
 var mergeBasePriorityMemberTerms = `members_seed as (
-		` + mergeBasePriorityRelationSeed + `
+		select newest.from_id as key, newest.to_id as priority
+		from (
+			` + mergeBaseAdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
+		) newest
+		where newest.asserted
 	), members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
 		select c.key, m.priority, m.depth + 1
 		from members_spread m join issues c on c.parent_key = m.key
 		where m.depth < ` + mergeBaseParentDepthCapSQL + `
-	), members as (
+	), members as materialized (
 		select distinct key, priority from members_spread
 	)`
 
-const mergeBasePriorityProjectFilter = `(cardinality($3::text[]) = 0 or i.project_key = any($3::text[]))`
+const mergeBasePriorityProjectFilter = `(cardinality($2::text[]) = 0 or i.project_key = any($2::text[]))`
 
-var mergeBasePriorityCountsQuery = `with recursive ` + mergeBasePriorityMemberTerms + `
-	select m.priority, i.status,
-	       count(*) filter (where i.closed_at is null) as open,
-	       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
-	       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
-	       count(*) filter (where i.closed_at >= now() - interval '` + mergeBasePriorityClosedWindow + `') as closed
-	from members m
-	join issues i on i.key = m.key
-	left join (
-		select a.issue_key, count(*) as total
-		from asks a
-		where a.state = 'open' and a.issue_key in (select key from members)
-		group by a.issue_key
-	) open_asks on open_asks.issue_key = i.key
-	where ` + mergeBasePriorityProjectFilter + `
-	group by m.priority, i.status`
+// mergeBasePriorityBacklogTerms is priorityBacklogTerms at the merge base, with the status list
+// and the depth cap written out.
+func mergeBasePriorityBacklogTerms(stated string) string {
+	return `backlog_keys as (
+		select distinct s.key
+		from ` + stated + `
+		where i.closed_at is null
+			and i.status in (` + mergeBaseSQLStringList(mergeBasePriorityBacklogStatuses) + `)
+	), backlog_stated as materialized (
+		select s.key, s.priority
+		from members_seed s
+		where s.key in (select key from backlog_keys)
+	), backlog_above as (
+		select k.key, i.parent_key as above, 1 as depth
+		from backlog_keys k join issues i on i.key = k.key
+		where i.parent_key is not null
+		union all
+		select a.key, p.parent_key, a.depth + 1
+		from backlog_above a join issues p on p.key = a.above
+		where p.parent_key is not null and a.depth < ` + mergeBaseParentDepthCapSQL + `
+	), backlog_carried as (
+		select distinct a.key, up.priority
+		from backlog_above a
+		join members_seed up on up.key = a.above
+	), backlog_origins as (
+		select r.key, r.priority
+		from backlog_stated r
+		left join backlog_carried c on c.key = r.key and c.priority = r.priority
+		where c.key is null
+	)`
+}
 
-var mergeBasePriorityNewestEventQuery = `with recursive ` + mergeBasePriorityMemberTerms + `, member_event as materialized (
-		select member_issue.key, last_seq_event.created_at
-		from (select distinct key from members) member_issue
-		cross join lateral (
-			select i.last_seq, i.project_key from issues i where i.key = member_issue.key offset 0
-		) i
-		cross join lateral (
-			select last_seq_event.created_at
-			from events last_seq_event
-			where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = i.last_seq
-			limit 1
-		) last_seq_event
+const mergeBasePriorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
+			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
+
+// mergeBasePriorityReadQuery is priorityReadQuery at the merge base: the whole body of the full
+// read but the priorities themselves, as one statement over one walk, answering four jsonb
+// columns of one row.
+var mergeBasePriorityReadQuery = `with recursive ` + mergeBasePriorityMemberTerms + `, member_issue as materialized (
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
+		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
+		from members m
+		join issues i on i.key = m.key
 		where ` + mergeBasePriorityProjectFilter + `
-	)
-	select m.priority, max(member_event.created_at)
-	from members m
-	join member_event on member_event.key = m.key
-	group by m.priority`
-
-func mergeBasePriorityUnplacedQuery(summary bool) string {
-	faulted := `with recursive ` + mergeBasePriorityMemberTerms + `, unplaced as (
+		group by i.key
+	), member_event as materialized (
+		select member_issue.key,
+		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
+		            else (select last_seq_event.created_at
+		                  from events last_seq_event
+		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
+		       end as created_at
+		from member_issue
+		where member_issue.last_seq > 0
+	), unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + mergeBaseSQLStringList(mergeBasePriorityInFlightStatuses) + `)
 			and ` + mergeBasePriorityProjectFilter + `
 			and not exists (select 1 from members m where m.key = i.key)
-	)`
-	if summary {
-		return faulted + `
-	select count(*) from unplaced`
-	}
-	return faulted + `
-	select (select count(*) from unplaced) as total,
-	       (select coalesce(jsonb_object_agg(counted.project_key, counted.total), '{}'::jsonb)
-	        from (select project_key, count(*) as total from unplaced group by project_key) counted) as by_project,
-	       listed.key, listed.title, listed.project_key, listed.status, listed.assignee,
-	       listed.claimed_by, listed.claimed_at, listed.updated_at
-	from (select 1 as one) seed
-	left join (
-		select * from unplaced
-		order by updated_at desc, key collate "C" asc
-		limit ` + strconv.Itoa(mergeBasePriorityFaultRows) + `
-	) listed on true`
-}
-
-func mergeBasePriorityBacklogQuery(summary bool) string {
-	faulted := `with recursive stated as (
-		` + mergeBasePriorityRelationSeed + `
-	), backlog_keys as (
-		select distinct s.key
-		from stated s join issues i on i.key = s.key
-		where i.closed_at is null
-			and i.status in (` + mergeBaseSQLStringList(mergeBasePriorityBacklogStatuses) + `)
-			and ` + mergeBasePriorityProjectFilter + `
-	), ` + mergeBaseAdvancesOriginTerms("stated", "backlog_keys") + `, in_backlog as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
-		from issues i
-		where i.key in (select key from advances_origins)
-	)`
-	if summary {
-		return faulted + `
-	select count(*) from in_backlog`
-	}
-	return faulted + `, listed as (
+	), ` + mergeBasePriorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
+		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
+		from member_issue p
+		where p.key in (select key from backlog_origins)
+	), backlog_listed as (
 		select p.*, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
 		` + mergeBaseBacklogMoveLateral("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
 		limit ` + strconv.Itoa(mergeBasePriorityFaultRows) + `
 	), subjects as (
-		select key from listed
+		select key from backlog_listed
 	), ` + mergeBaseIssueAdvancesTerms + `
-	select (select count(*) from in_backlog) as total,
-	       (select coalesce(jsonb_object_agg(counted.priority, counted.total), '{}'::jsonb)
-	        from (
-	          select o.priority, count(*) as total
-	          from advances_origins o
-	          group by o.priority
-	        ) counted) as by_priority,
-	       i.key, i.title, i.project_key, i.status, i.assignee,
-	       i.claimed_by, i.claimed_at, i.updated_at,
-	       ` + mergeBaseIssueAdvancesColumns + `, i.moved_at, i.moved_by
-	from (select 1 as one) seed
-	left join listed i on true
-	` + mergeBaseIssueAdvancesJoin
-}
+	select
+		(select coalesce(jsonb_agg(jsonb_build_object(
+		        'priority', counted.priority, 'status', counted.status, 'open', counted.open,
+		        'claimed', counted.claimed, 'asks', counted.asks, 'closed', counted.closed)), '[]'::jsonb)
+		 from (
+			select m.priority, i.status,
+			       count(*) filter (where i.closed_at is null) as open,
+			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
+			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
+			       count(*) filter (where i.closed_at >= now() - interval '` + mergeBasePriorityClosedWindow + `') as closed
+			from members m
+			join member_issue i on i.key = m.key
+			left join (
+				select a.issue_key, count(*) as total
+				from asks a
+				where a.state = 'open' and a.issue_key in (select key from member_issue)
+				group by a.issue_key
+			) open_asks on open_asks.issue_key = i.key
+			group by m.priority, i.status
+		 ) counted) as counts,
+		(select coalesce(jsonb_agg(jsonb_build_object('priority', newest.priority, 'at', newest.newest_at)), '[]'::jsonb)
+		 from (
+			select m.priority, max(member_event.created_at) as newest_at
+			from members m
+			join member_event on member_event.key = m.key
+			group by m.priority
+		 ) newest) as newest_events,
+		jsonb_build_object(
+			'total', (select count(*) from unplaced),
+			'counts', (select coalesce(jsonb_object_agg(counted.project_key, counted.total), '{}'::jsonb)
+			           from (select project_key, count(*) as total from unplaced group by project_key) counted),
+			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + mergeBasePriorityFaultRowColumns + `)), '[]'::jsonb)
+			         from (
+			           select * from unplaced
+			           order by updated_at desc, key collate "C" asc
+			           limit ` + strconv.Itoa(mergeBasePriorityFaultRows) + `
+			         ) i)) as unplaced,
+		jsonb_build_object(
+			'total', (select count(*) from in_backlog),
+			'counts', (select coalesce(jsonb_object_agg(counted.priority, counted.total), '{}'::jsonb)
+			           from (
+			             select o.priority, count(*) as total
+			             from backlog_origins o
+			             group by o.priority
+			           ) counted),
+			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + mergeBasePriorityFaultRowColumns + `,
+			           'advances', jsonb_build_array(` + mergeBaseIssueAdvancesColumns + `),
+			           'moved_at', i.moved_at, 'moved_by', i.moved_by)), '[]'::jsonb)
+			         from backlog_listed i
+			         ` + mergeBaseIssueAdvancesJoin + `)) as parked`
 
-// mergeBaseAdvancesOriginTerms is advancesOriginTerms at the merge base, with parentDepthCapSQL
-// written out.
-func mergeBaseAdvancesOriginTerms(relations, keys string) string {
-	return `advances_above as (
-		select k.key, i.parent_key as above, 1 as depth
-		from ` + keys + ` k join issues i on i.key = k.key
-		where i.parent_key is not null
-		union all
-		select a.key, p.parent_key, a.depth + 1
-		from advances_above a join issues p on p.key = a.above
-		where p.parent_key is not null and a.depth < ` + mergeBaseParentDepthCapSQL + `
-	), advances_origins as (
-		select r.key, r.priority
-		from ` + relations + ` r
-		where r.key in (select key from ` + keys + `)
-			and not exists (
-				select 1
-				from advances_above a
-				join ` + relations + ` up on up.key = a.above and up.priority = r.priority
-				where a.key = r.key
-			)
-	)`
-}
+// mergeBasePrioritySummaryQuery is prioritySummaryQuery at the merge base: the two fault counts,
+// after the one walk.
+var mergeBasePrioritySummaryQuery = `with recursive ` + mergeBasePriorityMemberTerms + `, ` +
+	mergeBasePriorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+mergeBasePriorityProjectFilter) + `
+	select count(*) filter (where member_key.key is null),
+	       (select count(distinct key) from backlog_origins)
+	from issues i
+	left join (select distinct key from members) member_key on member_key.key = i.key
+	where i.closed_at is null
+		and i.status in (` + mergeBaseSQLStringList(mergeBasePriorityInFlightStatuses) + `)
+		and ` + mergeBasePriorityProjectFilter
 
 func mergeBaseBacklogMoveLateral(issue, gate string) string {
 	if gate != "" {
@@ -294,17 +299,10 @@ var mergeBaseIssueAdvancesTerms = `advances_chain as (
 
 const mergeBaseIssueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
-var (
-	mergeBaseUnplacedQuery        = mergeBasePriorityUnplacedQuery(false)
-	mergeBaseUnplacedSummaryQuery = mergeBasePriorityUnplacedQuery(true)
-	mergeBaseBacklogQuery         = mergeBasePriorityBacklogQuery(false)
-	mergeBaseBacklogSummaryQuery  = mergeBasePriorityBacklogQuery(true)
-)
-
-func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, error) {
+func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
 	nodes, err := mergeBaseListPriorities(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return model.Priorities{}, err
+		return model.Priorities{}, 0, err
 	}
 	body := model.Priorities{
 		Priorities:          make([]model.PriorityRow, 0, len(nodes)),
@@ -318,74 +316,28 @@ func (s *server) mergeBaseReadPriorities(ctx context.Context, projects []string,
 	for _, node := range nodes {
 		ids = append(ids, node.ID)
 	}
-	seedKeys, seedIDs := []string{}, []string{}
-	if len(nodes) > 0 {
-		seedKeys, seedIDs, err = s.mergeBaseReadPriorityRelations(ctx, ids)
-		if err != nil {
-			return model.Priorities{}, err
-		}
-	}
-	arguments := []any{seedKeys, seedIDs, projects}
 
-	batch := &pgx.Batch{}
-	if !summary {
-		at := make(map[string]int, len(nodes))
-		for _, node := range nodes {
-			at[node.ID] = len(body.Priorities)
-			body.Priorities = append(body.Priorities, model.PriorityRow{
-				Priority: mergeBasePriorityFrom(node),
-				Work:     model.PriorityWork{ByStatus: mergeBaseZeroPriorityStatusCounts()},
-			})
+	if summary {
+		if err := s.deps.Store.Pool.QueryRow(ctx, mergeBasePrioritySummaryQuery, ids, projects).
+			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
+			return model.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
-		batch.Queue(mergeBasePriorityCountsQuery, arguments...).Query(func(scanned pgx.Rows) error {
-			return mergeBaseScanPriorityCounts(scanned, body.Priorities, at)
+		return body, len(nodes), nil
+	}
+	var answer mergeBasePriorityReadAnswer
+	if err := s.deps.Store.Pool.QueryRow(ctx, mergeBasePriorityReadQuery, ids, projects).Scan(answer.targets()...); err != nil {
+		return model.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+	}
+	at := make(map[string]int, len(nodes))
+	for _, node := range nodes {
+		at[node.ID] = len(body.Priorities)
+		body.Priorities = append(body.Priorities, model.PriorityRow{
+			Priority: mergeBasePriorityFrom(node),
+			Work:     model.PriorityWork{ByStatus: mergeBaseZeroPriorityStatusCounts()},
 		})
-		batch.Queue(mergeBasePriorityNewestEventQuery, arguments...).Query(func(scanned pgx.Rows) error {
-			return mergeBaseScanPriorityNewestEvents(scanned, body.Priorities, at)
-		})
 	}
-	mergeBaseQueuePriorityFault(batch, mergeBaseUnplacedQuery, mergeBaseUnplacedSummaryQuery, summary, arguments, false,
-		func(count int, counts map[string]int, issues []model.PriorityIssue) {
-			body.WorkUnderNoPriority.Count = count
-			if counts != nil {
-				body.WorkUnderNoPriority.ByProject = counts
-			}
-			body.WorkUnderNoPriority.Issues = issues
-		})
-	mergeBaseQueuePriorityFault(batch, mergeBaseBacklogQuery, mergeBaseBacklogSummaryQuery, summary, arguments, true,
-		func(count int, counts map[string]int, issues []model.PriorityIssue) {
-			body.PriorityWorkParked.Count = count
-			if counts != nil {
-				body.PriorityWorkParked.ByPriority = counts
-			}
-			body.PriorityWorkParked.Issues = issues
-		})
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
-		return model.Priorities{}, fmt.Errorf("read the work under the priorities: %w", err)
-	}
-	return body, nil
-}
-
-func (s *server) mergeBaseReadPriorityRelations(ctx context.Context, ids []string) ([]string, []string, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, mergeBasePriorityRelationsQuery, ids)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the advances relations: %w", err)
-	}
-	defer rows.Close()
-	keys := []string{}
-	priorities := []string{}
-	for rows.Next() {
-		var key, priority string
-		if err := rows.Scan(&key, &priority); err != nil {
-			return nil, nil, fmt.Errorf("read an advances relation: %w", err)
-		}
-		keys = append(keys, key)
-		priorities = append(priorities, priority)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read the advances relations: %w", err)
-	}
-	return keys, priorities, nil
+	answer.fill(&body, at)
+	return body, len(nodes), nil
 }
 
 // mergeBaseListPriorities is prioritystore.List at the merge base.
@@ -452,145 +404,125 @@ func mergeBaseZeroPriorityStatusCounts() map[string]int {
 	return counts
 }
 
-func mergeBaseScanPriorityCounts(rows pgx.Rows, into []model.PriorityRow, at map[string]int) error {
-	for rows.Next() {
-		var id, status string
-		var open, claimed, asks, closed int
-		if err := rows.Scan(&id, &status, &open, &claimed, &asks, &closed); err != nil {
-			return fmt.Errorf("read the counts of a priority: %w", err)
-		}
-		index, listed := at[id]
+// mergeBasePriorityReadAnswer is priorityReadAnswer at the merge base: the statement's four jsonb
+// columns, each decoded as the statement wrote it.
+type mergeBasePriorityReadAnswer struct {
+	counts   []mergeBasePriorityStatusCount
+	newest   []mergeBasePriorityNewestEvent
+	unplaced mergeBasePriorityFault
+	parked   mergeBasePriorityFault
+}
+
+func (a *mergeBasePriorityReadAnswer) targets() []any {
+	return []any{&a.counts, &a.newest, &a.unplaced, &a.parked}
+}
+
+type mergeBasePriorityStatusCount struct {
+	Priority string `json:"priority"`
+	Status   string `json:"status"`
+	Open     int    `json:"open"`
+	Claimed  int    `json:"claimed"`
+	Asks     int    `json:"asks"`
+	Closed   int    `json:"closed"`
+}
+
+type mergeBasePriorityNewestEvent struct {
+	Priority string     `json:"priority"`
+	At       *time.Time `json:"at"`
+}
+
+func (a mergeBasePriorityReadAnswer) fill(body *model.Priorities, at map[string]int) {
+	for _, counted := range a.counts {
+		index, listed := at[counted.Priority]
 		if !listed {
 			continue
 		}
-		row := &into[index]
-		row.Work.ByStatus[status] += open
-		row.Work.Claimed += claimed
-		row.Work.OpenAsks += asks
-		row.Work.ClosedLast7Days += closed
+		row := &body.Priorities[index]
+		row.Work.ByStatus[counted.Status] += counted.Open
+		row.Work.Claimed += counted.Claimed
+		row.Work.OpenAsks += counted.Asks
+		row.Work.ClosedLast7Days += counted.Closed
 	}
-	return rows.Err()
+	for _, newest := range a.newest {
+		if index, listed := at[newest.Priority]; listed {
+			body.Priorities[index].Work.NewestEventAt = mergeBaseInUTC(newest.At)
+		}
+	}
+	count, counts, issues := a.unplaced.resolve(false)
+	body.WorkUnderNoPriority = model.WorkUnderNoPriority{Count: count, ByProject: counts, Issues: issues}
+	count, counts, issues = a.parked.resolve(true)
+	body.PriorityWorkParked = model.PriorityWorkParked{Count: count, ByPriority: counts, Issues: issues}
 }
 
-func mergeBaseScanPriorityNewestEvents(rows pgx.Rows, into []model.PriorityRow, at map[string]int) error {
-	for rows.Next() {
-		var id string
-		var newest *time.Time
-		if err := rows.Scan(&id, &newest); err != nil {
-			return fmt.Errorf("read the newest event under a priority: %w", err)
-		}
-		if index, listed := at[id]; listed {
-			into[index].Work.NewestEventAt = newest
-		}
-	}
-	return rows.Err()
-}
-
-func mergeBaseQueuePriorityFault(
-	batch *pgx.Batch,
-	query, summaryQuery string,
-	summary bool,
-	arguments []any,
-	parked bool,
-	apply func(count int, counts map[string]int, issues []model.PriorityIssue),
-) {
-	if summary {
-		batch.Queue(summaryQuery, arguments...).QueryRow(func(row pgx.Row) error {
-			count := 0
-			if err := row.Scan(&count); err != nil {
-				return fmt.Errorf("count a fault: %w", err)
-			}
-			apply(count, nil, []model.PriorityIssue{})
-			return nil
-		})
-		return
-	}
-	batch.Queue(query, arguments...).Query(func(rows pgx.Rows) error {
-		count, counts, issues, err := mergeBaseScanPriorityFault(rows, parked)
-		if err != nil {
-			return err
-		}
-		apply(count, counts, issues)
+func mergeBaseInUTC(t *time.Time) *time.Time {
+	if t == nil {
 		return nil
-	})
+	}
+	utc := t.UTC()
+	return &utc
+}
+
+type mergeBasePriorityFault struct {
+	Total  int                         `json:"total"`
+	Counts map[string]int              `json:"counts"`
+	Rows   []mergeBasePriorityFaultRow `json:"rows"`
 }
 
 type mergeBasePriorityFaultRow struct {
-	total     int
-	counts    map[string]int
-	key       *string
-	title     *string
-	project   *string
-	status    *string
-	assignee  *string
-	claim     mergeBaseClaimScan
-	changedAt *time.Time
-	advances  mergeBaseAdvancesScan
-	movedAt   *time.Time
-	movedBy   []byte
+	Key       string                         `json:"key"`
+	Title     string                         `json:"title"`
+	Project   string                         `json:"project"`
+	Status    string                         `json:"status"`
+	Assignee  *string                        `json:"assignee"`
+	ClaimedBy *model.Actor                   `json:"claimed_by"`
+	ClaimedAt *time.Time                     `json:"claimed_at"`
+	ChangedAt time.Time                      `json:"changed_at"`
+	Advances  mergeBasePriorityFaultAdvances `json:"advances"`
+	MovedAt   *time.Time                     `json:"moved_at"`
+	MovedBy   *model.Actor                   `json:"moved_by"`
 }
 
-func (r *mergeBasePriorityFaultRow) targets(parked bool) []any {
-	targets := []any{&r.total, &r.counts, &r.key, &r.title, &r.project, &r.status, &r.assignee}
-	targets = append(targets, r.claim.targets()...)
-	targets = append(targets, &r.changedAt)
-	if parked {
-		targets = append(targets, r.advances.targets()...)
-		targets = append(targets, &r.movedAt, &r.movedBy)
+type mergeBasePriorityFaultAdvances mergeBaseAdvancesScan
+
+func (a *mergeBasePriorityFaultAdvances) UnmarshalJSON(raw []byte) error {
+	var columns []json.RawMessage
+	if err := json.Unmarshal(raw, &columns); err != nil {
+		return err
 	}
-	return targets
+	targets := (*mergeBaseAdvancesScan)(a).targets()
+	if len(columns) != len(targets) {
+		return fmt.Errorf("the advances of a row in backlog or icebox hold %d values, want %d", len(columns), len(targets))
+	}
+	for index, target := range targets {
+		if err := json.Unmarshal(columns[index], target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (r *mergeBasePriorityFaultRow) resolve() (model.PriorityIssue, error) {
-	claim, err := r.claim.resolve(*r.key)
-	if err != nil {
-		return model.PriorityIssue{}, err
-	}
+func (r mergeBasePriorityFaultRow) resolve() model.PriorityIssue {
 	issue := model.PriorityIssue{
-		Key:       *r.key,
-		Title:     *r.title,
-		Project:   *r.project,
-		Status:    *r.status,
-		Assignee:  r.assignee,
-		Claim:     claim,
-		ChangedAt: *r.changedAt,
-		Advances:  r.advances.resolve(),
-		MovedAt:   r.movedAt,
+		Key:       r.Key,
+		Title:     r.Title,
+		Project:   r.Project,
+		Status:    r.Status,
+		Assignee:  r.Assignee,
+		ChangedAt: r.ChangedAt.UTC(),
+		Advances:  (*mergeBaseAdvancesScan)(&r.Advances).resolve(),
+		MovedAt:   mergeBaseInUTC(r.MovedAt),
+		MovedBy:   r.MovedBy,
 	}
-	if len(r.movedBy) > 0 {
-		var actor model.Actor
-		if err := json.Unmarshal(r.movedBy, &actor); err != nil {
-			return model.PriorityIssue{}, fmt.Errorf("decode who moved %s: %w", issue.Key, err)
-		}
-		issue.MovedBy = &actor
+	if r.ClaimedBy != nil && r.ClaimedAt != nil {
+		issue.Claim = &model.IssueClaim{Actor: *r.ClaimedBy, At: r.ClaimedAt.UTC()}
 	}
-	return issue, nil
+	return issue
 }
 
-func mergeBaseScanPriorityFault(rows pgx.Rows, parked bool) (int, map[string]int, []model.PriorityIssue, error) {
-	count := 0
-	counts := map[string]int{}
-	issues := []model.PriorityIssue{}
-	for rows.Next() {
-		row := mergeBasePriorityFaultRow{}
-		if err := rows.Scan(row.targets(parked)...); err != nil {
-			return 0, nil, nil, fmt.Errorf("read a fault row: %w", err)
-		}
-		count = row.total
-		if row.counts != nil {
-			counts = row.counts
-		}
-		if row.key == nil {
-			continue
-		}
-		issue, err := row.resolve()
-		if err != nil {
-			return 0, nil, nil, err
-		}
-		issues = append(issues, issue)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, nil, nil, fmt.Errorf("read a fault: %w", err)
+func (f mergeBasePriorityFault) resolve(parked bool) (int, map[string]int, []model.PriorityIssue) {
+	issues := make([]model.PriorityIssue, 0, len(f.Rows))
+	for _, row := range f.Rows {
+		issues = append(issues, row.resolve())
 	}
 	slices.SortFunc(issues, func(a, b model.PriorityIssue) int {
 		if parked {
@@ -602,7 +534,7 @@ func mergeBaseScanPriorityFault(rows pgx.Rows, parked bool) (int, map[string]int
 		}
 		return strings.Compare(a.Key, b.Key)
 	})
-	return count, counts, issues, nil
+	return f.Total, f.Counts, issues
 }
 
 func mergeBaseComparePriorityTimes(a, b *time.Time) int {
@@ -616,24 +548,6 @@ func mergeBaseComparePriorityTimes(a, b *time.Time) int {
 	default:
 		return b.Compare(*a)
 	}
-}
-
-type mergeBaseClaimScan struct {
-	actor []byte
-	at    *time.Time
-}
-
-func (c *mergeBaseClaimScan) targets() []any { return []any{&c.actor, &c.at} }
-
-func (c *mergeBaseClaimScan) resolve(key string) (*model.IssueClaim, error) {
-	if len(c.actor) == 0 || c.at == nil {
-		return nil, nil
-	}
-	claim := model.IssueClaim{At: *c.at}
-	if err := json.Unmarshal(c.actor, &claim.Actor); err != nil {
-		return nil, fmt.Errorf("decode issue %s claim actor: %w", key, err)
-	}
-	return &claim, nil
 }
 
 type mergeBaseAdvancesScan struct {
@@ -887,7 +801,7 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 			if response.Code != http.StatusOK {
 				t.Fatalf("read %s over %s: status=%d body=%.300s", target, over, response.Code, response.Body.String())
 			}
-			want, err := frozen.mergeBaseReadPriorities(context.Background(), slices.Clone(projects), form.summary)
+			want, _, err := frozen.mergeBaseReadPriorities(context.Background(), slices.Clone(projects), form.summary)
 			if err != nil {
 				t.Fatalf("read %s with the read below this change over %s: %v", target, over, err)
 			}

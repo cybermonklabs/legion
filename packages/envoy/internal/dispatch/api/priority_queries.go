@@ -72,6 +72,17 @@ func sqlStringList(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
+// priorityMemberChildrenTerm is the name of the term of priorityMemberTerms that holds the
+// (parent, child) pairs the walk steps through, and priorityMemberChildrenCTE the name EXPLAIN
+// gives its plan. It is the one term of these statements that reads issues for the walk, so a
+// test reads that read by the name below (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus), and
+// both statements spell the name from this constant, so a change of it moves the term and its
+// two references together.
+const (
+	priorityMemberChildrenTerm = "member_children"
+	priorityMemberChildrenCTE  = "CTE " + priorityMemberChildrenTerm
+)
+
 // priorityMemberTerms are the issues that advance each live priority ($1, the live priority ids),
 // the terms of a `with recursive` that both statements of the read open with.
 //
@@ -89,13 +100,35 @@ func sqlStringList(values []string) string {
 // gives the same rule for the listing. A relation on a child places nothing above it, so nothing
 // climbs. The descent is bounded by parentDepthCap, which no chain passes (refuseParentTooDeep), so
 // a descendant the cap cuts off is one no chain could have reached anyway, and a raced reparent
-// that ever committed a cycle still terminates. Each step joins issues on parent_key, which the
-// planner hashes from one read of the table.
+// that ever committed a cycle still terminates.
+//
+// Each step steps through `member_children` (priorityMemberChildrenTerm), the (parent, child)
+// pair of every issue that has a parent, read once and materialized, rather than through issues
+// itself. A step written against issues is one read of the table under the plan made for the
+// values, which sizes the walk from the relations of the live priorities and hashes issues once
+// for it; under the generic plan it is not. The generic plan cannot know that $1 holds every live
+// priority id: it sizes members_seed from the table's statistics alone, some 17 rows, and for a
+// walk of so few rows it probes issues_parent_key once for each row the walk makes. On production
+// of 2026-11-30 that probing read 67,676 shared buffers for the full read against the 12,827 of
+// the plan made for its values (dispatch://INFRA-5791). The list is one scan of issues on both
+// plans, and the walk steps through its rows: 20,986 buffers generic and 12,833 custom for the
+// full read, and 9,461 for the summary against 38,480 (production, 2026-11-30; the shape the
+// architect approved in dispatch://INFRA-5609/comment/ef18c1f9-e5a9-49dd-a5a9-02cfd9ff4ce3,
+// point 3). On the corpus of production's counts the generic plan ran the walk's scan of issues
+// 11,336 times, one for each row of the walk, for 33,093 shared buffers against the 3,401 of
+// main's walk; through the list the walk reads 3,401 under both plans, which is one read of the
+// table (Job infra-5791-shape-g9dhj, 2026-11-30). Its parent_key carries `collate "C"`, so each
+// step compares the bytes of a key rather than calling the database's collation, and it joins
+// the same rows: a non-default implicit collation on one side of a comparison decides it, and
+// en_US is deterministic, so it holds two keys equal exactly when their bytes are
+// (issueAdvancesChainOf says the same of its own start).
 //
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
 // once for the whole read.
-var priorityMemberTerms = `members_seed as (
+var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
+		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
+	), members_seed as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
 			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
@@ -105,7 +138,7 @@ var priorityMemberTerms = `members_seed as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
 		select c.key, m.priority, m.depth + 1
-		from members_spread m join issues c on c.parent_key = m.key
+		from members_spread m join ` + priorityMemberChildrenTerm + ` c on c.parent_key = m.key
 		where m.depth < ` + parentDepthCapSQL + `
 	), members as materialized (
 		select distinct key, priority from members_spread
@@ -202,10 +235,16 @@ const (
 // parts cannot disagree about a table a write is moving.
 //
 // `member_issue` is the issues row of each member issue that the project filter keeps, read once
-// and taken by the counts, the newest event and the second fault. It is the join of `members` to
-// issues grouped by the key, which the planner hashes from one read of issues rather than probe
-// issues_pkey for each member issue; the group by makes one row of each issue, whatever number of
-// priorities it advances.
+// and taken by the counts, the newest event and the second fault. It is the join of the distinct
+// keys of `members` to issues, which the planner hashes from one read of issues rather than probe
+// issues_pkey for each member issue; one key of each member issue comes out of the distinct,
+// whatever number of priorities it advances, so the join answers one row of each issue. The keys
+// are made distinct under `collate "C"`, as the walk's step through the children term is
+// compared, and by a `distinct` below the join rather than a `group by` above it: the generic
+// plan sizes the join from the keys it is given, where under a `group by` above the join it
+// probed issues_pkey once for each of the corpus's 10,242 (issue, priority) pairs rather than
+// reading the 9,586 member issues from one scan (the corpus of production's counts, Job
+// infra-5791-shape-g9dhj, 2026-11-30).
 //
 // `member_event` is the newest event of each member issue that has one (last_seq > 0): the time
 // of its event of issues.last_seq. Each append sets last_seq to the seq it took, in the statement
@@ -286,10 +325,9 @@ const (
 var priorityReadQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
-		from members m
+		from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
-		group by i.key
 	), ` + priorityNewestEventTerm + ` as materialized (
 		select member_issue.key,
 		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
