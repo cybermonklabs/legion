@@ -3316,9 +3316,14 @@ Requests, records, decisions and the audit trail live in the broker's Postgres d
 ([Concepts](/legion/broker/concepts/#the-audit-record) explains them). The `audit` table is only
 appended to (migration `0054_audit_append_only`): the database refuses every `UPDATE`, `DELETE`
 and `TRUNCATE` of it with SQLSTATE `23514` from every role that neither owns the table nor is a
-superuser, and from the owner, the broker's own login, while the trigger stands. The owner and a
-superuser can disable or drop the trigger; nothing else can correct, move or prune a row. To read
-the latest events:
+superuser, and from the owner, the broker's own login, while the trigger stands. The trigger
+stops row changes, not the table's owner or a superuser: either can still change or remove rows
+by DDL (disable or drop the trigger, rewrite a column with `ALTER TABLE … ALTER COLUMN … TYPE …
+USING`, rename or drop the table), and a superuser can skip the trigger with
+`session_replication_role = replica`. No code of the broker does any of these. A deployment can
+give those powers to more logins than the broker's: on Cloud SQL, a deployment that makes the
+broker's login and Dispatch's both members of `cloudsqlsuperuser` lets either reach the other's
+tables. To read the latest events:
 
 ```sql
 select at, kind, actor, enrollment_id, request_id, grant_id, detail
