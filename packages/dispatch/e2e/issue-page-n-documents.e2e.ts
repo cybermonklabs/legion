@@ -2851,18 +2851,85 @@ test("an address naming a question the issue does not hold says so in the page's
 // document exists (`logFocusMoves`, an init script) and fails on any move before the last,
 // naming the element that took the focus first. A view's tab stop and the outline's opening on
 // its first row take the focus before a read the address waits for has answered, which is what
-// the rows catch.
+// the rows catch. Each load holds one such read back until the view has drawn its rows
+// (`holdTheMessagesRead`), so the rows are on the page while the landing is undecided on every
+// load, and not only on a load whose reads happened to answer in that order.
 
-/** Opens `path` and fails unless the focus moves once, onto `lands`. */
+/** A row any of the three views draws: a statement of the Spec view, a check of the
+ *  Verification view, a task of the Plan view. */
+const VIEW_ROW = ["spec", "verification", "plan"]
+  .map((view) => `[data-${view}-body] [data-node-row]`)
+  .join(", ");
+
+/** How long the held read waits for the view to draw a row before it is let go, so a view that
+ *  draws none fails the row's own check of the hold (`expectAddressLandsOnce`) and not its
+ *  deadline. */
+const HOLD_LIMIT = 10_000;
+
+/** The hold of one read on each load of an address (`holdTheMessagesRead`). */
+interface LandingHold {
+  /** Holds the next read, the one of the load about to start. */
+  readonly arm: () => void;
+  /** Whether the view drew a row while the last read held was out; undefined while no read
+   *  was held since `arm`. */
+  readonly drewWhileHeld: () => boolean | undefined;
+}
+
+/**
+ * Holds the issue's messages read of each load (`arm`) until the view the address opens has
+ * drawn a row. The messages are one of the reads the landing waits on - `useOutlineReads`'
+ * `readsSettled`, which a view waits for before it tells the stage whether it draws the node the
+ * address names, and which `SpecFilterBody` waits for before it makes the named row its tab
+ * stop - and none of the reads a view draws its rows from. Unheld, a view most often draws its
+ * rows in the commit that decides the landing, with the named row already its tab stop, so a
+ * take of the view's first row before the landing is decided finds nothing to take. Held, every
+ * load draws the view's rows, its tab stop on its first row, while the landing is undecided.
+ */
+async function holdTheMessagesRead(page: Page, key: string): Promise<LandingHold> {
+  let armed = false;
+  let drew: boolean | undefined;
+  await page.route(
+    (url) => url.pathname === `/api/v1/issues/${key}/messages`,
+    async (route) => {
+      if (!armed) return route.continue();
+      armed = false;
+      drew = await page
+        .locator(VIEW_ROW)
+        .first()
+        .waitFor({ state: "attached", timeout: HOLD_LIMIT })
+        .then(
+          () => true,
+          () => false
+        );
+      return route.continue();
+    }
+  );
+  return {
+    arm: () => {
+      armed = true;
+      drew = undefined;
+    },
+    drewWhileHeld: () => drew,
+  };
+}
+
+/** Opens `path`, its messages read held until the view draws its rows (`hold`), and fails unless
+ *  the focus moves once, onto `lands`, and unless the view drew its rows while the read was held. */
 async function expectAddressLandsOnce(
   page: Page,
   traffic: ApiRequests,
+  hold: LandingHold,
   path: string,
   lands: Locator,
   what: string
 ): Promise<void> {
+  hold.arm();
   await gotoIssue(page, path);
   await expectFocusLandedOnce(page, traffic, lands, what);
+  expect(
+    hold.drewWhileHeld(),
+    `${what}: the view drew no row while the issue's messages read was held, so the load never stood undecided with the view's rows drawn`
+  ).toBe(true);
 }
 
 test("an address lands the focus once on a node the view draws", async ({ browser }) => {
@@ -2871,6 +2938,7 @@ test("an address lands the focus once on a node the view draws", async ({ browse
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
     await logFocusMoves(page);
+    const hold = await holdTheMessagesRead(page, seeded.key);
     const traffic = watchApiRequests(page);
     // The second statement and the second check: the views' tab stops start on the first.
     const requirement = requirementBlockId(2);
@@ -2878,6 +2946,7 @@ test("an address lands the focus once on a node the view draws", async ({ browse
     await expectAddressLandsOnce(
       page,
       traffic,
+      hold,
       `${presetPath(seeded.key, "spec")}#b-${requirement}`,
       page.locator(`[data-spec-body] ${rowSelector(blockNodeId(specSlug, requirement))}`),
       `the address of ${requirement} under ${PRESET_NAMES.spec}`
@@ -2885,6 +2954,7 @@ test("an address lands the focus once on a node the view draws", async ({ browse
     await expectAddressLandsOnce(
       page,
       traffic,
+      hold,
       `${presetPath(seeded.key, "verification")}#b-${check}`,
       page.locator(`[data-verification-body] ${rowSelector(blockNodeId(verificationSlug, check))}`),
       `the address of ${check} under ${PRESET_NAMES.verification}`
@@ -2897,6 +2967,7 @@ test("an address lands the focus once on a node beside the view", async ({ brows
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
     await logFocusMoves(page);
+    const hold = await holdTheMessagesRead(page, seeded.key);
     const traffic = watchApiRequests(page);
     // A plan task is no row of the Verification view, and a comment none of the Plan view: each
     // tells the stage so, which draws the outline in its place. The Spec view draws every node
@@ -2905,6 +2976,7 @@ test("an address lands the focus once on a node beside the view", async ({ brows
     await expectAddressLandsOnce(
       page,
       traffic,
+      hold,
       `${presetPath(seeded.key, "verification")}#b-${planTaskBlockId(1)}`,
       page.locator(`[data-issue-body] ${rowSelector(task)}`),
       `the address of ${planTaskBlockId(1)} under ${PRESET_NAMES.verification}`
@@ -2913,6 +2985,7 @@ test("an address lands the focus once on a node beside the view", async ({ brows
     await expectAddressLandsOnce(
       page,
       traffic,
+      hold,
       `${presetPath(seeded.key, "plan")}?comment=${thread}`,
       page.locator(`[data-issue-body] ${rowSelector(thread)}`),
       `the address of a comment under ${PRESET_NAMES.plan}`
@@ -2924,12 +2997,14 @@ test("an address lands the focus once on a gone node", async ({ browser }) => {
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     await logFocusMoves(page);
+    const hold = await holdTheMessagesRead(page, seeded.key);
     const traffic = watchApiRequests(page);
     // The page's line that the comment is not found takes the focus, once its own read answers.
     for (const preset of ["spec", "verification"] as const) {
       await expectAddressLandsOnce(
         page,
         traffic,
+        hold,
         `${presetPath(seeded.key, preset)}?comment=${GONE_COMMENT}`,
         issuePage(page).getByRole("heading", {
           exact: true,
