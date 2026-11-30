@@ -468,6 +468,24 @@ func ContentBreak(block *Node, children []*Node) (rule BlockContentRule, broken 
 	return rule, contentBreak(rule, children)
 }
 
+// IntroducedContentBreak is the content rule of parent, the block an insert or a move writes blocks
+// into (Boundary.Holder) as the tree before that write holds it, and what of the children children
+// builds, parent's children after the write, breaks it (ContentBreak). broken is "" where those
+// children keep the rule, where parent holds the write by no such rule - the document (parent nil),
+// a list that list content joins - and where parent's own children already broke it before the
+// write: an ask a browser edit left so is no reason to refuse the write, since Validate keeps such
+// an ask and the writer's ask check weighs the one the write leaves (AskContentError). children is
+// called only where the rule decides, so a write the rule does not weigh builds no children.
+func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
+	if parent == nil {
+		return "", ""
+	}
+	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
+		return rule, ""
+	}
+	return ContentBreak(parent, children())
+}
+
 // contentBreak names the first of children that breaks rule, or is "" where children keep it:
 // nothing at all where the rule asks for one block or more; the first that is no paragraph where
 // it is paragraph+ ("a heading"); the first that is no block where it is block+ or a list item's;

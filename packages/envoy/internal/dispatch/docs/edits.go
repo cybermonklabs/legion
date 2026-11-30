@@ -517,20 +517,15 @@ func (e *ErrInsertDoesNotFit) Error() string {
 
 // insertDoesNotFit is the refusal of an insert of fragment's blocks at boundary, among the
 // children of the block the insert lands in, whose content rule cannot hold them there, and nil
-// where the rule holds them or the block holds the insert by no rule: the document, or a list
-// that list content joins (pmdoc.ValidDocument.ListBoundary). A block that already breaks its
-// rule, an ask a browser edit left so, is no reason to refuse this insert: the batch's ask check
-// weighs the ask it leaves (validateEditedAskBlocks).
+// where pmdoc.IntroducedContentBreak finds nothing the insert breaks: where the rule holds them,
+// where the block holds the insert by no rule - a list that list content joins
+// (pmdoc.ValidDocument.ListBoundary) - and where the block already broke its rule, an ask a browser
+// edit left so, whose ask the batch's ask check weighs (validateEditedAskBlocks).
 func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
 	holder := boundary.Holder
-	if holder == nil {
-		return nil
-	}
-	if rule, broken := pmdoc.ContentBreak(holder, holder.Children); rule == "" || broken != "" {
-		return nil
-	}
-	children := slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
-	rule, broken := pmdoc.ContentBreak(holder, children)
+	rule, broken := pmdoc.IntroducedContentBreak(holder, func() []*pmdoc.Node {
+		return slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
+	})
 	if broken == "" {
 		return nil
 	}

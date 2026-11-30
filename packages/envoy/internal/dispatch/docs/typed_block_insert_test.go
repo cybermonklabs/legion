@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -781,6 +782,113 @@ func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 			}
 			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
 				t.Fatalf("the moved document reads back otherwise: %v", err)
+			}
+		})
+	}
+}
+
+// A move out of a list item stores what its markdown reads back as: an item that gives up the
+// paragraph beside its text is written tight, and so is its list once no item of it is spread,
+// and a spread list that gives up an item of one paragraph and keeps one is written tight too. So
+// both are stored tight, whether the block lands beside a requirement's paragraph, inside the
+// requirement, or among the document's blocks. A list item moved from one list into another
+// leaves each list stored as its markdown reads back, the one it left and the one it joined.
+func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
+	t.Parallel()
+	const spreadItem = "- one\n\n  two\n- three\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n"
+	for _, test := range []struct {
+		// block is the text of the paragraph moved, "two" where the row names none.
+		name, markdown, block, anchor string
+		// want is the document the move writes.
+		want string
+	}{
+		{
+			name: "a spread list's item, into another list", markdown: "- a\n\n- b\n\nMid.\n\n- x\n- y\n", block: "b", anchor: "x",
+			want: "- a\n\nMid.\n\n- x\n- b\n- y\n",
+		},
+		{
+			name: "a tight list's item, into a spread list", markdown: "- x\n\n- y\n\nMid.\n\n- a\n- b\n", block: "b", anchor: "x",
+			want: "- x\n\n- b\n\n- y\n\nMid.\n\n- a\n",
+		},
+		{
+			name: "an item's second paragraph, after a requirement's paragraph", markdown: spreadItem, anchor: "The read succeeds.",
+			want: "- one\n- three\n\n:::requirement{#r1}\nThe read succeeds.\n\ntwo\n:::\n\nAfter.\n",
+		},
+		{
+			name: "an item's second paragraph, after a paragraph at the document's level", markdown: spreadItem, anchor: "After.",
+			want: "- one\n- three\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n\ntwo\n",
+		},
+		{
+			name: "the only paragraph of a spread list's item, after a paragraph at the document's level", markdown: "- one\n\n- two\n\nAfter.\n", anchor: "After.",
+			want: "- one\n\nAfter.\n\ntwo\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block := cmp.Or(test.block, "two")
+			out, err := applyAlone(tree, model.EditOp{Op: "move", Block: blockIDOfText(t, tree, block), After: "block:" + blockIDOfText(t, tree, test.anchor)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown, err := renderTree(out); err != nil || markdown != test.want {
+				t.Fatalf("after the move = %q, %v; want %q", markdown, err, test.want)
+			}
+			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+				t.Fatalf("the moved document reads back otherwise: %v", err)
+			}
+		})
+	}
+}
+
+// A move that empties the quote it is anchored on is refused, and writes nothing: a nested quote's
+// only paragraph, moved beside that quote, takes both quotes with it, the one an insert anchored
+// there joins included, so nothing is left to land beside. That is so at the document's level and
+// in a callout that keeps another block, after the quote and before it.
+func TestAMoveThatEmptiesTheQuoteItIsAnchoredOnIsRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		atDocumentLevel = "> > Only.\n\nAfter.\n"
+		inACallout      = ":::callout{#c1 kind=\"note\"}\n> > Only.\n\nKeep.\n:::\n"
+	)
+	for _, test := range []struct {
+		name, markdown string
+		before         bool
+	}{
+		{name: "after a nested quote at the document's level", markdown: atDocumentLevel},
+		{name: "before a nested quote at the document's level", markdown: atDocumentLevel, before: true},
+		{name: "after a nested quote in a callout", markdown: inACallout},
+		{name: "before a nested quote in a callout", markdown: inACallout, before: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved := blockIDOfText(t, tree, "Only.")
+			op := model.EditOp{Op: "move", Block: moved, After: "block:" + parentIDOfBlock(t, tree, moved)}
+			if test.before {
+				op.After, op.Before = "", op.After
+			}
+			batch, err := applyOperations(tree, []model.EditOp{op})
+			var invalid *ErrInvalidOp
+			if !errors.As(err, &invalid) || invalid.Field != "block" || !strings.Contains(invalid.Reason, "the anchor block was emptied by moving block") {
+				t.Fatalf("move of a nested quote's only paragraph beside that quote: error = %v, want an invalid block naming the emptied anchor", err)
+			}
+			if !isEditRefusal(err) {
+				t.Fatalf("isEditRefusal(%v) = false: the route would bury the refusal", err)
+			}
+			if batch.tree != nil {
+				t.Fatalf("the refused batch wrote a tree")
+			}
+			if after, err := renderTree(tree); err != nil || after != before {
+				t.Fatalf("the refused move left the document %q, %v; want %q", after, err, before)
 			}
 		})
 	}

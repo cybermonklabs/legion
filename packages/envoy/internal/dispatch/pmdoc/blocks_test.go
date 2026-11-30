@@ -438,6 +438,52 @@ func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 	}
 }
 
+// A move that empties the quote it anchored on has nowhere to put the block either, and says so,
+// though the quote stands in another quote, whose children an insert anchored there joins: taking
+// a nested quote's only paragraph out takes both quotes, the one holding the anchor included,
+// whether they stand at the document's level or in a typed block that keeps another block. The
+// refused move writes nothing.
+func TestMoveBlockRejectsAQuoteAnchorTheMoveEmpties(t *testing.T) {
+	t.Parallel()
+	const (
+		atDocumentLevel = "> > Only.\n\nAfter.\n"
+		inACallout      = ":::callout{#c1 kind=\"note\"}\n> > Only.\n\nKeep.\n:::\n"
+	)
+	for _, test := range []struct {
+		name, markdown string
+		after          bool
+	}{
+		{name: "after a nested quote at the document's level", markdown: atDocumentLevel, after: true},
+		{name: "before a nested quote at the document's level", markdown: atDocumentLevel},
+		{name: "after a nested quote in a callout", markdown: inACallout, after: true},
+		{name: "before a nested quote in a callout", markdown: inACallout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := parseFixture(t, test.markdown)
+			before := renderedMarkdown(t, doc)
+			moved, _ := blockOfText(t, doc, "Only.")
+			var quote string
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "blockquote" && node.Children[0].Type == "paragraph" {
+					quote, _ = node.Attrs[BlockIDAttr].(string)
+				}
+				return quote == ""
+			})
+			anchor, err := blockRange(doc, quote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := MoveBlock(doc, moved, anchor, test.after)
+			if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "the anchor block was emptied") || out != nil {
+				t.Fatalf("moving a nested quote's only paragraph beside that quote = %v, %v; want ErrSchema naming the emptied anchor", out, err)
+			}
+			if after := renderedMarkdown(t, doc); after != before {
+				t.Fatalf("the refused move left the document %q, want %q", after, before)
+			}
+		})
+	}
+}
+
 func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: first\n:::\n")

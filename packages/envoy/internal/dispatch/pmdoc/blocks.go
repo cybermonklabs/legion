@@ -797,35 +797,74 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if len(holderPath) > 0 {
 		top = out.Children[holderPath[0]]
 	}
+	// left is the document-level block the block leaves where a list item holds it there: once the
+	// block is out, that item, or the list that gives the item up, can be written tight.
+	var left *Node
+	node := out
+	for _, index := range path[:len(path)-1] {
+		if node = node.Children[index]; node.Type == "list_item" {
+			left = out.Children[path[0]]
+			break
+		}
+	}
 	removeAtPath(out, path)
+	// Taking the block out takes every list, item or quote it empties (removeAtPath), which can be
+	// the anchor, and the holder of the anchor with it: a nested quote's only paragraph, moved
+	// beside that quote, empties both quotes. Either way the anchor no longer stands in the
+	// document, so there is nothing to land beside. holder is out itself at the document's level.
 	index := childIndex(holder, anchor)
-	if index == len(holder.Children) {
+	if index == len(holder.Children) || !holdsNode(out, holder) {
 		return nil, fmt.Errorf("%w: the anchor block was emptied by moving block %q out of it", ErrSchema, blockID)
 	}
 	if after {
 		index++
 	}
 	children := slices.Concat(holder.Children[:index], []*Node{block}, holder.Children[index:])
-	if err := movedBlockFits(boundary.Holder, holder, children); err != nil {
-		return nil, err
+	if rule, broken := IntroducedContentBreak(boundary.Holder, func() []*Node { return children }); broken != "" {
+		id, _ := holder.Attrs[BlockIDAttr].(string)
+		return nil, &MoveDoesNotFitError{HolderType: holder.Type, HolderID: id, Rule: rule, Broken: broken}
 	}
 	holder.Children = children
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
 	// A list item that takes a block beside its text is written with a blank line between the two,
-	// which reads back as a spread item in a spread list, so the document-level block holding that
-	// item takes the spread its markdown reads back with, as an insert's does there.
+	// which reads back as a spread item in a spread list, and one that gives such a block up, or a
+	// list that gives an item up, can be written tight. So the document-level block holding the item
+	// the block landed in, and the one it left, take the spread their markdown reads back with, as
+	// an insert's does there.
+	var landed *Node
 	if holder.Type == "list_item" {
-		landed := childIndex(out, top)
-		out = AgreeWithReadBack(doc, out, landed, landed, false)
+		landed = top
 	}
-	return out, nil
+	return agreeAtTops(doc, out, landed, left), nil
+}
+
+// agreeAtTops is out, a move's write of doc, with each of tops, the document-level blocks of out
+// the move changed, taking the spread its markdown reads back with (AgreeWithReadBack): a list
+// that gives up or takes an item, or an item that gives up or takes a block beside its text, can
+// be written tight where it was spread, or spread where it was tight. A nil top, and one out no
+// longer holds, are passed over. The blocks between two tops are the ones doc holds, and
+// AgreeWithReadBack leaves their spread as doc holds it.
+func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
+	first, last := len(out.Children), -1
+	for _, top := range tops {
+		if top == nil {
+			continue
+		}
+		if at := childIndex(out, top); at < len(out.Children) {
+			first, last = min(first, at), max(last, at)
+		}
+	}
+	if first > last {
+		return out
+	}
+	return AgreeWithReadBack(doc, out, first, last, false)
 }
 
 // MoveDoesNotFitError is a move whose block the parent it lands in cannot hold where it lands: Rule
-// is that parent's content rule (ContentBreak) and Broken what of its children breaks it, and
-// HolderType and HolderID are the parent's type and id. It is ErrSchema.
+// is that parent's content rule and Broken what of its children breaks it (IntroducedContentBreak),
+// and HolderType and HolderID are the parent's type and id. It is ErrSchema.
 type MoveDoesNotFitError struct {
 	HolderType, HolderID string
 	Rule                 BlockContentRule
@@ -837,27 +876,6 @@ func (e *MoveDoesNotFitError) Error() string {
 }
 
 func (e *MoveDoesNotFitError) Unwrap() error { return ErrSchema }
-
-// movedBlockFits is the refusal of a move that leaves holder, the parent it lands in, holding
-// children where holder's content rule cannot hold them: a *MoveDoesNotFitError naming the rule
-// and what breaks it, as an insert there is refused. before is that parent in the tree the move
-// reads, nil for the document, which holds a move by no such rule. A parent that already broke its
-// rule before the move, an ask a browser edit left so, is no reason to refuse it: Validate keeps
-// such an ask, and the caller's ask check weighs the one the move leaves (AskContentError).
-func movedBlockFits(before, holder *Node, children []*Node) error {
-	if before == nil {
-		return nil
-	}
-	if rule, broken := ContentBreak(before, before.Children); rule == "" || broken != "" {
-		return nil
-	}
-	rule, broken := ContentBreak(holder, children)
-	if broken == "" {
-		return nil
-	}
-	id, _ := holder.Attrs[BlockIDAttr].(string)
-	return &MoveDoesNotFitError{HolderType: holder.Type, HolderID: id, Rule: rule, Broken: broken}
-}
 
 // moveListItem relocates a list item to the boundary inside the innermost list holding target
 // (listAnchor): the item becomes a sibling of the item holding target, or, where target is a
@@ -896,6 +914,9 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if anchor.Type == "list_item" {
 		list = nodeAtPath(out, found.path[:len(found.path)-1])
 	}
+	// left and landed are the document-level blocks holding the list the item leaves and the one
+	// it joins, whose spread the move can change.
+	left, landed := out.Children[path[0]], out.Children[found.path[0]]
 	removeAtPath(out, path)
 	// Taking the item out takes with it every list, item or blockquote it empties (removeAtPath),
 	// which can be the list the move anchored on: moving a list's only item to that list's own
@@ -921,7 +942,7 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if err := out.Validate(); err != nil {
 		return nil, true, err
 	}
-	return out, true, nil
+	return agreeAtTops(doc, out, landed, left), true, nil
 }
 
 // listItemOfOnlyChild is the path of the list item a block is the whole content of, and false for
