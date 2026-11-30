@@ -283,6 +283,7 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 
 // A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
+	// Not parallel: it changes searchStatementBound and swaps the process-wide logger.
 	const title, query = "Celestial navigation device maintenance", "navigation"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
