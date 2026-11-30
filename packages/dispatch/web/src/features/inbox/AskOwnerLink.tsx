@@ -32,6 +32,9 @@ export function AskOwnerLink({
   owner: OpenAskOwner;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
+  const to = askOwnerPath(owner, askId);
+  // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
+  if (to === undefined) return null;
   const issue = owner.issue;
   if (issue !== undefined) {
     const { key, title } = issue;
@@ -39,9 +42,7 @@ export function AskOwnerLink({
       <Link
         className={`flex min-w-0 items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
         data-inbox-owner={marker}
-        to={buildIssuePath(
-          askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
-        )}
+        to={to}
         {...referenceTriggerProps({ key, kind: "issue" })}
       >
         <span className="shrink-0 font-semibold">{key}</span>
@@ -50,19 +51,13 @@ export function AskOwnerLink({
     );
   }
   const document = owner.document;
-  // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
   if (document === undefined) return null;
   const { name, project, slug } = document;
   return (
     <Link
       className={`min-w-0 truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
-      to={buildProjectPath({
-        item: askId === undefined ? undefined : { id: askId, kind: "ask" },
-        kind: "document",
-        project,
-        slug,
-      })}
+      to={to}
       {...referenceTriggerProps({ kind: "document", project, slug })}
     >
       <TruncatedText>
@@ -72,16 +67,37 @@ export function AskOwnerLink({
   );
 }
 
-/** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
- *  the issue by key; a row with neither an issue nor a document has nothing to link. */
-export function InboxOwnerLink({ ask, rowOwner }: { ask: InboxRow; rowOwner: boolean }): ReactNode {
+/** Where an ask's owner opens: with `askId`, the ask inside its issue or project document, else
+ *  the owner itself; undefined for an owner with neither arm. */
+export function askOwnerPath(owner: OpenAskOwner, askId?: string): string | undefined {
+  if (owner.issue !== undefined) {
+    const { key } = owner.issue;
+    return buildIssuePath(
+      askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
+    );
+  }
+  if (owner.document === undefined) return undefined;
+  const { project, slug } = owner.document;
+  return buildProjectPath({
+    item: askId === undefined ? undefined : { id: askId, kind: "ask" },
+    kind: "document",
+    project,
+    slug,
+  });
+}
+
+/** An Inbox row's owner: the project document its ask is on, else its issue, named by key alone
+ *  where the row was read without its issue object; null for a row with neither. */
+export function inboxAskOwner(ask: InboxRow): OpenAskOwner | null {
   const key = askIssueKey(ask);
-  const owner: OpenAskOwner | null =
-    ask.document !== undefined
-      ? { document: ask.document }
-      : key === null
-        ? null
-        : { issue: { key, title: ask.issue?.title ?? key } };
+  if (ask.document !== undefined) return { document: ask.document };
+  return key === null ? null : { issue: { key, title: ask.issue?.title ?? key } };
+}
+
+/** An Inbox row's owner, which opens the row's ask. A row with neither an issue nor a document
+ *  has nothing to link. */
+export function InboxOwnerLink({ ask, rowOwner }: { ask: InboxRow; rowOwner: boolean }): ReactNode {
+  const owner = inboxAskOwner(ask);
   if (owner === null) {
     return <p className={`truncate text-sm ${textMutedOnCanvas}`}>Document ask</p>;
   }

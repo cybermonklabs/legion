@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import type { ReactNode } from "react";
 
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import {
@@ -24,11 +24,10 @@ const STORAGE_KEY = userPreferenceStorageKey("alice", "inbox.list-width");
  *  it writes goes back to that preference. happy-dom lays nothing out, so the grid has no width
  *  and the line holds the list to its minimum alone. */
 function Columns(): ReactNode {
-  const columns = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useListWidth();
   return (
-    <div ref={columns}>
-      <PaneDivider columns={columns} onWidthChange={setWidth} width={width} />
+    <div>
+      <PaneDivider onWidthChange={setWidth} width={width} />
       <span data-testid="width">{width}</span>
     </div>
   );

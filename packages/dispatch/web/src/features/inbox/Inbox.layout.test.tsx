@@ -1,7 +1,7 @@
 /**
- * The Inbox page's two layouts by the window's width (INFRA-6778), and what a row holds on the
- * phone layout. From the split width the list and the reading pane stand side by side; below it
- * the page draws #6159's phone layout, whose rows hold who wrote, where, when, an urgent ask's
+ * The Inbox page's two layouts by the window's width, and what a row holds on the phone layout.
+ * From the split width the list and the reading pane stand side by side; below it the page
+ * draws its phone layout, whose rows hold who wrote, where, when, an urgent ask's
  * mark and two lines of text. happy-dom answers `matchMedia` from the window it is given, so each
  * row sets the window's width before it draws the page (`setWindowWidth`).
  */

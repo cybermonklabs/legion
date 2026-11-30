@@ -790,7 +790,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "ask-thread-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/PhoneRows.tsx",
+    ],
     reach: "/, an ask row's one-line question",
     record: true,
     rendered: true,
@@ -852,7 +855,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // A thread row's newest reply on the Inbox's phone layout, below the split width: the first
   // line of what the reply's writer wrote, which the replies read cuts and sends with no tree.
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: ["packages/dispatch/web/src/features/inbox/PhoneRows.tsx"],
     reach: "/, a thread row's newest reply below the split width",
     record: true,
     rendered: true,

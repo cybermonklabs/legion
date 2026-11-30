@@ -271,7 +271,25 @@ test("below the split width `o` on a focused thread row goes to the thread's own
     const key = row.querySelector<HTMLAnchorElement>("a[data-inbox-owner]") as HTMLAnchorElement;
     row.focus();
     await user.keyboard("o");
-    expect(assign).toHaveBeenCalledWith(key.href);
+    expect(assign).toHaveBeenCalledWith(key.getAttribute("href"));
+    expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
+  } finally {
+    assign.mockRestore();
+  }
+});
+
+test("below the split width `o` on a focused Agent row, which draws no key, goes to its session's live view", async () => {
+  onPhoneLayout();
+  const user = userEvent.setup();
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  renderInbox(seeded([replyRow("c1"), plannerAgentRow()]));
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(2));
+    const row = document.querySelector<HTMLElement>('[data-inbox-row^="agent:"]') as HTMLElement;
+    expect(row.querySelector("[data-inbox-owner]")).toBeNull();
+    row.focus();
+    await user.keyboard("o");
+    expect(assign).toHaveBeenCalledWith("/agents/planner/live");
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
   } finally {
     assign.mockRestore();

@@ -15,7 +15,7 @@ import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, InboxRow, MyReplyRow } from "../../api/types";
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -28,7 +28,6 @@ import {
   inputClasses,
   linkHoverText,
   linkText,
-  surfaceMutedBg,
   textMutedOnCanvas,
   textMutedOnSurfaceMuted,
 } from "../../theme/classes";
@@ -40,13 +39,9 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { isPlainClick } from "../refs/picture-lightbox";
-import { deletedLineText, postDeletion } from "../refs/post-marks";
 import {
   ANSWERS_PATH,
   buildInboxPath,
-  buildIssuePath,
-  buildProjectPath,
   INBOX_FILTER_FIELDS,
   type InboxRoute,
   type InboxShow,
@@ -64,8 +59,8 @@ import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
-import { type AskOrdinal, askIssueKey, askOrdinals } from "./ask-name";
-import { askUrgency, isUrgent } from "./ask-urgency";
+import { askOrdinals } from "./ask-name";
+import { askUrgency } from "./ask-urgency";
 import { BlockedOnYou, waitingOnHuman } from "./BlockedOnYou";
 import { BulkBar } from "./BulkBar";
 import { DismissControl, RowDismissContext } from "./DismissControl";
@@ -73,6 +68,7 @@ import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
@@ -82,15 +78,15 @@ import {
   rowPriority,
   rowType,
   rowUrgency,
-  threadOwner,
   threadReferenceRoute,
 } from "./list-row";
-import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { AskMarkCheckbox, MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { columnTemplate, PaneDivider, useListWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PhoneAskRow, PhoneThreadRow } from "./PhoneRows";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -112,7 +108,7 @@ import {
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
-import { ThreadTitle, threadWordsTone } from "./ThreadTitle";
+import { ThreadTitle } from "./ThreadTitle";
 import { useControlName } from "./useControlName";
 import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
@@ -151,110 +147,6 @@ function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-/** Everything inside a short row that answers a click itself: its links, its checkbox, and
- *  whatever control a row gains later. A click on one of those is that control's - the link
- *  opens the ask inside its issue or document, the checkbox marks the row - so the row's own
- *  selection stands down for it, the rule the margin's cards hold to (`margin/ThreadCard.tsx`).
- *  Everywhere else in the row, its title and its time included, the click is the row's and
- *  selects it. */
-const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
-
-/** What every row layout is given: the row, where it sits, and the reader's marks on it. */
-interface InboxRowProps {
-  /** The band this row is drawn under, for the fold and the held-row rule. */
-  group: string;
-  /** Whether the reader has marked this row for a bulk action. */
-  marked: boolean;
-  /** Marks or unmarks this row, by its own `rowId`; `x` and the row's own checkbox are the two
-   *  ways in. */
-  onMark: (id: string) => void;
-  /** Set on the held row - one the server dropped or moved to another band that stays where
-   *  the reader last saw it while they are still on it; called when their focus or pointer
-   *  leaves it. */
-  onRelease?: () => void;
-  /** This ask's place among its owner's rows, when the owner has more than one listed. */
-  ordinal: AskOrdinal | undefined;
-  row: InboxListRow;
-  section: InboxSection;
-}
-
-/** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
- *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
- *  as the selected one. */
-function InboxRowShell({
-  children,
-  group: groupKey,
-  onRelease,
-  onSelect,
-  row,
-  section,
-  selected,
-}: {
-  children: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** Selects this row, which is what the reading column shows; the short row alone has one. */
-  onSelect: ((id: string) => void) | undefined;
-  row: InboxListRow;
-  section: InboxSection;
-  /** Whether this is the row the reading column is showing. */
-  selected: boolean;
-}): ReactNode {
-  const id = rowId(row);
-  const releaseOnFocusOut =
-    onRelease === undefined
-      ? undefined
-      : (event: FocusEvent<HTMLLIElement>) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
-        };
-  return (
-    /* The keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows),
-       which needs no handler on the row itself; the click is the pointer's way to that same
-       selection.
-       biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
-    <li
-      aria-current={selected ? "true" : undefined}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-        selected ? surfaceMutedBg : ""
-      }`}
-      data-inbox-group={groupKey}
-      data-inbox-row={id}
-      data-inbox-section={section}
-      data-inbox-selected={selected ? "true" : undefined}
-      onBlur={releaseOnFocusOut}
-      onClick={
-        onSelect === undefined
-          ? undefined
-          : (event) => {
-              if (
-                event.target instanceof Element &&
-                closestMatching(event.target, ROW_CONTROL_SELECTOR) !== null
-              ) {
-                return;
-              }
-              onSelect(id);
-            }
-      }
-      onPointerLeave={onRelease}
-      tabIndex={-1}
-    >
-      {children}
-    </li>
-  );
-}
-
-/** What a short row adds to every row layout's props: on the Inbox page the row is selectable,
- *  and the one the reading column shows is drawn as selected. */
-interface ShortRowProps {
-  /** The reader's pick of this row: beside the reading column it selects the row, and below
-   *  the split width it opens the row's reading view in place of the list. */
-  onSelect: (id: string) => void;
-  /** Whether the row is drawn on the phone layout, below the split width (`PhoneRowFrame`). */
-  phone: boolean;
-  /** Whether this is the row the reading column is showing. */
-  selected: boolean;
-}
-
 /**
  * The frame both short rows draw in beside the reading column: R6's "title line, then a line of
  * marks", in three named groups in this order:
@@ -283,7 +175,7 @@ function ShortRowFrame({
   section,
   selected,
   title,
-}: Omit<ShortRowProps, "phone"> & {
+}: ShortRowProps & {
   /** The row's own controls, drawn at the right of line two; undefined for a row with none. */
   actions?: ReactNode;
   /** When the row was last written in, as its own kind reads a time. */
@@ -309,7 +201,7 @@ function ShortRowFrame({
       selected={selected}
     >
       <div className="flex flex-col gap-0.5 py-1.5">
-        <div className="flex items-center gap-2" data-inbox-row-head="">
+        <div className="flex items-center gap-2">
           {check}
           <RowKindIcon type={rowType(row)} />
           {title}
@@ -340,112 +232,9 @@ function ShortRowFrame({
   );
 }
 
-/**
- * A row of the phone layout, below the split width, in two named groups in this order:
- *
- * - Line one, **Head**: the mark checkbox, who wrote, where (the issue's key, or the project
- *   document's name; an Agent row has neither), when, and an urgent ask's urgency mark. It never
- *   wraps: who wrote is the one part that shortens, ending in an ellipsis.
- * - **Text**: what the row's writer wrote, on at most two lines that end in an ellipsis.
- *
- * The row holds no control but its checkbox and its key, and no other mark: the opened item
- * holds the rest, and the row says what it holds unopened. Line one keeps its words' height
- * (`[data-inbox-row-head]` in styles.css): the row is its key's target, so the first row's words
- * start right under the page's one bar.
- */
-function PhoneRowFrame({
-  age,
-  author,
-  check,
-  group: groupKey,
-  onRelease,
-  onSelect,
-  owner,
-  row,
-  section,
-  selected,
-  text,
-}: Omit<ShortRowProps, "phone"> & {
-  /** When the row was last written in, as its own kind reads a time. */
-  age: ReactNode;
-  /** Who wrote what the row shows. */
-  author: Actor;
-  check: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** Where the item is (`PhoneRowKey`), or null for an Agent row, which is nowhere. */
-  owner: ReactNode;
-  row: InboxListRow;
-  section: InboxSection;
-  /** What the row's writer wrote. */
-  text: ReactNode;
-}): ReactNode {
-  const urgency = rowUrgency(row);
-  return (
-    <InboxRowShell
-      group={groupKey}
-      onRelease={onRelease}
-      onSelect={onSelect}
-      row={row}
-      section={section}
-      selected={selected}
-    >
-      <div className="flex flex-col gap-1 py-1.5">
-        <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
-          {check}
-          <AgentName
-            actor={author}
-            className="min-w-0 truncate text-sm font-semibold"
-            kind="static"
-          />
-          {owner}
-          <time
-            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
-            dateTime={rowLastActivityAt(row)}
-          >
-            {age}
-          </time>
-          <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
-        </div>
-        <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
-          {text}
-        </div>
-      </div>
-    </InboxRowShell>
-  );
-}
-
-/** Where a phone row's item is, as the link `o` follows: the issue's key or the project
- *  document's name, and nothing else of the owner. A plain click opens the row in place, as a
- *  press anywhere else on the row does; a modified or middle click follows the link. */
-function PhoneRowKey({
-  children,
-  onOpen,
-  to,
-}: {
-  children: string;
-  onOpen: () => void;
-  to: string;
-}): ReactNode {
-  return (
-    <Link
-      className={`shrink-0 text-sm font-semibold ${linkText} ${linkHoverText}`}
-      data-inbox-owner=""
-      onClick={(event) => {
-        if (!isPlainClick(event.nativeEvent)) return;
-        event.preventDefault();
-        onOpen();
-      }}
-      to={to}
-    >
-      {children}
-    </Link>
-  );
-}
-
-/** An open question on the Inbox page: its first line, how long it has waited, and the issue or
- *  document it belongs to. On the phone layout, who asked, the issue's key or the document's
- *  name, and the question's first two lines (`PhoneRowFrame`). */
+/** An open question on the Inbox page beside the reading column: its first line, how long it
+ *  has waited, and the issue or document it belongs to. The phone layout's row is
+ *  `PhoneAskRow`. */
 function AskShortRow({
   ask,
   group: groupKey,
@@ -454,124 +243,54 @@ function AskShortRow({
   onRelease,
   onSelect,
   ordinal,
-  phone,
   row,
   section,
   selected,
 }: InboxRowProps & ShortRowProps & { ask: InboxRow }): ReactNode {
-  const control = useControlName(ask, ordinal);
-  // The question's words, one preview at both widths: on the phone layout its first two lines,
-  // and elsewhere the row's title, inline text of the title's span (`inline`), so the span's own
-  // cut (`truncate`) puts the ellipsis at the line's end and the words take the span's type,
-  // since `.dispatch-markdown` takes its size and its line from the element around it
-  // (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
-  const question = (
-    <MarkdownPreview
-      className={phone ? "" : "inline"}
-      fullTitle
-      lines={phone ? 2 : 1}
-      markdown={ask.question}
-      source={textSourceOf("ask", ask.id, ask.issue_key)}
-      surface="inbox-ask-row"
-      tree={ask.question_tree}
-    />
-  );
-  const check = (
-    <>
-      {control.reads}
-      <MarkCheckbox id={ask.id} marked={marked} name={control.name} onMark={onMark} pressSquare />
-    </>
-  );
-  const shell = { group: groupKey, onRelease, onSelect, row, section, selected };
-  if (phone) {
-    const key = askIssueKey(ask);
-    const onDocument = ask.document;
-    return (
-      <PhoneRowFrame
-        {...shell}
-        age={formatAskAge(rowLastActivityAt(row))}
-        author={ask.author}
-        check={check}
-        owner={
-          onDocument !== undefined ? (
-            <PhoneRowKey
-              onOpen={() => onSelect(ask.id)}
-              to={buildProjectPath({
-                item: { id: ask.id, kind: "ask" },
-                kind: "document",
-                project: onDocument.project,
-                slug: onDocument.slug,
-              })}
-            >
-              {onDocument.name}
-            </PhoneRowKey>
-          ) : key === null ? null : (
-            <PhoneRowKey
-              onOpen={() => onSelect(ask.id)}
-              to={buildIssuePath({ id: ask.id, key, kind: "ask" })}
-            >
-              {key}
-            </PhoneRowKey>
-          )
-        }
-        text={question}
-      />
-    );
-  }
   return (
     <ShortRowFrame
-      {...shell}
       age={formatAskAge(rowLastActivityAt(row))}
-      check={check}
+      check={<AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />}
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
       owner={<InboxOwnerLink ask={ask} rowOwner />}
-      // The title's span: the row's one element that shortens, in one line it cuts.
-      title={<span className="min-w-0 grow truncate text-sm">{question}</span>}
+      row={row}
+      section={section}
+      selected={selected}
+      title={
+        // The title's span: the row's one element that shortens, in one line it cuts. The
+        // question is the span's inline text (`inline`), so the span's own cut (`truncate`) puts
+        // the ellipsis at the line's end and the words take the span's type, since
+        // `.dispatch-markdown` takes its size and its line from the element around it
+        // (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
+        <span className="min-w-0 grow truncate text-sm">
+          <MarkdownPreview
+            className="inline"
+            fullTitle
+            lines={1}
+            markdown={ask.question}
+            source={textSourceOf("ask", ask.id, ask.issue_key)}
+            surface="inbox-ask-row"
+            tree={ask.question_tree}
+          />
+        </span>
+      }
     />
   );
 }
 
-/** A phone row's text for a thread: the first line of the newest reply, or its deleted line where
- *  its author deleted it, in the unread look while the thread is unread (`threadWordsTone`). */
-function PhoneThreadText({ thread }: { thread: MyReplyRow }): ReactNode {
-  const agentText = useAgentText();
-  const deleted = postDeletion(thread.reply);
-  const tone = `[overflow-wrap:anywhere] ${threadWordsTone(thread.unread)}`;
-  if (deleted !== null) {
-    return <p className={`line-clamp-2 italic ${tone}`}>{deletedLineText(deleted, agentText)}</p>;
-  }
-  return (
-    // The line reaches the page with no tree: the replies read sends none, so the preview parses
-    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`). The reply is a comment, or on an Agent
-    // row a message, and its `kind` says only that it replied or answered, so the record a `#id`
-    // in it is read against is named by the row's kind.
-    <MarkdownPreview
-      className={tone}
-      fullTitle
-      lines={2}
-      markdown={thread.reply.first_line}
-      source={textSourceOf(
-        thread.kind === "agent" ? "message" : "comment",
-        thread.reply.id,
-        thread.issue?.key
-      )}
-      surface="inbox-phone-reply"
-    />
-  );
-}
-
-/** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
- *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
- *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
- *  hand is on the row, always on the selected one, and always where no pointer hovers. On the
- *  phone layout, who replied, the issue's key or the document's name (an Agent row has neither)
- *  and the first line of what they wrote (`PhoneRowFrame`); an unread thread's words are bold. */
+/** A Reply or an Agent row on the Inbox page beside the reading column: the thread's subject as
+ *  a link to the thread itself, when it was last written in, whose it is, and - in the Actions
+ *  group - its Copy reference and the **Dismiss** that takes it out of the list, drawn while the
+ *  reader's hand is on the row, always on the selected one, and always where no pointer hovers.
+ *  The phone layout's row is `PhoneThreadRow`. */
 function ThreadShortRow({
   group: groupKey,
   marked,
   onMark,
   onRelease,
   onSelect,
-  phone,
   row,
   section,
   selected,
@@ -580,34 +299,9 @@ function ThreadShortRow({
   ShortRowProps & {
     thread: MyReplyRow;
   }): ReactNode {
-  const check = (
-    <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
-  );
-  const shell = { group: groupKey, onRelease, onSelect, row, section, selected };
-  if (phone) {
-    const owner = threadOwner(thread);
-    const where = owner?.issue?.key ?? owner?.document?.name;
-    return (
-      <PhoneRowFrame
-        {...shell}
-        age={<Timestamp at={rowLastActivityAt(row)} />}
-        author={thread.reply.author}
-        check={check}
-        owner={
-          where === undefined ? null : (
-            <PhoneRowKey onOpen={() => onSelect(rowId(row))} to={thread.ref}>
-              {where}
-            </PhoneRowKey>
-          )
-        }
-        text={<PhoneThreadText thread={thread} />}
-      />
-    );
-  }
   const reference = threadReferenceRoute(thread);
   return (
     <ShortRowFrame
-      {...shell}
       actions={
         <>
           {reference === undefined ? null : <CopyRefButton route={reference} />}
@@ -615,10 +309,18 @@ function ThreadShortRow({
         </>
       }
       age={<Timestamp at={rowLastActivityAt(row)} />}
-      check={check}
+      check={
+        <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
+      }
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
       owner={
         <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
       }
+      row={row}
+      section={section}
+      selected={selected}
       title={
         <ThreadTitle className="min-w-0 grow truncate text-sm" href={thread.ref} thread={thread} />
       }
@@ -916,9 +618,6 @@ export function Inbox({
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
-  /** The grid the list, the divider and the reading column share, whose width holds the widest
-   *  the divider may make the list (`PaneDivider`). */
-  const columnsRef = useRef<HTMLDivElement>(null);
   /** How wide the reader has made the list column beside the reading column, kept for their
    *  browser. */
   const [listWidth, setListWidth] = useListWidth();
@@ -965,7 +664,9 @@ export function Inbox({
   /** Whether the search box held the focus as it left the page. The box moves from one layout's
    *  header to the other's as the window crosses the split width, and a reader typing in it goes
    *  on typing in the box the other layout draws. React hands the leaving box's ref `null` while
-   *  that box is still in the page, and the arriving box's ref the box, in that order. */
+   *  that box is still in the page, and the arriving box's ref the box, in that order, within one
+   *  commit; the layout effect below clears the flag after every commit's refs, so a box that
+   *  arrives in a later commit takes no focus the reader has since put elsewhere. */
   const searchHeldFocus = useRef(false);
   const placeSearchBox = useCallback((box: HTMLInputElement | null) => {
     if (box === null) {
@@ -977,6 +678,9 @@ export function Inbox({
     }
     searchRef.current = box;
   }, []);
+  useLayoutEffect(() => {
+    searchHeldFocus.current = false;
+  });
   // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
   // split into words once per render rather than once per row. An address that arrived with a
   // longer `?q=` is left as it is: the list is filtered by the cut text, while the box shows
@@ -1672,18 +1376,19 @@ export function Inbox({
       label: "Open the row's issue, document or thread",
       run: () => {
         const owner = inHand("[data-inbox-owner]");
-        // On the phone layout with no row open, a row's key opens the row in place on a plain
-        // click (`PhoneRowKey`), and a script's click is one. `o` is the way to the issue,
-        // document or thread itself, as it is beside the column, so it follows the link itself:
-        // a question's in the app, as its link does, and a thread's as the page its link names.
-        if (mode === "list" && owner instanceof HTMLAnchorElement) {
-          if (handRow()?.kind === "ask") navigate(owner.getAttribute("href") ?? "");
-          else window.location.assign(owner.href);
+        const row = handRow();
+        // On the phone layout with no row open, a thread row's key opens the row in place on a
+        // plain click (`PhoneRowKey`), and a script's click is one. `o` is the way to the thread
+        // itself, as it is beside the column, so it goes to the page the thread's link names
+        // (`ref`), which an Agent row, drawing no key, has too: its session's live view.
+        if (mode === "list" && row?.kind === "thread") {
+          window.location.assign(row.thread.ref);
           return;
         }
         owner?.click();
       },
-      when: () => inHand("[data-inbox-owner]") !== null,
+      when: () =>
+        inHand("[data-inbox-owner]") !== null || (mode === "list" && handRow()?.kind === "thread"),
     },
     {
       id: "copy-ref",
@@ -2250,7 +1955,6 @@ export function Inbox({
               // document's top however far down it the reader's section sat.
               <div
                 className="grid min-h-0 flex-1"
-                ref={columnsRef}
                 style={{
                   gridTemplateColumns:
                     subject === undefined ? "minmax(0, 1fr)" : columnTemplate(listWidth),
@@ -2260,11 +1964,7 @@ export function Inbox({
                 {listColumn}
                 {subject === undefined ? null : (
                   <>
-                    <PaneDivider
-                      columns={columnsRef}
-                      onWidthChange={setListWidth}
-                      width={listWidth}
-                    />
+                    <PaneDivider onWidthChange={setListWidth} width={listWidth} />
                     {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
                     <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
                       {readingPane}
@@ -2376,24 +2076,20 @@ export function Inbox({
       section,
     };
     if (mode !== "cards") {
+      const selectable = { ...shared, onSelect: openRow, selected: id === paneSelection.id };
+      // The phone layout draws rows of its own (`PhoneRows.tsx`); beside the column, the short
+      // rows of the list.
+      if (phonePage) {
+        return row.kind === "ask" ? (
+          <PhoneAskRow {...selectable} ask={row.ask} key={id} />
+        ) : (
+          <PhoneThreadRow {...selectable} key={id} thread={row.thread} />
+        );
+      }
       return row.kind === "ask" ? (
-        <AskShortRow
-          {...shared}
-          ask={row.ask}
-          key={id}
-          onSelect={openRow}
-          phone={phonePage}
-          selected={id === paneSelection.id}
-        />
+        <AskShortRow {...selectable} ask={row.ask} key={id} />
       ) : (
-        <ThreadShortRow
-          {...shared}
-          key={id}
-          onSelect={openRow}
-          phone={phonePage}
-          selected={id === paneSelection.id}
-          thread={row.thread}
-        />
+        <ThreadShortRow {...selectable} key={id} thread={row.thread} />
       );
     }
     return row.kind === "ask" ? (
