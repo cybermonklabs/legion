@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/specstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // specComparisonRead is GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison's answer.
@@ -49,9 +50,9 @@ const (
 	comparedBase = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 )
 
-// storePush stores, as the comparer stores a push (internal/dispatch/specpush), the spec files of
-// commit with files, and the push of commit to branch of specRepo for CORE from base.
-func (r *specRig) storePush(t *testing.T, commit, branch, base string, files map[string]string) {
+// storeSpecPush stores, as the comparer stores a push (internal/dispatch/specpush), the spec files
+// of commit with files, and the push of commit to branch of repo for project from base.
+func storeSpecPush(t *testing.T, database *store.Store, project, repo, commit, branch, base string, files map[string]string) {
 	t.Helper()
 	ctx := context.Background()
 	named := map[string]string{}
@@ -59,7 +60,7 @@ func (r *specRig) storePush(t *testing.T, commit, branch, base string, files map
 		sum := sha256.Sum256([]byte(content))
 		blob := hex.EncodeToString(sum[:20])
 		named[name] = blob
-		if _, err := r.database.Pool.Exec(ctx, `insert into spec_blobs (repo, blob_sha, content) values ($1, $2, $3) on conflict do nothing`, specRepo, blob, []byte(content)); err != nil {
+		if _, err := database.Pool.Exec(ctx, `insert into spec_blobs (repo, blob_sha, content) values ($1, $2, $3) on conflict do nothing`, repo, blob, []byte(content)); err != nil {
 			t.Fatalf("store a blob: %v", err)
 		}
 	}
@@ -67,19 +68,19 @@ func (r *specRig) storePush(t *testing.T, commit, branch, base string, files map
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.database.Pool.Exec(ctx, `insert into spec_snapshots (repo, commit_sha, tree_sha, files) values ($1, $2, 'tree', $3) on conflict do nothing`, specRepo, commit, encoded); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into spec_snapshots (repo, commit_sha, tree_sha, files) values ($1, $2, 'tree', $3) on conflict do nothing`, repo, commit, encoded); err != nil {
 		t.Fatalf("store the snapshot of %s: %v", commit, err)
 	}
-	if _, err := r.database.Pool.Exec(ctx, `insert into spec_pushes (project_key, repo, commit_sha, branch, source_branch, base_sha) values ('CORE', $1, $2, $3, 'main', $4) on conflict do nothing`,
-		specRepo, commit, branch, base); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into spec_pushes (project_key, repo, commit_sha, branch, source_branch, base_sha) values ($1, $2, $3, $4, 'main', $5) on conflict do nothing`,
+		project, repo, commit, branch, base); err != nil {
 		t.Fatalf("store the push of %s: %v", commit, err)
 	}
 }
 
-// approvedSpecFile is the current approved spec of specRepo as one spec file prints it.
-func (r *specRig) approvedSpecFile(t *testing.T) string {
+// approvedSpecFile is the current approved spec of repo in project as one spec file prints it.
+func approvedSpecFile(t *testing.T, database *store.Store, project, repo string) string {
 	t.Helper()
-	approved, err := specstore.Approved(context.Background(), r.database.Pool, "CORE", specRepo)
+	approved, err := specstore.Approved(context.Background(), database.Pool, project, repo)
 	if err != nil {
 		t.Fatalf("read the approved spec: %v", err)
 	}
@@ -101,12 +102,12 @@ func TestTheReviewerReadsTheComparisonOfAPushByCommitOrPullRequest(t *testing.T)
 	t.Parallel()
 	rig := newSpecRig(t)
 	rig.seed(t)
-	approved := rig.approvedSpecFile(t)
+	approved := approvedSpecFile(t, rig.database, "CORE", specRepo)
 	if !strings.Contains(approved, "An order is paid once.") {
 		t.Fatalf("the approved spec file holds no statement an-order-is-paid-once:\n%s", approved)
 	}
-	rig.storePush(t, comparedBase, "main", comparedBase, map[string]string{"spec.md": approved})
-	rig.storePush(t, comparedHead, "feature/paid", comparedBase,
+	storeSpecPush(t, rig.database, "CORE", specRepo, comparedBase, "main", comparedBase, map[string]string{"spec.md": approved})
+	storeSpecPush(t, rig.database, "CORE", specRepo, comparedHead, "feature/paid", comparedBase,
 		map[string]string{"spec.md": strings.Replace(approved, "An order is paid once.", "An order is paid PLANTED once.", 1)})
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) values ($1, 7, $2, 'feature/paid', 'main', 'open')`,

@@ -135,6 +135,16 @@ type projectArtifactsQuery struct {
 	Unlinked bool `query:"unlinked"`
 }
 
+// specComparisonQuery is GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison's query: the
+// one commit whose comparison it reads, named by its SHA or by the pull request whose head it is.
+type specComparisonQuery struct {
+	// Commit is the SHA of the pushed commit.
+	Commit string `query:"commit"`
+	// PullRequest is the number of a pull request of the repository; its head as Dispatch holds it
+	// is the commit read.
+	PullRequest int `query:"pull_request"`
+}
+
 // nodeDeleteQuery is DELETE /api/v1/issues/{key}/nodes/{id}'s query (node_delete.go).
 type nodeDeleteQuery struct {
 	// DryRun, `true`, writes nothing and answers {count}, the number of nodes the delete would take

@@ -402,6 +402,11 @@ func (w *driveWorld) seed(t *testing.T) {
 	}, http.StatusCreated))
 	approver := &specRig{handler: w.rig.handler, database: w.raw}
 	approver.approve(t, approver.request(t, proposal, false))
+	// A push of the spec source whose files hold that statement's approved text, stored as the
+	// comparer stores one (specpush): the comparison row reads it by its commit.
+	w.values["specCommit"] = "5555555555555555555555555555555555555555"
+	storeSpecPush(t, w.raw, driveProject, source, w.values["specCommit"], "main", w.values["specCommit"],
+		map[string]string{"spec.md": approvedSpecFile(t, w.raw, driveProject, source)})
 
 	// P's own state: the issue pinned, the notes read, and S's conversation pinned.
 	w.as(t, ada, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, http.StatusOK)

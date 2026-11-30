@@ -13992,6 +13992,83 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v1/projects/{key}/spec/{owner}/{repo}/comparison": {
+      "get": {
+        "description": "The comparison of the spec files of one commit pushed to a spec source of a project with the source's approved spec as it is now (R2), by the commit (commit=\u003csha\u003e) or by the pull request whose head Dispatch holds (pull_request=\u003cnumber\u003e): the branch the commit was first pushed to and the commit the change is compared from, whether it passes, each problem that stopped the comparison, each node in a text the approved spec never held with its file, line and rule, each approved node the files do not hold at its current text, each removed node they still hold, and each statement the change writes. Dispatch stores the files at each push of the repository; 404 SPEC_COMPARISON_NOT_FOUND for a commit it holds no push of, 404 PULL_REQUEST_NOT_FOUND for a pull request it holds no head of, 400 COMPARISON_INPUT for a read that names neither or both.",
+        "operationId": "getApiV1ProjectsByKeySpecByOwnerByRepoComparison",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pull_request",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecComparison"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v1/projects/{key}/spec/{owner}/{repo}/nodes/{id}": {
       "get": {
         "description": "One node of the approved spec of a spec source of a project - a statement, check, component or interface - with each approved text, oldest first, printed as The Spec's files hold it, and the provenance of each: the act (approval, brought_back or import), the issue, the documents and versions the person's approval named with their digests, the approval request, the review row and the person; and each removal. 404 SPEC_NODE_NOT_FOUND when the approved spec never held the id.",
@@ -35076,6 +35153,87 @@
         ],
         "type": "object"
       },
+      "SpecComparison": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "not_current": {
+            "items": {
+              "$ref": "#/components/schemas/SpecNodeNotCurrent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "passes": {
+            "type": "boolean"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/SpecFileProblem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "unparsed": {
+            "items": {
+              "$ref": "#/components/schemas/SpecFileProblem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "written": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "repo",
+          "commit",
+          "branch",
+          "base",
+          "passes",
+          "unparsed",
+          "problems",
+          "not_current",
+          "removed",
+          "written"
+        ],
+        "type": "object"
+      },
       "SpecDocumentRead": {
         "properties": {
           "artifact_id": {
@@ -35101,6 +35259,33 @@
           "artifact_id",
           "version",
           "digest"
+        ],
+        "type": "object"
+      },
+      "SpecFileProblem": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "node": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "node",
+          "rule",
+          "detail"
         ],
         "type": "object"
       },
@@ -35172,6 +35357,29 @@
           "written",
           "held",
           "repair_issue"
+        ],
+        "type": "object"
+      },
+      "SpecNodeNotCurrent": {
+        "properties": {
+          "current": {
+            "type": "integer"
+          },
+          "held": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "held",
+          "current"
         ],
         "type": "object"
       },
