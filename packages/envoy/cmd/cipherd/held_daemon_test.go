@@ -48,6 +48,7 @@ const (
 // counted project_not_visible. A broker that wired no Exchange, Access or MemberKind would refuse the
 // first connection held_to_projects.
 func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
+	t.Parallel()
 	const (
 		privDispatch  = "legion-go-PRIV-dispatch"
 		otherDispatch = "legion-go-OTHER-dispatch"

@@ -103,7 +103,7 @@ func requireHeldGrantCalls(t *testing.T, table []natsgrant.DaemonConsumer) {
 // (requireAHoldWaitsOnAnUnreadPrivateFilter), whose probe's unconfirmed readings are the only ones
 // the run allows.
 func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
-	// Lag's production info requests have a two-second bound. Do not add competing rows.
+	// Not parallel: Lag's production info requests have a two-second bound, a wall-clock bound the load of tests beside it can cross. Do not add competing rows.
 	table, err := natsgrant.DaemonConsumers(heldIntakeProject)
 	if err != nil {
 		t.Fatal(err)
