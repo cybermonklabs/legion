@@ -54,7 +54,8 @@ package api
 // access.CredentialCovers holds that test. A results token is held narrower than both by that same
 // test: withinProjectScope builds its credential with Restricted, since the broker minted it for
 // one CI run of one project, so it writes that project's results and nothing of any other
-// project, private or not (routeDecl.ResultsScope). Each resolver reads the visibility of the target's
+// project, private or not, on both versions of its route (apiRoute.ResultsScope,
+// results_policy.go). Each resolver reads the visibility of the target's
 // project in the statement that reads that project, and the check passes it to the test. A
 // target of a private project that the credential does not name gets the refusal of a target
 // that resolves to nothing: an object that the caller cannot see answers as one that does not
@@ -414,8 +415,8 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// A results token's one project narrows every project it reaches, private or not, as a
 			// restricted member's list does (access.CredentialCovers): the broker minted it for one
 			// CI run of one project, and that run writes the results of its own project alone
-			// (routeDecl.ResultsScope, spec_results.go). A named token's list narrows the private
-			// projects alone, as the file comment says.
+			// (apiRoute.ResultsScope, spec_results.go), on /api/v2 as on /api/v1. A named token's
+			// list narrows the private projects alone, as the file comment says.
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r)}
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
 			if err != nil {

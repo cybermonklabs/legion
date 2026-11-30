@@ -514,11 +514,13 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// ResultsScope is true on the routes a results token may call, the route files whose
-	// declaration states it (routeDecl.ResultsScope), and on no other: no routeRow states it, so
-	// a results token is refused on every /api/v2 route. The limited-token gate reads it
-	// (refuseLimitedToken), so such a token is refused on every other route of both versions
-	// before the route does anything.
+	// ResultsScope is true on the routes a results token may call: the /api/v1 route files whose
+	// declaration states it (routeDecl.ResultsScope) and the /api/v2 route each of them has as its
+	// Successor, which applyResultsPolicy stamps as the table is built (results_policy.go), and no
+	// other. The limited-token gate reads it (refuseLimitedToken), so such a token is refused on
+	// every other route of both versions before the route does anything, and register wraps a
+	// /api/v2 row that states it in the check that holds every other credential off it
+	// (gateResultsScope).
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
 	// the /api/v2 route each of them has as its Successor, and on no other: the limited-token gate

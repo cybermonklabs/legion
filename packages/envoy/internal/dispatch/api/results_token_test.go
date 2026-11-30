@@ -1,9 +1,12 @@
 // results_token_test.go holds Dispatch to its results list: a results token - one the secrets
 // broker minted from a result entry for one CI run, the scope results alone beside the project
-// scope results, a person, one project and the run - reaches the routes whose declarations state
-// ResultsScope and nothing else. Every other row of the table, every /api/v2 row among them, and
-// GET /ws/live answer it 403 RESULTS_ONLY_TOKEN before the route's handler, before the sign-in
-// check and before its Idempotency-Key is read (refuseLimitedToken). The walks send the read-only
+// scope results, a person, one project and the run - reaches the two routes the list names, the
+// /api/v1 route whose declaration states ResultsScope and the /api/v2 route it names as its
+// successor (results_policy.go), and nothing else. Every other row of the table, every other
+// /api/v2 row among them, and GET /ws/live answer it 403 RESULTS_ONLY_TOKEN before the route's
+// handler, before the sign-in check and before its Idempotency-Key is read (refuseLimitedToken).
+// On the /api/v2 route it may call, every other credential is refused 403 RESULTS_SCOPE_REQUIRED
+// before the body is read (gateResultsScope). The walks send the read-only
 // walks' probes (readOnlyWalkToken.probe) with this token and this list (limitedToken); the
 // read-only token is held to the read class instead (read_only_token_test.go).
 package api
@@ -11,10 +14,14 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -73,17 +80,24 @@ type limitedToken struct {
 }
 
 // presentingProbe is the request caller sends route when a walk below presents token: the probe
-// a read-only walk sends (readOnlyWalkToken.probe), its path, body and Idempotency-Key, under the
-// DPoP scheme with a fresh proof of caller's key.
+// a read-only walk sends (readOnlyWalkToken.probe), its path and body, under the DPoP scheme with
+// a fresh proof of caller's key, and an Idempotency-Key of this probe's own. The key is the row's
+// own, not the walk's one key: a list that names a row of each version has two rows run their
+// handlers, and the keyed layer refuses a second request under one key 422 KEY_REUSED where its
+// content differs, which would answer for the row instead of the row's own handler.
 func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string) *http.Request {
 	t.Helper()
-	return readOnlyWalkToken{token: token}.probe(t, c, route)
+	request := readOnlyWalkToken{token: token}.probe(t, c, route)
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	return request
 }
 
 // resultsLimitedToken is the results token as the walks take it: one of project TEST, the
-// project a probe's {key} names, which the seed creates, so the listed row's project check
-// (withinProjectScope) finds the project the token names. Its listed row answers the mounted
-// walk's probe body, which names actor, 400 RESULT_INPUT: the handler's own answer.
+// project a probe's {key} names, which the seed creates, so each listed row's project check
+// (withinProjectScope) and the /api/v2 row's project check (gateResultsScope) find the project
+// the token names. Each listed row answers the mounted walk's probe body, which names actor,
+// 400 RESULT_INPUT: the handler's own answer. /api/v1 refuses the body for the member it names,
+// and /api/v2 ignores that member and refuses the four fields it leaves unset (root R4).
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -91,7 +105,8 @@ func resultsLimitedToken() limitedToken {
 		listed:  func(route apiRoute) bool { return route.ResultsScope },
 		refusal: apicode.ResultsOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
-			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
+			"POST /api/v1/projects/{key}/results":            {http.StatusBadRequest, "RESULT_INPUT"},
+			"POST /api/v2/projects/{key}/spec-check-results": {http.StatusBadRequest, "RESULT_INPUT"},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()
@@ -100,6 +115,18 @@ func resultsLimitedToken() limitedToken {
 			}
 		},
 	}
+}
+
+// listedRowsOfV2 is how many of the rows the walk names an answer for (listAnswers) are /api/v2
+// rows: what the chain walk holds the refused /api/v2 rows to, the mounted ones less these.
+func listedRowsOfV2(token limitedToken) int {
+	listed := 0
+	for name := range token.listAnswers {
+		if _, pattern, _ := strings.Cut(name, " "); strings.HasPrefix(pattern, versionPrefix(apiV2)+"/") {
+			listed++
+		}
+	}
+	return listed
 }
 
 // walkEveryChainWith builds every row's own chain as register does (routeHandler), with the row's
@@ -111,7 +138,9 @@ func resultsLimitedToken() limitedToken {
 // GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the socket
 // replaced. A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts in both versions (its two route indexes, one entry a row), so a walk
-// that skipped a row, or walked none, or walked no /api/v2 row, fails.
+// that skipped a row, or walked none, fails; and the /api/v2 rows that answered the refusal are
+// held to the mounted /api/v2 rows less the ones the list names (listedRowsOfV2), so a walk that
+// refused no /api/v2 row, or that let one through the list does not name, fails too.
 func walkEveryChainWith(t *testing.T, token limitedToken) {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -173,8 +202,9 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
 	}
-	if v2 := len(rig.served.routeIndexV2); refusedV2 != v2 {
-		t.Fatalf("%d /api/v2 rows refused %s, want every one of the %d the server mounts", refusedV2, token.kind, v2)
+	if v2, listedV2 := len(rig.served.routeIndexV2), listedRowsOfV2(token); refusedV2 != v2-listedV2 {
+		t.Fatalf("%d /api/v2 rows refused %s, want the %d the server mounts less the %d the list names",
+			refusedV2, token.kind, v2, listedV2)
 	}
 	if listed != len(token.listAnswers) {
 		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", listed, token.kind, len(token.listAnswers), token.listAnswers)
@@ -242,4 +272,95 @@ func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())
+}
+
+// keyed is request under the Idempotency-Key key.
+func keyed(request *http.Request, key string) *http.Request {
+	request.Header.Set("Idempotency-Key", key)
+	return request
+}
+
+// TestANonResultsCredentialIsRefusedBeforeTheV2BodyIsRead: the results check of POST
+// /api/v2/projects/{key}/spec-check-results runs before the body is read, so a person's request
+// carrying malformed JSON is told it may write no result (403 RESULTS_SCOPE_REQUIRED) rather than
+// that its JSON does not read (400 INVALID_JSON), and nothing is stored (R2).
+func TestANonResultsCredentialIsRefusedBeforeTheV2BodyIsRead(t *testing.T) {
+	t.Parallel()
+	rig := newSpecResultsRig(t)
+	request := httptest.NewRequest(http.MethodPost, v2ResultsPath(specResultsProject), strings.NewReader(`{"commit": `))
+	request.Header.Set("Content-Type", "application/json")
+	response := rig.serve(withPerson(request, brokerTestPerson))
+	if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusForbidden ||
+		refusal.Code != apicode.ResultsScopeRequired.Name() {
+		t.Fatalf("a person's malformed body answered %d %s, want 403 %s", response.Code, response.Body.String(), apicode.ResultsScopeRequired.Name())
+	}
+	if held := rig.stored(t); held != 0 {
+		t.Fatalf("the refused write left %d results, want none", held)
+	}
+}
+
+// TestAResultsTokensKeyOnAnotherV2WriteIsRefusedNotReplayed: the results checks of both versions
+// run before the keyed layer looks a key up, claims it or replays what it holds (R2). A run's
+// token writes its result under a key and then sends that key to another /api/v2 write: it is
+// answered 403 RESULTS_ONLY_TOKEN, not 422 KEY_REUSED, and its own key still answers its write
+// when it is sent again. A person's refused write of a result claims no key either: the key it
+// sent is free for the write it may make.
+func TestAResultsTokensKeyOnAnotherV2WriteIsRefusedNotReplayed(t *testing.T) {
+	t.Parallel()
+	rig := newSpecResultsRig(t)
+	token := rig.token(nil)
+	key := uuid.NewString()
+	write := func() *http.Request {
+		return keyed(rig.caller.presenting(t, http.MethodPost, v2ResultsPath(specResultsProject), token, passOf(probeCheck)), key)
+	}
+	first := rig.serve(write())
+	if first.Code != http.StatusCreated {
+		t.Fatalf("the result write answered %d %s, want 201", first.Code, first.Body.String())
+	}
+
+	elsewhere := keyed(rig.caller.presenting(t, http.MethodPatch, "/api/v2/projects/"+specResultsProject,
+		token, map[string]any{"default_assignee": "alice"}), key)
+	if why := notTheGatesRefusal(rig.serve(elsewhere), apicode.ResultsOnlyToken.Name(), ""); why != "" {
+		t.Fatalf("the token's key on another /api/v2 write %s, want 403 %s before the keyed layer", why, apicode.ResultsOnlyToken.Name())
+	}
+	again := rig.serve(write())
+	if !replayed(again) || again.Code != first.Code || again.Body.String() != first.Body.String() {
+		t.Fatalf("the result write again under its own key answered %d %s (replayed %v), want the first answer %d %s, replayed",
+			again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
+	}
+	if held := rig.stored(t); held != 1 {
+		t.Fatalf("spec_check_results holds %d rows, want the one write's", held)
+	}
+
+	personsKey := uuid.NewString()
+	refused := rig.serve(keyed(withPerson(brokerRequest(t, http.MethodPost, v2ResultsPath(specResultsProject),
+		passOf(probeCheck), "", ""), brokerTestPerson), personsKey))
+	if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusForbidden ||
+		refusal.Code != apicode.ResultsScopeRequired.Name() {
+		t.Fatalf("a person's keyed write of a result answered %d %s, want 403 %s",
+			refused.Code, refused.Body.String(), apicode.ResultsScopeRequired.Name())
+	}
+	patched := rig.serve(keyed(withPerson(brokerRequest(t, http.MethodPatch, "/api/v2/projects/"+specResultsProject,
+		map[string]any{"default_assignee": "alice"}, "", ""), brokerTestPerson), personsKey))
+	if patched.Code != http.StatusOK {
+		t.Fatalf("the person's key on a write it may make answered %d %s, want 200: the refused write claimed no key",
+			patched.Code, patched.Body.String())
+	}
+}
+
+// TestAResultsTokenOfAnotherProjectIsRefusedProjectScopeOnV2: a results token writes the results
+// of its own project alone, on /api/v2 as on /api/v1 (withinProjectScope), so another project's
+// path is 403 PROJECT_SCOPE before the route's own checks and before the body is read.
+func TestAResultsTokenOfAnotherProjectIsRefusedProjectScopeOnV2(t *testing.T) {
+	t.Parallel()
+	rig := newSpecResultsRig(t)
+	refused := rig.postV2(t, "OTHER", rig.token(nil), passOf(probeCheck))
+	if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusForbidden ||
+		refusal.Code != apicode.ProjectScope.Name() {
+		t.Fatalf("the token of %s writing to OTHER answered %d %s, want 403 %s",
+			specResultsProject, refused.Code, refused.Body.String(), apicode.ProjectScope.Name())
+	}
+	if held := rig.stored(t); held != 0 {
+		t.Fatalf("the refused write left %d results, want none", held)
+	}
 }

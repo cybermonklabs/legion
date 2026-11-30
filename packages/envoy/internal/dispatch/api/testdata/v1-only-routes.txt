@@ -217,8 +217,8 @@ DELETE /api/v1/projects/{key}/proven-sessions # #4725, a project's proven-sessio
 PUT /api/v1/projects/{key}/proven-sessions # #4725, a project's proven-sessions setting, which PATCH /api/v2/projects/{key} writes
 GET /api/v1/projects/{key}/related
 POST /api/v1/projects/{key}/related
-GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
-POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze; /api/v2 by INFRA-6278)
+POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze; /api/v2 by INFRA-6278)
 GET /api/v1/reference-targets # #4178, the reads the new issue page needs
 GET /api/v1/references
 GET /api/v1/references/questions

@@ -111,6 +111,11 @@ var tourRefusals = map[string][]tourRefusal{
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
 	},
+	"POST /api/v2/projects/{key}/spec-check-results": {
+		{Name: "a check the spec files at the run's commit do not hold", Change: refusalBody("check", "no-such-check"), Code: apicode.CheckNotInFiles},
+		{Name: "a credential that is no results token", Change: refusalResultsOfAPerson, Code: apicode.ResultsScopeRequired},
+		{Name: "a read of GitHub that did not answer", Change: refusalResultsRunThatGitHubDoesNotAnswer, Code: apicode.GitHubUnreadable},
+	},
 	"POST /api/v2/session-groups": {
 		{Name: "a blank name", Change: refusalBody("name", "  "), Code: apicode.SessionGroupInput},
 	},
@@ -261,6 +266,9 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					request := step.Setup(t, tour)
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
+					if (missing.As != tourCaller{}) {
+						request.As = missing.As
+					}
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}

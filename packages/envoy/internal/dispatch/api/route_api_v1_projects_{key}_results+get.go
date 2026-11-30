@@ -10,8 +10,9 @@ var _ = declareRoute(routeDecl{
 	Auth:        authAny,
 	Description: "Every result CI jobs wrote for checks of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given: {results}, each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. A results token is refused it.",
 	Handler:     (*server).listSpecCheckResults,
-	// No Successor: a merge on main added this route after /api/v2's freeze, and it awaits its
-	// /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so its answers link GET /api/v2.
+	// The successor takes the same query, which R3 of dispatch://INFRA-6278/spec leaves as it is:
+	// a client moves to it by the path alone.
+	Successor: successorIs(http.MethodGet, "/projects/{key}/spec-check-results"),
 
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{

@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -519,6 +518,10 @@ type server struct {
 	// answers (approveOnlyRefusalFor), built by register from the rows' approve stamps before any
 	// route's handler is.
 	approveRefusal string
+	// resultsRefusal is the message of every 403 RESULTS_ONLY_TOKEN the results route check
+	// answers (resultsOnlyRefusalFor), built by register from the rows' results stamps, both
+	// versions', before any route's handler is.
+	resultsRefusal string
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -842,9 +845,11 @@ type RouteMux interface {
 // token 403 READ_ONLY_TOKEN before anything else it does. A read-only token that carries a cut is
 // answered as of its cut on every row of kind answers, and GET /api/v1/whoami and GET /api/v2/me
 // name its cut; every other read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED (asOfGate).
-// Every route whose declaration does not state ResultsScope (routeDecl.ResultsScope), every
-// /api/v2 route among them, answers a results token 403 RESULTS_ONLY_TOKEN the same way
-// (refuseLimitedToken).
+// Every route the results list does not name (apiRoute.ResultsScope: a /api/v1 route file's
+// routeDecl.ResultsScope and the /api/v2 route it names as its successor, results_policy.go),
+// GET /ws/live among them, answers a results token 403 RESULTS_ONLY_TOKEN the same way
+// (refuseLimitedToken), and the /api/v2 route it does name answers every other credential 403
+// RESULTS_SCOPE_REQUIRED before its body is read (gateResultsScope).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
@@ -1036,8 +1041,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
 	}
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
-	// refused a table it does not map onto; the refusal's wording is read from those rows.
+	// refused a table it does not map onto; the refusal's wording is read from those rows. The
+	// results list was compiled the same way (applyResultsPolicy, results_policy.go).
 	s.approveRefusal = approveOnlyRefusalFor(routes)
+	s.resultsRefusal = resultsOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -1139,6 +1146,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
+	// Inside the project check and outside the decoder, so a credential that may write no result
+	// is refused before the body is read and before the keyed layer, and a results token of
+	// another project's path has already been refused 403 PROJECT_SCOPE (results_policy.go). Every
+	// row but a /api/v2 row the results list names is returned unwrapped.
+	handler = s.gateResultsScope(route, handler)
 	if route.Method != http.MethodGet {
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
@@ -1936,7 +1948,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
 // reads, and the results and approve refusals' messages are the routes each list names, in words
-// (resultsOnlyRefusal, and server.approveRefusal, which names both versions' routes).
+// (server.resultsRefusal and server.approveRefusal, which each name both versions' routes).
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -1951,7 +1963,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
 		if !route.ResultsScope && resultsOnlyRequest(r) {
-			writeError(w, r, apicode.ResultsOnlyToken, resultsOnlyRefusal())
+			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
 			return
 		}
 		if !route.ApproveOnly && approveOnlyRequest(r) {
@@ -1983,34 +1995,6 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
-}
-
-// resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method). It is built once, at its first refusal, from the declarations themselves, which
-// are all in routeRegistry before any request: so it names every such route a running Dispatch
-// declares, and no other. Only a route file states ResultsScope, so every route it names is a
-// /api/v1 route, and no /api/v2 route serves a results token.
-var resultsOnlyRefusal = sync.OnceValue(func() string {
-	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(declaredRouteNames(func(route routeDecl) bool { return route.ResultsScope }), ", ") + "): nothing ran"
-})
-
-// declaredRouteNames is "<method> <pattern>" of every declared route that states, by pattern and
-// then method (byPatternThenMethod).
-func declaredRouteNames(states func(routeDecl) bool) []string {
-	var listed []routeDecl
-	for _, route := range routeRegistry {
-		if states(route) {
-			listed = append(listed, route)
-		}
-	}
-	slices.SortFunc(listed, byPatternThenMethod)
-	names := make([]string, len(listed))
-	for index, route := range listed {
-		names[index] = route.Method + " " + route.Pattern
-	}
-	return names
 }
 
 // readOnlyRefusal is the message of every 403 READ_ONLY_TOKEN refuseLimitedToken answers: one

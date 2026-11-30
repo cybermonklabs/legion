@@ -283,7 +283,8 @@ type routeDecl struct {
 	// caller must hold, and no person holds that one. The routes such a credential may call are
 	// the GET routes whose declarations class them as reads (Read), which its own gate reads
 	// (refuseLimitedToken). The scope `results` a results token holds is never one of these
-	// either: the routes that token may call are the routes that state ResultsScope, which the
+	// either: the routes that token may call are the /api/v1 routes that state ResultsScope and
+	// the /api/v2 route each of them names as its Successor (results_policy.go), which the
 	// same gate reads.
 	//
 	// A route that takes an id written short needs no scope of its own for it: the prefix layer
@@ -314,8 +315,11 @@ type routeDecl struct {
 
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
-	// project and the run (model.Credential.ResultsOnly). Every route that does not state
-	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
+	// project and the run (model.Credential.ResultsOnly). Only a /api/v1 route file states it, and
+	// the table stamps it on that route and on its /api/v2 successor as it is built
+	// (applyResultsPolicy), so one statement decides both versions and the build refuses a row
+	// that states it and has no /api/v2 successor. Every route that is not stamped, and GET
+	// /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
 	// before anything else the route does (refuseLimitedToken), so a route added later stays
 	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
 	// the caller must hold, and no person holds results, so ResultsScope says what a credential
@@ -572,6 +576,11 @@ func (s *server) routes() []apiRoute {
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
+	// The results token's admission is compiled the same way, from the one statement each
+	// /api/v1 route file makes, onto that route and its /api/v2 successor (results_policy.go).
+	if faults := applyResultsPolicy(routes, resultsList(declared)); len(faults) > 0 {
+		panic("api: the route table's results list is an invalid mapping: " + strings.Join(faults, "; "))
+	}
 	return routes
 }
 
@@ -596,7 +605,7 @@ func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string
 
 // byPatternThenMethod is the one order (patternThenMethod) for the declarations. routes() sorts
 // what it mounts with it, and so does the results refusal, whose message promises the order
-// routes() mounts them in (resultsOnlyRefusal).
+// routes() mounts them in (resultsOnlyRefusalFor).
 func byPatternThenMethod(left, right routeDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }
