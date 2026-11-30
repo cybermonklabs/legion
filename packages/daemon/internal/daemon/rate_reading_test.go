@@ -1513,3 +1513,30 @@ func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.
 	checkErrorLine(t, passes[0][0], "GET /rate_limit")
 	checkDueAt(t, "the second pass", dues[0], github.coreReset(acme).Add(-githubrate.BeforeReset))
 }
+
+func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+	installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
+	github := rateStandIn(t, installation)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+	dues, passes := rig.passes(t, 3, func(next int) {
+		changed := installation
+		if next == 2 {
+			changed.coreAhead = 70 * time.Minute
+		}
+		github.list("1", changed)
+	})
+	if len(passes) != 3 || len(passes[0]) != 1 || len(passes[1]) != 1 || len(passes[2]) != 1 {
+		t.Fatalf("want one installation in each of three passes: %+v", passes)
+	}
+	checkErrorLine(t, passes[1][0], "conflicting core rate reading")
+	checkDueAt(t, "after the conflict", dues[1], github.start.Add(15*time.Minute-githubrate.BeforeReset))
+	last := passes[2][0]
+	checkReadLine(t, github, last, installation)
+	if !last.BeforeReset {
+		t.Errorf("the recovered reading missed the established window's last minute: %+v", last)
+	}
+	if last.CoreOwn["rate_reading"] != passes[0][0].CoreOwn["rate_reading"]+1 {
+		t.Errorf("the conflicting response changed the own counts: first %v, last %v", passes[0][0].CoreOwn, last.CoreOwn)
+	}
+}

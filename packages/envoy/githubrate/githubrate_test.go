@@ -160,6 +160,8 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 	second := first.Add(time.Hour)
 	limits, server := newLimitServer(t, answering("core", first))
 	counter := NewCounter()
+	now := first.Add(-30 * time.Minute)
+	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
 	client := &http.Client{Transport: counter.Transport(nil)}
 
@@ -175,6 +177,9 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 		{"the next hour", second, "outbox", map[string]int{"outbox": 1}},
 		{"a late answer from the previous hour", first, "default_branch", map[string]int{"outbox": 1}},
 	} {
+		if row.reset.Equal(second) {
+			now = first.Add(time.Second)
+		}
 		limits.mu.Lock()
 		limits.answer = answering("core", row.reset)
 		limits.mu.Unlock()
@@ -185,7 +190,7 @@ func testCountsStartAgainAtANewReset(t *testing.T) {
 			counter.now = func() time.Time { return first.Add(500 * time.Millisecond) }
 			core, _ = counter.Own("101")
 			wantCounts(t, "the window keeps the latest drifted expiry", core, row.want)
-			counter.now = time.Now
+			counter.now = func() time.Time { return now }
 		}
 	}
 
@@ -201,11 +206,8 @@ const (
 	measuredDrift = 1795202521 - measuredReset
 )
 
-// Both sides of resetDrift's edge, for one installation and counter: a reset named later by
-// GitHub's measured drift of a second, by 4 min 59 s or by exactly 5 minutes keeps the counts as
-// the same hour, and one 5 min 1 s later starts them again. An answer naming a reset 4 min 59 s
-// or exactly 5 minutes earlier than the one held is counted in the held hour, and one 5 min 1 s
-// earlier is a late answer from the hour before, which is not counted.
+// Reset differences within five minutes retain the live window. Larger differences in either
+// direction are conflicts, not new hours, until the established window expires.
 func TestCountsStartAgainAtANewReset(t *testing.T) {
 	t.Run("an hour's drift and the next hour", testCountsStartAgainAtANewReset)
 	first := time.Unix(measuredReset, 0).UTC()
@@ -236,6 +238,92 @@ func TestCountsStartAgainAtANewReset(t *testing.T) {
 			call(t, client, server.URL+"/repos/acme/widgets/pulls", "Bearer ghs_first", "outbox")
 			core, _ := counter.Own("101")
 			wantCounts(t, row.name, core, row.want)
+		})
+	}
+}
+
+// Conflicting responses cannot replace a live window or discard its own-call counts.
+func TestConflictingResetsKeepTheEstablishedWindow(t *testing.T) {
+	at := func(value string) time.Time {
+		t.Helper()
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	for _, sequence := range []struct {
+		name, initial, reset, conflictAt, conflictReset, next string
+		used                                                  int
+	}{
+		{"15:05 zero", "2026-11-30T14:55:03Z", "2026-11-30T15:35:25Z", "2026-11-30T15:05:08Z", "2026-11-30T16:05:07Z", "2026-11-30T16:35:25Z", 5076},
+		{"16:12 zero", "2026-11-30T16:02:54Z", "2026-11-30T16:35:27Z", "2026-11-30T16:12:51Z", "2026-11-30T17:12:51Z", "2026-11-30T17:35:27Z", 3769},
+		{"16:18 zero", "2026-11-30T16:02:54Z", "2026-11-30T16:35:27Z", "2026-11-30T16:18:37Z", "2026-11-30T17:18:36Z", "2026-11-30T17:35:27Z", 3769},
+	} {
+		t.Run(sequence.name, func(t *testing.T) {
+			now, reset := at(sequence.initial), at(sequence.reset)
+			var mu sync.Mutex
+			responseReset, used := reset, sequence.used
+			server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("X-RateLimit-Resource", Core)
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(responseReset.Unix(), 10))
+				w.Header().Set("X-RateLimit-Used", strconv.Itoa(used))
+				w.Header().Set("X-RateLimit-Limit", "15000")
+				fmt.Fprint(w, `{}`)
+			}})
+			counter := NewCounter()
+			counter.now = func() time.Time { return now }
+			counter.Register("ghs_first", "101")
+			client := &http.Client{Transport: counter.Transport(nil)}
+			path := server.URL + "/repos/acme/widgets/actions/workflows?per_page=1"
+			call(t, client, path, "Bearer ghs_first", "rate_reading")
+			core, _ := counter.Own("101")
+			wantCounts(t, "the established window", core, map[string]int{"rate_reading": 1})
+
+			now = at(sequence.conflictAt)
+			mu.Lock()
+			responseReset, used = at(sequence.conflictReset), 0
+			mu.Unlock()
+			headers := call(t, client, path, "Bearer ghs_first", "conflicting_read")
+			conflict, err := CoreBucket(headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held, err := counter.Observe("101", Core, conflict)
+			if err == nil || !strings.Contains(err.Error(), "conflicting core rate reading") || !strings.Contains(err.Error(), sequence.conflictReset) {
+				t.Fatalf("conflicting snapshot: %v", err)
+			}
+			if !held.Reset.Equal(reset) || held.Used != sequence.used {
+				t.Fatalf("conflict replaced the established counter: %+v", held)
+			}
+			core, _ = counter.Own("101")
+			wantCounts(t, "the conflict leaves own counts intact", core, map[string]int{"rate_reading": 1})
+
+			mu.Lock()
+			responseReset, used = reset, sequence.used+1
+			mu.Unlock()
+			call(t, client, path, "Bearer ghs_first", "api")
+			held, err = counter.Observe("101", Core, Bucket{Used: 1, Limit: 15000, Reset: reset})
+			if err != nil || held.Used != sequence.used+1 {
+				t.Fatalf("the window lost its largest used count: %+v, %v", held, err)
+			}
+			core, _ = counter.Own("101")
+			wantCounts(t, "the real window still counts", core, map[string]int{"rate_reading": 1, "api": 1})
+
+			// Control: an expired window does accept a real next hour, including used=0.
+			now = reset
+			mu.Lock()
+			responseReset, used = at(sequence.next), 0
+			mu.Unlock()
+			call(t, client, path, "Bearer ghs_first", "outbox")
+			held, err = counter.Observe("101", Core, Bucket{Limit: 15000, Reset: at(sequence.next)})
+			if err != nil || held.Used != 0 || !held.Reset.Equal(at(sequence.next)) {
+				t.Fatalf("the next real hour: %+v, %v", held, err)
+			}
+			core, _ = counter.Own("101")
+			wantCounts(t, "the next real hour", core, map[string]int{"outbox": 1})
 		})
 	}
 }
@@ -340,7 +428,7 @@ func TestOnlyGitHubsRateLimitEndpointIsNotCounted(t *testing.T) {
 func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	coreReset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
 	graphQLReset := coreReset.Add(25 * time.Minute)
-	next := map[string]time.Time{}
+	next := map[string]time.Time{"Bearer ghs_second": coreReset.Add(10 * time.Minute)}
 	limits, server := newLimitServer(t, nil)
 	limits.answer = func(r *http.Request) (string, time.Time) {
 		installation := r.Header.Get("Authorization")
@@ -353,6 +441,8 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 		return "core", coreReset
 	}
 	counter := NewCounter()
+	now := coreReset.Add(-20 * time.Minute)
+	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
 	counter.Register("ghs_second", "202")
 	client := &http.Client{Transport: counter.Transport(nil)}
@@ -364,6 +454,7 @@ func TestTheCoreAndGraphQLWindowsOfTwoInstallationsRollApart(t *testing.T) {
 	limits.mu.Lock()
 	next["Bearer ghs_first"] = coreReset.Add(time.Hour)
 	limits.mu.Unlock()
+	now = coreReset
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_first", "api")
 	call(t, client, server.URL+"/graphql", "Bearer ghs_first", "api")
 	call(t, client, server.URL+"/repos/acme/widgets", "Bearer ghs_second", "api")

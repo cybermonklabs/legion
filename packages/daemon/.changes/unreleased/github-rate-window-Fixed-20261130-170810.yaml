@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Keep GitHub rate readings and own-call counts on each installation's established window until
+  its reset passes. Log conflicting resets as errors, retain the scheduled reading before the
+  established reset, and keep the largest used count observed within the window.
+time: 2026-11-30T17:08:10.000000000Z
+custom:
+  Issue: github-rate-window

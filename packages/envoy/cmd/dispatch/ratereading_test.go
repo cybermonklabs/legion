@@ -1540,3 +1540,41 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
 	}
 }
+
+func TestRateReadingRejectsConflictingWindows(t *testing.T) {
+	start := time.Now().Truncate(time.Second)
+	reset := start.Add(15 * time.Minute)
+	github, base := newRateReadingGitHub(t, reset, start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 5076, coreLimit: 15000, graphQLUsed: 10, graphQLLimit: 5000})
+	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter()))
+	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
+		github.change(func(installations []rateInstallation) []rateInstallation {
+			if pass == 1 {
+				installations[0].coreReset = start.Add(70 * time.Minute).Unix()
+				installations[0].coreUsed = 0
+			} else {
+				installations[0].coreReset = reset.Unix()
+				installations[0].coreUsed = 7868
+			}
+			return installations
+		})
+	}}
+	var written logtest.Buffer
+	lines := readPasses(t, client, &written, clock)
+	if len(lines) != 3 {
+		t.Fatalf("got %d readings, want three: %s", len(lines), written.String())
+	}
+	if !strings.Contains(fmt.Sprint(lines[1]["error"]), "conflicting core rate reading") || lines[1]["core_used"] != nil {
+		t.Fatalf("the conflicting response was logged as a counter: %v", lines[1])
+	}
+	if clock.waits[1] != 4*time.Minute+15*time.Second {
+		t.Errorf("after the conflict, wait = %s, want the established reset's last minute", clock.waits[1])
+	}
+	last := lines[2]
+	if last["error"] != nil || last["core_reset"] != reset.UTC().Format(time.RFC3339) || last["core_used"] != float64(7868) || last["before_reset"] != true {
+		t.Fatalf("the real window did not recover: %v", last)
+	}
+	if own := last["core_own"].(map[string]any); own[rateReadingCaller] != float64(3) {
+		t.Errorf("own calls after the conflict = %v, want the listing and two valid reads", own)
+	}
+}

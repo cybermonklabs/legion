@@ -266,10 +266,14 @@ on each counter since its reset, by the code path that made them (`core_own`, `g
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
-The own counts are the calls GitHub answered, by caller kind, not quota: GitHub's GraphQL used
-count is points, which one call can spend several of, and its core used count holds a request
-answered 304 only where GitHub charges it, so the used count less the own counts measures nobody's
-use. The reading mints a read token of each installation and reads the core counter from the
+The used count is the largest observed in the established window, not necessarily the latest
+answer. A reset that differs from that window's by more than five minutes before the window
+ends is a conflicting reading: its line carries an error, and neither the held reset nor the
+own-call counts change. A new window starts only after the established reset passes.
+The own counts are the calls GitHub answered without a conflicting reset, by caller kind, not
+quota: GitHub's GraphQL used count is points, which one call can spend several of, and its core
+used count holds a request answered 304 only where GitHub charges it, so the used count less the
+own counts measures nobody's use. The reading mints a read token of each installation and reads the
 headers of `GET /repos/OWNER/REPO/actions/workflows?per_page=1` on the first repository the
 installation lists, even when that call is refused; where the listing of its repositories names
 no repository to read though GitHub answered it (a refusal, no repository, a name that is no

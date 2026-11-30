@@ -365,6 +365,9 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	if err != nil {
 		return core, graphql, err
 	}
+	if core, err = r.client.RateBucket(installation, githubrate.Core, core); err != nil {
+		return core, graphql, err
+	}
 	body, status, header, err := r.pastHold(ctx, installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
@@ -375,6 +378,9 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	graphql, err = githubrate.GraphQLBucket(body)
 	if err != nil {
 		return core, graphql, fmt.Errorf("read the GraphQL counter: %w", err)
+	}
+	if graphql, err = r.client.RateBucket(installation, githubrate.GraphQL, graphql); err != nil {
+		return core, graphql, err
 	}
 	core.Own, graphql.Own = r.client.OwnCalls(installation)
 	if at := r.clock.now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
