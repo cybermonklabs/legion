@@ -193,8 +193,10 @@ def trusted_gap(document, job):
             return f"{what} carries {shown(set(step) - keys)}, which can change what it runs"
         if not pattern.fullmatch(str(step.get(does, "")).strip()):
             return f"{what} {does} `{str(step.get(does, '')).strip()}`, not its fixed {does}"
+        # The reason names the key alone: the fixed `env:` maps GH_TOKEN and the term list, and no
+        # part of it is printed.
         if step.get(given) != wanted:
-            return f"{what} carries another {given}: than {wanted}"
+            return f"{what} carries another {given}: than its fixed one"
     return None
 
 
