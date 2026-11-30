@@ -12,7 +12,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -150,7 +154,12 @@ func (p namedMember) blockOf(ref string) namedMember {
 //     version, as its own summary gives them (the issue summary's document, the project
 //     document's summary, the agent artifact's last version), from which the label draws an image
 //     document's thumbnail. A spec's label titles it by its issue's title, which the issue's own
-//     member names.
+//     member names. An issue's document or a project document whose address writes its current
+//     name rather than its slug resolves to that document too (pinned or not), as the issue
+//     summary (`artifactAtAddress`) and the project document summary (`resolveDocumentReference`)
+//     resolve it; an issue's non-document artifact, an agent conversation's artifact (whose read
+//     resolves the slug alone), and any block addressed through a document's name rather than its
+//     slug are gone.
 //   - A component: its title, as the project's architecture read gives it.
 //   - A block of a spec, of an issue's document, of a project document, of an ask, of a comment
 //     and of a message: its text and its whole text's tree, as GET /api/v1/references?to= gives
@@ -189,8 +198,24 @@ func TestTheNamesReadNamesEveryLabelKind(t *testing.T) {
 	if noteIDs["A note."] == "" {
 		t.Fatalf("the issue document's blocks are %v, want its first note", noteIDs)
 	}
+	uploadDocument(t, handler, owner, "draft.md", "A first renamed note.\n")
+	renamedNotes := uploadDocument(t, handler, owner, "draft.md", "A renamed note.\n")
+	if renamed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+renamedNotes.Artifact.ID, map[string]any{
+		"name": "launch-notes",
+	}, "alice"); renamed.Code != http.StatusOK {
+		t.Fatalf("rename the issue document: status=%d body=%s", renamed.Code, renamed.Body.String())
+	}
+	renamedNotesRef := issueRef + "/artifact/launch-notes"
+	renamedNoteIDs := blockIDsByText(t, handler, renamedNotes.Artifact.ID)
+	if renamedNoteIDs["A renamed note."] == "" {
+		t.Fatalf("the renamed issue document's blocks are %v, want its paragraph", renamedNoteIDs)
+	}
 	image := uploadImage(t, handler, issue.Key, "diagram.png", "diagram pixels")
 	imageRef := issueRef + "/artifact/" + image.Artifact.Slug
+	namedImage := uploadImage(t, handler, issue.Key, "poster.png", "poster pixels")
+	if _, err := database.Pool.Exec(ctx, `update artifacts set name = $1 where id = $2::uuid`, "launch-poster", namedImage.Artifact.ID); err != nil {
+		t.Fatalf("give the issue image a slug-shaped name: %v", err)
+	}
 
 	guide := createProjectDocument(t, handler, "CORE", "Guide", "A guide paragraph.\n")
 	created(t, "write version 2 of the guide", dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
@@ -198,6 +223,21 @@ func TestTheNamesReadNamesEveryLabelKind(t *testing.T) {
 		"precondition": uploadBase(t, handler, guide.ID),
 	}, "alice"))
 	guideRef := "dispatch://CORE/artifact/" + guide.Slug
+	renamedGuide := createProjectDocument(t, handler, "CORE", "handbook.md", "A first renamed guide paragraph.\n")
+	created(t, "write version 2 of the renamed guide", dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+		"name": "handbook.md", "content": "A renamed guide paragraph.\n",
+		"precondition": uploadBase(t, handler, renamedGuide.ID),
+	}, "alice"))
+	if renamed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+renamedGuide.ID, map[string]any{
+		"name": "launch-handbook",
+	}, "alice"); renamed.Code != http.StatusOK {
+		t.Fatalf("rename the project document: status=%d body=%s", renamed.Code, renamed.Body.String())
+	}
+	renamedGuideRef := "dispatch://CORE/artifact/launch-handbook"
+	renamedGuideIDs := blockIDsByText(t, handler, renamedGuide.ID)
+	if renamedGuideIDs["A renamed guide paragraph."] == "" {
+		t.Fatalf("the renamed project document's blocks are %v, want its paragraph", renamedGuideIDs)
+	}
 	guideIDs := blockIDsByText(t, handler, guide.ID)
 	if guideIDs["A guide paragraph."] == "" {
 		t.Fatalf("the guide's blocks are %v, want its first paragraph", guideIDs)
@@ -212,6 +252,14 @@ func TestTheNamesReadNamesEveryLabelKind(t *testing.T) {
 	shot := decodeBody[uploadedArtifact](t, created(t, "upload to the agent's conversation", multipartRequest(t, handler,
 		"/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("shot pixels"), "alice")))
 	agentRef := "dispatch://agent/" + agentSession + "/artifact/" + shot.Artifact.Slug
+	namedShot := decodeBody[uploadedArtifact](t, created(t, "upload a second image to the agent's conversation", multipartRequest(t, handler,
+		"/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "other.png"}, "other.png", "image/png", pngBytes("other pixels"), "alice")))
+	if _, err := database.Pool.Exec(ctx, `update artifacts set name = $1 where id = $2::uuid`, "agent-shot", namedShot.Artifact.ID); err != nil {
+		t.Fatalf("give the agent image a slug-shaped name: %v", err)
+	}
+	if byName := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+agentSession+"/artifacts/agent-shot", nil, "alice"); byName.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/agents/%s/artifacts/agent-shot: status=%d body=%s, want 404 (slug alone)", agentSession, byName.Code, byName.Body.String())
+	}
 
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
@@ -253,6 +301,7 @@ func TestTheNamesReadNamesEveryLabelKind(t *testing.T) {
 		return labelDocument{}
 	}
 	guideSummary := recordRead[labelDocument](t, handler, "/api/v1/projects/CORE/artifacts/"+guide.Slug+"/summary")
+	renamedGuideSummary := recordRead[labelDocument](t, handler, "/api/v1/projects/CORE/artifacts/launch-handbook/summary")
 	shotRead := recordRead[struct {
 		Name     string `json:"name"`
 		Kind     string `json:"kind"`
@@ -351,10 +400,18 @@ func TestTheNamesReadNamesEveryLabelKind(t *testing.T) {
 		row{"the conversation, by its page's segment", issueTitled(issueRef + "/conversation")},
 		row{"an issue's document", issueDocument(notes.Artifact.Slug, false).member(notesRef)},
 		row{"an issue's document pinned to a version", issueDocument(notes.Artifact.Slug, false).member(notesRef + "@v1")},
+		row{"an issue's document addressed by its current name", issueDocument(renamedNotes.Artifact.Slug, false).member(renamedNotesRef)},
+		row{"an issue's document addressed by its current name, pinned to a version", issueDocument(renamedNotes.Artifact.Slug, false).member(renamedNotesRef + "@v1")},
+		row{"a block of an issue's document addressed through its current name", gone(renamedNotesRef+"#b-"+text.EncodeBlockID(renamedNoteIDs["A renamed note."]), "block")},
 		row{"an issue's image", issueDocument(image.Artifact.Slug, false).member(imageRef)},
+		row{"an issue's image addressed by its current name", gone(issueRef+"/artifact/launch-poster", "artifact")},
 		row{"a project document", guideSummary.member(guideRef)},
 		row{"a project document pinned to a version", guideSummary.member(guideRef + "@v1")},
+		row{"a project document addressed by its current name", renamedGuideSummary.member(renamedGuideRef)},
+		row{"a project document addressed by its current name, pinned to a version", renamedGuideSummary.member(renamedGuideRef + "@v1")},
+		row{"a block of a project document addressed through its current name", gone(renamedGuideRef+"#b-"+text.EncodeBlockID(renamedGuideIDs["A renamed guide paragraph."]), "block")},
 		row{"an agent conversation's document", shotDocument.member(agentRef)},
+		row{"an agent conversation's document addressed by its current name", gone("dispatch://agent/"+agentSession+"/artifact/agent-shot", "artifact")},
 		row{"a component", namedMember{Ref: "dispatch://CORE/component/web", Kind: "component", Name: componentTitle}},
 		row{"a block of a spec", blockMember(specBlock)},
 		row{"a block of a spec pinned to a version", blockMember(pinnedSpecBlock)},
@@ -512,5 +569,122 @@ func TestTheNamesReadTagMovesWithADocumentsLatestVersion(t *testing.T) {
 	if again := listRead(t, handler, referenceTargetsOf(ref), listReadOptions{trees: true, etag: plainTag}); again.Code != http.StatusNotModified {
 		t.Errorf("without the option the read sent again with its tag after the new version answered status=%d body=%s, want 304",
 			again.Code, again.Body.String())
+	}
+}
+
+// INFRA-6706: under leading_blocks=true, documents addressed by their current name rather than
+// their slug are resolved in one batched statement for all unresolved issue and project document
+// addresses, under the acting reader's visibility (a document reserved for its author is named
+// for its author and gone for another reader), and without leading_blocks=true nothing changes
+// (they stay gone).
+func TestTheNamesReadResolvesDocumentsByNameInOneBatchAndForTheReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &roundTrips{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store:    traced,
+		identity: headerIdentity(database),
+		settle:   time.Hour,
+	})
+	ctx := context.Background()
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "Spec body.\n")
+	owner := "/api/v1/issues/" + issue.Key
+
+	rename := func(id, name string) {
+		t.Helper()
+		if res := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+id, map[string]any{"name": name}, "alice"); res.Code != http.StatusOK {
+			t.Fatalf("rename %s to %q: status=%d body=%s", id, name, res.Code, res.Body.String())
+		}
+	}
+	issueDoc1 := uploadDocument(t, handler, owner, "alpha.md", "Alpha.\n")
+	rename(issueDoc1.Artifact.ID, "alpha-current")
+	issueDoc2 := uploadDocument(t, handler, owner, "beta.md", "Beta.\n")
+	rename(issueDoc2.Artifact.ID, "beta-current")
+	projectDoc1 := createProjectDocument(t, handler, "CORE", "gamma.md", "Gamma.\n")
+	rename(projectDoc1.ID, "gamma-current")
+	projectDoc2 := createProjectDocument(t, handler, "CORE", "delta.md", "Delta.\n")
+	rename(projectDoc2.ID, "delta-current")
+
+	refIssue1 := "dispatch://" + issue.Key + "/artifact/alpha-current"
+	refIssue2 := "dispatch://" + issue.Key + "/artifact/beta-current"
+	refProj1 := "dispatch://CORE/artifact/gamma-current"
+	refProj2 := "dispatch://CORE/artifact/delta-current"
+	allFour := []string{refIssue1, refIssue2, refProj1, refProj2}
+
+	// Without leading_blocks=true, documents addressed by current name stay gone.
+	withoutOption := namedMembers(t, listRead(t, handler, referenceTargetsOf(allFour...), listReadOptions{trees: true}), allFour)
+	for _, member := range withoutOption {
+		if !member.Gone || member.Name != "" || member.ArtifactKind != "" || member.LatestVersion != nil {
+			t.Errorf("without leading_blocks=true %s answered %s, want gone", member.Ref, shownMember(member))
+		}
+	}
+
+	// Batching: resolving one unresolved document by name and resolving four across both issues
+	// and projects cost the same number of statements (+1 over an already-resolved slug read).
+	countedNames := func(refs []string, login string) (*httptest.ResponseRecorder, []string) {
+		t.Helper()
+		counter.take()
+		req := httptest.NewRequest(http.MethodGet, referenceTargetsOf(refs...)+"&leading_blocks=true", nil)
+		req.Header.Set("X-Dispatch-User", login)
+		req.Header.Set("Dispatch-Trees", "1")
+		req = req.WithContext(context.WithValue(req.Context(), countedRead{}, true))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec, counter.take()
+	}
+	bySlugRec, bySlugTrips := countedNames([]string{"dispatch://" + issue.Key + "/artifact/" + issueDoc1.Artifact.Slug}, "alice")
+	if bySlugRec.Code != http.StatusOK {
+		t.Fatalf("by-slug names read: status=%d body=%s", bySlugRec.Code, bySlugRec.Body.String())
+	}
+	oneRec, oneTrips := countedNames([]string{refIssue1}, "alice")
+	if oneRec.Code != http.StatusOK {
+		t.Fatalf("one by-name read: status=%d body=%s", oneRec.Code, oneRec.Body.String())
+	}
+	fourRec, fourTrips := countedNames(allFour, "alice")
+	fourMembers := namedMembers(t, fourRec, allFour)
+	wantNames := []string{"alpha-current", "beta-current", "gamma-current", "delta-current"}
+	for index, member := range fourMembers {
+		if member.Gone || member.Name != wantNames[index] || member.ArtifactKind != "doc" || member.LatestVersion == nil || *member.LatestVersion != 1 {
+			t.Errorf("by-name member %s answered %s, want name %q doc v1", member.Ref, shownMember(member), wantNames[index])
+		}
+	}
+	if len(oneTrips) != len(bySlugTrips)+1 || len(fourTrips) != len(oneTrips) {
+		t.Errorf("by-name round trips: slug=%d one=%d four=%d, want one == slug+1 and four == one",
+			len(bySlugTrips), len(oneTrips), len(fourTrips))
+	}
+
+	// Visibility: documents reserved for their author are named for alice and gone for bob.
+	author := model.Actor{Kind: "user", ID: "alice"}
+	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
+	if err != nil {
+		t.Fatalf("reserve the documents for their author: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin private artifact write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	madeAt := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{
+		{Kind: "artifact", ID: issue.Key + "/" + issueDoc1.Artifact.Slug, Supertag: "artifact", Visibility: visibility, State: graphstore.StateLive, MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
+		{Kind: "artifact", ID: "CORE/" + projectDoc1.Slug, Supertag: "artifact", Visibility: visibility, State: graphstore.StateLive, MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
+	}, nil); err != nil {
+		t.Fatalf("write private artifact nodes: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit private artifact nodes: %v", err)
+	}
+	privateRefs := []string{refIssue1, refProj1}
+	for _, member := range namedMembers(t, func() *httptest.ResponseRecorder { rec, _ := countedNames(privateRefs, "alice"); return rec }(), privateRefs) {
+		if member.Gone {
+			t.Errorf("for its author alice, %s answered %s, want named", member.Ref, shownMember(member))
+		}
+	}
+	for _, member := range namedMembers(t, func() *httptest.ResponseRecorder { rec, _ := countedNames(privateRefs, "bob"); return rec }(), privateRefs) {
+		if !member.Gone || member.Name != "" || member.ArtifactKind != "" || member.LatestVersion != nil {
+			t.Errorf("for another reader bob, %s answered %s, want gone", member.Ref, shownMember(member))
+		}
 	}
 }

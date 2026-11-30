@@ -564,6 +564,19 @@ const VARIANT_INVENTORY: Readonly<Record<string, NamedRow>> = {
     },
     want: "The guide reads right.",
   },
+  "issue document addressed by its current name": {
+    kind: "named",
+    member: () => ({
+      artifact_kind: "doc",
+      gone: false,
+      kind: "artifact",
+      latest_version: 2,
+      name: "launch-notes",
+      ref: "dispatch://CORE-1/artifact/launch-notes",
+    }),
+    route: { key: "CORE-1", kind: "artifact", slug: "launch-notes" },
+    want: "launch-notes",
+  },
   "issue document pinned to a version": {
     kind: "named",
     member: () => ({

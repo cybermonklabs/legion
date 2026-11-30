@@ -103,7 +103,11 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 //   - On each member naming a document that is not gone, the document's kind and its greatest
 //     version number (artifact_kind, latest_version), as its own summary gives them, which
 //     refs.TargetNames reads in the statement that reads its name: a link draws an image
-//     document's picture from them.
+//     document's picture from them. An issue's or a project's document whose address writes its
+//     current name rather than its slug (so its slug names nothing) is resolved to that `doc`
+//     document too, pinned or not, as its summary read resolves it (documentsByName); an agent
+//     conversation's artifact, a non-document artifact, and any block named through a document's
+//     name stay gone.
 //   - On each member naming a block pinned to a version, the name and, for a caller given trees,
 //     the tree of the text that version held, as GET /api/v1/references?to= answers the pin
 //     (pinnedBlocks, pinnedBlockTrees): a link to a pinned block draws the pin's words. A pin that
@@ -116,7 +120,8 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // Only the exact value `true` turns it on, and any other value reads as its absence. A request
 // without it is answered as before the option existed, byte for byte under the same tag: no
 // member naming an ask, a comment, a message or a document carries a tree or a document's
-// fields, a pinned block is named as its block stands now, and such a reference is refused.
+// fields, a document is resolved by slug alone, a pinned block is named as its block stands now,
+// and such a reference is refused.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -230,11 +235,12 @@ func textRunes(node json.RawMessage) int {
 // tree, which then reads no block's text at all. labels is whether the request is the names read,
 // the v1 read's `leading_blocks=true` (getReferenceTargets): a reference the grammar cannot read
 // or one to a party is then a member of its own, gone (unreadReference), where it would refuse
-// the read; a document's member carries the document's kind and latest version; a pinned block is
-// named, and for a caller given trees given its tree, by the text its version held (pinnedBlocks,
-// pinnedBlockTrees); and each ask's, comment's and message's text is registered as its member's
-// tree (registerLeadTrees), which the caller cuts to its leading blocks once the trees are
-// resolved (leadingBlocks).
+// the read; a document's member carries the document's kind and latest version, and an unresolved
+// issue or project document address is resolved by its current name as its summary resolves it
+// (documentsByName); a pinned block is named, and for a caller given trees given its tree, by the
+// text its version held (pinnedBlocks, pinnedBlockTrees); and each ask's, comment's and message's
+// text is registered as its member's tree (registerLeadTrees), which the caller cuts to its
+// leading blocks once the trees are resolved (leadingBlocks).
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, labels bool) ([]model.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
@@ -296,6 +302,9 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	}
 	var pins []pinnedBlock
 	if labels {
+		if err := s.documentsByName(ctx, who, answers, parsed); err != nil {
+			return nil, err
+		}
 		if pins, err = s.pinnedBlocks(ctx, who, answers, parsed, named); err != nil {
 			return nil, err
 		}
@@ -344,6 +353,147 @@ func registerLeadTrees(answers []model.ReferenceTarget, named []refs.Target, nam
 			trees.text(&answer.TextTree, name.Text)
 		}
 	}
+}
+
+// documentByName is a document resolved by its current name rather than its slug under the names
+// read (documentsByName): its stored name, kind ("doc"), and greatest version number.
+type documentByName struct {
+	name          string
+	kind          string
+	latestVersion *int
+}
+
+// documentsByName resolves each member of answers that names an issue's or a project's document
+// whose slug named nothing (gone) by the document's current name, as each base read resolved it:
+//
+//   - An issue's document (`dispatch://<KEY>/artifact/<name>`, pinned or not): a `doc` document
+//     of that issue whose current name equals `<name>`, oldest first, matching `artifactAtAddress`
+//     over GET /api/v1/issues/{key}/summary's ordered list.
+//   - A project document (`dispatch://<PROJECT>/artifact/<name>`, pinned or not): the unambiguous
+//     `doc` document of that project (not attached to an issue or an agent conversation) whose
+//     current name equals `<name>`, matching GET /api/v1/projects/{key}/artifacts/{slug}/summary
+//     (`resolveDocumentReference`).
+//   - An agent conversation's artifact (`dispatch://agent/<session>/artifact/<slug>`) is skipped:
+//     a conversation holds no document and its read (`loadAgentArtifact`) resolves the slug alone.
+//   - Any block (`ref.Kind == "block"`), non-document artifact (`kind <> 'doc'`), or document
+//     reserved for another author (refs.VisibleKind over `a.ref_key`) stays gone.
+//
+// Every unresolved issue and project document address of the request is resolved in one batched
+// statement (and none when there are none), using `artifacts_issue_key` and
+// `artifacts_project_documents`.
+func (s *server) documentsByName(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, parsed []text.Ref) error {
+	type documentKey struct {
+		issue bool
+		owner string
+		name  string
+	}
+	var issueOwners, issueNames, projectOwners, projectNames []string
+	var wanted []int
+	seen := map[documentKey]struct{}{}
+	for index, ref := range parsed {
+		if !answers[index].Gone || answers[index].Ambiguous || ref.Kind != "artifact" || ref.Session != "" || ref.ID == "" {
+			continue
+		}
+		var key documentKey
+		switch {
+		case ref.IssueKey != "":
+			key = documentKey{issue: true, owner: ref.IssueKey, name: ref.ID}
+		case ref.Project != "":
+			key = documentKey{issue: false, owner: ref.Project, name: ref.ID}
+		default:
+			continue
+		}
+		wanted = append(wanted, index)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		if key.issue {
+			issueOwners = append(issueOwners, key.owner)
+			issueNames = append(issueNames, key.name)
+		} else {
+			projectOwners = append(projectOwners, key.owner)
+			projectNames = append(projectNames, key.name)
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	// Pass non-nil slices so pgx encodes empty lists as `{}` rather than NULL.
+	if issueOwners == nil {
+		issueOwners, issueNames = []string{}, []string{}
+	}
+	if projectOwners == nil {
+		projectOwners, projectNames = []string{}, []string{}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		with issue_wanted(owner_key, doc_name) as (
+			select * from unnest($1::text[], $2::text[])
+		),
+		project_wanted(owner_key, doc_name) as (
+			select * from unnest($3::text[], $4::text[])
+		),
+		matched as (
+			select true as is_issue, a.issue_key as owner_key, a.name, a.kind, a.id, a.ref_key, a.created_at
+			from issue_wanted w
+			join artifacts a on a.issue_key = w.owner_key and a.name = w.doc_name and a.kind = 'doc'
+			union all
+			select false as is_issue, a.project_key as owner_key, a.name, a.kind, a.id, a.ref_key, a.created_at
+			from project_wanted w
+			join artifacts a on a.project_key = w.owner_key and a.issue_key is null and a.session_id is null
+				and a.name = w.doc_name and a.kind = 'doc'
+		)
+		select a.is_issue, a.owner_key, a.name, a.kind,
+		       `+summaryLatestVersion+`
+		from matched a
+		where `+refs.VisibleKind("artifact", "a.ref_key", "$5")+`
+		order by a.is_issue, a.owner_key, a.name, a.created_at, a.id
+	`, issueOwners, issueNames, projectOwners, projectNames, refs.VisibilityArg(who))
+	if err != nil {
+		return fmt.Errorf("resolve documents by name: %w", err)
+	}
+	defer rows.Close()
+
+	resolved := make(map[documentKey]documentByName, len(seen))
+	counts := make(map[documentKey]int, len(seen))
+	for rows.Next() {
+		var isIssue bool
+		var owner, name, kind string
+		var latestVersion *int
+		if err := rows.Scan(&isIssue, &owner, &name, &kind, &latestVersion); err != nil {
+			return fmt.Errorf("scan document by name: %w", err)
+		}
+		key := documentKey{issue: isIssue, owner: owner, name: name}
+		counts[key]++
+		if counts[key] == 1 {
+			resolved[key] = documentByName{
+				name:          text.HeadRefs(name, leadRunes, "", s.deps.Origins),
+				kind:          kind,
+				latestVersion: latestVersion,
+			}
+		} else if !isIssue {
+			// A project document summary resolves by name only when unambiguous (resolveDocumentReference).
+			delete(resolved, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read documents by name: %w", err)
+	}
+	for _, index := range wanted {
+		ref := parsed[index]
+		key := documentKey{issue: ref.IssueKey != "", owner: ref.IssueKey, name: ref.ID}
+		if !key.issue {
+			key.owner = ref.Project
+		}
+		doc, found := resolved[key]
+		if !found {
+			continue
+		}
+		answer := &answers[index]
+		answer.Name, answer.Gone = doc.name, false
+		answer.ArtifactKind, answer.LatestVersion = doc.kind, doc.latestVersion
+	}
+	return nil
 }
 
 // pinnedBlock is a member of the names read that names a block pinned to a version, at index of

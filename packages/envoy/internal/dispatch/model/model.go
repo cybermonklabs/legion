@@ -4747,9 +4747,13 @@ type ReferenceTarget struct {
 	// /api/v1/projects/{key}/artifacts/{slug}/summary), on a member naming a document - an
 	// issue's spec or another document of it, a project document, an agent conversation's
 	// document, pinned to a version or not - that is not gone, in an answer to a request that
-	// sent `leading_blocks=true`: a link draws an image document's picture from them. Both are
-	// absent on every other member, on every member of an answer without the option, and
-	// LatestVersion on a document with no version.
+	// sent `leading_blocks=true`: a link draws an image document's picture from them. Under
+	// that option, an issue's or a project's `doc` document whose address writes its current
+	// name rather than its slug resolves by that name too (pinned or not), as its summary read
+	// resolves it; an agent conversation's artifact, a non-document artifact, and any block
+	// addressed through a document's name stay gone. Both fields are absent on every other
+	// member, on every member of an answer without the option, and LatestVersion on a document
+	// with no version.
 	ArtifactKind  string `json:"artifact_kind,omitempty"`
 	LatestVersion *int   `json:"latest_version,omitempty"`
 }
