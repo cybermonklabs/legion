@@ -62,6 +62,23 @@ func OwningArchitect(project string, chains *Chains, key string, fromParent bool
 	return claim.NewToken(project, owner, claim.RoleArchitect)
 }
 
+// OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
+// itself, whatever architect runs now. The start record of the acceptance names it, and the
+// notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
+// child's acceptance waits for the child's own architect while that claim does not hold its role.
+// An architect above keeps sign_off and request_backward_move on the issue in accepting.
+func OwnerClaim(issue Issue) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	return token, nil
+}
+
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
 // at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
 // A child's close or status change (ChildNotice): it tells of the child's own run starting,

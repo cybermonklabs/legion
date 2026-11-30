@@ -205,16 +205,17 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 73fb109d has not
+// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 2099ee27 has not
 // recorded, read off that commit as releaseDatabase says:
 // dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), the earlier
 // union of the kind lists (20261128030241) and the decline work key (20261129055642), every one of
 // them below main's newest, 20261129140936, and the merge's kind check after the merge holds
 // (20261130080806), which stands above main's newest. Every other embedded version is one main's
-// run applied, #6207's removal of the merge holds (20261129041016) and #6233's pull request
-// conflict notice (20261129140936) among them. 20261122154645 and 20261128030241 rewrite
-// outbox_kind_check over the rows main's daemon left, and 20261130080806 rewrites it last without
-// merge_holds_changed and with retention_end, as it does on every database this release upgrades.
+// run applied, #6133's told columns of step_starts (20261128211638), #6207's removal of the merge
+// holds (20261129041016) and #6233's pull request conflict notice (20261129140936) among them.
+// 20261122154645 and 20261128030241 rewrite outbox_kind_check over the rows main's daemon left,
+// and 20261130080806 rewrites it last without merge_holds_changed and with retention_end, as it
+// does on every database this release upgrades.
 // The upgrade applies all six whatever main's newest version is: Store.apply asks each migration
 // whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
@@ -677,7 +678,10 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // RecordWorkflowBoot), and the upgrade keeps them as they were. Main's database at 73fb109d holds
 // a pull request with a recorded conflict notice and a queued conflict notice role_message row, as
 // #6233's daemon writes them, and the upgrade keeps both, moves the schema version to
-// 20261130080806, takes retention_end and refuses merge_holds_changed.
+// 20261130080806, takes retention_end and refuses merge_holds_changed. Main's database at 2099ee27
+// holds an acceptance's open run with the told columns of 20261128211638 set and a queued
+// owner-step notice, as #6133's daemon writes them (record's MarkOwnerStepTold and
+// MarkOwnerStepEnded, workflow's tellOwner), and the upgrade keeps both as they were.
 //
 // Each database is built from the migrations numbered up to its own newest alone, but those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -1338,6 +1342,47 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 					t.Errorf("schema version after upgrading main at 73fb109d = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at 2099ee27",
+			newest: conflictNoticeVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+			seed: func(t *testing.T, store *Store) {
+				queueMainsKinds(t, store)
+				// #6133's daemon records on the run's step_starts row whom the owner-step of an
+				// acceptance reached and when the run's last one ended (record's MarkOwnerStepTold,
+				// MarkOwnerStepEnded), and queues owner-step notices that name the run they tell.
+				for _, seed := range []string{
+					`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+						values ('LEGION-713', 'LEGION-713', 'LEGION', 'accepting root', 'accepting', 2, 'needs_review', 'A', 7)`,
+					`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record,
+						owner_told_launch, owner_told_session, owner_notice_ended_at)
+						values ('LEGION-713', 'default', 'step', 5, 1, 'legion-legion-legion-713-architect', 'open', '2026-11-29T08:00:00Z',
+							jsonb_build_object('generation', 2), 3, 'ses-713', '2026-11-29T09:00:00Z')`,
+					`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+						values ('notice', 'LEGION-713', '{"kind":"owner-step","role":"acceptance","phase":"accepting","reason":"Accept LEGION-713.","ownerStep":{"task":"default","kind":"step","place":5,"starts":1}}', 0, now(), '')`,
+				} {
+					if _, err := store.pool.Exec(ctx, seed); err != nil {
+						t.Fatalf("write an owner-step and its run's told columns as main's daemon at 2099ee27 did: %v", err)
+					}
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				const told = `select row(issue, owner_told_launch, owner_told_session, owner_notice_ended_at = '2026-11-29T09:00:00Z'::timestamptz)::text
+					from step_starts where issue = 'LEGION-713'`
+				if got, want := rowsAsText(t, store, told), []string{"(LEGION-713,3,ses-713,t)"}; !slices.Equal(got, want) {
+					t.Errorf("the acceptance's run after the upgrade (issue, told launch, told session, notice ended at its moment) = %v, want %v, as main's daemon wrote it", got, want)
+				}
+				const queued = `select count(*)::text from outbox where kind = 'notice' and issue = 'LEGION-713' and payload->>'kind' = 'owner-step'`
+				if got := rowsAsText(t, store, queued); !slices.Equal(got, []string{"1"}) {
+					t.Errorf("the queued owner-step rows after the upgrade = %v, want the one main's daemon left, kept", got)
+				}
+				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
+					t.Errorf("schema version after upgrading main at 2099ee27 = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},

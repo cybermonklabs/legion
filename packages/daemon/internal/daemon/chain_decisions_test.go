@@ -52,7 +52,8 @@ import (
 //     holds its own gate, else the issue itself (R18, R22's state tree); one that starts at the
 //     issue's parent walks Above alone and ends at the gate root of Above's first issue, and an
 //     issue with nothing above it hears its own; a catch-up goes to its own issue's architect
-//     alone;
+//     alone, and so does an owner-step, the acceptance of the issue's own architect
+//     (record.OwnerClaim);
 //   - a session's status write on an issue is set back when the session holds a claim of an issue
 //     with the same gate root (R26's repair, which reads the gate root where it reads the stored
 //     tree today), and, from any other session, set back with its architect told only on an issue
@@ -540,9 +541,11 @@ func (row chainRow) want() map[string]string {
 		switch {
 		case row.notice == "":
 			want[probe.label] = "unroutable"
-		case probe.notice.CatchUp != nil:
+		case probe.notice.CatchUp != nil || probe.notice.Kind == record.OwnerStepNotice:
 			// A catch-up states what its own issue's architect acts on, so it goes to that
-			// architect and to no other (noticeArchitect; R18's catch-up).
+			// architect and to no other (noticeArchitect; R18's catch-up), and an owner-step is the
+			// acceptance of the issue's own architect, which no architect above it is told
+			// (record.OwnerClaim).
 			want[probe.label] = row.key
 		case record.NoticeStartsAtParent(probe.notice.Kind, probe.notice.Role):
 			want[probe.label] = row.noticeAbove

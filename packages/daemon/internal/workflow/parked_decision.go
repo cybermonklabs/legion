@@ -449,17 +449,18 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue string, pay
 // listener's grant denied it — so a fresh catch-up would reach nobody either, and what the ending
 // releases waits for that architect's next launch, whose ready names every unclaimed decision. A
 // receipt timeout that draws a copy neither tells nor hands over: the re-held copy carries the
-// claims on (Store.MoveKeptClaims).
-func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, from int64, now time.Time) error {
-	issues, err := store.ReleasedKeptIssues(ctx, tx, from)
+// claims on (Store.MoveKeptClaims). It runs in the caller's transaction, over the engine's store
+// and design-gate steps.
+func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now time.Time) error {
+	issues, err := e.store.ReleasedKeptIssues(ctx, tx, from)
 	if err != nil || len(issues) == 0 {
 		return err
 	}
-	trees, err := record.KeptOwedTo(ctx, tx, store, issues)
+	trees, err := record.KeptOwedTo(ctx, tx, e.store, issues)
 	if err != nil || len(trees) == 0 {
 		return err
 	}
-	return CatchUpTheTreesOwed(ctx, tx, store, steps, trees, now)
+	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
 // CatchUpTheTreesOwed writes a fresh catch-up to the architect of each of trees that has one to
@@ -473,15 +474,18 @@ func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 // wake, so it is due at once: it is written at now and no hold of the wake pacing takes it
 // (queueCatchUpOn's hold is nil). Nor does one carry the
 // sentence of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
-// own machine sends carries that sentence whatever becomes of a catch-up.
-func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, trees []string, now time.Time) error {
-	launches, err := store.ArchitectLaunchesOf(ctx, tx, trees)
+// own machine sends carries that sentence whatever becomes of a catch-up. Each catch-up tells the
+// owner its owed acceptance after it by the ready's one rule (tellOwedAfterCatchUp), so a
+// hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
+// and none while an owner-step of the run is queued.
+func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {
+	launches, err := e.store.ArchitectLaunchesOf(ctx, tx, trees)
 	if err != nil {
 		return err
 	}
 	var roots []record.Issue
 	for _, key := range trees {
-		root, err := store.Issue(ctx, tx, key)
+		root, err := e.store.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
@@ -502,19 +506,22 @@ func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, ste
 					keys = append(keys, named.Key)
 				}
 			}
-			if chains, err = record.ReadChains(ctx, tx, store, root.Project, keys); err != nil {
+			if chains, err = record.ReadChains(ctx, tx, e.store, root.Project, keys); err != nil {
 				return err
 			}
 			read[root.Project] = chains
 		}
-		hears, err := architectHearsOn(ctx, tx, store, chains, root, steps)
+		hears, err := architectHearsOn(ctx, tx, e.store, chains, root, e.cfg.Steps)
 		if err != nil {
 			return err
 		}
 		if !hears {
 			continue
 		}
-		if err := queueCatchUpOn(ctx, tx, store, steps, chains, root, launches[root.Key], "", now, nil); err != nil {
+		if err := queueCatchUpOn(ctx, tx, e.store, e.cfg.Steps, chains, root, launches[root.Key], "", now, nil); err != nil {
+			return err
+		}
+		if err := e.tellOwedAfterCatchUp(ctx, tx, root, launches[root.Key], toldByTreeCatchUp); err != nil {
 			return err
 		}
 	}

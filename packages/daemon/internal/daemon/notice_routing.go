@@ -299,24 +299,26 @@ func earlierNoticeFor(snapshot noticeSnapshot, architect claim.Token, runs func(
 // architect of its own issue and to no other: it states what that architect acts on
 // (workflow.QueueCatchUp, which queues it on that issue), so a child's catch-up that walked up to
 // the architect above it while the child's own architect was stopped would be read there as that
-// architect's own state. A notice of a change of parent names the architect it tells
-// (record.Notice.To, R18 of dispatch://INFRA-3320's three architects), and goes to that one alone.
-// Each of those waits for its architect, and finishes undelivered once that claim will not hold
-// its role again or, for a catch-up, once its issue is out of the workflow by its status or its
-// phase (deliverNotice's record.InLegionsWork), since a stop leaves that claim suspended rather than
-// ended. Every other notice goes to the architect that owns its issue on the Dispatch chain
-// (record.NoticeArchitect, the owner walk record.OwningArchitect), by runs, from the issue above it
-// for a notice the architect above it must hear (record.NoticeStartsAtParent), and waits
-// (errNoticeWaits) while that walk meets a chain the copy cannot show to its top. A child's close
-// or status change whose walk ends at its own issue — nothing above it in Legion's work, and no
-// recorded gate root above it — goes to no architect (errNoticeUnroutable,
-// record.ErrNoArchitectAbove): it is for the architect above the issue alone, while a worker-died
-// or worker-stalled about a root's own architect still reaches that architect. The publish
-// (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting) all ask
-// this, so each finds a notice the same architect.
+// architect's own state. An owner-step goes to the owner of its issue's acceptance by rule
+// (record.OwnerClaim), the issue's own architect, whether its claim runs or not, since the
+// acceptance is that owner's and no architect above it is told it. A notice of a change of parent
+// names the architect it tells (record.Notice.To, R18 of dispatch://INFRA-3320's three
+// architects), and goes to that one alone. Each of those waits for its architect, and finishes
+// undelivered once that claim will not hold its role again or, for a catch-up, once its issue is
+// out of the workflow by its status or its phase (deliverNotice's record.InLegionsWork), since a
+// stop leaves that claim suspended rather than ended. Every other notice goes to the architect
+// that owns its issue on the Dispatch chain (record.NoticeArchitect, the owner walk
+// record.OwningArchitect), by runs, from the issue above it for a notice the architect above it
+// must hear (record.NoticeStartsAtParent), and waits (errNoticeWaits) while that walk meets a
+// chain the copy cannot show to its top. A child's close or status change whose walk ends at its
+// own issue — nothing above it in Legion's work, and no recorded gate root above it — goes to no
+// architect (errNoticeUnroutable, record.ErrNoArchitectAbove): it is for the architect above the
+// issue alone, while a worker-died or worker-stalled about a root's own architect still reaches
+// that architect. The publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release
+// (releaseWaiting) all ask this, so each finds a notice the same architect.
 func noticeArchitect(route noticeRoute, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	switch {
-	case notice.CatchUp != nil:
+	case notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice:
 		return claim.NewToken(route.project, issue.Key, claim.RoleArchitect)
 	case notice.To != "":
 		return claim.NewToken(route.project, notice.To, claim.RoleArchitect)

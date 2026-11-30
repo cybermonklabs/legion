@@ -114,13 +114,19 @@ type outbox struct {
 	dispatchProject string
 	stateDir        string
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
-	// architect's catch-up this runner writes or delivers states (workflow.QueueCatchUp,
-	// workflow.TreeCatchUp; a child's catch-up states none) and whose kept approval pair a root
-	// architect's start task names. A test that builds the runner by hand and leaves it nil holds
-	// the list of a deployment that gates no step: the single step spec, which no person approves
-	// (record.RequiredSteps).
+	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
+	// child's catch-up states none), whose standing gate a root's facts read
+	// (classify.StandingGate), and whose kept approval pair a root architect's start task names. A
+	// hand-over writes its catch-up through the engine, with the engine's own steps. A test that
+	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
+	// step: the single step spec, which no person approves (record.RequiredSteps).
 	gatedSteps []record.DesignStep
-	log        *slog.Logger
+	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
+	// catch-up through it and tells the owner its owed acceptance after it (workflow's
+	// Engine.HandOverKept, Engine.CatchUpTheTreesOwed), in the settlement's own transaction. A runner
+	// a test builds by hand that reaches a hand-over sets it too; a hand-over with none fails.
+	engine *workflow.Engine
+	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -568,8 +574,14 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 	}
 }
 
+// finish deletes row under its lease. An owner-step row's finish also ends its notice, in the same
+// transaction and only where the delete removed the row (finishOwnerStep).
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
+	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if step != nil {
+			return r.finishOwnerStep(ctx, tx, row, *step)
+		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -1613,6 +1625,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // A catch-up is judged by its own supersession instead (deliverNotice), against its run and its
 // architect's launch, since it names what the issue is owed whatever entry it stands at and what
 // it claims is handed over only by that rule.
+//
+// An owner-step row ends its notice when its row finishes, told or not, in the finish's own
+// transaction (finish, finishOwnerStep), so no end of the row here can leave the end of its notice
+// out. A told one has its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil {
 		if late, err := r.outlived(ctx, row, payload); err != nil || late {
@@ -1763,11 +1779,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			// A row that published before told what it named and settles after this run
-			// (settleTold); one that never published hands its decisions to a fresh catch-up, since
-			// the newer catch-up was composed from what nobody claimed and left them out.
-			_, told := payload.Published(row.ID)
-			if err := r.supersededKept(ctx, row.Issue, row.ID, told); err != nil {
-				return err
+			// (settleTold); one that never published hands the decisions it names to a fresh
+			// catch-up, since the newer catch-up was composed from what nobody claimed and left
+			// them out. A catch-up that names none hands nothing over.
+			if payload.CatchUp.Kept != nil {
+				_, told := payload.Published(row.ID)
+				if err := r.supersededKept(ctx, row.Issue, row.ID, told); err != nil {
+					return err
+				}
 			}
 			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
@@ -1798,6 +1817,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
+	}
+	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
+	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
+	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
+	if payload.OwnerStep != nil {
+		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		if err != nil {
+			return err
+		}
+		if !runs {
+			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
+			return nil
+		}
 	}
 	notice, key := payload.Published(row.ID)
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
@@ -1847,7 +1880,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	// The owner's claim is read before the publish of an owner-step, and the publish answers the
+	// session the listener forwarded it to; which of the two the step's run records is
+	// ownerStepTold's.
+	var told supervise.Claim
+	if payload.OwnerStep != nil {
+		told = r.supervisedClaim(architect).Claim
+	}
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	if published == nil && payload.OwnerStep != nil {
+		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
+			return err
+		}
+	}
 	return r.noticeAnswered(ctx, row, payload, snapshot, architect, published)
 }
 

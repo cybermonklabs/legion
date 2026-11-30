@@ -209,10 +209,9 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 
 // StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a step
 // of: the issue's own claims, and the architect claims of the issues on its Dispatch chain, the
-// issue's own among them. The architect that signs a step off and stands in its acceptance is the
-// owner walk's end (workflow's acceptingAgent, OwningIssue, R18 of dispatch://INFRA-3320): the
-// issue's own architect while its claim holds its role, else the nearest one above it in Legion's
-// work whose claim does, else its gate root's, each an issue on that chain. The chain is the
+// issue's own among them. The agent of the issue's acceptance is its own architect (OwnerClaim,
+// workflow's startAgent), and the architect that signs it off or moves it back is that one or an
+// architect above it on that chain (ArchitectActsOn, R18 of dispatch://INFRA-3320). The chain is the
 // copy's, walked from the issue alone (ChainRowsOf), so the read grows with the chain, which
 // Dispatch bounds (MaxChainLinks), and reads no stored tree. An issue the copy holds no row of has
 // its own claims alone.

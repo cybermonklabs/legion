@@ -101,6 +101,36 @@ func TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn(t *testing.T)
 	}
 }
 
+// A child's own architect that fails while the child is out of Legion's work tells nobody,
+// whatever failed it: the child's work has stopped (R20 of dispatch://INFRA-3320), and nothing of
+// it waits on that architect (claimFailed's guard of the issue's own work, before it splits on the
+// failure's cause). The root above it still runs. The control is the same failure of a child in
+// work, which tells the architect above (TestAWorkerDiedForCyberPolicyPromisesNoRestartOfTheDaemonsOwn).
+func TestAChildsArchitectThatFailsOutOfLegionsWorkTellsNobody(t *testing.T) {
+	t.Parallel()
+	root := "LEGION-208"
+	liveRoot := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
+		Phase: phase.Testing, Generation: 1, Status: "backlog", Rank: "V"}
+	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
+		t.Run(string(cause), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedIssue(t, pool, liveRoot)
+			seedIssue(t, pool, child)
+			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
+				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
+			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
+			}
+			if notices := noticesOfKind(t, pool, child.Key, "worker-died"); len(notices) != 0 {
+				t.Fatalf("the failure of the own architect of a child out of Legion's work told %+v, want nobody told", notices)
+			}
+		})
+	}
+}
+
 // The checking role of a production check is started again by the look after a failed one, a
 // start of the daemon's own, so its worker-died names that look (checkRoleFailedReason). A
 // checking role failed on OpenAI's cyber-policy refusal is retried by no look, and its worker-died

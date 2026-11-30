@@ -311,12 +311,15 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // its role lane). A notice to the same architect written before the copy is queued is not held
 // behind the failed one, so it can arrive before the copy. A catch-up a newer one superseded
 // (catchUpSuperseded) is not queued again: its copy would arrive after the fresh catch-up, so what
-// it named is handed over to that fresh catch-up instead (workflow.HandOverKept, through
+// it named is handed over to that fresh catch-up instead (workflow.Engine.HandOverKept, through
 // supersededKept), the copy that would have carried its claims on never being written. That check
 // reads the claim from memory, outside ApplyFact's lock, which the ready handler holds, so a copy
 // can still lose the race to a ready; the notice executor checks again when it runs the row. A
 // notice of the issue pod's disk whose architect will not hold its role again goes to the
-// controller when the copy runs (noticeAnswered, tellControllerOfKeptPod).
+// controller when the copy runs (noticeAnswered, tellControllerOfKeptPod). An owner-step that is
+// not queued again writes no end of its notice here: the row the executor runs ends it as it
+// finishes (finishOwnerStep), and an earlier listener reports a failed forward only after that
+// finish.
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
@@ -414,7 +417,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 // be the architect's only one: a claim relaunching or not yet ready has had no later ready, and
 // one its later ready will write drops the queued copy. The newer catch-up was composed from what
 // nobody claimed, so the superseded one's decisions are its own to hand over rather than leave
-// with its row (the outbox's notice, workflow.HandOverKept).
+// with its row (the outbox's notice, workflow.Engine.HandOverKept).
 func catchUpSuperseded(catchUp record.CatchUp, held supervise.Claim, issue *record.Issue) bool {
 	if supervise.SaidReady(held.State) && held.Generation > catchUp.Launch {
 		return true
