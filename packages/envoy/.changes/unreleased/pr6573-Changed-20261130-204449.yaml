@@ -1,5 +1,21 @@
 kind: Changed
-body: 'An agent or a person deletes a document of an issue or of a project, written in or not, on an open or a closed issue, with `DELETE /api/v1/artifacts/{id}` or `DELETE /api/v2/artifacts/{id}`, and restores it with the new `POST /api/v1/artifacts/{id}/restores` or `POST /api/v2/artifacts/{id}/restores`. Each credential that may write the owner may do it: the person scope is no longer needed, a read-only token is refused `READ_ONLY_TOKEN` and a token of another project `PROJECT_SCOPE`. Dispatch keeps every row of a deleted document and marks it with who deleted it and when (migration `20261130142332_artifacts_deleted`, and the index `events_artifact_deleted` of `20261130142333`). Every route keyed by a deleted document answers `410 ARTIFACT_DELETED` with `deleted_at` and `deleted_by`, except its events, comments, asks, reviews, results and references; the lists and both search arms leave it out, and `include_deleted=true` lists it. The delete withdraws the open block asks and approval requests of the document (resolution kind `document_deleted`), and a restore on an open issue opens them again. The primary document and a document that plays a role are refused `409 ARTIFACT_NOT_DELETABLE`, and a file or an image `400 ARTIFACT_KIND_MISMATCH`. `ARTIFACT_NOT_UNTOUCHED` and `ARTIFACT_PROJECT_DOCUMENT` are no longer answered.'
+body: |-
+  An agent or a person deletes a document of an issue or of a project, written in or not, on an
+  open or a closed issue, with `DELETE /api/v1/artifacts/{id}` or `DELETE /api/v2/artifacts/{id}`,
+  and restores it with the new `POST /api/v1/artifacts/{id}/restores` or
+  `POST /api/v2/artifacts/{id}/restores`. Each credential that may write the owner may do it: the
+  person scope is no longer needed, a read-only token is refused `READ_ONLY_TOKEN` and a token of
+  another project `PROJECT_SCOPE`. Dispatch keeps every row of a deleted document and marks it with
+  who deleted it and when (migration `20261130142332_artifacts_deleted`, and the index
+  `events_artifact_deleted` of `20261130142333`). Every route keyed by a deleted document answers
+  `410 ARTIFACT_DELETED` with `deleted_at` and `deleted_by`, except its events, comments, asks,
+  reviews, results and references; the lists and both search arms leave it out, and
+  `include_deleted=true` lists it. The delete withdraws the open block asks and approval requests
+  of the document (resolution kind `document_deleted`), and a restore on an open issue opens them
+  again. The primary document and a document that plays a role are refused
+  `409 ARTIFACT_NOT_DELETABLE`, and a file or an image `400 ARTIFACT_KIND_MISMATCH`. The delete no
+  longer refuses a document that holds writing or a project's document, so the two refusals of the
+  removal of an untouched document are no longer answered.
 time: 2026-11-30T20:44:49.280053129Z
 custom:
     Issue: pr6573
