@@ -5957,7 +5957,7 @@ Each item below names a path with its method and identity, then its purpose.
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
   - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
-    When the event names a document, those asks, ask threads, comments, documents and question maps are only the ones in that document.
+    When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
     An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
     Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
     Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.

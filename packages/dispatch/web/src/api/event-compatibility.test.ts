@@ -166,7 +166,7 @@ const DOCUMENT_READS: QueryKey[] = [
   ["references", "questions", "artifact", DOCUMENT],
   ["references", "questions", "comment", "c-2"],
 ];
-// The issue's own keyed reads, and its content narrowed to the document.
+// The issue's own keyed reads, and the content in the document, as for the document alone.
 const ISSUE_AND_DOCUMENT_READS: QueryKey[] = [
   ["issue-summary", "CORE-1"],
   ["issue-messages", "CORE-1"],
