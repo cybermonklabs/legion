@@ -613,21 +613,17 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 	}
 }
 
-// outputEncodings are the encoding settings TestARootCommitsAddedLinesAreRead and
-// TestAMergesOwnResolutionIsRead read a push under: none; i18n.logOutputEncoding set to UTF-16 in
-// the repository's configuration; i18n.logOutputEncoding set to UTF-16 from a `git -c` on the
-// push, which git hands the pre-push hook as GIT_CONFIG_PARAMETERS (env, the guard's environment
-// beyond the test's own, guardWith; measured with git 2.47.3); and i18n.commitEncoding set to
-// UTF-16 in the repository's configuration.
+// outputEncodings are the encoding settings a push is read under. A `git -c` on the push reaches
+// the pre-push hook as GIT_CONFIG_PARAMETERS (env; measured with git 2.47.3).
 var outputEncodings = []struct {
 	name   string
 	config []string
 	env    []string
 }{
 	{name: "no setting"},
-	{name: "the repository's configuration sets UTF-16", config: []string{"i18n.logOutputEncoding", "UTF-16"}},
-	{name: "a git -c on the push sets UTF-16", env: []string{"GIT_CONFIG_PARAMETERS='i18n.logOutputEncoding'='UTF-16'"}},
-	{name: "the repository's configuration sets i18n.commitEncoding to UTF-16", config: []string{"i18n.commitEncoding", "UTF-16"}},
+	{name: "the repository's configuration sets i18n.logOutputEncoding to UTF-16", config: []string{"i18n.logOutputEncoding", "UTF-16"}},
+	{name: "a git -c on the push sets i18n.logOutputEncoding to UTF-16", env: []string{"GIT_CONFIG_PARAMETERS='i18n.logOutputEncoding'='UTF-16'"}},
+	{name: "the repository's configuration sets i18n.commitEncoding to UTF-16 after the commit", config: []string{"i18n.commitEncoding", "UTF-16"}},
 }
 
 // A forward merge, the default branch merged onto an older tip of a branch the destination

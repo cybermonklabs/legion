@@ -414,8 +414,7 @@ func unpackServed(body []byte, dir string) (int, error) {
 
 // mkdirShared makes target and any missing directory above it, each 0755 whatever the umask: a
 // role's shell may run umask 077, under which mkdir's 0755 lands 0700 and no one else could reach
-// the check's files below it. It stops at the first directory already there and sets the mode only
-// of a directory it makes; a file or a link in the way fails at os.Mkdir.
+// the check's files below it. A file or a link in the way fails at os.Mkdir.
 func mkdirShared(target string) error {
 	if info, err := os.Lstat(target); err == nil && info.IsDir() {
 		return nil
