@@ -101,6 +101,12 @@ const ON_PAGE = {
   warning: pageStateText.waiting,
 } as const;
 
+/** The shape of Answer, Ask back, Save answer and Cancel: the design language's one control
+ *  height, 28 px from 768 px up and 36 px on a phone, with a finger's 44 px target around it
+ *  (`ds-control`, styles.css; dispatch://INFRA-6758; the design's Part 5, 21.2 rule 3). Each
+ *  caller adds its weight and its look: Answer filled, the one beside it outlined. */
+const ANSWER_CONTROL = "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+
 /** The project of the document an ask was asked on: the Inbox row's `document`, else the
  *  caller's `owner`, else the document the ask is anchored to. */
 function askDocumentProject(
@@ -438,7 +444,7 @@ export function AskBody({
       // body refuses, that is read from the form as the refusal found it (`held`).
       aria-disabled={cannotAnswer || uploading ? undefined : refusedWhileOut}
       aria-describedby={submitHint === undefined ? undefined : submitHintId}
-      className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
+      className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
       disabled={cannotAnswer || disabledWhileOut || uploading}
       title={tooltips ? submitHint : undefined}
       type="submit"
@@ -467,7 +473,7 @@ export function AskBody({
     <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
       <button
         aria-disabled={refusedWhileOut}
-        className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
+        className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
         disabled={disabledWhileOut}
         onClick={() => {
           if (!refusing) sendClarification();
@@ -480,7 +486,7 @@ export function AskBody({
       </button>
       <button
         aria-disabled={refusedWhileOut}
-        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
+        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
         disabled={disabledWhileOut}
         onClick={() => {
           if (!refusing) sendAnswer(answerText);
@@ -498,7 +504,7 @@ export function AskBody({
         {changing ? (
           <button
             aria-disabled={refusedWhileOut}
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
+            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
             disabled={disabledWhileOut}
             onClick={() => {
               if (!refusing) cancelChanging();
@@ -514,7 +520,7 @@ export function AskBody({
             // while the body refuses, that is read from the form as the refusal found it (`held`),
             // so the text the landing clears leaves it refused and not `disabled`.
             aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
+            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
             disabled={nothingToAskBack || disabledWhileOut || uploading}
             onClick={() => {
               if (!refusing) sendClarification();

@@ -36,10 +36,15 @@ export interface PhoneMore {
 }
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. */
+ *  the list's row names it, on one line that ends in an ellipsis. Its box clips what runs past
+ *  its room, so the card's kind and urgency the strip carries beside it (`StripMark`) are never
+ *  drawn over (dispatch://INFRA-6758). */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
+    <div
+      className="flex min-w-0 flex-1 items-center overflow-hidden [&>*]:min-w-0 [&>*]:truncate"
+      data-inbox-reading-title=""
+    >
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} rowOwner={false} />
       ) : (

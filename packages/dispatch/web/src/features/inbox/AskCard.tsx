@@ -276,10 +276,12 @@ export function AskCard({
     );
   }
 
+  // At most 760 px wide, so its words run at most about 100 characters to a line (the design's
+  // Part 5, 21.2 rule 8).
   return (
     <article
       aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-      className={`relative rounded-lg border ${dsCardFrame}`}
+      className={`relative max-w-[760px] rounded-lg border ${dsCardFrame}`}
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority
       // digits, beside this card's own options) matches the bare attribute, and the Inbox's

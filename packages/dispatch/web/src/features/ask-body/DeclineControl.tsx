@@ -299,8 +299,11 @@ export function DeclineControl({
   return (
     <div className="mt-3">
       {question.reads}
+      {/* A ghost control at the one control height: Decline is no answer, so it takes neither
+          Answer's fill nor Ask back's outline (dispatch://INFRA-6758; the design's Part 5, 21.2
+          rule 3). */}
       <button
-        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${TONES[palette].control}`}
+        className={`ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium max-md:h-9 ${TONES[palette].control}`}
         disabled={write.isPending}
         onClick={() => setOpen(true)}
         type="button"

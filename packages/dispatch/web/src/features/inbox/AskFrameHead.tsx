@@ -273,8 +273,12 @@ export function AskFrameHead({
   const [assignLive, setAssignLive] = useState(false);
   const label = issueKey ?? ask.document?.name ?? "this ask";
   return (
+    // In a head narrower than 28rem (the Inbox drawer's), the issue and what the host draws
+    // after it take a second line of their own, under the kind and the controls, so the head is
+    // two whole lines and no control stands alone on a third (the design's Part 2, 9.2 rows 1 and
+    // 2; Part 5, 21.2 rule 1).
     <div
-      className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
+      className={`@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
       data-ask-card-head=""
     >
       {head.lead}
@@ -291,20 +295,24 @@ export function AskFrameHead({
           <PriorityControl issueKey={issueKey} priority={priority} variant="design" />
         </span>
       )}
-      {!head.issueLine ? null : issueKey !== null ? (
-        <IssueUnit
-          className="min-w-0 flex-1 basis-40 truncate"
-          issueKey={issueKey}
-          status={row.issue?.status}
-          title={row.issue?.title ?? issueKey}
-        />
-      ) : ask.document === undefined ? null : (
-        <span className={`min-w-0 flex-1 basis-60 py-1 text-sm ${pageInkText}`}>
-          <span className={pageMutedText}>{ask.document.project}</span> {ask.document.name}{" "}
-          <span className={pageMutedText}>· Project document</span>
+      {!head.issueLine && head.trail === undefined ? null : (
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[28rem]/askhead:order-last @max-[28rem]/askhead:basis-full">
+          {!head.issueLine ? null : issueKey !== null ? (
+            <IssueUnit
+              className="min-w-0 flex-1 truncate"
+              issueKey={issueKey}
+              status={row.issue?.status}
+              title={row.issue?.title ?? issueKey}
+            />
+          ) : ask.document === undefined ? null : (
+            <span className={`min-w-0 flex-1 py-1 text-sm ${pageInkText}`}>
+              <span className={pageMutedText}>{ask.document.project}</span> {ask.document.name}{" "}
+              <span className={pageMutedText}>· Project document</span>
+            </span>
+          )}
+          {head.trail}
         </span>
       )}
-      {head.trail}
       <span className="ml-auto flex shrink-0 items-center gap-2">
         {issueKey !== null &&
         head.viewer !== undefined &&
