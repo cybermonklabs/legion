@@ -575,7 +575,6 @@
   - TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt  # 0.7 s
   - TestGetDeliveryTimelineFacetsComponentsOfEverySource  # 0.4 s
   - TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting  # 1.2 s
-  - TestGoingCapabilitySaysWhetherAModelIsConfigured  # 0.4 s
   - TestGoingEventsAppendInSequenceAndReadAfterOne  # 0.5 s
   - TestGoingItemTextReadsOnePageInOneStatement  # 0.3 s
   - TestGoingRequestRefusesAProjectScopedCallerAnotherProject  # 1.2 s
@@ -2850,7 +2849,6 @@
   - TestTheLockTablePlacesEveryWriterTheCensusNames  # 0.0 s
   - TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled  # 0.0 s
   - TestTheMergingColumnHoldsMergingAndAwaitingMerge  # 0.3 s
-  - TestTheMutatingRoutesNoToolSpecNames  # 0.0 s
   - TestTheNewIssueSettingsTestHookReplacesThem  # 0.5 s
   - TestTheNextAskOnTheIssueNamesTheDeclinedAsk  # 6.2 s
   - TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck  # 0.3 s
