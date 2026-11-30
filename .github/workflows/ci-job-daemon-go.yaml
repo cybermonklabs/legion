@@ -431,9 +431,9 @@ jobs:
     # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
     # install's own timeout-minutes of 5, then the race step's 36.3 and its 30 minutes, then the
     # connections report's own minute. That is under 75 minutes, and 75 is the limit. Leg 4's
-    # race step also runs the TestPGDisk tests that install lets run, which took 164 s together,
-    # one after another, without the detector in an issue pod: internal/launcher's 306 s with
-    # them at twice that time is under 11 minutes, far below that 36.3.
+    # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
+    # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
+    # race step's 36.3 minutes.
     timeout-minutes: 75
     services:
       postgres:
@@ -527,8 +527,9 @@ jobs:
       # service, that nothing here reads. legion-testpg picks the newest major under
       # /usr/lib/postgresql, so its check, which prints the server's version and pgvector's, is
       # the step's verdict that 18 with pgvector is the server the tests run on. It runs in leg 4
-      # alone, the race leg .github/go-legs.yaml gives internal/launcher. Its timeout-minutes,
-      # which no green run has measured yet, bounds the key's fetch, the update and the install.
+      # alone, the race leg .github/go-legs.yaml gives internal/launcher. It took 15 s in job
+      # 141467141200 of run 46299134442, and its 5-minute bound holds the key's fetch, the update
+      # and the install.
       - name: Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)
         if: matrix.leg == 4
         timeout-minutes: 5

@@ -117,7 +117,7 @@ type Kubernetes struct {
 	// the issue disk's StorageClass, made with the pod and deleted with it, in place of the
 	// `testpg` emptyDir: the kubelet counts a pod's emptyDir volumes against its ephemeral-storage
 	// limit and not a volume a claim provides, so a test database that fills its disk can no
-	// longer get its pod evicted (INFRA-1117). It requires TestPostgres. A pod created after the
+	// longer get its pod evicted. It requires TestPostgres. A pod created after the
 	// key is set gets the disk, and a running pod keeps its emptyDir until it is replaced: the
 	// size is no part of the shape the daemon compares a running pod with (sandbox's
 	// podShapeRecord), so setting the key opens no update round.

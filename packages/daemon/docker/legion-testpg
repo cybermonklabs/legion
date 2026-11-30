@@ -211,21 +211,35 @@ answering() {
 	pg_isready -q -h 127.0.0.1 -p "$port" || [ $? -ne 2 ]
 }
 
-# holders: true when some process other than this one has $1 as its working directory, and then
-# holder is that process's pid, which a refusal names. The postmaster chdirs into the data
-# directory and its backends inherit that, so this is what tells a server whose backends are still
-# alive from one that is really gone. A /proc entry that vanishes between the glob and the
-# readlink, and one this user may not read, are both skipped: neither can be a backend of a
-# cluster this user started.
+# holders: true when some process of this script's own mount namespace, other than this one, has
+# $1 as its working directory, and then holder is that process's pid, which a refusal names. The
+# postmaster chdirs into the data directory and its backends inherit that, so this is what tells a
+# server whose backends are still alive from one that is really gone, both for a reset's wait and
+# for start's clear of a stale postmaster.pid. Every backend is in this script's namespace: the
+# launcher runs this script in its own, and this script starts the postmaster with pg_ctl. A role
+# runs in a mount namespace of its own and may `unshare -Urm`, mount a directory of its own over
+# its view of $1's path and keep a process there: read from here, that process's working
+# directory is the same path while it is another directory (measured under gVisor on
+# 2026-11-30). So a process whose ns/mnt link differs from this script's is passed over: counted,
+# it would make every reset wait 60 s and die, and every start refuse to clear a stale
+# postmaster.pid. A /proc entry that vanishes between the glob and a readlink, and one whose cwd
+# or ns/mnt link this user may not read, are skipped: none can be a backend of a cluster this
+# user started. Where this script cannot read its own ns/mnt link, as on a kernel without those
+# links, the working directory alone decides, so a reset never moves a cluster a real backend
+# holds.
 holders() {
 	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
+	own=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || own=
 	for entry in /proc/[0-9]*; do
 		[ "${entry#/proc/}" != "$$" ] || continue
 		cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
-		if [ "$cwd" = "$target" ]; then
-			holder=${entry#/proc/}
-			return 0
+		[ "$cwd" = "$target" ] || continue
+		if [ -n "$own" ]; then
+			mnt=$(readlink "$entry/ns/mnt" 2> /dev/null) || continue
+			[ "$mnt" = "$own" ] || continue
 		fi
+		holder=${entry#/proc/}
+		return 0
 	done
 	return 1
 }
@@ -534,16 +548,21 @@ reset_locked() {
 		;;
 	esac
 	# A postmaster's exit is not its backends': one that outlives it still has the data directory as
-	# its working directory and may write it, so nothing is moved while any process is in there.
+	# its working directory and may write it, so nothing is moved while any process of this
+	# script's mount namespace is in there (holders says why no other namespace's counts).
 	# The wait is bounded, and a holder still there at the bound is named and the cluster is left
 	# where it is: the next check under the floor tries again, and a reset never moves or deletes
 	# what a process still holds. A backend's command line is its process title, which holds the
 	# user and database names as the client sent them, so every byte of it that is not printable,
-	# a newline among them, is written ? and the line cannot be split.
+	# a newline among them, is written ? and the line cannot be split. Only its first 256 bytes
+	# are copied: a process sets its own command line at any length, and the launcher writes a
+	# line longer than maxLogLine (64 KiB, internal/launcher/launcher.go) as several, each after
+	# the first starting at a byte that command line put there, so an unbounded copy could forge
+	# a `legion-testpg: reset` line.
 	deadline=$(($(date +%s) + 60))
 	while holders "$data"; do
 		[ "$(date +%s)" -lt "$deadline" ] ||
-			die "reset: process $holder ($(tr '\0' ' ' 2> /dev/null < "/proc/$holder/cmdline" | tr -c '[:print:]' '?')) still runs in $data 60 s after the server stopped, so the cluster is left where it is and nothing is renamed"
+			die "reset: process $holder ($(head -c 256 "/proc/$holder/cmdline" 2> /dev/null | tr '\0' ' ' | tr -c '[:print:]' '?')) still runs in $data 60 s after the server stopped, so the cluster is left where it is and nothing is renamed"
 		sleep 1
 	done
 	# The line goes to the container's log here, once the databases are read and the server is

@@ -71,7 +71,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	}
 	t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var missing []string
-	for _, program := range []string{"psql", "pg_isready", "pg_config", "flock"} {
+	for _, program := range []string{"psql", "pg_isready", "flock"} {
 		if _, err := exec.LookPath(program); err != nil {
 			missing = append(missing, program)
 		}
@@ -572,6 +572,50 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 	case <-checked:
 	case <-time.After(pgDiskWait):
 		t.Fatalf("the reset had not finished %s after the process left the data directory\n%s", pgDiskWait, r.log)
+	}
+	r.assertReset(t)
+}
+
+// A reset waits for no process of another mount namespace: a role runs in a mount namespace of its
+// own, and a process that works in a directory the role mounted over its view of the data
+// directory's path reads, from the launcher's namespace, as having the data directory as its
+// working directory. Every backend runs in the script's own namespace, so the reset counts that
+// namespace's processes alone: with such a process there, it resets at once and names no process
+// still running in the data directory.
+func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
+	if out, err := exec.Command("unshare", "-Urm", "true").CombinedOutput(); err != nil {
+		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): unshare -Urm true: %v: %s",
+			err, strings.TrimSpace(string(out)))
+	}
+	r := newPGDiskRig(t)
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	data, err := filepath.EvalSymlinks(filepath.Join(r.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := exec.Command("unshare", "-Urm", "sh", "-c", `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`, "_", data)
+	holderLog := &lockedBuffer{}
+	holder.Stdout, holder.Stderr = holderLog, holderLog
+	release := pgDiskHolder(t, holder)
+	defer release()
+	proc := fmt.Sprintf("/proc/%d", holder.Process.Pid)
+	var read string
+	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+		cwd, cwdErr := os.Readlink(proc + "/cwd")
+		mnt, mntErr := os.Readlink(proc + "/ns/mnt")
+		read = fmt.Sprintf("cwd %q (%v), ns/mnt %q (%v)", cwd, cwdErr, mnt, mntErr)
+		return cwdErr == nil && mntErr == nil && cwd == data && mnt != own
+	}) {
+		t.Fatalf("the process in a mount namespace of its own never read as working in %s from a namespace other than the test's %s: it read %s; its output: %s", data, own, read, holderLog)
+	}
+	r.check(pgDiskUnder)
+	if log := r.log.String(); strings.Contains(log, "still runs in") {
+		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
 	}
 	r.assertReset(t)
 }
