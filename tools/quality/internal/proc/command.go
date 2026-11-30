@@ -26,6 +26,9 @@ type Command struct {
 	Args, Env, Wrap      []string
 	// Timeout of 0 is none.
 	Timeout time.Duration
+	// Started, when set, is called with the command's process group as it starts, so a caller
+	// can record a group that outlives this process.
+	Started func(pgid int)
 }
 
 // CommandResult is what a Command did. Incomplete names why it has no verdict of its own: it
@@ -98,6 +101,9 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 	cmd.Env = command.Env
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
+	} else if path, ok := envValue(command.Env, "PATH"); ok && !strings.Contains(argv[0], "/") {
+		// exec.Command looked argv[0] up on this process's PATH; the command runs with its own.
+		cmd.Path, cmd.Err = lookPathIn(argv[0], path)
 	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -115,6 +121,9 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 		return r, nil
 	}
 	r.PID = cmd.Process.Pid
+	if command.Started != nil {
+		command.Started(r.PID)
+	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var timeout <-chan time.Time
@@ -252,4 +261,28 @@ func removeCapture(f *os.File) {
 	if err := os.Remove(f.Name()); err != nil {
 		log.Printf("quality: remove %s: %v", f.Name(), err)
 	}
+}
+
+// envValue is the last value env gives name.
+func envValue(env []string, name string) (string, bool) {
+	for _, kv := range slices.Backward(env) {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// lookPathIn is the first executable file named name in the directories of path.
+func lookPathIn(name, path string) (string, error) {
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%s is on no directory of the command's PATH %s", name, path)
 }

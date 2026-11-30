@@ -10,9 +10,11 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -34,7 +36,13 @@ func main() {
 	if os.Getenv(prepush.MissingEnv) != "" && prepush.IsMissingShim(filepath.Base(os.Args[0])) {
 		os.Exit(prepush.MissingMain(filepath.Base(os.Args[0]), os.Args[1:], os.Stderr))
 	}
-	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
+	// An interrupt, a terminate or a hangup cancels the command's context, so each child process
+	// group ends with it (proc.RunCommand) instead of running on in the tree; a group a SIGKILL
+	// leaves is ended by the next run (gitx.OpenTree).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	code := executeContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
 // usageError is a command line that names no command or flag the program has; it exits 2.
@@ -48,9 +56,14 @@ type failed struct{}
 func (failed) Error() string { return "failed" }
 
 func execute(args []string, stdout, stderr io.Writer) int {
+	return executeContext(context.Background(), args, stdout, stderr)
+}
+
+// executeContext runs the command line args under ctx.
+func executeContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
 	var usage usageError
 	code := 1
 	switch {

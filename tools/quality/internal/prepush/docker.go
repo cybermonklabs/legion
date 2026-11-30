@@ -313,8 +313,20 @@ func planDockerRun(ctx context.Context, args []string, resolve imageResolver, pi
 		if _, err := os.Stat(loader); err != nil {
 			return p, fmt.Errorf("the image's %s needs its loader %s, which the image does not hold: %w", name, interp, err)
 		}
-		libs := strings.Join([]string{host("/lib"), host("/usr/lib"), host("/usr/local/lib")}, ":")
-		argv = append([]string{loader, "--library-path", libs, "--argv0", filepath.Base(name)}, argv...)
+		dirs := []string{"/lib", "/usr/lib", "/usr/local/lib"}
+		flags := []string{}
+		if strings.Contains(filepath.Base(interp), "ld-linux") {
+			// glibc: the image's multiarch directories, and never the host's ld.so.cache, which
+			// names the host's libraries.
+			triplet := map[string]string{"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}[runtime.GOARCH]
+			dirs = append([]string{"/lib/" + triplet, "/usr/lib/" + triplet, "/lib64"}, dirs...)
+			flags = append(flags, "--inhibit-cache")
+		}
+		var libs []string
+		for _, d := range dirs {
+			libs = append(libs, host(d))
+		}
+		argv = append(append(append([]string{loader}, flags...), "--library-path", strings.Join(libs, ":"), "--argv0", filepath.Base(name)), argv...)
 		p.exe = loader
 	}
 	p.argv = argv

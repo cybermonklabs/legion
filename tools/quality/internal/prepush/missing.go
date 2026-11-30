@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,11 +71,23 @@ func appendLine(path, line string) {
 
 // IsMissingShim reports whether name is one of the runner-image tools a shim may stand in for.
 func IsMissingShim(name string) bool {
-	return slices.Contains(runnerImageTools, name)
+	return slices.Contains(shimNames(), name)
 }
 
-// missingShims is a directory holding a shim, this program under the tool's name, for each of
-// runnerImageTools that path does not hold.
+// shimNames are the runner-image tools and the host prerequisites' programs a shim may stand
+// in for.
+func shimNames() []string {
+	names := slices.Clone(runnerImageTools)
+	for _, h := range hostTools {
+		if h.version[0] != "python3" || h.name == "python3" {
+			names = append(names, h.version[0])
+		}
+	}
+	return names
+}
+
+// missingShims is a directory holding a shim, this program under the tool's name, for each tool
+// shimNames names that path does not hold.
 func missingShims(inv string, path []string) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -86,41 +97,44 @@ func missingShims(inv string, path []string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	for _, name := range runnerImageTools {
-		if onPath(name, path) {
+	for _, name := range shimNames() {
+		if onPath(name, path) != "" {
 			continue
 		}
-		if err := os.Symlink(self, filepath.Join(dir, name)); err != nil {
+		if err := os.Symlink(self, filepath.Join(dir, name)); err != nil && !os.IsExist(err) {
 			return "", err
 		}
 	}
 	return dir, nil
 }
 
-func onPath(name string, path []string) bool {
+// onPath is the first executable file named name in path's directories, or "".
+func onPath(name string, path []string) string {
 	for _, dir := range path {
-		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return true
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return p
 		}
 	}
-	return false
+	return ""
 }
 
-// hostVersions is each host prerequisite's version as this machine has it, and a note for each
-// that differs from the runner image's or is absent.
-func hostVersions(ctx context.Context, path []string) (map[string]string, []string) {
+// hostVersions is each host prerequisite's version as the runner PATH has it, a note for each
+// that differs from the runner image's, and the names of those the runner PATH lacks (a shim
+// stands in for each program; a missing Python module has none).
+func hostVersions(ctx context.Context, path []string) (map[string]string, []string, []string) {
 	versions := map[string]string{}
-	var notes []string
+	var notes, missing []string
 	env := []string{"PATH=" + strings.Join(path, string(os.PathListSeparator)), "LANG=C.UTF-8"}
 	for _, h := range hostTools {
-		bin, err := exec.LookPath(h.version[0])
-		if err != nil || !onPath(h.version[0], path) {
-			notes = append(notes, fmt.Sprintf("host %s: not on this machine's runner PATH, so a check that runs it is incomplete", h.name))
+		bin := onPath(h.version[0], path)
+		if bin == "" {
+			missing = append(missing, h.name)
 			continue
 		}
 		res, err := proc.RunCommand(ctx, proc.Command{ID: h.name + " version", Args: append([]string{bin}, h.version[1:]...), Env: env, Timeout: 30 * time.Second})
-		if err != nil || res.ExitCode != 0 {
-			notes = append(notes, fmt.Sprintf("host %s: its version could not be read", h.name))
+		if err != nil || res.ExitCode != 0 || res.Incomplete != "" {
+			missing = append(missing, h.name)
 			continue
 		}
 		line := strings.TrimSpace(strings.SplitN(res.Stdout+res.Stderr, "\n", 2)[0])
@@ -129,5 +143,5 @@ func hostVersions(ctx context.Context, path []string) (map[string]string, []stri
 			notes = append(notes, fmt.Sprintf("host %s is %q, where GitHub's runner image holds %s: a recorded difference, not a failure", h.name, line, h.runner))
 		}
 	}
-	return versions, notes
+	return versions, notes, missing
 }

@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 )
 
 // Tree is the command-owned execution tree of one caller checkout and its lock. Dir is a
@@ -33,7 +36,8 @@ type Tree struct {
 	// Dir is the execution tree's work tree.
 	Dir string
 
-	lock *os.File
+	lock     *os.File
+	groupsMu sync.Mutex
 }
 
 // Checked is one checked merge: Head the caller's HEAD, TargetRef the fetched branch name,
@@ -132,10 +136,47 @@ func OpenTree(ctx context.Context, caller string) (*Tree, error) {
 		return nil, err
 	}
 	t := &Tree{Caller: caller, CommonDir: commonDir, Registration: registration, Dir: filepath.Join(home, "tree"), lock: lock}
+	if err := t.endLeftGroups(); err != nil {
+		return nil, errors.Join(err, t.Close())
+	}
 	if err := t.prepare(ctx); err != nil {
 		return nil, errors.Join(err, t.Close())
 	}
 	return t, nil
+}
+
+// GroupsFile is the file, beside the tree's lock, that holds the process group of each command
+// a run started in the tree, one a line.
+func (t *Tree) GroupsFile() string {
+	return filepath.Join(filepath.Dir(t.Dir), "groups")
+}
+
+// RecordGroup adds a command's process group to GroupsFile, so a run that dies before it ends
+// the group leaves it for the next OpenTree of the checkout to end.
+func (t *Tree) RecordGroup(pgid int) error {
+	t.groupsMu.Lock()
+	defer t.groupsMu.Unlock()
+	f, err := os.OpenFile(t.GroupsFile(), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := fmt.Fprintln(f, pgid)
+	return errors.Join(werr, f.Close())
+}
+
+// endLeftGroups ends each process group GroupsFile records that still runs (an earlier run that
+// died, SIGKILL included, left it running in the tree), then empties the file.
+func (t *Tree) endLeftGroups() error {
+	raw, err := os.ReadFile(t.GroupsFile())
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read the groups an earlier run started: %w", err)
+	}
+	for _, line := range strings.Fields(string(raw)) {
+		if pgid, err := strconv.Atoi(line); err == nil && proc.GroupAlive(pgid) {
+			proc.EndGroup(pgid)
+		}
+	}
+	return os.WriteFile(t.GroupsFile(), nil, 0o644)
 }
 
 // takeLock opens the lock file at path and takes its exclusive flock, trying again every
@@ -384,9 +425,8 @@ func treeGit(ctx context.Context, dir string, extra []string, args ...string) ([
 	return output(ctx, dir, append(treeEnv(), extra...), nil, append(treeOptions, args...)...)
 }
 
-// treeEnv is the environment of every git command a Tree runs: this process's own, without
-// repositoryVariables, and without the system's git configuration.
-func treeEnv() []string {
+// repoEnv is this process's environment without repositoryVariables.
+func repoEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -394,5 +434,11 @@ func treeEnv() []string {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "GIT_CONFIG_NOSYSTEM=1")
+	return env
+}
+
+// treeEnv is the environment of every git command a Tree runs: repoEnv, without the system's git
+// configuration.
+func treeEnv() []string {
+	return append(repoEnv(), "GIT_CONFIG_NOSYSTEM=1")
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -298,16 +299,28 @@ func readAction(dir string) (actionMeta, error) {
 	return m, nil
 }
 
-// Repository is owner/name of a GitHub remote URL: https, ssh or scp form.
-func Repository(url string) (string, error) {
-	m := githubRemote.FindStringSubmatch(strings.TrimSpace(url))
+// Repository is owner/name of a GitHub remote URL: https, ssh or scp form. A credential in the
+// URL's user part is dropped before the URL is read, and a refusal never quotes the URL.
+func Repository(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if scheme, rest, ok := strings.Cut(u, "://"); ok {
+		if at := strings.LastIndex(rest, "@"); at >= 0 && strings.Index(rest, "/") > at {
+			user := rest[:at]
+			rest = rest[at+1:]
+			if scheme == "ssh" && user == "git" {
+				rest = "git@" + rest
+			}
+		}
+		u = scheme + "://" + rest
+	}
+	m := githubRemote.FindStringSubmatch(u)
 	if m == nil {
-		return "", fmt.Errorf("the origin %q is no GitHub repository URL", url)
+		return "", fmt.Errorf("the origin URL names no github.com repository (https, ssh or git@ form)")
 	}
 	return m[1] + "/" + strings.TrimSuffix(m[2], ".git"), nil
 }
 
-var githubRemote = regexp.MustCompile(`^(?:https://|ssh://git@|git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/?$`)
+var githubRemote = regexp.MustCompile(`^(?:https://|ssh://git@|ssh://|git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)/?$`)
 
 // ReadPullRequest is the open pull request from branch into target of repo, through gh, or nil
 // when there is none; a target of "" takes the branch's one open pull request into any base. A
@@ -323,7 +336,7 @@ func ReadPullRequest(ctx context.Context, gh, repo, branch, target string) (*Pul
 			Name string `json:"name"`
 		} `json:"labels"`
 	}
-	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/pulls?head=%s:%s&state=open&per_page=100", repo, owner, branch), &pulls); err != nil {
+	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/pulls?head=%s&state=open&per_page=100", repo, url.QueryEscape(owner+":"+branch)), &pulls); err != nil {
 		return nil, err
 	}
 	for _, p := range pulls {

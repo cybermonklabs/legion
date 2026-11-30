@@ -193,8 +193,16 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		}
 	}
 	basePath := append(slices.Clone(runnerBin), runnerPath...)
-	hostVersion, hostNotes := hostVersions(ctx, basePath)
+	hostVersion, hostNotes, hostMissing := hostVersions(ctx, basePath)
 	notes = append(notes, hostNotes...)
+	for _, m := range hostMissing {
+		if m == "PyYAML" {
+			// A Python module has no program a shim could stand in for.
+			unknown = append(unknown, "the host prerequisite PyYAML is missing from the runner PATH's python3, so every check that imports it is unknown")
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("host %s is not on the runner PATH: a shim makes a check that runs it incomplete", m))
+	}
 	missingBin, err := missingShims(inv, basePath)
 	if err != nil {
 		return run.CIResult{}, err
@@ -240,6 +248,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.SelectOnly,
+		RecordGroup: tree.RecordGroup,
 	})
 	if err != nil {
 		return run.CIResult{}, err

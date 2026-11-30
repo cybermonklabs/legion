@@ -191,3 +191,34 @@ func TestRunCommandNamesItsProcessGroup(t *testing.T) {
 		t.Fatal("a command that left nothing running reads as alive")
 	}
 }
+
+// A program named without a directory is found on the PATH of the command's own environment, as
+// a shell started with that environment finds it, not on this process's.
+func TestRunCommandFindsItsProgramOnItsOwnPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bash"), []byte("#!/bin/sh\necho stand-in\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := runOK(t, Command{ID: "own-path", Shell: "bash", Body: "echo real\n", Env: []string{"PATH=" + dir + ":/usr/bin:/bin"}})
+	if r.Stdout != "stand-in\n" {
+		t.Fatalf("stdout %q: the command ran the bash of this process's PATH, not its own", r.Stdout)
+	}
+	missing, err := RunCommand(context.Background(), Command{ID: "nowhere", Args: []string{"quality-no-such-program"}, Env: []string{"PATH=" + dir}})
+	if err != nil || !strings.HasPrefix(missing.Incomplete, "could not start") {
+		t.Fatalf("a program on no directory of its PATH: %+v, %v", missing, err)
+	}
+}
+
+// Started hears the command's process group as it starts, before the command ends.
+func TestRunCommandStartedHearsTheGroup(t *testing.T) {
+	heard := make(chan int, 1)
+	r := runOK(t, Command{ID: "started", Args: []string{"sleep", "0.2"}, Started: func(pgid int) { heard <- pgid }})
+	select {
+	case pgid := <-heard:
+		if pgid != r.PID {
+			t.Fatalf("Started heard %d, the command's group is %d", pgid, r.PID)
+		}
+	default:
+		t.Fatal("Started was not called")
+	}
+}

@@ -323,9 +323,9 @@ func fakeGH(t *testing.T, answers map[string]string) string {
 
 func TestPullRequestAndVariablesAreReadFromGitHub(t *testing.T) {
 	gh := fakeGH(t, map[string]string{
-		"repos/acme/repo/pulls?head=acme:feat/x&state=open&per_page=100":    `[{"number":9,"draft":false,"base":{"ref":"other"},"labels":[]},{"number":7,"draft":false,"base":{"ref":"main"},"labels":[{"name":"lane:test"},{"name":"full-ci"}]}]`,
-		"repos/acme/repo/pulls?head=acme:feat/none&state=open&per_page=100": `[]`,
-		"repos/acme/repo/actions/variables?per_page=100":                    `{"total_count":1,"variables":[{"name":"QUALITY_REPORT","value":"off"}]}`,
+		"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100":    `[{"number":9,"draft":false,"base":{"ref":"other"},"labels":[]},{"number":7,"draft":false,"base":{"ref":"main"},"labels":[{"name":"lane:test"},{"name":"full-ci"}]}]`,
+		"repos/acme/repo/pulls?head=acme%3Afeat%2Fnone&state=open&per_page=100": `[]`,
+		"repos/acme/repo/actions/variables?per_page=100":                        `{"total_count":1,"variables":[{"name":"QUALITY_REPORT","value":"off"}]}`,
 	})
 	ctx := context.Background()
 	pr, err := ReadPullRequest(ctx, gh, "acme/repo", "feat/x", "main")

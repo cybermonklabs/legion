@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
 // A command line the prepush command cannot read exits 2 and runs nothing.
@@ -32,5 +36,17 @@ func TestPrepushHelpNamesItsFlags(t *testing.T) {
 		if !strings.Contains(stdout, flag) {
 			t.Errorf("the help names no %s:\n%s", flag, stdout)
 		}
+	}
+}
+
+// A cancelled context, as an interrupt makes it, reaches the run: it stops, and says why.
+func TestPrepushStopsOnItsContext(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{"a.txt": "a\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	code := executeContext(ctx, []string{"prepush", "--repo", repo}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "cancel") {
+		t.Fatalf("exit %d, stderr %q; want 1 naming the cancellation", code, stderr.String())
 	}
 }

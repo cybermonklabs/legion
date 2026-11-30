@@ -1,0 +1,178 @@
+package prepush
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+)
+
+// A run from a git hook, where git exports GIT_DIR, leaves the caller's HEAD on its branch.
+func TestGitFromAHookLeavesTheCallersHEAD(t *testing.T) {
+	co := newCheckout(t, map[string]string{"a.txt": "a\n"})
+	head := testgit.Commit(t, co.caller, map[string]string{"b.txt": "b\n"}, nil, "the change")
+	t.Setenv("GIT_DIR", filepath.Join(co.caller, ".git"))
+	t.Setenv("GIT_WORK_TREE", co.caller)
+	sel := filepath.Join(t.TempDir(), "select.git")
+	if err := SelectionRepo(context.Background(), co.caller, sel, head); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ChangedFiles(context.Background(), co.caller, "HEAD~1", head); err != nil {
+		t.Fatal(err)
+	}
+	os.Unsetenv("GIT_DIR")
+	os.Unsetenv("GIT_WORK_TREE")
+	if ref := testgit.Git(t, co.caller, "symbolic-ref", "HEAD"); ref != "refs/heads/feat/x" {
+		t.Fatalf("the caller's HEAD is %s, want refs/heads/feat/x", ref)
+	}
+	if got := testgit.Git(t, sel, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("the selection repository's HEAD is %s, want %s", got, head)
+	}
+}
+
+// Two composite checks of one job, each with a setup child, each run their own tool.
+func TestCompositesInOneJobKeepTheirOwnPath(t *testing.T) {
+	action := func(version, wait string) string {
+		return `name: setup-and-check
+runs:
+  using: composite
+  steps:
+    # prepush: prepare
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version: ` + version + `
+    # prepush: check
+    - name: Uses its own tool
+      shell: bash
+      run: sleep ` + wait + `; test "$(tool)" = ` + version + `
+`
+	}
+	job := routerWorkflow + `  build:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - uses: ./.github/actions/a
+      # prepush: check
+      - uses: ./.github/actions/b
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job, ".github/actions/a/action.yml": action("1.0.1", "1"), ".github/actions/b/action.yml": action("1.0.2", "0.2")})
+	tools := map[string]string{}
+	for _, v := range []string{"1.0.1", "1.0.2"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\necho "+v+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tools[v] = dir
+	}
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, _ *run.Contexts) {
+		o.Actions["actions/setup-go"] = func(_ context.Context, call run.ActionCall) (run.ActionEffect, error) {
+			return run.ActionEffect{Path: []string{tools[call.With["go-version"]]}}, nil
+		}
+	})
+	for _, r := range res.Steps {
+		if r.Name == "Uses its own tool" && r.Status != run.StepPassed {
+			t.Errorf("a composite's check ran another composite's tool: %+v", r)
+		}
+	}
+	if res.Verdict != run.StepPassed {
+		t.Fatalf("verdict %s: %v", res.Verdict, res.Reasons)
+	}
+}
+
+// A job CI selects runs even when the lane rewrite reads its condition as false.
+func TestAJobCISelectsRunsWhenTheRewriteDropsIt(t *testing.T) {
+	workflow := strings.Replace(routerWorkflow, "      matched:", "      browser: ${{ contains(github.event.pull_request.labels.*.name, 'lane:browser') && steps.filter.outputs.browser || 'false' }}\n      matched:", 1) + `  references:
+    needs: changes
+    if: needs.changes.outputs.browser != 'true'
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Check the references
+        run: echo references
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false", "browser": "true"}, nil, 2)
+	if r := result(t, res, "Check the references"); r.Status != run.StepPassed || r.SelectedBy != "ci" {
+		t.Fatalf("the job CI runs is %+v, want passed and selected by CI", r)
+	}
+}
+
+// A job that needs a reusable workflow's call reads the call's result once its called jobs end.
+func TestACallJobEndsWithItsCalledJobs(t *testing.T) {
+	workflow := routerWorkflow + `  call:
+    needs: changes
+    uses: ./.github/workflows/called.yaml
+  after:
+    needs: call
+    if: always()
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Reads the call's result
+        run: test "${{ needs.call.result }}" = failure
+`
+	called := "on:\n  workflow_call:\njobs:\n  inner:\n    runs-on: x\n    steps:\n      # prepush: prepare\n      - name: Fails\n        run: sleep 0.5; exit 1\n      # prepush: check\n      - name: Inner check\n        run: echo inner\n"
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow, ".github/workflows/called.yaml": called})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	if r := result(t, res, "Reads the call's result"); r.Status != run.StepPassed {
+		t.Fatalf("the dependent's check is %+v, want passed on the call's failure", r)
+	}
+}
+
+// Identical preparations of two jobs whose environments differ do not run at once in the tree,
+// the router's among them: two installs into one tree at once race on its files.
+func TestIdenticalPreparationsDoNotOverlap(t *testing.T) {
+	workflow := strings.Replace(routerWorkflow, "    steps:\n", "    env:\n      MODE: router\n    steps:\n      # prepush: prepare\n      - name: Install router\n        run: sleep 0.5; echo installed\n", 1) +
+		"  a:\n    needs: changes\n    if: ${{ !cancelled() }}\n    runs-on: x\n    env:\n      MODE: a\n    steps:\n      # prepush: prepare\n      - name: Install a\n        run: sleep 0.5; echo installed\n      # prepush: check\n      - name: Check a\n        run: echo ok\n"
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 4)
+	a, b := result(t, res, "Install a"), result(t, res, "Install router")
+	if a.Started.Before(b.Finished) && b.Started.Before(a.Finished) {
+		t.Fatalf("the two identical installs overlapped: a %v-%v router %v-%v", a.Started, a.Finished, b.Started, b.Finished)
+	}
+}
+
+// A host prerequisite this machine lacks gets a shim, so a step that runs it is incomplete.
+func TestMissingHostToolIsShimmed(t *testing.T) {
+	dir, err := missingShims(t.TempDir(), []string{t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"jq", "python3", "tmux"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("no shim for %s: %v", name, err)
+		}
+	}
+	if !IsMissingShim("jq") {
+		t.Fatal("jq is not a shim name")
+	}
+}
+
+// An origin URL that holds a credential names the repository and never the credential.
+func TestRepositoryNeverPrintsCredentials(t *testing.T) {
+	// The URLs are built here, so no line of this file holds a URL with a credential in it.
+	cred := strings.Join([]string{"x-access-token", "SECRET-VALUE"}, ":")
+	got, err := Repository("https://" + cred + "@github.com/acme/repo.git")
+	if err != nil || got != "acme/repo" {
+		t.Fatalf("Repository = %q, %v; want acme/repo", got, err)
+	}
+	if _, err := Repository("https://" + cred + "@example.invalid/acme/repo"); err == nil || strings.Contains(err.Error(), "SECRET-VALUE") {
+		t.Fatalf("the refusal %v prints the credential", err)
+	}
+}
+
+// A branch name with characters a query reserves still finds its pull request.
+func TestPullRequestLookupEscapesTheBranch(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/pulls?head=acme%3Afeat%2Fa%2Bb&state=open&per_page=100": `[{"number":3,"base":{"ref":"main"},"labels":[]}]`,
+	})
+	pr, err := ReadPullRequest(context.Background(), gh, "acme/repo", "feat/a+b", "main")
+	if err != nil || pr == nil || pr.Number != 3 {
+		t.Fatalf("ReadPullRequest = %+v, %v; want #3", pr, err)
+	}
+}

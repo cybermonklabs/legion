@@ -18,8 +18,10 @@ import (
 
 // Run runs git with args in repo, stdin as its standard input (nil for none), until ctx ends, and
 // returns its standard output. A failure names the command, its error and its standard error.
+// git runs with this process's environment but for repositoryVariables, so a call from a git
+// hook, where git exports GIT_DIR, reads and writes repo and no other.
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {
-	return output(ctx, repo, nil, stdin, args...)
+	return output(ctx, repo, repoEnv(), stdin, args...)
 }
 
 // output is Run with env as git's whole environment (nil for this process's own): its standard

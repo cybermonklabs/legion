@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -164,5 +165,46 @@ func TestImageBinaryMatchesCIImage(t *testing.T) {
 	}
 	if dockerErr != nil {
 		t.Log("no docker on PATH, so the outputs above are not compared with Docker's here; CI's parity run compares them")
+	}
+}
+
+// A glibc program from an image runs through the image's loader with the image's own library
+// directories, multiarch ones included, and the host's cache of library paths off.
+func TestGlibcLoaderReadsTheImagesLibraries(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the fixture is a linux/amd64 glibc program")
+	}
+	host, err := os.ReadFile("/usr/bin/true")
+	if err != nil {
+		t.Skip("no /usr/bin/true to copy")
+	}
+	interp, err := interpreter("/usr/bin/true")
+	if err != nil || !strings.Contains(interp, "ld-linux") {
+		t.Skipf("/usr/bin/true is no glibc program (%q, %v)", interp, err)
+	}
+	loader, err := os.ReadFile(interp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootfs := t.TempDir()
+	for p, data := range map[string][]byte{"usr/local/bin/tool": host, strings.TrimPrefix(interp, "/"): loader} {
+		full := filepath.Join(rootfs, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinned := map[string]bool{actionlintImage: true}
+	p, err := planDockerRun(context.Background(), []string{"run", "--rm", "--entrypoint", "/usr/local/bin/tool", actionlintImage}, fakeImage(rootfs), pinned, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Join(p.argv, " ")
+	for _, want := range []string{"--inhibit-cache", filepath.Join(rootfs, "lib/x86_64-linux-gnu"), filepath.Join(rootfs, "usr/lib/x86_64-linux-gnu")} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("the loader's arguments %q hold no %q", argv, want)
+		}
 	}
 }

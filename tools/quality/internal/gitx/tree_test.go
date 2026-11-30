@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
@@ -463,5 +464,34 @@ func TestCheckAfterCloseIsRefused(t *testing.T) {
 	}
 	if _, err := tree.Check(context.Background(), "main"); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("Check after Close = %v, want an error saying the tree is closed", err)
+	}
+}
+
+// A run that died left the process groups it recorded beside the tree's lock: the next OpenTree
+// of the checkout ends them before anything checks the tree.
+func TestOpenTreeEndsTheGroupsARunLeft(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "base\n"})
+	tree := openTree(t, f.caller)
+	left, err := proc.RunCommand(context.Background(), proc.Command{ID: "left", Shell: "bash", Body: "sleep 60 &\n"})
+	if err != nil || !proc.GroupAlive(left.PID) {
+		t.Fatalf("no group was left running: %+v, %v", left, err)
+	}
+	t.Cleanup(func() { proc.EndGroup(left.PID) })
+	if err := tree.RecordGroup(left.PID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := openTree(t, f.caller)
+	deadline := time.Now().Add(15 * time.Second)
+	for proc.GroupAlive(left.PID) {
+		if time.Now().After(deadline) {
+			t.Fatal("the group the earlier run left still runs after OpenTree")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if raw, err := os.ReadFile(again.GroupsFile()); err != nil || strings.TrimSpace(string(raw)) != "" {
+		t.Fatalf("the groups file still holds %q, %v", raw, err)
 	}
 }

@@ -435,8 +435,13 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 		res.Status, res.Reason = StepIncomplete, "its condition cannot be judged: "+err.Error()
 		return stepEffect{outcome: ResultFailure, reason: res.Reason}
 	}
-	if ciRun, err := Condition(s.If, ci); err != nil || !ciRun {
+	ciRun, ciErr := Condition(s.If, ci)
+	ciRun = ciErr == nil && ciRun && js.n.selectedCI
+	if !ciRun {
 		res.SelectedBy = "lane"
+	}
+	if !run && ciRun {
+		run = true
 	}
 	if !run {
 		healthy := local
@@ -467,11 +472,17 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 		res.Status, res.Reason = StepSelected, "its conditions select it; a select-only run runs no step outside the router"
 		return stepEffect{outcome: ResultSuccess, unread: true}
 	}
-	// The router's preparation starts while other jobs prepare: it writes its runner temp and
-	// outputs, and what it installs is the same install another job's step shares.
-	if s.Marker.Class == ClassPrepare && js.n != e.router {
-		e.prep.Lock()
-		defer e.prep.Unlock()
+	// The router's preparation starts while other jobs prepare, so the filters are generated beside
+	// the always-run jobs' setup. Any preparation still waits for the same command of another job
+	// (the router's `bun install` and a lint job's, whose job environments differ and so are not
+	// shared): two runs of one install into one tree at once race on its files.
+	if s.Marker.Class == ClassPrepare {
+		unlock := e.commandLock(s, js)
+		defer unlock()
+		if js.n != e.router {
+			e.prep.Lock()
+			defer e.prep.Unlock()
+		}
 	}
 	var effect stepEffect
 	switch {
@@ -480,11 +491,29 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 	case s.Uses != "":
 		effect = e.shared(js, s, local, res, func() stepEffect { return e.remote(js, s, local, res) })
 	default:
-		effect = e.shared(js, s, local, res, func() stepEffect { return e.script(js, s, local, nil, "", res) })
+		effect = e.shared(js, s, local, res, func() stepEffect { return e.script(js, s, local, nil, nil, "", res) })
 	}
 	res.Tools = maps.Clone(js.tools)
 	maps.Copy(res.Tools, effect.tools)
 	return effect
+}
+
+// commandLock takes the run's lock of a preparation's command: its action or script and its
+// working directory, as written.
+func (e *executor) commandLock(s *Step, js *jobState) func() {
+	key := s.Uses + "\x00" + s.Run + "\x00" + firstNonEmpty(s.WorkingDirectory, js.n.job.Defaults.WorkingDirectory, js.n.wf.Defaults.WorkingDirectory)
+	e.mu.Lock()
+	if e.commands == nil {
+		e.commands = map[string]*sync.Mutex{}
+	}
+	m, ok := e.commands[key]
+	if !ok {
+		m = &sync.Mutex{}
+		e.commands[key] = m
+	}
+	e.mu.Unlock()
+	m.Lock()
+	return m.Unlock
 }
 
 // shared runs a preparation once per run: a later job whose same step names the same command,
@@ -568,7 +597,7 @@ func statusOf(e stepEffect) string {
 
 // script runs a `run:` step: its body interpolated, its shell and working directory from the
 // step, the job's defaults and the workflow's, with GitHub's file commands read back.
-func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string]string, actionPath string, res *StepResult) stepEffect {
+func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string]string, extraPath []string, actionPath string, res *StepResult) stepEffect {
 	job := js.n.job
 	body, err := Interpolate(s.Run, c)
 	if err != nil {
@@ -641,8 +670,15 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 		}
 		fileCmd[name] = p
 	}
-	full := e.environment(js, s, actionPath, fileCmd, env)
+	full := e.environment(js, s, actionPath, fileCmd, env, extraPath)
 	cmd := proc.Command{ID: res.Identity, Dir: wd, Shell: shell, Body: body, Env: full, Timeout: timeout}
+	if e.opts.RecordGroup != nil {
+		cmd.Started = func(pgid int) {
+			if err := e.opts.RecordGroup(pgid); err != nil {
+				e.logf("quality prepush: record the process group %d: %v", pgid, err)
+			}
+		}
+	}
 	if len(secrets) > 0 {
 		if e.opts.Secret == nil {
 			res.Status, res.Reason = StepIncomplete, "it needs the secret "+strings.Join(secrets, ", ")+", and this command has no broker to hand it"
@@ -778,7 +814,7 @@ func (e *executor) stepTimeout(s *Step, c Contexts) (time.Duration, error) {
 
 // environment is a step's whole environment: the run's base, the runner's GITHUB_ and RUNNER_
 // variables, the job's environment and the step's own, and PATH with the job's additions.
-func (e *executor) environment(js *jobState, s *Step, actionPath string, files, step map[string]string) []string {
+func (e *executor) environment(js *jobState, s *Step, actionPath string, files, step map[string]string, extraPath []string) []string {
 	sel := e.sel
 	gh := sel.Contexts.Github
 	str := func(k string) string { return String(gh[k]) }
@@ -808,7 +844,7 @@ func (e *executor) environment(js *jobState, s *Step, actionPath string, files, 
 	maps.Copy(merged, runner)
 	maps.Copy(merged, jobEnv)
 	maps.Copy(merged, step)
-	path := slices.Concat(e.opts.Path, jobPath, e.opts.BasePath)
+	path := slices.Concat(e.opts.Path, extraPath, jobPath, e.opts.BasePath)
 	merged["PATH"] = strings.Join(path, string(os.PathListSeparator))
 	for _, k := range slices.Sorted(maps.Keys(merged)) {
 		full = append(full, k+"="+merged[k])
@@ -971,14 +1007,7 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 			}
 			extra := maps.Clone(callEnv)
 			maps.Copy(extra, total.env)
-			js.mu.Lock()
-			saved := js.path
-			js.path = append(slices.Clone(total.path), js.path...)
-			js.mu.Unlock()
-			effect = e.script(js, s, c, extra, actionPath, &child)
-			js.mu.Lock()
-			js.path = saved
-			js.mu.Unlock()
+			effect = e.script(js, s, c, extra, total.path, actionPath, &child)
 		}
 		if s.ID != "" {
 			st := StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
@@ -1062,14 +1091,7 @@ func (e *executor) remoteIn(js *jobState, s *Step, c Contexts, res *StepResult, 
 		}
 		env[k] = v
 	}
-	js.mu.Lock()
-	saved := js.path
-	js.path = append(slices.Clone(extraPath), js.path...)
-	js.mu.Unlock()
-	full := e.environment(js, s, "", nil, env)
-	js.mu.Lock()
-	js.path = saved
-	js.mu.Unlock()
+	full := e.environment(js, s, "", nil, env, extraPath)
 	res.Command = s.Uses
 	res.Started = time.Now()
 	e.logf("▶ %s: %s", js.n.display, s.Display())

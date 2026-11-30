@@ -42,6 +42,9 @@ type ExecOptions struct {
 	RunIncomplete string
 	// SelectOnly runs the router job alone and decides every other step without running it.
 	SelectOnly bool
+	// RecordGroup, when set, records each step's process group as it starts, beside the tree, so
+	// a run that dies leaves them for the next run to end.
+	RecordGroup func(pgid int) error
 	// Log receives one line as each step starts and ends.
 	Log io.Writer
 }
@@ -133,9 +136,11 @@ type executor struct {
 	// time. A check takes no lock: it starts once its own job's preparations are done, beside
 	// another job's preparation.
 	prep sync.Mutex
-	mu   sync.Mutex
-	once map[string]*sharedStep
-	res  CIResult
+	// commands holds one lock for each preparation command (commandLock).
+	commands map[string]*sync.Mutex
+	mu       sync.Mutex
+	once     map[string]*sharedStep
+	res      CIResult
 	// router is the node whose step runs the paths filter, and filterStep that step's id.
 	router     *node
 	filterStep string
@@ -152,6 +157,11 @@ type node struct {
 	callees      []*node
 	needed       bool
 	done         chan struct{}
+	// decided closes once the job's own decision is made: run or not, and a call's inputs read.
+	// A called job waits for its call's decision; a job that needs the call waits for done,
+	// which a call closes once its called jobs have ended, as GitHub's run does.
+	decided chan struct{}
+	decide  sync.Once
 	// needsDone closes when every job n needs has ended; inputsReady when a call's inputs are all
 	// read. A job whose condition holds whatever its needs decide starts before needsDone, and
 	// each of its reads of what they decide waits for it.
@@ -182,7 +192,7 @@ func (e *executor) graph() ([]*node, error) {
 		byID := map[string]*node{}
 		var own []*node
 		for _, j := range wf.Jobs {
-			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{}), needsDone: make(chan struct{}), inputsReady: make(chan struct{})}
+			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{}), decided: make(chan struct{}), needsDone: make(chan struct{}), inputsReady: make(chan struct{})}
 			// GitHub names a job by its name:, else its id, and a called workflow's job after the
 			// job that calls it.
 			n.display = firstNonEmpty(j.Name, j.ID)
@@ -325,13 +335,14 @@ func (e *executor) triggered(wf *Workflow) (bool, error) {
 // its reads of their results waits (awaitReads).
 func (e *executor) runNode(ctx context.Context, n *node) {
 	defer close(n.done)
+	defer n.markDecided()
 	cancelled := func() {
 		n.result, n.reason = ResultCancelled, "cancelled: "+context.Cause(ctx).Error()
 		e.notRun(n, n.reason)
 	}
 	if n.caller != nil {
 		select {
-		case <-n.caller.done:
+		case <-n.caller.decided:
 		case <-ctx.Done():
 			cancelled()
 			return
@@ -371,7 +382,9 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 	if n.caller != nil {
 		n.selectedCI = n.selectedCI && n.caller.selectedCI
 	}
-	if !run {
+	// A job runs when either view selects it: CI's own conditions, or the lane rewrite's. A
+	// condition that reads a lane output negated (`!= 'true'`) is true in CI's view alone.
+	if !run && !n.selectedCI {
 		n.result, n.reason = ResultSkipped, fmt.Sprintf("its condition %q is false", n.job.If)
 		e.notRun(n, n.reason)
 		return
@@ -383,6 +396,8 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 			return
 		}
 		n.result = ResultSuccess
+		n.markDecided()
+		n.result = callResult(ctx, n)
 		return
 	}
 	if n.job.Strategy != nil {
@@ -396,6 +411,28 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 		return
 	}
 	e.runJob(ctx, n, c, ci)
+}
+
+// markDecided closes n.decided once.
+func (n *node) markDecided() {
+	n.decide.Do(func() { close(n.decided) })
+}
+
+// callResult waits for a call's called jobs to end and is the call's result: failure when one of
+// them failed or was cancelled, success otherwise.
+func callResult(ctx context.Context, n *node) string {
+	result := ResultSuccess
+	for _, c := range n.callees {
+		select {
+		case <-c.done:
+		case <-ctx.Done():
+			return ResultCancelled
+		}
+		if c.result == ResultFailure || c.result == ResultCancelled {
+			result = ResultFailure
+		}
+	}
+	return result
 }
 
 // earlyStart reports whether a job's condition holds whatever the jobs it needs decide: it reads
@@ -735,14 +772,15 @@ func stepRefs(s *Step) []string {
 var stepRef = regexp.MustCompile(`steps\.([A-Za-z_][A-Za-z0-9_-]*)`)
 
 // writesJobState reports whether a step's script, or a step of the action it calls, writes the
-// job's environment or PATH, which every later step of the job reads.
+// job's environment or PATH, which every later step of the job reads: a local action's remote
+// child (a setup action) leaves PATH and variables the job takes too.
 func writesJobState(s *Step) bool {
 	if strings.Contains(s.Run, "GITHUB_ENV") || strings.Contains(s.Run, "GITHUB_PATH") {
 		return true
 	}
 	if s.Action != nil {
 		for _, c := range s.Action.Steps {
-			if writesJobState(c) {
+			if c.Uses != "" || writesJobState(c) {
 				return true
 			}
 		}

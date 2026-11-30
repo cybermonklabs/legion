@@ -28,8 +28,8 @@ func runOptions(t *testing.T, co checkout, out string) Options {
 	return Options{
 		Repo: co.caller, Target: "main", Out: out, Jobs: 2, Repository: "acme/repo",
 		GH: fakeGH(t, map[string]string{
-			"repos/acme/repo/pulls?head=acme:feat/x&state=open&per_page=100": `[]`,
-			"repos/acme/repo/actions/variables?per_page=100":                 `{"total_count":0,"variables":[]}`,
+			"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100": `[]`,
+			"repos/acme/repo/actions/variables?per_page=100":                     `{"total_count":0,"variables":[]}`,
 		}),
 		runnerBin: []string{},
 		overrides: map[string]run.LocalAction{"dorny/paths-filter": func(context.Context, run.ActionCall) (run.ActionEffect, error) {
