@@ -398,7 +398,10 @@ test("a transcript turn keeps single newlines as line breaks and still formats b
 });
 
 test("the reference hover card renders a comment's body and an ask's question formatted", async () => {
-  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
+  // The comment's answer is held until the real clock is back (below), so its body, and the
+  // label of the reference in it, can only be drawn on the real clock.
+  const answer = Promise.withResolvers<CommentRead>();
+  const getComment = spyOn(api, "getComment").mockReturnValue(answer.promise);
   const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
   );
@@ -425,8 +428,17 @@ test("the reference hover card renders a comment's body and an ask's question fo
     });
     const card = screen.getByRole("tooltip");
     // The card is open; from here the queries settle on real microtasks and `waitFor` polls
-    // real timers, so the fake clock goes back before anything waits on it.
+    // real timers, so the fake clock goes back before anything waits on it, and before the
+    // comment is answered. The label in its body asks the page's names read, which gathers on
+    // the clock installed when it asks (`referenceNameQuery`), and a gathering armed on the fake
+    // clock is dropped when the real one comes back, so that read would never be sent. An answer
+    // given at once could land inside the advance above: Bun's fake clock runs the microtasks a
+    // fired timer leaves in some rows and not in others, which is what failed this row in a
+    // loaded lane and passed it alone.
     jest.useRealTimers();
+    await act(async () => {
+      answer.resolve(commentRead);
+    });
     await waitFor(() => expect(card.textContent).toContain("Design decision"));
     const body = card.querySelector<HTMLElement>("[data-markdown-preview]");
     if (body === null) throw new Error("the hover card body is not a MarkdownPreview");

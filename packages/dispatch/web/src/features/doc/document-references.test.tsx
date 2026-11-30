@@ -25,7 +25,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import { referenceNameQuery } from "../../api/queries";
+import { NAME_GATHER_CAP_MS, referenceNameQuery } from "../../api/queries";
 import type { Agent, Ask, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { shortForm } from "../refs/routes";
@@ -257,7 +257,11 @@ test("a key no issue holds and a #id no question declares are left as the author
       editors[0]?.references?.onKeys(plain(["#q9", "CORE-404"]));
     });
 
-    await tick(20);
+    // The key's label asks the page's names read, which gathers on this clock for up to
+    // `NAME_GATHER_CAP_MS` before it is sent (`referenceNameQuery`), and the answer that no issue
+    // holds the key comes back from it. Moved less, the read is still gathering at the check, which
+    // then reads a key not yet answered, and `realClock` below drops it unsent.
+    await tick(NAME_GATHER_CAP_MS);
     expect(drawnTitles(editors[0]?.references)).toEqual({ "#q9": null, "CORE-404": null });
   } finally {
     realClock();
