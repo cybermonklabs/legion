@@ -51,22 +51,22 @@
  *  two rows with one key under one parent, which a comparison by key could not tell apart.
  *
  *  What two seeds may differ in (`viewDifferences`). The record is made on one seed and the page
- *  read on another, and `seedLargestShape` writes the children, its own asks and the posts six at
- *  a time (`inBursts`), and answers the spec's questions six at a time: the server gives those
- *  writes their times and the children their keys in the order it took them, which another run
- *  does not repeat. The page orders rows by those times and keys: the asks and the posts by when
- *  they were made, the Decisions view's asks and the spec's questions by when they closed
- *  (`decisions-parts.ts`'s `newestFirst`), the children's section by the child's key as text (the
- *  issue read's `order by i.key`), a statement by the ask or post it came from, and a check or a
- *  plan task by the statements it serves. So each row carries its anchors: the writes of the
- *  server its place depends on, each by its name and its rank among all the issue's writes by
- *  each measure the server orders it by (`made`, `closed`, `key`) — its own write where it is
- *  one, the ask or post a statement came from (`seeded.origins`), the ask the server indexed a
- *  question of the spec into (the spec's questions read, and the ask's own `block_id`), the
- *  anchors of each statement a check or a plan task serves (the `serves` of its block in the
- *  Verification document and the plan), and the anchors of each row a row of the same node
- *  stands under. Two seeds are not the same data in exactly those places, and the comparison
- *  lets exactly three things differ there:
+ *  read on another, and `seedLargestShape` writes the children six at a time (`inBursts`), its
+ *  first own ask alone and the rest of its asks and the posts six at a time, and answers the spec's
+ *  questions six at a time: the server gives those writes their times and the children their keys
+ *  in the order it took them, which another run does not repeat. The page orders rows by those
+ *  times and keys: the asks and the posts by when they were made, the Decisions view's asks and the
+ *  spec's questions by when they closed (`decisions-parts.ts`'s `newestFirst`), the children's
+ *  section by the child's key as text (the issue read's `order by i.key`), a statement by the ask
+ *  or post it came from, and a check or a plan task by the statements it serves. So each row
+ *  carries its anchors: the writes of the server its place depends on, each by its name and its
+ *  rank among all the issue's writes by each measure the server orders it by (`made`, `closed`,
+ *  `key`) — its own write where it is one, the ask or post a statement came from
+ *  (`seeded.origins`), the ask the server indexed a question of the spec into (the spec's questions
+ *  read, and the ask's own `block_id`), the anchors of each statement a check or a plan task serves
+ *  (the `serves` of its block in the Verification document and the plan), and the anchors of each
+ *  row a row of the same node stands under. Two seeds are not the same data in exactly those
+ *  places, and the comparison lets exactly three things differ there:
  *
  *  1. the order of two rows under one parent, where one anchor of the first and another of the
  *     second stand in another order by some measure on the two seeds, or at one rank on either:
