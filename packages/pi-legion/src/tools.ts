@@ -60,7 +60,8 @@ export interface LegionClaimToolSession extends ClaimCapability {
 
 /** The controller's session: no tree, no issue; its grants are minted with its registration's
  * secret (`controllerGrant`, the `/grants` controller-session form), and its state reads present
- * `reader`, the controller's claim token and that secret (dispatch://INFRA-6740). */
+ * `reader`, the controller's claim token and that secret (daemon API contract entry
+ * 20261130025255). */
 export interface LegionControllerToolSession {
   readonly kind: "controller";
   readonly sessionID: string;

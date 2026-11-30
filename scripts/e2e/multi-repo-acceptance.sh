@@ -57,7 +57,7 @@
 #   LEGION_E2E_REPO_O       the second owner's repository, owner/name
 #   LEGION_E2E_DAEMON_URL   the daemon's API root (GET /legion/v1/state, GET /healthz)
 #   LEGION_E2E_DAEMON_TOKEN_FILE  a bearer the daemon's state route admits: its operator_token_file
-#                           or its state_token_file (dispatch://INFRA-6740)
+#                           or its state_token_file (daemon API contract entry 20261130025255)
 #   DISPATCH_URL            Dispatch's own API root (GET /api/v1/issues/<key>[/events])
 #   DISPATCH_TOKEN_FILE     the Dispatch bearer token file
 #   MULTIREPO_EVIDENCE_DIR  where each observation's evidence file is kept

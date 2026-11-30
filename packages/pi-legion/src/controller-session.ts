@@ -71,7 +71,7 @@ export interface ControllerSession {
   readonly isClaimedSession: (sessionID: string) => boolean;
   readonly mintGrant: (sessionID: string) => Promise<LegionGrant>;
   /** The credential the registered controller session's state reads present: the controller's
-   * claim token and its registration's secret (dispatch://INFRA-6740). */
+   * claim token and its registration's secret (daemon API contract entry 20261130025255). */
   readonly reader: (sessionID: string) => StateReader;
   /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
    * dispatch://INFRA-3589: the claim's signal aborts, so a role claim the listener answered 503

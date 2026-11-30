@@ -143,9 +143,10 @@ type wholeRead struct {
 // intake's clock before the call, and its time now's once the daemon has answered. The call
 // presents the read-only bearer Dispatch holds for the setting's project in tokenDir
 // (DISPATCH_LEGION_STATE_TOKEN_DIR, stateToken), which a daemon requires of every state read
-// (dispatch://INFRA-6740); a token the read cannot use fails it before the daemon is called. Every
-// Client shares the default transport, so a client per read still reuses the connection the last
-// read left; options are the Client's (Intake.stateOptions), none in a program.
+// (daemon API contract entry 20261130025255); a token the read cannot use fails it before the
+// daemon is called. Every Client shares the default transport, so a client per read still reuses
+// the connection the last read left; options are the Client's (Intake.stateOptions), none in a
+// program.
 func fetchWhole(ctx context.Context, setting Settings, tokenDir string, started time.Time, now func() time.Time, options ...Option) *wholeRead {
 	token, err := stateToken(tokenDir, setting.Project)
 	if err != nil {

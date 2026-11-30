@@ -33,9 +33,9 @@ import (
 )
 
 // StatePath is the daemon route a whole read (Intake.readWhole) reads a project's state from. The
-// daemon answers it only for a caller presenting one of its credentials (dispatch://INFRA-6740), and
-// Dispatch presents the read-only bearer the daemon's state_token_file holds (WithBearer,
-// stateToken).
+// daemon answers it only for a caller presenting one of its credentials (daemon API contract entry
+// 20261130025255), and Dispatch presents the read-only bearer the daemon's state_token_file holds
+// (WithBearer, stateToken).
 const StatePath = "/legion/v1/state"
 
 // RequestTimeout bounds one call to a daemon — the request and reading its body — unless the

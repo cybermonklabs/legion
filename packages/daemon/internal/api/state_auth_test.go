@@ -84,7 +84,7 @@ func operatorRead(target string) *http.Request {
 	return request
 }
 
-// R1 and R3 of dispatch://INFRA-6740: the state, its observed view and an issue's record answer
+// Contract entry 20261130025255: the state, its observed view and an issue's record answer
 // no caller that presents no credential of this daemon, and the state is not read for one. The
 // daemon's own operator bearer and its read-only bearer are the controls: with the authorization
 // taken out every row reads 200, and with a check that refused everyone the controls would fail.

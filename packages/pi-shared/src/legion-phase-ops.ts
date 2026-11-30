@@ -520,9 +520,10 @@ export async function mintClaimGrant(
 
 /** One issue's record, read from the record route (`LegionDaemonClient.record`), which answers
  * about two kilobytes where the whole-project body answers megabytes, with the claim's own
- * credential, its token and secret, which every state read presents (dispatch://INFRA-6740). The
- * words for an issue the daemon records nothing of are the ones `read_record` answered while it
- * read the project. Every other refusal of the route throws as it came. */
+ * credential, its token and secret, which every state read presents (daemon API contract entry
+ * 20261130025255). The words for an issue the daemon records nothing of are the ones
+ * `read_record` answered while it read the project. Every other refusal of the route throws as
+ * it came. */
 async function recordFrom(
   daemon: LegionDaemonClient,
   claim: ClaimCapability,

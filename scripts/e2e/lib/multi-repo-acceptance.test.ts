@@ -246,11 +246,11 @@ describe("a failed Dispatch read never prints the bearer", () => {
   });
 });
 
-// dispatch://INFRA-6740: the daemon answers its state only to a bearer of its own. The observer
-// reads it with LEGION_E2E_DAEMON_TOKEN_FILE's bearer, which the stand-in daemon checks; a bearer it
-// refuses fails the read, and neither run prints the bearer. `negative no-repo` reads the state
-// first and Dispatch after: the stand-in Dispatch knows no issue, so a run whose state read was
-// served stops at the Dispatch read instead.
+// Daemon API contract entry 20261130025255: the daemon answers its state only to a bearer of its
+// own. The observer reads it with LEGION_E2E_DAEMON_TOKEN_FILE's bearer, which the stand-in daemon
+// checks; a bearer it refuses fails the read, and neither run prints the bearer. `negative
+// no-repo` reads the state first and Dispatch after: the stand-in Dispatch knows no issue, so a
+// run whose state read was served stops at the Dispatch read instead.
 describe("the state read presents the daemon's bearer", () => {
   test("the daemon's own bearer reads the state, and one it refuses fails the read", async () => {
     const daemonServer = daemonStub();

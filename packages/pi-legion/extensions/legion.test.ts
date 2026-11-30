@@ -2129,7 +2129,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             // The daemon answers a record read only to a credential of its own
-            // (dispatch://INFRA-6740): the claim's secret as the bearer, with that claim named.
+            // (daemon API contract entry 20261130025255): the claim's secret as the bearer, with
+            // that claim named.
             const headers = new Headers(init?.headers);
             if (
               headers.get("Authorization") !== `Bearer ${booted.registration.secret}` ||

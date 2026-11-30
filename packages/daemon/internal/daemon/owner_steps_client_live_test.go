@@ -241,7 +241,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 		l.note("%s's tester registered, and its claim's plugin_contract set to %d before a restart: the daemon holds contract %d for it", older, l.oldContract, l.oldContract)
 		// The release before presents no credential on its state read, which this daemon refuses
-		// (dispatch://INFRA-6740): a plugin of that release is relaunched onto this one's. The
+		// (contract entry 20261130025255): a plugin of that release is relaunched onto this one's. The
 		// driver lays the claim's own credential on the reads below, so that release's schemas
 		// still read what this daemon serves its contract.
 		bare := l.client(l.oldTree, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project, "bare": true}, nil)

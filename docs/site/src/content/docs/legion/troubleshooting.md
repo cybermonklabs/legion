@@ -326,11 +326,11 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   state read credential: …"} — the operator token does not match the daemon's operator_token_file`**.
   Your `operator_token_file` holds a different value than the daemon's.
 - **`legion state` answers `the daemon … answered 403: {"error":"Invalid state read credential: …"}`.**
-  The state and an issue's record answer only a credential of the daemon (dispatch://INFRA-6740).
-  Run `legion state` with `--operator-token-file <file>`, or with `--config` naming a `legion.yaml`
-  whose `operator_token_file` holds the daemon's operator token. In an agent's pane, read the
-  state through the `legion` tool's `read_state` and `read_record`, which present the session's own
-  registration.
+  The state and an issue's record answer only a credential of the daemon (daemon API contract
+  entry 20261130025255). Run `legion state` with `--operator-token-file <file>`, or with `--config`
+  naming a `legion.yaml` whose `operator_token_file` holds the daemon's operator token. In an
+  agent's pane, read the issue's record through the `legion` tool's `read_record`, or the state
+  through the controller's `read_state`, which present the session's own registration.
 - **`could not reach the Legion daemon at <daemon_url>: …; is the port-forward running?`** Fix
   `daemon_url`, pass `--daemon-url`, or start the tunnel; the command never tries another address.
 - **`… is readable by its group or others (mode 0640); chmod 0600 it`.** The operator token and the

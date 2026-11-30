@@ -3098,9 +3098,9 @@ func legionStateTokenSecret(key string) string {
 	return "projects/example-project/secrets/legion-state-token-" + strings.ToLower(key)
 }
 
-// dispatch://INFRA-6740: each project's Legion state reader token is read at run time from
-// Secret Manager, all of them through one SecretProviderClass that mounts each as the file of its
-// project's key in /var/run/secrets/legion-state-tokens, the directory
+// Daemon API contract entry 20261130025255: each project's Legion state reader token is read at
+// run time from Secret Manager, all of them through one SecretProviderClass that mounts each as
+// the file of its project's key in /var/run/secrets/legion-state-tokens, the directory
 // DISPATCH_LEGION_STATE_TOKEN_DIR names, with one per-secret accessor for the pods' principal on
 // each, which the app's Deployment waits for. A deployment that names none renders none of it.
 func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {

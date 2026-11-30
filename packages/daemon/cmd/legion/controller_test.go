@@ -659,7 +659,7 @@ func modeOf(t *testing.T, path string) os.FileMode {
 }
 
 // The repositories block is read before anything mints a capability: GET /legion/v1/state with the
-// operator token as a bearer, which every state read presents (dispatch://INFRA-6740), then the
+// operator token as a bearer, which every state read presents (contract entry 20261130025255), then the
 // one call that mints it, POST /legion/v1/controller/secret with the same bearer and the contract
 // the probe held the plugin to as the body, then the github-credential fetch.
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
@@ -1328,7 +1328,7 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 
 // A wrong operator token is refused at the first request it reaches, the state read that comes
 // before the mint: a 403 that names the URL and the credential the state read takes, since every
-// state read presents one (dispatch://INFRA-6740). Nothing is minted, written or launched.
+// state read presents one (contract entry 20261130025255). Nothing is minted, written or launched.
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)

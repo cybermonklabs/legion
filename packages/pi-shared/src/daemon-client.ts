@@ -116,8 +116,8 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
  * the claim owes now. */
 export type OwedInput = z.input<typeof LegionOwedRequest>;
 
-/** The credential a state or record read presents (dispatch://INFRA-6740): the claim a
- * registration of this daemon issued, and the secret issued with it — a role's
+/** The credential a state or record read presents (daemon API contract entry 20261130025255):
+ * the claim a registration of this daemon issued, and the secret issued with it — a role's
  * (`LegionRegistration`, `ClaimCapability`) or the controller's
  * (`LegionControllerRegistration`). The secret goes as the bearer and the claim in
  * `Legion-Claim`; the daemon refuses a read that presents no credential of its own

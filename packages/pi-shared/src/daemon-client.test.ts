@@ -444,9 +444,10 @@ function credentialRecorder(answer: (url: URL) => Response): {
   return { fetch: stub, seen };
 }
 
-// dispatch://INFRA-6740: the state and an issue's record answer only a caller presenting a
-// credential of the daemon. A session presents the secret its registration was issued, as the
-// bearer, with the claim it was issued for in Legion-Claim: a role's claim, or the controller's.
+// Daemon API contract entry 20261130025255: the state and an issue's record answer only a caller
+// presenting a credential of the daemon. A session presents the secret its registration was
+// issued, as the bearer, with the claim it was issued for in Legion-Claim: a role's claim, or the
+// controller's.
 // No other request of the client carries the secret in a header.
 test("the state and record reads present the reader's secret with its claim, and no other request does", async () => {
   const role = daemonFixture("register.json") as { claimToken: string; secret: string };

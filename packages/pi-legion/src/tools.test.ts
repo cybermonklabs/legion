@@ -2543,7 +2543,7 @@ test("the controller reads the state without a grant and sets an issue's status 
       text: expect.stringContaining("\nissues 1\nLEGION-208 held in_progress\n  hold escalated"),
     },
   ]);
-  // The read presents the controller's own credential (dispatch://INFRA-6740).
+  // The read presents the controller's own credential (contract entry 20261130025255).
   expect(calls).toEqual([["state", CONTROLLER_READER]]);
   expect(minted).toEqual([]);
 

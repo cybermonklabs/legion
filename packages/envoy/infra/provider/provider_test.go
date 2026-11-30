@@ -95,7 +95,7 @@ func TestSchemaTypes(t *testing.T) {
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
 	// A Legion state token names its project and its secret, and the secret's path is marked
-	// secret, as chatTokenSecret is (dispatch://INFRA-6740).
+	// secret, as chatTokenSecret is (daemon API contract entry 20261130025255).
 	token := s.Types["envoy-infra:gcp:DispatchLegionStateToken"]
 	require.ElementsMatch(t, []string{"project", "secret"}, token.Required)
 	require.True(t, token.Properties["secret"].Secret)

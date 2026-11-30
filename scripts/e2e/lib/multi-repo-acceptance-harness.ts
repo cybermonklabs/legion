@@ -28,7 +28,7 @@ export let tokenFile = "";
 export let daemonTokenFile = "";
 
 /** The bearer the daemon stubs admit on their state route, as the daemon's stateReader admits its
- * operator's and its read-only bearer alone (dispatch://INFRA-6740). */
+ * operator's and its read-only bearer alone (daemon API contract entry 20261130025255). */
 export const daemonBearer = "daemon-bearer";
 
 /**

@@ -49,7 +49,7 @@ func writePrivate(t *testing.T, dir, name, contents string) string {
 }
 
 // `legion state` presents the operator's bearer, which every state read needs
-// (dispatch://INFRA-6740): the file --operator-token-file names, else the operator_token_file of
+// (contract entry 20261130025255): the file --operator-token-file names, else the operator_token_file of
 // the legion.yaml it reads the daemon's address from. A command that reads no legion.yaml and is
 // given no file presents none, and the daemon's refusal is what it prints.
 func TestStatePresentsTheOperatorBearer(t *testing.T) {
