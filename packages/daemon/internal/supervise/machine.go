@@ -604,9 +604,10 @@ type Claim struct {
 	// nothing moves it while the process runs. spawnSpec sets both for a reviewer, and they reach
 	// the store with the write that records the process the launch started (launchNow), so a
 	// daemon that restarts and re-adopts a live reviewer knows where its clone stands
-	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row a release before this
-	// one wrote — says nothing of the process the claim records, whose next task waits for a launch
-	// at the record's head. Every other role leaves both empty. The store keeps them in
+	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row whose columns hold
+	// null, as a release before this one leaves them, which the store reads as "" and 0 — says
+	// nothing of the process the claim records, whose next task waits for a launch at the record's
+	// head. Every other role leaves both empty. The store keeps them in the nullable
 	// claims.review_launch_head and claims.review_launch_generation.
 	ReviewLaunchHead       string
 	ReviewLaunchGeneration uint64

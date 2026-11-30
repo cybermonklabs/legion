@@ -12,19 +12,24 @@
 -- generation is the claim's own (reviewHeadHolds): where they differ the process is started again,
 -- on its session, at the record's head first. Kept on the row, the comparison survives a restart of
 -- the daemon, which re-adopts a live reviewer and hands it its next task in the process it found
--- where the head has not moved. Every other role leaves both at their defaults.
+-- where the head has not moved. Every other role writes both as '' and 0.
 --
--- The migration only adds the two columns. Every row the table already holds takes the defaults,
--- '' and 0: generation 0 names no launch, so the next task of a live reviewer an earlier release
--- launched waits for a launch at the record's head, which brings its clone there, once.
+-- The migration only adds the two columns, each nullable and with no default, as a migration of a
+-- release that an earlier one may roll back from must add them. Every row the table already holds
+-- holds null in both, and the claim store reads a null as no recorded launch
+-- (coalesce(review_launch_head, '') and coalesce(review_launch_generation, 0) in claimSelect):
+-- generation 0 names no launch, so the next task of a live reviewer an earlier release launched
+-- waits for a launch at the record's head, which brings its clone there, once. Every write of this
+-- release writes both, so a row this release wrote holds no null.
 --
 -- There is no down file: migrations here are forward-only. Rolling the image back needs no
 -- restore of the schema. The release before this one names neither column in any statement (the
--- claim store's claimSelect and upsertClaim), so it neither reads them nor writes them, and its
--- upserts leave whatever they last held. Every launch it makes moves claims.generation past the
--- generation recorded here, and generations only rise, so at the roll-forward a head this release
--- recorded is read for no process the earlier release started: that reviewer's next task waits for
--- a launch at the record's head, as on a row this migration gave its defaults. The roll-forward's
--- Migrate finds this migration's row and the two columns standing, and runs nothing.
-alter table claims add column review_launch_head text not null default '';
-alter table claims add column review_launch_generation bigint not null default 0;
+-- claim store's claimSelect and upsertClaim), so it neither reads them nor writes them: a row it
+-- inserts holds null in both, and its upserts leave whatever they last held. Every launch it makes
+-- moves claims.generation past the generation recorded here, and generations only rise, so at the
+-- roll-forward a head this release recorded is read for no process the earlier release started:
+-- that reviewer's next task waits for a launch at the record's head, as on a row that holds null.
+-- The roll-forward's Migrate finds this migration's row and the two columns standing, and runs
+-- nothing.
+alter table claims add column review_launch_head text;
+alter table claims add column review_launch_generation bigint;
