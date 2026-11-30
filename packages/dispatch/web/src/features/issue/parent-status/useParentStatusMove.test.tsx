@@ -787,7 +787,7 @@ test("writing: a chosen write refused once the question closed and the surface h
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     await user.keyboard("{Escape}");
-    expect(await ended).toEqual({ kind: "writing" });
+    expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
     surface.leave();
     expect(screen.queryByRole("status", { name: "Pending status" })).toBeNull();
 
@@ -807,6 +807,57 @@ test("writing: a chosen write refused once the question closed and the surface h
     surface.unmount();
   }
 });
+
+// INFRA-5613 R1: the question closed while its chosen write was out, so the move ended as
+// `writing`, and the write goes on. The end hands on what that write comes to (`landed`), so the
+// surface can still do what the change was for once it lands, as a board places its card:
+// Dispatch's answer where it lands, nothing where it is refused, and never a rejection.
+const answerOfTheWrite = fixtureAnswer("changed");
+const closedOnWrites: readonly (readonly [
+  string,
+  () => Promise<StatusChangeAnswer>,
+  StatusChangeAnswer | undefined,
+])[] = [
+  ["its answer once it lands", async () => answerOfTheWrite, answerOfTheWrite],
+  ["nothing once it is refused", refuse(fixtureRefusal("browser-only")), undefined],
+];
+for (const [name, answer, expected] of closedOnWrites) {
+  test(`writing: a chosen write the question closed on settles the end's landed with ${name}`, async () => {
+    const held = Promise.withResolvers<void>();
+    answerBy({
+      "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+      "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+      "dry run of done with unlink_children": never,
+      "write of done with include_children": async () => {
+        await held.promise;
+        return answer();
+      },
+    });
+    const user = userEvent.setup();
+    const surface = renderSurface();
+    try {
+      const { ended } = await surface.start(closeAcme4());
+      await user.click(choice("Move them with it"));
+      await user.keyboard("{Escape}");
+      const end = await ended;
+      if (end.kind !== "writing") throw new Error(`the move ended as ${end.kind}, not writing`);
+      let settled = false;
+      const landed = end.landed.finally(() => {
+        settled = true;
+      });
+      await act(() => settle());
+      expect(settled, "landed settled while the write was out").toBe(false);
+
+      await act(async () => {
+        held.resolve();
+        await settle();
+      });
+      expect(await landed).toEqual(expected);
+    } finally {
+      surface.unmount();
+    }
+  });
+}
 
 test("writing: while the chosen write is out, Keep as it is and Cancel can be pressed and close the question", async () => {
   const statusChanges = answerBy({

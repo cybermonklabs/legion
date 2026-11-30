@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { boardMoveMutationKey } from "../../api/queries";
@@ -8,6 +8,7 @@ import {
   cardHasParentOrOpenChild,
   isParentStatusConflict,
   type ParentStatusQuestion,
+  type StatusMoveEnd,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -39,8 +40,11 @@ type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
  *  card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for
  *  a move that leaves the card where it is; once the rule's dry run answered that it asks nothing;
  *  and once a choice of the rule's question landed, with each other issue that choice moved
- *  already in its cell. A move that ends with its card not placed - kept, cancelled, or refused
- *  before it was placed - does not tell it. A keyboard move says then where the card landed. */
+ *  already in its cell. A keyboard move says then where the card landed. A move that ends with
+ *  its card not placed - kept, cancelled, or refused before it was placed - does not tell it, and
+ *  nor does the card's place once a choice lands after its question closed (`placeOnceChanged`):
+ *  the move, and with it its press, ended as the question closed, and a press that has ended
+ *  moves no focus (`components/focus-place.ts`). */
 type OnPlaced = () => void;
 
 /** What the board says of the move of `key` that did not land. One the reader stopped may have
@@ -87,7 +91,8 @@ function withStatusChange(
  * optimistic write, and one that starts while a move is unanswered waits for the answer
  * (`projectIssuesQuery`, keyed on `boardMoveMutationKey`). Any failure rolls the board back,
  * refetches it, and says so: a stale rank (`RANK_INPUT`, the neighbours moved under the drag)
- * gets `staleBoardMessage`; anything else the server's message.
+ * gets `staleBoardMessage`; anything else the server's message. A move refused once the board
+ * has gone is said by the shell's Pending changes instead, with Retry and Discard.
  *
  * A move of a card's status that Dispatch's rule could refuse - the card has a parent or an open
  * child (`cardHasParentOrOpenChild`) - asks first (`useParentStatusMove`). It takes its turn in
@@ -97,12 +102,14 @@ function withStatusChange(
  * sends the status change with that option, then a PATCH of the card's place (`rank`, and
  * `priority` for a lane move), and only then is the card placed. That PATCH's refusal leaves the
  * status as Dispatch changed it. Closing the question while a chosen write is out ends the move
- * (`writing`) without placing the card, so later drops and list reads do not wait on it; the
- * write goes on, a later landing refreshes the board (`landStatusChange`), and a later refusal or
- * stop is shown in `error` until the next move. A move of a card the board knew no parent or open
- * child of that Dispatch refuses under the rule asks the same question, at once: the read of the
- * list its refusal starts goes on beside it (`commit`). A move tells its caller each time it
- * places the card (`OnPlaced`).
+ * (`writing`) before the card is placed, so later drops and list reads do not wait on it. The
+ * write goes on: once it lands, the card is placed as a choice that lands with the question open
+ * places it, from the list as it reads then and in turn with the board's other moves, but with
+ * its caller not told (`placeOnceChanged`); a refusal or stop is shown in `error` until the next
+ * move, or by the shell's Pending changes once the board has gone. A move of a card the board
+ * knew no parent or open child of that Dispatch refuses under the rule asks the same question, at
+ * once: the read of the list its refusal starts goes on beside it (`commit`). A move tells its
+ * caller each time it places the card (`OnPlaced`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -140,11 +147,24 @@ export function useBoardMoves(
     onClosedWriteRefusal: setError,
   });
   const { ask, move } = parentStatus;
-  // The board says why a move was refused, over the card it rolled back. A move is one write to
-  // its issue, so it goes in press order with every other write to that issue (`issue:<KEY>`) -
-  // the header's status, its fields, a components save.
+  /** Whether the board is still drawn, as a move's refusal reads it: the reader may leave the
+   *  board while a move is out, and the move goes on past that. */
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // While the board is drawn it says why a move was refused, over the card it rolled back, so its
+  // writes are inline then: the shell's indicator carries one only while it is out. One refused
+  // once the board has gone - a move still out as the reader left, or the place of a chosen change
+  // that lands after its question closed (`placeOnceChanged`) - is the shell's Pending changes' to
+  // show, with Retry and Discard. A move is one write to its issue, so it goes in press order with
+  // every other write to that issue (`issue:<KEY>`) - the header's status, its fields, a
+  // components save.
   const write = {
-    inline: true,
+    inline: () => mounted.current,
     label: ({ key }: BoardMoveVariables) => `${key} moved on the board`,
     target: ({ key }: BoardMoveVariables) => `issue:${key}`,
     request: ({ input, key }: BoardMoveVariables) => issuePatchRequest(key, input),
@@ -217,9 +237,16 @@ export function useBoardMoves(
    *  where it is drawn, and `onPlaced` reads the cell with every issue the change moved. Waiting
    *  for that read instead would leave those issues in their old cells until it lands, and place
    *  the card among neighbours that lack them. Its refusal leaves the status as Dispatch changed
-   *  it. No read here is awaited: the list waits for the check this runs in. */
+   *  it. The PATCH goes through `send` (`placeOnceChanged` says which). No read here is awaited:
+   *  inside the check the list waits for the check, and outside it nothing waits for this. */
   const placeAfterChange = useCallback(
-    async (key: string, plan: MovePlan, answer: StatusChangeAnswer | null, onPlaced?: OnPlaced) => {
+    async (
+      key: string,
+      plan: MovePlan,
+      answer: StatusChangeAnswer | null,
+      send: MoveWrite,
+      onPlaced?: OnPlaced
+    ) => {
       const { landed } = await place(
         key,
         (issues) => {
@@ -228,12 +255,34 @@ export function useBoardMoves(
           const { status: _status, ...input } = moved.input;
           return { ...moved, input };
         },
-        placedMove,
+        send,
         onPlaced
       );
       void refetch(landed);
     },
-    [place, placedMove, refetch]
+    [place, refetch]
+  );
+  /** The card's place once the question of its move ended with the chosen status change landed.
+   *  Where it landed with the question open (`changed`), the place goes inside the check, which
+   *  holds the board's scope already (`placedMove`). Where the question closed while it was out
+   *  (`writing`), the check ended without it, so later drops and list reads do not wait on a
+   *  write the reader left: the place goes once the change lands, and none where it was refused
+   *  or stopped (`error` says why, or Pending changes once the board has gone). Made outside the
+   *  check, that place goes through the board's scope (`patchMove`), in turn with the board's
+   *  other moves, from the list as it reads at the landing, so a drop made meanwhile is kept. It
+   *  tells no `onPlaced`: the move's press ended as its question closed, and a press that has
+   *  ended moves no focus (`focus-place.ts`). */
+  const placeOnceChanged = useCallback(
+    async (end: StatusMoveEnd, key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
+      if (end.kind === "changed") {
+        await placeAfterChange(key, plan, end.answer, placedMove, onPlaced);
+      } else if (end.kind === "writing") {
+        void end.landed.then(async (answer) => {
+          if (answer !== undefined) await placeAfterChange(key, plan, answer, patchMove);
+        });
+      }
+    },
+    [patchMove, placeAfterChange, placedMove]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
    *  choice landed. */
@@ -246,9 +295,9 @@ export function useBoardMoves(
       onPlaced?: OnPlaced
     ) => {
       const end = await ask({ key, status }, conflict);
-      if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, onPlaced);
+      await placeOnceChanged(end, key, plan, onPlaced);
     },
-    [ask, placeAfterChange]
+    [ask, placeOnceChanged]
   );
   /** A move of the status of a card with a parent or an open child, inside the board's scope. */
   const checked = useCallback(
@@ -264,14 +313,15 @@ export function useBoardMoves(
         status,
       });
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
-      if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, onPlaced);
+      await placeOnceChanged(end, key, plan, onPlaced);
     },
-    [asked, move, place, placeAfterChange, placedMove, refetch]
+    [asked, move, place, placeOnceChanged, placedMove, refetch]
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
    *  one tail `moveCard` and `moveCardToLane` share - and the question at once where the rule
-   *  refused the PATCH all the same. Each path tells `onPlaced` once the card is placed. */
+   *  refused the PATCH all the same. Each path tells `onPlaced` once the card is placed, but for a
+   *  card placed after its question closed (`placeOnceChanged`). */
   const commit = useCallback(
     async (key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);

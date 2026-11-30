@@ -675,7 +675,8 @@ export function IssueBoard({
     // first, after the dry run or a choice of the question. So the announcement reads the
     // optimistic position - the one the user sees - and, after a choice, each other issue it
     // moved is already in its cell, so the count holds them. A move that ends without placing
-    // the card (kept, cancelled or refused) says nothing and takes no focus.
+    // the card (kept, cancelled or refused, or its question closed while a choice was out, whose
+    // landing places the card later) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
     /** Says where the card stands now - its position and count in the visible cell, the one the
      *  user sees, or nothing while it is not in that cell - and, while the focus stands in the

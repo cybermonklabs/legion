@@ -45,6 +45,7 @@ import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
@@ -385,6 +386,72 @@ test("any other failure shows the server's message and still refetches", async (
     expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
   } finally {
     hook.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: while the board is drawn it says why a move was refused, so its writes are inline
+// then, and the shell's Pending changes does not say it again. Once the reader has left the board
+// nobody is left to say it: a move refused then - one still out as the reader left, or the place a
+// chosen change sends once it lands after its question closed - stays in Pending changes, with
+// Retry and Discard. With the board's writes inline whatever happens (`inline: true`), the store
+// let go of that refusal, and nothing said what became of the move.
+test("board: a move refused while the board is drawn is said on the board alone, and one refused once the board has gone stays in the shell's Pending changes", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], issues);
+  const held = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }))
+    .mockImplementationOnce(() => held.promise);
+  // The move each press makes: CORE-1 into Todo, as the board drawn last makes it.
+  let moveToTodo = (): Promise<void> => Promise.reject(new Error("the board has not rendered"));
+  function Board(): ReactNode {
+    const { error, moveCard } = useBoardMoves("CORE");
+    moveToTodo = () => moveCard("CORE-1", "todo", 1);
+    return error === undefined ? null : <p role="alert">{error}</p>;
+  }
+  // The board beside the shell's Pending changes, as the page draws them; without the board, the
+  // shell is still drawn, as it is once the reader has left the board's page.
+  const page = (drawn: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          {drawn ? <Board /> : null}
+          <PendingWritesIndicator />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(true));
+  try {
+    await act(() => moveToTodo());
+    expect(screen.getByRole("alert")).toHaveTextContent("not your project");
+    expect(
+      screen.queryByRole("region", { name: "Pending changes" }),
+      "the board's refusal is said in Pending changes too"
+    ).toBeNull();
+
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = moveToTodo();
+      await settle();
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    view.rerender(page(false));
+    await act(async () => {
+      held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+      await moved;
+    });
+    // The store holds the refusal before the move's write answers it.
+    expect(
+      screen.queryByRole("region", { name: "Pending changes" })?.textContent ?? "",
+      "the refusal is shown nowhere"
+    ).toContain("Not saved: CORE-1 moved on the board — not your project");
+    const pending = screen.getByRole("region", { name: "Pending changes" });
+    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
+  } finally {
+    view.unmount();
     patchIssue.mockRestore();
   }
 });
@@ -2885,10 +2952,20 @@ test("board: writing - closing the question while a chosen write is out ends the
   }
 });
 
-test("board: writing - a chosen write that lands after the question closed refreshes the board without sending a rank PATCH", async () => {
+// INFRA-5613 R1: a chosen write that lands once the question has closed places the card as one that
+// lands with the question open does. The move ended with the question, so nothing is placed while
+// the write is out; once it lands, the PATCH of the card's place follows, with the status taken
+// out: its rank, and for a drop into another lane that lane's priority.
+test("board: writing - a lane drop whose chosen write lands after the question closed sends the card's place PATCH, its rank and the lane's priority, once that write lands", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
-  queryClient.setQueryData(queryKey, parentIssues);
+  // Charlie works at P0, so the P0 lane's In progress cell holds it.
+  queryClient.setQueryData(
+    queryKey,
+    parentIssues.map((entry) =>
+      entry.key === "CORE-3" ? { ...entry, priority: 0, resolved_priority: 0 } : entry
+    )
+  );
   const write = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerTheQuestion(() => write.promise);
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
@@ -2896,24 +2973,40 @@ test("board: writing - a chosen write that lands after the question closed refre
   try {
     let moved: Promise<void> = Promise.resolve();
     await act(async () => {
-      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
       await settle();
     });
     await act(async () => {
       hook.result.current.question?.choose("include_children");
       await settle();
     });
+    expect(hook.result.current.question?.writing).toBe("include_children");
     await act(async () => {
       hook.result.current.question?.close();
       await moved;
     });
+    expect(boardMovesPending(queryClient)).toBe(0);
+    expect(patchIssue).not.toHaveBeenCalled();
+
     await act(async () => {
       write.resolve(fixtureAnswer("changed"));
       await settle();
     });
-    expect(patchIssue).not.toHaveBeenCalled();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    // The status is the status change's; the PATCH carries the card's place alone.
+    expect(patchIssue).toHaveBeenCalledWith(
+      "CORE-1",
+      { priority: 0, rank: { after: "CORE-3" } },
+      keyedAttempt
+    );
+    expect(statusChanges.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      patchIssue.mock.invocationCallOrder[0] ?? 0
+    );
+    expect(
+      queryClient.getQueryData<IssueSummary[]>(queryKey)?.find((entry) => entry.key === "CORE-1")
+    ).toMatchObject({ priority: 0, status: "in_progress" });
+    await waitFor(() => expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true));
     expect(hook.result.current.error).toBeUndefined();
-    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
   } finally {
     hook.unmount();
     patchIssue.mockRestore();
