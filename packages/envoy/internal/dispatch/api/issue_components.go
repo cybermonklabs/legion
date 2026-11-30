@@ -3,14 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -45,7 +46,7 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 	}
 	var input issueComponentsInput
 	if err := json.Unmarshal(raw, &input); err != nil || input.Mode == nil {
-		return nil, true, errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "components must be null or an object with mode inherit, explicit, or none")
+		return nil, true, errorf(apicode.ComponentsInput, "components must be null or an object with mode inherit, explicit, or none")
 	}
 	parsed := &componentsInput{Mode: strings.TrimSpace(*input.Mode)}
 	switch parsed.Mode {
@@ -53,16 +54,16 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		return parsed, true, nil
 	case "explicit":
 		if input.IDs == nil || len(*input.IDs) == 0 {
-			return nil, true, errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "components.ids must name at least one component for mode explicit")
+			return nil, true, errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
 		if len(*input.IDs) > contracts.MaxIssueComponents {
-			return nil, true, countExceededError("COMPONENTS_INPUT", "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
+			return nil, true, countExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
 		}
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {
 			id := strings.TrimSpace(raw)
 			if !text.IsComponentID(id) {
-				return nil, true, errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "%q is not a component id (a lowercase slug such as web or dispatch-server)", raw)
+				return nil, true, errorf(apicode.ComponentsInput, "%q is not a component id (a lowercase slug such as web or dispatch-server)", raw)
 			}
 			if _, dup := seen[id]; dup {
 				continue
@@ -74,12 +75,12 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		return parsed, true, nil
 	case "none":
 		if input.Reason == nil || strings.TrimSpace(*input.Reason) == "" {
-			return nil, true, errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "components.reason must say why the issue is not architectural for mode none")
+			return nil, true, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
 		}
 		parsed.Reason = strings.TrimSpace(*input.Reason)
 		return parsed, true, nil
 	}
-	return nil, true, errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "components.mode must be inherit, explicit, or none")
+	return nil, true, errorf(apicode.ComponentsInput, "components.mode must be inherit, explicit, or none")
 }
 
 // writeIssueComponents replaces the issue's own attachment row inside tx. For mode explicit
@@ -115,10 +116,10 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 			}
 		}
 		if len(unknown) > 0 {
-			return errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
+			return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
 		}
 		if len(external) > 0 {
-			return errorf(http.StatusBadRequest, "COMPONENTS_INPUT", "external components cannot be attached: %s", strings.Join(external, ", "))
+			return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key); err != nil {
@@ -159,8 +160,14 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 // this replaced did. The walk climbs with `union all` bounded by parentDepthCap, like
 // refs.IssueRepoTerms, so it terminates even if a raced reparent ever commits a cycle: a row carries
 // its depth, so no two rows of one chain are equal and `union`'s distinct step would remove
-// nothing.
-var issueComponentsTerms = issueComponentsOwnerTerms + `, comp as (
+// nothing. These terms walk on their own (issueComponentsWalk); the listing reads the same rows
+// from the one walk its other values share instead (issueComponentsTermsOn).
+var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk)
+
+// issueComponentsTermsWith are issueComponentsTerms with chain as their walk, the term comp_chain:
+// issueComponentsWalk, or issueComponentsChainOf a walk the statement shares.
+func issueComponentsTermsWith(chain string) string {
+	return issueComponentsOwnerTerms(chain) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
 		       coalesce(array_agg(m.component_id order by m.component_id) filter (where m.component_id is not null and x.id is null), '{}'::text[]) as unknown
@@ -169,22 +176,43 @@ var issueComponentsTerms = issueComponentsOwnerTerms + `, comp as (
 		left join components x on x.project_key = m.project_key and x.id = m.component_id
 		group by o.key, o.owner_key, o.mode, o.reason
 	)`
+}
 
-// issueComponentsOwnerTerms are the walk of issueComponentsTerms: the nearest issue of each
-// subject's own project on its parent chain with an issue_components row, and that row's mode and
-// reason.
-var issueComponentsOwnerTerms = `comp_chain as (
-		select s.key as start, i.project_key, i.key, i.parent_key, 0 as depth
-		from subjects s join issues i on i.key = s.key
-		union all
-		select c.start, c.project_key, p.key, p.parent_key, c.depth + 1
-		from comp_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
-		where c.depth < ` + parentDepthCapSQL + `
-	), comp_owner as (
+// issueComponentsOwnerTerms are chain, the walk of issueComponentsTerms, and comp_owner over it:
+// the nearest issue of each subject's own project on its parent chain with an issue_components
+// row, and that row's mode and reason.
+func issueComponentsOwnerTerms(chain string) string {
+	return chain + `, comp_owner as (
 		select distinct on (c.start) c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c join issue_components ic on ic.issue_key = c.key
 		order by c.start, c.depth
 	)`
+}
+
+// issueComponentsWalk is comp_chain as a walk of its own: each subject and each issue above it
+// of the subject's project, up to the first parent of another project or parentDepthCap links.
+// Its step is refs.IssueParentInProject, which refs.IssueChainTerm's in_project flag splices too,
+// so issueComponentsChainOf keeps the rows this walk makes.
+var issueComponentsWalk = `comp_chain as (
+		select s.key as start, i.project_key, i.key, i.parent_key, 0 as depth
+		from subjects s join issues i on i.key = s.key
+		union all
+		select c.start, c.project_key, p.key, p.parent_key, c.depth + 1
+		from comp_chain c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
+		where c.depth < ` + parentDepthCapSQL + `
+	)`
+
+// issueComponentsChainOf is comp_chain read from chain, a refs.IssueChainTerm the statement
+// defines before it, rather than walked: the rows of chain that issueComponentsWalk makes, those
+// whose every issue up from the subject is of the subject's project (in_project), with its
+// columns. comp_owner reads it once, so Postgres plans it inside comp_owner.
+func issueComponentsChainOf(chain string) string {
+	return `comp_chain as (
+		select c.start, c.project_key, c.key, c.parent_key, c.depth
+		from ` + chain + ` c
+		where c.in_project
+	)`
+}
 
 // issueComponentsTermsAtCut are issueComponentsTerms for a read at a cut (asof): the same owner,
 // mode and reason of each subject, which the shadows of issues and issue_components give at the
@@ -192,10 +220,28 @@ var issueComponentsOwnerTerms = `comp_chain as (
 // components) keep no history, so the read at a cut does not read them. An explicit attachment
 // leaves out its ids and its unknown ids (issueAtTheCut, issueSummariesAtTheCut), and an
 // attachment of another mode holds no member.
-var issueComponentsTermsAtCut = issueComponentsOwnerTerms + `, comp as (
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWalk)
+
+// issueComponentsTermsAtCutWith are issueComponentsTermsAtCut with chain as their walk, as
+// issueComponentsTermsWith are issueComponentsTerms with it.
+func issueComponentsTermsAtCutWith(chain string) string {
+	return issueComponentsOwnerTerms(chain) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
 	)`
+}
+
+// issueComponentsTermsOn and issueComponentsTermsAtCutOn are issueComponentsTerms and
+// issueComponentsTermsAtCut over chain, the name of a refs.IssueChainTerm the statement defines
+// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing reads its rows'
+// components so (issueSummaryQuery).
+func issueComponentsTermsOn(chain string) string {
+	return issueComponentsTermsWith(issueComponentsChainOf(chain))
+}
+
+func issueComponentsTermsAtCutOn(chain string) string {
+	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain))
+}
 
 // issueComponentsJoin attaches issueComponentsTerms' answer to the issue aliased `i` in the
 // enclosing query. It yields one row per issue, all null when no ancestor chose.

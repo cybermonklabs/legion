@@ -193,7 +193,7 @@ func TestReadGroupSecretPointer(t *testing.T) {
 
 // The copy every pane's prompt `$(cat)`s: a heading naming the legion as the operator wrote it,
 // a blank line, and the operator's file verbatim (deployment-instructions.ts:37-46).
-func TestMaterializeDeploymentInstructionsWritesTheHeadedCopy(t *testing.T) {
+func TestMaterializeInstructionsWritesTheHeadedCopy(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "instructions.md")
 	content := "Run `make check` before every push.\n\n- never force-push\n"
 	if err := os.WriteFile(source, []byte(content), 0o644); err != nil {
@@ -201,9 +201,9 @@ func TestMaterializeDeploymentInstructionsWritesTheHeadedCopy(t *testing.T) {
 	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 
-	written, err := MaterializeDeploymentInstructions(source, stateDir, "sjawhar/legion")
+	written, err := ControllerConfig{InstructionsPath: source, Project: "sjawhar/legion"}.MaterializeInstructions(stateDir)
 	if err != nil {
-		t.Fatalf("MaterializeDeploymentInstructions: %v", err)
+		t.Fatalf("MaterializeInstructions: %v", err)
 	}
 	if want := filepath.Join(stateDir, "deployment-instructions.md"); written != want {
 		t.Errorf("path = %q, want %q", written, want)
@@ -218,8 +218,10 @@ func TestMaterializeDeploymentInstructionsWritesTheHeadedCopy(t *testing.T) {
 }
 
 // A configured key with nothing to append is a misconfiguration, never an empty fragment
-// (deployment-instructions.ts:6-27): the refusal names the operator's path, and nothing is written.
-func TestMaterializeDeploymentInstructionsRefusesAnUnusableFile(t *testing.T) {
+// (deployment-instructions.ts:6-27): the refusal names the operator's path where the file writes
+// `instructions` in a path's shape, and the key and why alone where it does not, and nothing is
+// written.
+func TestMaterializeInstructionsRefusesAnUnusableFile(t *testing.T) {
 	dir := t.TempDir()
 	blank := filepath.Join(dir, "blank.md")
 	if err := os.WriteFile(blank, []byte("\n  \n"), 0o644); err != nil {
@@ -228,17 +230,25 @@ func TestMaterializeDeploymentInstructionsRefusesAnUnusableFile(t *testing.T) {
 	absent := filepath.Join(dir, "absent.md")
 
 	for _, tc := range []struct {
-		name, path, want string
+		name, path string
+		unshaped   bool
+		want       string
 	}{
 		{name: "blank", path: blank, want: "instructions file " + blank + " is empty"},
 		{name: "absent", path: absent, want: "instructions file " + absent + " could not be read: "},
 		{name: "a directory", path: dir, want: "instructions file " + dir + " could not be read: "},
+		{name: "blank, written in no path's shape", path: blank, unshaped: true, want: "instructions names a file that is empty"},
+		{name: "absent, written in no path's shape", path: absent, unshaped: true, want: "instructions names a file that could not be read: it does not exist"},
+		{name: "a directory, written in no path's shape", path: dir, unshaped: true, want: "instructions names a file that could not be read: it is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stateDir := filepath.Join(t.TempDir(), "state")
-			_, err := MaterializeDeploymentInstructions(tc.path, stateDir, "demo")
+			_, err := ControllerConfig{InstructionsPath: tc.path, Project: "demo", instructionsUnshaped: tc.unshaped}.MaterializeInstructions(stateDir)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
+			}
+			if tc.unshaped && strings.Contains(err.Error(), dir) {
+				t.Fatalf("err = %v names the path, want the key alone", err)
 			}
 			if _, statErr := os.Stat(filepath.Join(stateDir, "deployment-instructions.md")); !os.IsNotExist(statErr) {
 				t.Errorf("a refused file still wrote the copy (stat: %v)", statErr)
@@ -250,78 +260,97 @@ func TestMaterializeDeploymentInstructionsRefusesAnUnusableFile(t *testing.T) {
 // The `memory` block's instructions are read as the deployment's are: the operator's file
 // verbatim, and a refusal naming the operator's path for a file that is missing, unreadable, or
 // blank, in the block's own words, since a configured key with nothing to append is a
-// misconfiguration, not an empty fragment.
+// misconfiguration, not an empty fragment. The path is named only where it has a path's shape
+// (pathShape); a test's own directory has none (it holds capitals), so the rows that name the path
+// read it relative to that directory.
 func TestReadMemoryInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
-	dir := t.TempDir()
-	good := filepath.Join(dir, "memory.md")
-	content := "Read the tree's memory before you plan.\n\n- write what you learned\n"
-	if err := os.WriteFile(good, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ReadMemoryInstructions(good)
+	dir := instructionsDir(t)
+	got, err := ReadMemoryInstructions(filepath.Join(dir, "memory.md"))
 	if err != nil {
 		t.Fatalf("ReadMemoryInstructions: %v", err)
 	}
-	if string(got) != content {
-		t.Errorf("contents = %q, want %q", got, content)
+	if string(got) != instructionsContent {
+		t.Errorf("contents = %q, want %q", got, instructionsContent)
 	}
-
-	blank := filepath.Join(dir, "blank.md")
-	if err := os.WriteFile(blank, []byte("\n  \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	absent := filepath.Join(dir, "absent.md")
 	for _, tc := range []struct {
 		name, path, want string
 	}{
-		{name: "blank", path: blank, want: "memory instructions file " + blank + " is empty"},
-		{name: "absent", path: absent, want: "memory instructions file " + absent + " could not be read: "},
-		{name: "a directory", path: dir, want: "memory instructions file " + dir + " could not be read: "},
+		{name: "blank", path: "blank.md", want: "memory instructions file blank.md is empty"},
+		{name: "absent", path: "absent.md", want: "memory instructions file absent.md could not be read: "},
+		{name: "a directory", path: "sub", want: "memory instructions file sub could not be read: "},
+		{name: "blank, at a path of no path's shape", path: filepath.Join(dir, "blank.md"), want: "memory instructions names a file that is empty"},
+		{name: "absent, at a path of no path's shape", path: filepath.Join(dir, "absent.md"), want: "memory instructions names a file that could not be read: it does not exist"},
+		{name: "a directory, at a path of no path's shape", path: dir, want: "memory instructions names a file that could not be read: it is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ReadMemoryInstructions(tc.path)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
 			}
+			if !pathShape(tc.path) && strings.Contains(err.Error(), dir) {
+				t.Fatalf("the refusal %q names the path, which has no path's shape", err)
+			}
 		})
 	}
+}
+
+// instructionsContent is the instructions file instructionsDir writes as memory.md.
+const instructionsContent = "Read the tree's memory before you plan.\n\n- write what you learned\n"
+
+// instructionsDir is a test's own directory, made the working directory, holding memory.md
+// (instructionsContent), a blank.md of white space alone and a directory sub. Its path holds
+// capitals, so it has no path's shape, and a path relative to it does.
+func instructionsDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if pathShape(dir) {
+		t.Fatalf("the test's directory %s has a path's shape, so no row names a path that has none", dir)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.md"), []byte(instructionsContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blank.md"), []byte("\n  \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	return dir
 }
 
 // A declared variant's instructions are read as the deployment's are: the operator's file
 // verbatim, and a refusal naming the operator's path, with the experiment and the arm that name
 // it, for a file that is missing, unreadable, or blank, since a configured key with nothing to
-// append is a misconfiguration, not an empty fragment.
+// append is a misconfiguration, not an empty fragment. The path is named only where it has a
+// path's shape, as ReadMemoryInstructions names one.
 func TestReadVariantInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
-	dir := t.TempDir()
-	good := filepath.Join(dir, "memory.md")
-	content := "Read the tree's memory before you plan.\n\n- write what you learned\n"
-	if err := os.WriteFile(good, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ReadVariantInstructions("memory", "memory", good)
+	dir := instructionsDir(t)
+	got, err := ReadVariantInstructions("memory", "memory", filepath.Join(dir, "memory.md"))
 	if err != nil {
 		t.Fatalf("ReadVariantInstructions: %v", err)
 	}
-	if string(got) != content {
-		t.Errorf("contents = %q, want %q", got, content)
+	if string(got) != instructionsContent {
+		t.Errorf("contents = %q, want %q", got, instructionsContent)
 	}
-
-	blank := filepath.Join(dir, "blank.md")
-	if err := os.WriteFile(blank, []byte("\n  \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	absent := filepath.Join(dir, "absent.md")
 	for _, tc := range []struct {
 		name, path, want string
 	}{
-		{name: "blank", path: blank, want: "instructions file " + blank + " of experiment memory variant memory is empty"},
-		{name: "absent", path: absent, want: "instructions file " + absent + " of experiment memory variant memory could not be read: "},
-		{name: "a directory", path: dir, want: "instructions file " + dir + " of experiment memory variant memory could not be read: "},
+		{name: "blank", path: "blank.md", want: "instructions file blank.md of experiment memory variant memory is empty"},
+		{name: "absent", path: "absent.md", want: "instructions file absent.md of experiment memory variant memory could not be read: "},
+		{name: "a directory", path: "sub", want: "instructions file sub of experiment memory variant memory could not be read: "},
+		{name: "blank, at a path of no path's shape", path: filepath.Join(dir, "blank.md"), want: "instructions of experiment memory variant memory names a file that is empty"},
+		{name: "absent, at a path of no path's shape", path: filepath.Join(dir, "absent.md"),
+			want: "instructions of experiment memory variant memory names a file that could not be read: it does not exist"},
+		{name: "a directory, at a path of no path's shape", path: dir, want: "instructions of experiment memory variant memory names a file that could not be read: it is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ReadVariantInstructions("memory", "memory", tc.path)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to start %q", err, tc.want)
+			}
+			if !pathShape(tc.path) && strings.Contains(err.Error(), dir) {
+				t.Fatalf("the refusal %q names the path, which has no path's shape", err)
 			}
 		})
 	}
@@ -398,5 +427,38 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(refused, ExperimentsDir)); !os.IsNotExist(err) {
 		t.Errorf("a refused file still wrote the copy (stat: %v)", err)
+	}
+}
+
+// A write under the state directory that fails at a path of a path's shape names the path and the
+// os error's cause alone (writeFailure, osCause), never the os error's own text: that names the
+// temporary file writeAtomically renames onto the copy, `.<base>.<N>`, whose N, up to 10 random
+// digits, holds a token's run (tokenShaped) wherever it has 8 or more. Each row writes at a path
+// relative to a test's own directory (instructionsDir), a path of a path's shape, onto a copy a
+// directory holding a file stands in, so the rename fails.
+func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
+	instructionsDir(t)
+	long := Variant{Name: "long"}
+	for _, tc := range []struct {
+		name, copy string
+		write      func() error
+	}{
+		{name: "the deployment's copy", copy: DeploymentInstructionsCopy("state"),
+			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
+		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long),
+			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !pathShape(tc.copy) {
+				t.Fatalf("the copy %s has no path's shape, so the row does not reach the refusal that names it", tc.copy)
+			}
+			if err := os.MkdirAll(filepath.Join(tc.copy, "held"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := tc.write()
+			if want := "write " + tc.copy + ": file exists"; err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+		})
 	}
 }

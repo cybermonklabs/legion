@@ -417,10 +417,10 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // EndOpenRetro ends issue's open retro after a close, where it has one, as stopped by a todo with
 // no rating: the todo takes the issue into a new run, as a child's re-entry
 // (ReenterChild) and admission's re-admission (admit's readmit) each do, and the closed run's
-// retro ends there, as the re-entry ends an open production check as not run. Its step row ends
-// stopped at the fact's settle. The end then takes the path every end of a retro after a close
-// takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at a
-// todo: those are the new run's.
+// retro ends there, as the task of an open production check's look does (RetireOpenLook). Its step
+// row ends stopped at the fact's settle. The end then takes the path every end of a retro after a
+// close takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at
+// a todo: those are the new run's.
 //
 // What the tree the ended row names kept for its retros is decided there by that tree's own state,
 // whatever issue's record says now (stopTreeAfterRetro). A child of a tree that lingers or is past
@@ -670,13 +670,14 @@ func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.
 // reserve the lifecycle's cleanup before that wake came, and the wake would then reopen the
 // lifecycle with nothing left to close it. So the end queues that close due once the hour has passed
 // (closeAfterRetros), which writes it then unless a retro of the tree is open again. A tree with a
-// retro or a production check still open, or whose linger still runs, is left as it is, and so is
-// one whose linger's end has not applied yet: its own row closes the whole tree when it does.
+// retro or a production check the linger's close waits on still open (checksTheLingerWaitsOn), or
+// whose linger still runs, is left as it is, and so is one whose linger's end has not applied yet:
+// its own row closes the whole tree when it does.
 func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, open []record.RunRetro, ended time.Time) error {
 	if len(open) > 0 || root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
 		return nil
 	}
-	checks, err := e.store.OpenProductionChecksOfTree(ctx, tx, root.Tree)
+	checks, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(checks) > 0 {
 		return err
 	}

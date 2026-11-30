@@ -270,6 +270,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_private_names_keys_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-private-names-keys.test.sh .github/scripts/check-private-names-keys.test.sh
 
+      - name: Test changelog fragment warnings
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_changelog_fragments_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-changelog-fragments.test.sh .github/scripts/check-changelog-fragments.test.sh
+
       - name: Test the plugin-name check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_plugin_names_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-plugin-names.test.sh .github/scripts/check-plugin-names.test.sh
@@ -334,9 +338,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"merge_group_cancels_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/merge-group-cancels.test.sh .github/scripts/merge-group-cancels.test.sh
 
-      - name: Test the cancel-started act's read of the run list (a stand-in gh)
+      - name: Test the merge queue's cancel acts and their report (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"cancel_started_act_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/cancel-started-act.test.sh .github/scripts/cancel-started-act.test.sh
+
+      - name: Test the check and the masks of the CI results secret (placeholder values)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_results_private_forms_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-results-private-forms.test.sh .github/scripts/ci-results-private-forms.test.sh
 
       - name: Test the main bypass check's decision
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"main_bypass_check_test"')
@@ -384,6 +392,13 @@ jobs:
       - name: Test the browser lane's memory and CPU sampler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_samples_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
+
+      # What a shard leg of dispatch-browser.yaml keeps after its run, over fixture run
+      # directories: each stack's server logs and its Postgres log, which holds every reset's own
+      # lines, copied whole into the record, and the slowest resets printed.
+      - name: Test the browser lane's shard record
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"dispatch_browser_shard_record_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
 
       - name: Test the race memory sampler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"race_memory_test"')
@@ -718,9 +733,11 @@ jobs:
 
       # scripts/e2e/lib is no workspace either. Its tsconfig.json takes every TypeScript file under
       # the directory (`**/*.ts`): the read tools and the step models comparator, and every other
-      # script, fixture and test there. The answers of the plan ratings read and the step records
-      # read are typed to the contract. The root package pins their TypeScript and Bun types. The
-      # tests themselves run in the test job's bun test of scripts/e2e/lib.
+      # script, fixture and test there. It takes the TypeScript drivers beside it in scripts/e2e
+      # too (`../*.ts`), which the live proofs run and no other program compiles. The answers of
+      # the plan ratings read and the step records read are typed to the contract. The root
+      # package pins their TypeScript and Bun types. The tests themselves run in the test job's
+      # bun test of scripts/e2e/lib.
       - name: Typecheck the e2e scripts and their tests
         run: bunx tsc --noEmit -p scripts/e2e/lib
 

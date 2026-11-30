@@ -14,7 +14,7 @@
 // `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
 // `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, ReadDeploymentInstructions, ReadHookPrompt, the daemon's read of the
+// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, the daemon's read of the
 // private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
 // configuration loads on a machine that has none of the files it names; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -122,8 +123,14 @@ type Config struct {
 	// file the shim exports.
 	ProviderKeys []ProviderKey
 	// InstructionsPath is the operator's deployment instructions, "" when none; boot copies it to
-	// `<state_dir>/deployment-instructions.md` (MaterializeDeploymentInstructions).
+	// `<state_dir>/deployment-instructions.md` (WriteDeploymentInstructions) and reads it with
+	// ReadInstructions.
 	InstructionsPath string
+	// instructionsUnshaped is whether the file writes `instructions` in no path's shape
+	// (pathShape), so a refusal of the file names the key and never the path
+	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
+	// the file's directory, which is no value of the operator's.
+	instructionsUnshaped bool
 	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
 	// daemon reads and compiles at boot and hands every launch as the launch secret
 	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
@@ -258,15 +265,9 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is how long the background work a phase worker's own session reports may
-	// stand before the daemon tells that worker's architect of it (`worker_background_hours`,
-	// four hours by default). A worker whose session reports background work running is left
-	// alone by the silence repair above, because a bound cannot tell a worker with a
-	// forty-minute job from one whose job hung; this is the other half of that, and it sends
-	// nothing at all — the daemon names the worker to its architect once and the architect
-	// decides (internal/daemon's tellSilentPhaseWorkers, workflow's workerBackgroundStalled).
-	// The key is a number of hours because that bound is hours, and no deployment may set it at
-	// or under WorkerSilence (checkWorkerBackground).
+	// WorkerBackground is the age that triggers an architect notice for a running activity
+	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
+	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -654,37 +655,38 @@ func classify(node *yaml.Node) error {
 // letter, 40 characters at most.
 var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
-// keyHexRun is a run of 8 or more hexadecimal digits, which no key of the configuration holds and
-// a lower-case hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub
-// token of 40).
-var keyHexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
-
-// keyAlphanumericRun is a run of 10 or more letters and digits; one that holds a digit is a
-// token's (a lower-case base36 token holds few runs of 8 hex digits), and no key of the
-// configuration holds one: its words are joined by "_", and none of 10 letters holds a digit.
-var keyAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
-
-// keyShape reports whether name has a key's shape: keyGrammar's, holding no keyHexRun and no
-// keyAlphanumericRun that holds a digit. An unknown key of that shape is named as written, so a
-// typo keeps its help (`unknown key dispach_url`); any other name, one holding an upper-case
-// letter, a "-", a ":", a "/", an "@", a space, a run of hex digits or a long run of letters and
-// digits, as a token (`sk-ant-…`, `ghp_…`, a hex key, a base36 token) or a URL does, is named by
-// its line alone (unknownKeyAt). A typo holding a "-" or an upper-case letter is named by its line
-// too; a short token of the grammar's letters (`abc_0123456`) is still named as written.
+// keyShape reports whether name has a key's shape: keyGrammar's, holding no token's run
+// (redact.TokenShaped). No key of the configuration holds a run of 8 hex digits, which a lower-case
+// hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub token of 40),
+// a run of 10 letters and digits that holds a digit, as a lower-case base36 token does, or a run
+// of 16 letters and digits: its words are joined by "_", none of 10 letters holds a digit, and
+// none is 16 letters long. It decides only how a refusal names a name the loader refuses anyway:
+// an unknown key of that shape is named as written, so a typo keeps its help (`unknown key
+// dispach_url`); any other name, one holding an upper-case letter, a "-", a ":", a "/", an "@", a
+// space, a run of hex digits or a long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`,
+// a hex key, a base36 token) or a URL does, is named by its line alone (unknownKeyAt). A typo
+// holding a "-" or an upper-case letter is named by its line too; a short token of the grammar's
+// letters (`abc_0123456`) is still named as written.
 func keyShape(name string) bool {
-	if !keyGrammar.MatchString(name) || keyHexRun.MatchString(name) {
-		return false
-	}
-	for _, run := range keyAlphanumericRun.FindAllString(name, -1) {
-		if strings.ContainsAny(run, "0123456789") {
-			return false
-		}
-	}
-	return true
+	return keyGrammar.MatchString(name) && !redact.TokenShaped(name)
+}
+
+// tokenShaped reports whether name, read in any case, holds a token's run (redact.TokenShaped, the
+// daemon's one token rule): a run of 8 hex digits, or a run of 10 letters and digits that holds a
+// digit or is 16 long. No key of the configuration and no name of a role holds one. It decides only
+// how a refusal names a value: a reader names a value as written only when it fits that reader's
+// grammar too, the key grammar (keyShape) or the role grammar (roleWordShape), neither of which a
+// token holding an upper-case letter fits, or a grammar that takes capitals, a repository's
+// (repositoryShape), an owner's, a workflow's file (workflowFilePattern) or a provider_keys
+// variable (providerVarName), whose token of mixed case (`glpat-…`, an access key's id) shows only
+// its run. A real name holding such a run (`Python3Utilities`) is then named by its place too:
+// only the printing narrows, never what the reader takes.
+func tokenShaped(name string) bool {
+	return redact.TokenShaped(name)
 }
 
 // keyShapeWords is keyShape as a refusal says it.
-const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const keyShapeWords = "lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // unknownKeyAt is the refusal of an unknown key whose name has no key's shape (keyShape), under the
 // mapping under names ("" at the file's root): its line, never its text. Such a name is no typo of
@@ -696,6 +698,83 @@ func unknownKeyAt(node *yaml.Node, under string) string {
 		return fmt.Sprintf("unknown key at line %d, whose name has no key's shape (%s)", node.Line, keyShapeWords)
 	}
 	return fmt.Sprintf("unknown key at line %d under %s, whose name has no key's shape (%s)", node.Line, under, keyShapeWords)
+}
+
+// shapelessWord is the refusal of a word of no key's shape (keyShape) written where a key takes
+// one of a few words, each of a key's shape (`off or tester`, `tree or issue`, want): its place,
+// never its text. place is the key and, where the reader holds it, its line (lineOf). Such a word
+// is no typo of one the key takes; it can be a token pasted where the word goes, which no rule
+// that reads a URL or a token's run finds whole, so it is named by its place alone. A word of a
+// key's shape that the key does not take is named as written, by the key's own refusal.
+func shapelessWord(place, want string) error {
+	return fmt.Errorf("%s has no key's shape (%s): it must be %s", place, keyShapeWords, want)
+}
+
+// lineOf is field and the line of node, the value the file writes there, as a refusal names its
+// place: `hooks[0].on at line 18`.
+func lineOf(field string, node *yaml.Node) string {
+	return fmt.Sprintf("%s at line %d", field, node.Line)
+}
+
+// wordNamed is field and word, the value a reader refuses there, as the refusal names them: field
+// and the word quoted where the word has a key's shape (keyShape), and field alone where it has
+// none. It names a value whose grammar a token can fit or miss alike (a project's key, a bucket's,
+// a ServiceAccount's, a claim's or a variant's name, a metadata member of GKE's form): a word a
+// reader refuses that has no key's shape can be a token pasted where the word goes, while one that
+// has it is a typo the operator reads back.
+func wordNamed(field, word string) string {
+	if keyShape(word) {
+		return field + " " + strconv.Quote(word)
+	}
+	return field
+}
+
+// entryNamed is wordNamed for word, the entry at index (from 0) of the list field: `field entry
+// "word"` where the word has a key's shape, and `field entry 2` where it has none.
+func entryNamed(field string, index int, word string) string {
+	if keyShape(word) {
+		return fmt.Sprintf("%s entry %q", field, word)
+	}
+	return fmt.Sprintf("%s entry %d", field, index+1)
+}
+
+// pathWord is the characters of a path a refusal may name as written: lower-case letters, digits,
+// ".", "_", "-" and "/".
+var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
+
+// pathShape reports whether a refusal may name path, a path the file writes, as written: a path
+// of pathWord's characters that holds no token's run (tokenShaped). It is keyShape's rule for a
+// path. A token of mixed case (`ghp_…`, `sk-ant-…`), a base64 one (which holds a "+" or an "="
+// beside its capitals) and one holding white space each fall outside pathWord, and tokenShaped
+// refuses a lower-case one that fits it, such as a hex key; a path of capitals, white space or a
+// control character goes with them, and its refusal names its key alone. A key whose own grammar
+// a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
+// grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions) and a
+// hook's `prompt_file` (ReadHookPrompt).
+func pathShape(path string) bool {
+	return pathWord.MatchString(path) && !tokenShaped(path)
+}
+
+// nameShape reports whether a refusal may name name, the name of a thing the reader holds to no
+// grammar of its own (a hook's), as written: a name of a key's shape (keyShape) or of the role
+// grammar (roleWordShape), lower-case letters and digits joined by "_" or by "-", holding no
+// token's run. Any other name, one of capitals or another sign, can be a token pasted where the
+// name goes, and is named by its place.
+func nameShape(name string) bool {
+	return keyShape(name) || roleWordShape(name)
+}
+
+// memberField is the path a refusal names a member of the mapping or list key by: `key.name`, the
+// member's own name, or `key[n]` (place), its index in the file's order, where the reader names the
+// member by its place: a project whose key holds a token's run in any case (readProjects), and an
+// experiment or a variant whose name holds one (readExperiments, readVariants). The reader takes
+// such a name, since its grammar does; only the refusal's text leaves it out.
+func memberField(key, name, place string) string {
+	if place != "" {
+		return key + place
+	}
+	return key + "." + name
 }
 
 // readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
@@ -781,14 +860,16 @@ func stringOf(value *yaml.Node, key string) (string, error) {
 // starts, where a relative path resolves against no directory of the operator's. A key written
 // with no value at all never reaches it, since describedMembers leaves a null member out and the
 // key then reads as unset. The `memory` block's `instructions` and a variant's read through it
-// alike, so the two keys answer one refusal.
+// alike, so the two keys answer one refusal. The refusal names the key alone, never the value: a
+// value that is no clean absolute path need not be a path at all, and a token pasted where the
+// path goes is one.
 func cleanAbsolutePath(value *yaml.Node, key string) (string, error) {
 	path, err := stringOf(value, key)
 	if err != nil {
 		return "", err
 	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("%s %q must be a clean absolute path: the daemon reads it at boot from wherever it starts", key, path)
+		return "", fmt.Errorf("%s must be a clean absolute path: the daemon reads it at boot from wherever it starts", key)
 	}
 	return path, nil
 }
@@ -987,13 +1068,18 @@ func websocketURL(raw string) bool {
 // by then, so `/mcp/` is caught too. Its scheme must be http or https: anything else — a typo such
 // as `htp` — is a misconfiguration `legion config check` should catch now, rather than reaching the
 // daemon's HTTP client as "unsupported protocol scheme", which the boot's readiness gate would
-// otherwise wait out forever as if Dispatch were merely unreachable (LEGION-580).
+// otherwise wait out forever as if Dispatch were merely unreachable (LEGION-580). A scheme of no
+// key's shape is refused by the key alone (shapelessWord): url.Parse takes a scheme of letters,
+// digits, "+", "-" and ".", which a lower-case token pasted before a `://` is.
 func dispatchBase(value, key string) (string, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
 		return "", err
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		if !keyShape(parsed.Scheme) {
+			return "", shapelessWord(key+"'s scheme", "http or https")
+		}
 		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
 	}
 	base, err := trimmedBase(parsed, key)
@@ -1066,12 +1152,45 @@ var providerVarName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 // providerVarRule is the refusal's words for a name providerVarName does not match.
 const providerVarRule = "must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)"
 
+// providerVarNamed is env, the variable of the provider_keys entry at entry (from 1), as a refusal
+// names it: as written where it holds no token's run in any case (tokenShaped), since
+// providerVarName takes capitals and an upper-case token, such as an access key's id, fits it, and
+// `the variable of entry n` otherwise.
+func providerVarNamed(env string, entry int) string {
+	if tokenShaped(env) {
+		return fmt.Sprintf("the variable of entry %d", entry)
+	}
+	return env
+}
+
 // spendAttributesRule is the refusal's words for an operator value of
 // runtime.SpendAttributesVariable that runtime.SpendAttributesRefusal refuses: one malformed
 // member is caught by the detector's caller with an empty hand, so it costs the launch the whole
 // variable. The two readers of that value (readPodEnv, readPaneEnv) share this clause and keep
 // their own verb before it, so each refusal reads as its own configuration key's sentence.
 const spendAttributesRule = "a value the agent's OpenTelemetry detector would throw on, which costs the launch every attribute of the variable, the operator's own among them"
+
+// spendAttributesRefusal is runtime.SpendAttributesRefusal of value, an operator's
+// runtime.SpendAttributesVariable, with the member it refuses named by its place among the value's
+// comma-separated members (`its member 2 …`), never as written: a member the detector would throw
+// on fits no grammar of the variable, and can be a credential pasted there. Each member is judged
+// alone, in order, as the runtime judges them, so the first it refuses is the one the runtime's
+// own reason quotes; "" where it refuses none.
+func spendAttributesRefusal(value string) string {
+	for index, member := range strings.Split(value, ",") {
+		why := runtime.SpendAttributesRefusal(member)
+		if why == "" {
+			continue
+		}
+		rest := strings.TrimPrefix(why, "its member ")
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return fmt.Sprintf("its member %d is one the detector throws on", index+1)
+		}
+		return fmt.Sprintf("its member %d%s", index+1, strings.TrimPrefix(rest, quoted))
+	}
+	return ""
+}
 
 // ProviderKey is one `provider_keys` entry: Env, the variable Oh My Pi reads (GEMINI_API_KEY), and
 // where its value is held in this deployment, named apart because a deployment names its secrets per
@@ -1117,34 +1236,38 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		return nil, errors.New(providerKeysShape)
 	}
 	keys := []ProviderKey{}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		envNode, secretNode := value.Content[i], value.Content[i+1]
-		env := envNode.Value
+		env, entry := envNode.Value, i/2+1
 		if envNode.Kind != yaml.ScalarNode || !providerVarName.MatchString(env) {
 			// By its position, not its text: what stands where a variable name goes can be a key
 			// pasted into the wrong place, and this refusal is printed as it is.
-			return nil, fmt.Errorf("%s entry %d: its key (the variable OMP reads) %s", key, i/2+1, providerVarRule)
+			return nil, fmt.Errorf("%s entry %d: its key (the variable OMP reads) %s", key, entry, providerVarRule)
 		}
+		named := providerVarNamed(env, entry)
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
-			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, env)
+			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
 		if slices.Contains(paneGitHubEnv, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
-		if seen[env] {
+		if earlier, twice := seen[env]; twice {
+			if tokenShaped(env) {
+				return nil, fmt.Errorf("%s entry %d names the variable entry %d names: a variable is named once", key, entry, earlier)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, env)
 		}
-		seen[env] = true
+		seen[env] = entry
 		var secret string
 		if secretNode.Kind != yaml.ScalarNode || secretNode.Decode(&secret) != nil {
-			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, env)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) must be a string", key, named)
 		}
 		if path, isFile := strings.CutPrefix(secret, providerKeyFilePrefix); isFile {
 			if !filepath.IsAbs(path) {
 				// By the variable alone: a value that is no path can be the provider's key itself,
 				// pasted after the `file:` where its path goes.
-				return nil, fmt.Errorf("%s value for %s names a file by a path that is not absolute; write %s/abs/path", key, env, providerKeyFilePrefix)
+				return nil, fmt.Errorf("%s value for %s names a file by a path that is not absolute; write %s/abs/path", key, named, providerKeyFilePrefix)
 			}
 			keys = append(keys, ProviderKey{Env: env, File: filepath.Clean(path)})
 			continue
@@ -1152,7 +1275,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		if !envVarName.MatchString(secret) {
 			// By the variable it is for, not its text: a value that is no secretsd key's name can be
 			// the provider's key itself, pasted where its name goes.
-			return nil, fmt.Errorf("%s value for %s (the key that holds it) %s, or %s and an absolute path", key, env, envNameRule, providerKeyFilePrefix)
+			return nil, fmt.Errorf("%s value for %s (the key that holds it) %s, or %s and an absolute path", key, named, envNameRule, providerKeyFilePrefix)
 		}
 		keys = append(keys, ProviderKey{Env: env, Secret: secret})
 	}
@@ -1382,13 +1505,15 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	// directory and then the working directory, and every reader takes this path: the start's
 	// registry, the worker stream socket, the panes' files and their home, and the tmux workspace
 	// directory each phase task's working copy line names. So the line break the line ends at is
-	// refused here, in the very path the daemon uses.
+	// refused here, in the very path the daemon uses. Each refusal names the key alone, never the
+	// path: a path holding a line break is no clean path, and one may be a secret of several lines
+	// pasted where the path goes.
 	absolute, err := filepath.Abs(underConfig(*file.StateDir, configDir))
 	if err != nil {
-		return Config{}, fmt.Errorf("resolve state_dir %q: %w", *file.StateDir, err)
+		return Config{}, fmt.Errorf("resolve state_dir: %w", err)
 	}
 	if strings.ContainsAny(absolute, "\n\r") {
-		return Config{}, fmt.Errorf("state_dir %q holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break", absolute)
+		return Config{}, errors.New("state_dir, as the daemon resolves it, holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break")
 	}
 	cfg.StateDir = absolute
 
@@ -1569,7 +1694,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 // the controller's default reservation whether or not the file named it.
 // runtime.kubernetes.pod.controller_service_account names the ServiceAccount that same pod runs as,
 // so the operator's launch refuses it too, as a key that names the account of no pod; a named one
-// is never blank, since the loader refuses a blank value (optionalString).
+// is never blank, since the loader refuses a blank value (optionalString). A word the key does not
+// take is named only where it has a key's shape, and refused by the key alone otherwise
+// (shapelessWord).
 func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	cfg.ControllerLaunch = ControllerLaunchOperator
 	if file.Controller != nil {
@@ -1581,6 +1708,9 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 			}
 			cfg.ControllerLaunch = launch
 		default:
+			if !keyShape(*file.Controller) {
+				return shapelessWord("controller", "'operator' or 'daemon'")
+			}
 			return fmt.Errorf("controller must be 'operator' or 'daemon' (got %q)", *file.Controller)
 		}
 	}
@@ -1600,10 +1730,14 @@ func checkProviderKeyFiles(file fileConfig) error {
 	if file.Kubernetes == nil {
 		return nil
 	}
-	for _, key := range file.ProviderKeys {
+	for index, key := range file.ProviderKeys {
 		if key.File != "" {
 			// By the variable alone: the path can be the provider's key itself, pasted after `file:/`.
-			return fmt.Errorf("provider_keys.%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", key.Env)
+			field := "provider_keys." + key.Env
+			if tokenShaped(key.Env) {
+				field = fmt.Sprintf("provider_keys entry %d", index+1)
+			}
+			return fmt.Errorf("%s names a file, which only runtime tmux reads: under runtime kubernetes a provider key is a key of the providers Secret", field)
 		}
 	}
 	return nil
@@ -1642,30 +1776,51 @@ func checkSlackChannels(cfg Config) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("projects.%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", key)
+			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
 		}
 	}
 	return nil
 }
 
+// durationShown is d, a duration made from an operator's number, as a refusal prints it: its text
+// where that holds no token's run (tokenShaped), and otherwise name, the key or the variable that
+// set it. The text of a number of many digits or of a decimal of many places can hold one
+// (36000000000 milliseconds is `10000h0m0s`, 15.123456789 minutes `15m7.40740734s`).
+func durationShown(d time.Duration, name string) string {
+	if text := d.String(); !tokenShaped(text) {
+		return text
+	}
+	return name
+}
+
+// keyWithDuration is key and d, the duration the operator's number for it reads as, as a refusal
+// names the two: `key (d)`, or key alone where d's text holds a token's run (durationShown).
+func keyWithDuration(key string, d time.Duration) string {
+	if text := d.String(); !tokenShaped(text) {
+		return key + " (" + text + ")"
+	}
+	return key
+}
+
 // checkWorkerSilence refuses a `worker_silence_minutes` under the floor every deployment shares
 // (minWorkerSilence, whose comment holds the wait the floor is reckoned from), in the
 // register checkStallBackstops refuses a backstop bound in: the key, the value it read and the
-// floor, since the operator's own number is the only one of the three in the file being read.
+// floor, since the operator's own number is the only one of the three in the file being read. The
+// value is left out where its text holds a token's run (keyWithDuration).
 // The default is above the floor, so a file that names the key nowhere is refused nothing, and a
 // value exactly at the floor is taken.
 func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_silence_minutes (%s) is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
-		cfg.WorkerSilence, minWorkerSilence)
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 
 // checkWorkerBackground refuses a `worker_background_hours` at or under `worker_silence_minutes`.
-// The floor is a relation rather than a number, so the refusal names both keys and both values:
-// which of the two the operator must move is theirs to choose, and neither number means anything
-// without the other.
+// The floor is a relation rather than a number, so the refusal names both keys and both values
+// (each value left out where its text holds a token's run, keyWithDuration): which of the two the
+// operator must move is theirs to choose, and neither number means anything without the other.
 //
 // Under the silence bound the telling would be about a background job that has barely begun, and
 // it would race the silence repair of the same worker: the one sweep reads both bounds over one
@@ -1677,8 +1832,8 @@ func checkWorkerBackground(cfg Config) error {
 	if cfg.WorkerBackground > cfg.WorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("worker_background_hours (%s) is at or below worker_silence_minutes (%s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		cfg.WorkerBackground, cfg.WorkerSilence)
+	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
+		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
 }
 
 // resolveStage2 settles the keys Stage 2 models. Each is read from the file alone: the shipped
@@ -1703,6 +1858,7 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	cfg.ProviderKeys = file.ProviderKeys
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
+		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
 	}
 
 	switch {

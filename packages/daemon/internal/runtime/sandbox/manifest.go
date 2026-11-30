@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -487,8 +488,9 @@ type keptPod struct {
 // install is made once, at its own image's pin, so a pod kept after the deployment moved its pin
 // and its digest together holds the install of the old pin, whose digest is the old one. A role
 // started in such a pod is told the digest its pod was built under (keptPod.checker), so its shim
-// starts against the install its pod holds, and it can push its work and answer the update round
-// that replaces the pod (leakCheckDrift), where told the digest now it would start no agent at all.
+// starts against the install its pod holds and every push stays checked, until a release of the
+// pod builds the next one under the setting (leakCheckDrift, which drains); told the digest now it
+// would start no agent at all.
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
 
 // leakChecker is the manifest digest this launch's generation is told (leakguard.CheckerVar): the
@@ -578,10 +580,11 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // variant's overlays for every role of it (keptPod.variantFiles).
 //
 // A pod built before an arm's mount was added holds none of that arm's files, so a unit recorded
-// in it starts its role without them — in neither arm, until the update round replaces the pod —
-// since Oh My Pi refuses to start on an entry that is not there and a role that never starts
-// never answers that round (INFRA-484). Each such drop is logged once, at the launch that makes
-// it, naming the issue, the role, the experiment and the arm.
+// in it starts its role without them — in neither arm, until the pod's idle release, since the
+// overlays and the mounts that carry them drain and open no round — since Oh My Pi refuses to
+// start on an entry that is not there, and a role that never starts does no work at all
+// (INFRA-484). Each such drop is logged once, at the launch that makes it, naming the issue, the
+// role, the experiment and the arm.
 //
 // carried are the arms the launch runs in: each arm of l.spec.Variants, in its order, of which
 // the launch names every overlay — every arm for a launch that builds its pod, and for one that
@@ -603,7 +606,7 @@ func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant)
 		}
 		variants = append(variants, held...)
 		if len(dropped) > 0 {
-			r.log.Warn("sandbox runtime: the pod this launch keeps was built before this variant's overlays were mounted; its role starts without them, in neither arm, until the update round replaces the pod",
+			r.log.Warn("sandbox runtime: the pod this launch keeps was built before this variant's overlays were mounted; its role starts without them, in neither arm, until the pod's idle release",
 				"issue", l.spec.Issue, "role", l.spec.Role, "experiment", variant.Experiment, "variant", variant.Name,
 				"dropped", dropped)
 			continue
@@ -1102,9 +1105,10 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // carries, beside the two stop-eviction annotations, the configuration the pod is built from
 // (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). A microVM pod's labels carry
-// labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets carry
-// exactly the labels a gVisor pod's do.
+// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
+// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
+// (floorDrift). A microVM pod's labels carry labelSandbox beside its kind's, on the template
+// alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1141,6 +1145,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	annotations := map[string]string{
 		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
 		podShapeAnnotation: r.podShapes[l.shapeKey()],
+		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1444,14 +1449,14 @@ func (r *Runtime) mountsProviders() bool {
 
 // providersEntries name the settings whose keys of the providers Secret every pod mounts, sorted:
 // what the image probe names when the kubelet cannot mount one. A provider key is named by its
-// variable (provider_keys.<VAR>) and the session database's URL by its setting, never by the key
-// of the Secret that holds it: a provider_keys value can be the provider's key itself, pasted
-// where its name goes, and this refusal is printed as it is. A providers secret is a launch
-// secret's fixed name.
+// variable (providerEntry: provider_keys.<VAR>, or the words for one that holds a token's run) and
+// the session database's URL by its setting, never by the key of the Secret that holds it: a
+// provider_keys value can be the provider's key itself, pasted where its name goes, and this
+// refusal is printed as it is. A providers secret is a launch secret's fixed name.
 func (r *Runtime) providersEntries() []string {
 	entries := slices.Concat(slices.Collect(maps.Keys(r.providerKeys)), r.providersSecrets)
 	for i, entry := range entries[:len(r.providerKeys)] {
-		entries[i] = "provider_keys." + entry
+		entries[i] = providerEntry(entry)
 	}
 	if r.sessionStore.DSNSecretKey() != "" {
 		entries = append(entries, "runtime.kubernetes.session_dsn_secret")
@@ -1467,7 +1472,7 @@ func (r *Runtime) providersEntryOf(key string) string {
 	var entries []string
 	for variable, secretKey := range r.providerKeys {
 		if secretKey == key {
-			entries = append(entries, "provider_keys."+variable)
+			entries = append(entries, providerEntry(variable))
 		}
 	}
 	if slices.Contains(r.providersSecrets, key) {
@@ -1478,6 +1483,17 @@ func (r *Runtime) providersEntryOf(key string) string {
 	}
 	slices.Sort(entries)
 	return strings.Join(entries, " and ")
+}
+
+// providerEntry is variable, a provider_keys variable, as providersEntries and providersEntryOf name
+// its setting: `provider_keys.<VAR>`, or `a provider_keys variable that holds a token's run` where
+// variable holds one (redact.TokenShaped). providerVarName takes capitals, so an upper-case token
+// pasted where the variable goes, such as an access key's id, passes the loader.
+func providerEntry(variable string) string {
+	if redact.TokenShaped(variable) {
+		return "a provider_keys variable that holds a token's run"
+	}
+	return "provider_keys." + variable
 }
 
 // sessionDSNPointer is OMP_SESSION_SQL_DSN_FILE naming the mounted session database URL, none
