@@ -1,4 +1,5 @@
-# Role routes need Dispatch's identity at the Envoy listener, so the Dispatch container refuses to
+# Every Dispatch send needs Dispatch's identity at the Envoy listener (each carries the source
+# dispatch, which the listener takes from that identity alone), so the Dispatch container refuses to
 # start without one, naming both settings: on Google Cloud set ENVOY_ACCOUNT_GOOGLE_AUDIENCE (the
 # listener's ENVOY_OIDC_GOOGLE_AUDIENCE); elsewhere set ENVOY_ACCOUNT_TOKEN_FILE to the host path of a
 # service-account token for the listener's audience, which is mounted into the container. The

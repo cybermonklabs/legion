@@ -83,8 +83,9 @@ type dispatchRig struct {
 }
 
 // newDispatchRig builds both services: one NATS, two listeners over it, the cold one served over
-// HTTP, one migrated Postgres with the person who writes, and Dispatch pointed at the cold
-// listener, publishing on the rig's NATS.
+// HTTP behind the API auth of a listener that names Dispatch's principal (dispatchsListener), one
+// migrated Postgres with the person who writes, and Dispatch pointed at the cold listener on its
+// own identity, publishing on the rig's NATS.
 func newDispatchRig(t *testing.T) *dispatchRig {
 	t.Helper()
 	warm, cold := trailingListeners(t)
@@ -92,11 +93,12 @@ func newDispatchRig(t *testing.T) *dispatchRig {
 
 	mux := http.NewServeMux()
 	registerV1Routes(mux, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
-	listener := httptest.NewServer(mux)
+	routes, tokenFile := dispatchsListener(t, cold, mux)
+	listener := httptest.NewServer(routes)
 	t.Cleanup(listener.Close)
 
 	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog}
-	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client)
+	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, tokenFile)
 	return rig
 }
 
@@ -227,17 +229,18 @@ func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 }
 
 // dispatchMux is the real Dispatch API, built the way cmd/dispatch builds it, with the listener
-// under test as its ENVOY_URL and no bus to queue a targeted message on.
+// under test as its ENVOY_URL, no identity of its own and no bus to queue a targeted message on.
 func dispatchMux(t *testing.T, database *dispatchstore.Store, envoyURL string) http.Handler {
 	t.Helper()
-	return queueingDispatchMux(t, database, envoyURL, nil)
+	return queueingDispatchMux(t, database, envoyURL, nil, "")
 }
 
 // queueingDispatchMux is dispatchMux queueing a person's targeted message for a session no store
-// of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client.
-// A nil publisher is the deployment with no NATS, which queues none.
+// of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client,
+// and presenting the identity accountTokenFile holds where it is set (presentAccountToken). A nil
+// publisher is the deployment with no NATS, which queues none.
 func queueingDispatchMux(
-	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client,
+	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, accountTokenFile string,
 ) http.Handler {
 	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
@@ -275,6 +278,9 @@ func queueingDispatchMux(
 	// publisher.
 	if publisher != nil {
 		input.AgentPublisher = publisher
+	}
+	if accountTokenFile != "" {
+		presentAccountToken(&input, accountTokenFile)
 	}
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {

@@ -56,7 +56,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if err := plugin.Flush(); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
-		status, body, err := sendThroughDispatch(t, rig.mux, target)
+		status, body, err := sendThroughDispatch(t, rig.deps, rig.mux, target)
 		select {
 		case thaw := <-thaws:
 			thaw()
@@ -82,7 +82,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		waitFor(t, "the listener's connection to reconnect after its server stopped", func() bool {
 			return !client.Connected() && client.Connection().IsReconnecting()
 		})
-		status, body, err := sendThroughDispatch(t, rig.mux, target)
+		status, body, err := sendThroughDispatch(t, rig.deps, rig.mux, target)
 		var refusal listenerwire.APIError
 		if status != http.StatusServiceUnavailable || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "" {
 			t.Fatalf("the send that met a frozen server before its read was answered %d %s; want a 503 with no code", status, body)
@@ -93,11 +93,13 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	})
 }
 
-// sendThroughDispatch sends one message to target with Dispatch's own client through mux, the
-// listener's routes, and returns the route's status and body as the client met them, and the
-// client's error.
-func sendThroughDispatch(t *testing.T, mux http.Handler, target string) (int, string, error) {
+// sendThroughDispatch sends one message to target with Dispatch's own client through mux, d's
+// routes, behind the API auth of a listener that names Dispatch's principal, on Dispatch's own
+// identity (dispatchsListener), and returns the route's status and body as the client met them,
+// and the client's error.
+func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string) (int, string, error) {
 	t.Helper()
+	routes, tokenFile := dispatchsListener(t, d, mux)
 	var (
 		mu     sync.Mutex
 		status int
@@ -105,7 +107,7 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string) (int, st
 	)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := httptest.NewRecorder()
-		mux.ServeHTTP(recorder, r)
+		routes.ServeHTTP(recorder, r)
 		mu.Lock()
 		status, body = recorder.Code, recorder.Body.String()
 		mu.Unlock()
@@ -118,7 +120,7 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string) (int, st
 	t.Cleanup(listener.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithTimeout(20*time.Second)).Send(ctx, dispatchenvoy.SendInput{
+	_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithTimeout(20*time.Second), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
 	})
 	mu.Lock()

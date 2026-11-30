@@ -241,6 +241,27 @@ An agent subscribes with Envoy's `envoy_subscribe` tool, which stores the subscr
 listener. A subscription to `<subject>.>` also covers `<subject>` itself, so subscribing to a pull
 request's `.>` gets its lifecycle events as well as its comments and checks.
 
+The listener's publish route (`POST /v1/messages/publish`) and send route
+(`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
+session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
+route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
+topic, before any refusal of the topic. Its one exception is Dispatch's delivery of a post
+(`dispatch_post`), which it takes from Dispatch's own verified principal alone (below). It still
+refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
+`topic`, under any other source. The send route refuses source `github` with `400` naming
+`source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
+principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that
+names no principal, is refused `403` naming `source`, before the target is read. The request line
+of a refused send (`listener send`) records its status and its source. A refused message is not
+stored and reports no wake, and every other source (`agent`, `human`, `envoy`, `slack`,
+`whatsapp`, `ghostwispr`) is taken as before. An edge listener answers first by its own rule:
+`403` `sender_not_session` for every source but `agent`. The listener's start log names whom its
+send route takes source `dispatch` from, on its `listener role marks:` line: Dispatch's principal
+alone, or no caller while `ENVOY_DISPATCH_PRINCIPAL` is unset. Every Dispatch send carries source
+`dispatch`, so a Dispatch delivers no direct message through a listener that names no
+`ENVOY_DISPATCH_PRINCIPAL`, or when it presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE`
+or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` in Dispatch's settings).
+
 An issue's topic, a session's inbox and a role's lane each have a second form that names the
 project too: `notifications.dispatch.issue.<PROJECT>.<KEY>.>`, `notifications.agent.<PROJECT>.<session_id>`
 (`_` for no project) and `notifications.role.<PROJECT>.<role>`. While Envoy moves to it, a session
@@ -280,7 +301,8 @@ the role bucket's and the session bucket's stream leaders, so a copy of either b
 behind refuses no message a live holder can take. The one publish that names no `source_session`
 and is kept is a role publish that names the Dispatch post it delivers (`dispatch_post`). The
 listener takes that field from Dispatch's own verified principal alone (`ENVOY_DISPATCH_PRINCIPAL`)
-and refuses it `403` from every other caller. That copy gets no dead letter, since the listener
+and refuses it `403` from every other caller; it is the one publish the route takes under source
+`dispatch`. That copy gets no dead letter, since the listener
 stores an expiry notice for Dispatch instead (below). The one failed keep that is not a `404` is a
 keep while the stream, as the listener last read its subjects, does not capture the role's kept
 lane `notifications.envoy.kept.role.<role>`, as during a hub move's quiesce: the listener sends
@@ -713,7 +735,7 @@ verify it as [Running Dispatch](/legion/dispatch/running-dispatch/) shows.
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE`, `ENVOY_OIDC_GOOGLE_ACCOUNTS` | Also accept a Google identity token that Google signed for that audience, for a caller that runs on Google Cloud and holds no Kubernetes token, such as a Cloud Run service. The accounts are service account addresses separated by commas or spaces; the token must name one of them, with its address verified, so the caller asks its metadata server for the token with `format=full`. Set both or neither. Google's discovery document is read as the issuer's above: while it cannot be read, such a token is answered `503` and the listener serves everything else, and `/healthz`'s `google` field and the gauge's `issuer="google"` series report it. |
-| `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. Only a send whose token proves this account may carry `role`, the role a Dispatch message for a `role:` route is sent for; any other caller that sends `role` is refused `403`, and so is every caller while this is unset. When the role has moved to another session by the time such a send arrives, the listener keeps the message for the role's holder and answers `202` with `kept`. A value no configured pair could prove refuses startup. |
+| `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity to that listener (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch delivers no direct message: every Dispatch send carries the source `dispatch`, which `/v1/messages/send` takes only from a request whose token proves this account. Any other caller that sends source `dispatch` is refused `403` naming `source`, and so is every caller while this is unset. Only such a send may carry `role` too, the role a Dispatch message for a `role:` route is sent for; any other caller that sends `role` is refused `403`, and so is every caller while this is unset. When the role has moved to another session by the time such a send arrives, the listener keeps the message for the role's holder and answers `202` with `kept`. A role publish may name `dispatch_post` only from this account too. The start log's `listener role marks:` line names this account as the one caller whose send may carry `role` and source `dispatch`, or no caller while this is unset. A value no configured pair could prove refuses startup. |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The listener creates the `ENVOY_NOTIFICATIONS` stream and its buckets with this many copies and raises one it finds with fewer, at start and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it, and the listener then exits at start with an error naming the variable. Any other value refuses startup. Give every Envoy program of a deployment the same value: a clustered deployment sets it in every listener and in Dispatch's server. |
 | `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. Once the stream holds that much it refuses every new message and keeps every one it holds, which leaves only when it is 72 hours old, and the sender gets an error it can retry: the listener answers a GitHub webhook `503`, which Dispatch's redelivery sweep has GitHub send again (on a doubling backoff, until GitHub records the delivery or 72 hours after its first failed attempt); Dispatch's outbox retries its event; an agent's send or publish fails with `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream with no limit and keeps a limit the stream already has; set, it raises a smaller limit, or none, to its own at start and every 30 seconds, and never lowers one ([Keeping the stream](#keeping-the-stream)). A limit larger than the NATS server can reserve makes the listener exit at start with an error naming the variable. Give every Envoy program of a deployment the same value: a clustered deployment sets it in every listener and in Dispatch's server. |

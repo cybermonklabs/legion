@@ -63,7 +63,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			client := dispatchenvoy.New(server.URL,
-				dispatchenvoy.WithAccountTokenFile(rig.accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
+				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
 				dispatchenvoy.WithToken(rigSharedToken))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")

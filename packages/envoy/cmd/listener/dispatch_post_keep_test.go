@@ -88,9 +88,11 @@ func refusedForDispatchPost(t *testing.T, what string, response *httptest.Respon
 // first handed the copy once. The same body from any other caller cannot name the post: the shared
 // token, a session's broker token, another service's identity token, and Dispatch's own token at a
 // listener that names no Dispatch principal are each answered 403 naming dispatch_post, and
-// nothing is kept for any of them. The control is #5412's rule for everyone else: the same publish
-// from Dispatch's principal with no post, naming no source session, is answered 404 and nothing is
-// kept.
+// nothing is kept for any of them. The same publish from Dispatch's principal with no post, under
+// source dispatch, is the 400 naming source that every publish under that source gets
+// (publisherSourceRefusal), and keeps nothing. The control is #5412's rule for everyone else: a
+// publish from Dispatch's principal under source agent, with no post and naming no source session,
+// is answered 404 and nothing is kept.
 func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -143,16 +145,27 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 			body, "Bearer "+dispatchToken))
 	assertNothingKept(t, client, role)
 
-	// Control: #5412's rule stands for a publish that names no post: Dispatch's principal, no
-	// source session, no post, and nothing is kept.
+	// With no post, the publish under source dispatch is refused for its source, even from
+	// Dispatch's principal, and keeps nothing.
 	unnamed := dispatchRolePublish(control)
 	unnamed.DispatchPost = nil
 	plain, err := json.Marshal(unnamed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refused := publishAs(listener, plain, "Bearer "+dispatchToken); refused.Code != http.StatusNotFound {
-		t.Fatalf("control: Dispatch's publish naming no post and no source session: status %d body %s, want 404", refused.Code, refused.Body.String())
+	refused := publishAs(listener, plain, "Bearer "+dispatchToken)
+	requireRefusalNaming(t, "Dispatch's publish under source dispatch naming no post", refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
+	assertNothingKept(t, client, control)
+
+	// Control: #5412's rule stands for a publish that names no post: Dispatch's principal, under
+	// source agent, no source session, no post, and nothing is kept.
+	unnamed.Source = "agent"
+	asAgent, err := json.Marshal(unnamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused := publishAs(listener, asAgent, "Bearer "+dispatchToken); refused.Code != http.StatusNotFound {
+		t.Fatalf("control: Dispatch's publish as agent naming no post and no source session: status %d body %s, want 404", refused.Code, refused.Body.String())
 	}
 	assertNothingKept(t, client, control)
 

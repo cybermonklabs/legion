@@ -4739,7 +4739,14 @@ user, so the deny covers that caller too, except on the two listeners whose user
 lane: the listener beside `envoy-dispatch`, which shares Dispatch's user, and the webhook listener.
 No grant can refuse that caller there, so the route refuses a topic under `notifications.dispatch.`
 or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
-nothing.
+nothing. No grant reads an envelope's `source` either, and a session shows a message under source
+`dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
+every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
+a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
+`source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
+alone, answering every other caller `403` naming `source`. A Dispatch therefore delivers no direct
+message through a listener that names no `ENVOY_DISPATCH_PRINCIPAL`, or when it presents no
+identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`).
 
 The deny alone does not stop a session on a shared host user from posing as Dispatch or as
 GitHub. The base entries keep the stream's create and update,

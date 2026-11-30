@@ -153,7 +153,7 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 		issuer:      issuer, listener: listener, url: server.URL, sends: sends,
 		broker: broker, caller: ciphertokentest.NewCaller(t), nats: testnats.URL(t),
 	}
-	tokenFile := rig.accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
+	tokenFile := accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))
 	rig.dispatch = roleRouteDispatchMux(t, rig.database, server.URL, warm.client, func(input *dispatchapi.DepsInput) {
 		presentAccountToken(input, tokenFile)
 	})
@@ -185,7 +185,7 @@ func (rig *roleRouteRig) register(t *testing.T, sessionID, title string) *rigSes
 
 // accountTokenFile writes token into a file of its own, as the kubelet projects Dispatch's
 // service-account token, and returns its path.
-func (rig *roleRouteRig) accountTokenFile(t *testing.T, token string) string {
+func accountTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch-account-token")
 	rotateAccountToken(t, path, token)
@@ -527,7 +527,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		claims := rig.issuer.issuer.Claims(rigDispatchPrincipal, listenerTestAudience)
 		expiry := time.Now().Add(15 * time.Second)
 		claims["exp"] = expiry.Unix()
-		tokenFile := rig.accountTokenFile(t, rig.issuer.issuer.Mint(t, rig.issuer.key, claims))
+		tokenFile := accountTokenFile(t, rig.issuer.issuer.Mint(t, rig.issuer.key, claims))
 		refreshing := roleRouteDispatchMux(t, rig.database, rig.url, rig.warm.client, func(input *dispatchapi.DepsInput) {
 			presentAccountToken(input, tokenFile)
 		})
