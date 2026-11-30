@@ -447,7 +447,6 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	CheckReworded          = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore  = Condition{"result retracted before"}
 	RetractionByOther      = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank  = Condition{"retraction reason blank"}

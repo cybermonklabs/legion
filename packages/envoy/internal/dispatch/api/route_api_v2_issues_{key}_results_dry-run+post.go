@@ -11,8 +11,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the record refuses it before it writes, and otherwise " +
 			"answered 200 line, " +
 			"the pull-request body line the record would answer, with nothing recorded and no event appended. A closed " +
-			"issue, a screenshot and a check reworded while the record writes are refused by the record alone. 404 " +
-			"ISSUE_NOT_FOUND.",
+			"issue and a screenshot are refused by the record alone, which judges them under its locks. A check " +
+			"reworded while the record writes refuses nothing: the record reads the check again under those locks and " +
+			"judges the result by the words it finds. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.dryRunIssueResultV2,
 		Resource: "dry-run", Kind: kindComputation,
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},

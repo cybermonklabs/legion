@@ -100,18 +100,20 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
-// record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
-// and those of a document the document service could not serve, since both read the check's
-// attributes out of the live document (resolveCheck, checkBlockAttributes).
+// record writes (readResultRequest, checkResultInput.refusalFor), with more, the route's own,
+// after them. Neither route declares the document service's refusals: both read the check from
+// the block index (resolveCheck, settledCheckUnderLocks), and no handler of either reaches
+// s.deps.Docs, so a document that does not load or stands outside the schema is no refusal of
+// theirs.
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(documentRefusals([]apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
+	return append([]apicode.Refusal{
+		undeclaredKeyRefusal, issueMissingRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
-	}...), more...)
+	}, more...)
 }
 
 // The refusals of a result's input, and of a step's, a rating's and a plan's write
@@ -1051,9 +1053,9 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
-// /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
-// want of anything to compare with naming which of the cases stopped it
-// (comparedNothingV2), and no result answering /api/v1's compatibility currency.
+// /api/v1/issues/{key}/results reads (readIssueChecks, which says what each version shapes of
+// them), each check that compared with nothing for want of anything to compare with naming which
+// of the cases stopped it (comparedNothingV2).
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1073,8 +1075,10 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Each check's tree is filled in the row the read registered it in, so the rows are copied
-	// into the page's shape only once it is.
+	// Each result's observed text is registered for its tree once the read has replaced every
+	// check's results (registerObservedTrees), and each tree is filled in the row it was
+	// registered in, so the rows are copied into the page's shape only once it is.
+	registerObservedTrees(trees, read.Checks)
 	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
@@ -1107,7 +1111,7 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r), v2BodyBytes(r))
 }
 
 // dryRunIssueResultV2 answers POST /api/v2/issues/{key}/results/dry-run: the dry run POST
@@ -1116,7 +1120,7 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r), v2BodyBytes(r))
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET

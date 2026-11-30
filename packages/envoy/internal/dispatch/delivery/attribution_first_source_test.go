@@ -281,11 +281,11 @@ type firstSourceCase struct {
 // wantAttributedEachWay runs tc through the three places the pick is made (attributeEachWay) and
 // fails where any of them credits another issue than tc.want, or names another source than tc.from
 // (the batch stores no source), or where the refresh reads the commit messages when
-// tc.readsCommits says it must not, or the other way round. It also fails where the head set of an
-// issue of acme/gadgets (headSetHolds) holds the pull request though the issue is not credited, or
-// lacks it though it is: that set is what a before_merge check of the issue is compared with. An
-// issue of another repository is left out, since its head set also holds a pull request of
-// acme/gadgets that it links (linkedPullRequestTerms).
+// tc.readsCommits says it must not, or the other way round. It also fails where the head set of
+// an issue (headSetHolds) holds the pull request though the issue is not credited, or lacks it
+// though it is: that set is what a before_merge check of the issue is compared with. The issue of
+// another repository is among them: its head set holds a pull request of acme/gadgets only where
+// the attribution credits it, as row 303's link does (attributionHeldFor).
 func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, issues firstSourceIssues, tc firstSourceCase) {
 	t.Helper()
 	picks := attributeEachWay(t, ctx, pool, tc.number, tc.pull)
@@ -303,7 +303,7 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 		t.Errorf("the refresh read #%d's commits %d times, want reads %v: they are read only where no source above them names an issue",
 			tc.number, picks.commitReads, tc.readsCommits)
 	}
-	for _, issue := range []string{issues.own, issues.bystander} {
+	for _, issue := range []string{issues.own, issues.bystander, issues.other} {
 		if holds, credited := headSetHolds(t, ctx, pool, issue, tc.number), issue == tc.want; holds != credited {
 			t.Errorf("%s's head set holds #%d: %v, want %v, since #%d is credited to %q", issue, tc.number, holds, credited, tc.number, tc.want)
 		}
@@ -348,10 +348,14 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want: "", from: sourceNone,
 		},
 		{
+			// The walk stops at the link, the first source, and its issue is held in any repository:
+			// an issue's own link to the pull request's URL makes the pull request that issue's,
+			// wherever the issue resolves (R19 of the spec of several open pull requests,
+			// attributionHeldFor). The title's issue of this repository is never reached.
 			name:   "an issue of another repository links the pull request, above a title naming this repository's issue",
 			number: 303,
 			pull:   firstSourcePull{title: own + ": the work", branch: "topic", linkedBy: other},
-			want:   "", from: sourceNone,
+			want:   other, from: sourceExternalLink,
 		},
 		{
 			name:   "the branch names an issue of another repository, above a title naming this repository's issue",
@@ -573,7 +577,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			// The row as rule 8 left it: credited to the mentioned issue, read a day ago.
 			read := time.Now().Add(-24 * time.Hour)
 			broker := events.NewBroker()
-			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+			if err := unrenamed().UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 				State: state, IssueKey: &issues.bystander, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
 				Title: pull.title, URL: firstSourceURL(number), CheckedAt: &read,

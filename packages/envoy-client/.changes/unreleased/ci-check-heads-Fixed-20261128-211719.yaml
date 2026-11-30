@@ -1,13 +1,13 @@
 kind: Fixed
 body: |-
   `dispatch results` prints a check CI proves with the outcome of each head at that head. The
-  case beside a derived result is the one at the result's own commit, so a pass at one pull
+  derived result printed with the check is the one its own `ci` read derived, so a pass at one pull
   request's head no longer prints the case of the newest head beside it (`pass at <sha> by ci (CI
-  run unit-tests-2 / test, absent)`). Where a pass does not stand, its line names each head with
-  its case, its commit and its pull request: a head that reads no as one that has no pass, and a
-  head that reads unknown as one that is not known, as in `A pass stands: no, as this head has no
-  pass: absent at <sha> (acme/widgets#8), and this head is not known: github_unreadable at <sha>
-  (acme/widgets#7).`
+  run unit-tests-2 / test, absent)`). Under the check, each head a pass must stand at has a line of
+  its own, with its pull request, its commit and its state, followed by the pull-request line
+  Dispatch wrote for that head, which names its run's case: `- #8 at <sha>: no, as it holds no
+  result.` and `Pull request line: - Check c1 (before_merge): CI run unit-tests-2 / test has no
+  result (absent)`.
 time: 2026-11-28T21:17:19Z
 custom:
     Issue: ci-check-heads

@@ -182,7 +182,6 @@ var (
 	BrokerTokenRateLimited             = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	BrokerUnavailable                  = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
 	CheckAmbiguous                     = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended                     = both("CHECK_CONTENDED", http.StatusConflict)
 	CheckProvedByCI                    = both("CHECK_PROVED_BY_CI", http.StatusConflict)
 	ClaimContended                     = both("CLAIM_CONTENDED", http.StatusConflict)
 	CommentIDInput                     = both("COMMENT_ID_INPUT", http.StatusBadRequest)
@@ -736,7 +735,7 @@ var (
 	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 	// CheckNotThisJobs refuses a check whose test part names another job than the run's.
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
-	// WorkflowNotShown refuses a check run whose job only the run's workflow file says, where
+	// WorkflowNotShown refuses a check run whose job only the job's workflow file says, where
 	// GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the
@@ -745,6 +744,20 @@ var (
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
+
+	// The refusals of a CI job's results token on POST /api/v1/issues/{key}/results that the
+	// project's results route does not share (results_recorder.go). No /api/v2 route serves a
+	// results token (refuseLimitedToken), so only /api/v1 answers them, as it answers the
+	// project's route's codes above that this route shares.
+	//
+	// RefNotABranch refuses a token whose run is of a ref that names no branch.
+	RefNotABranch = v1Only("REF_NOT_A_BRANCH", http.StatusForbidden)
+	// RepositoryNotTheIssues refuses a token whose run is of another repository than the one the
+	// check's issue resolves to.
+	RepositoryNotTheIssues = v1Only("REPOSITORY_NOT_THE_ISSUES", http.StatusForbidden)
+	// BranchNotTheIssues refuses a token whose run pushed a branch that is no branch of the issue's
+	// change (refuseBranchOfAnotherIssue).
+	BranchNotTheIssues = v1Only("BRANCH_NOT_THE_ISSUES", http.StatusForbidden)
 
 	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
 	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added

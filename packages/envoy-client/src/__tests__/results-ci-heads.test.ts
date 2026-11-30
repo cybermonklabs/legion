@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test";
 import type { CheckBasis, CheckBlock, CheckCI, CheckResult } from "@legion/contracts";
-import { formatCheckResults } from "../dispatch-commands/render-results";
+import { formatCheckResults } from "../dispatch-commands/check-results";
 
-// A check CI proves, read at two open pull request heads of one issue. Dispatch's `ci` member is
-// the read at the newest head alone, and pass_stands carries the read at each head. These rows
-// hold the printed lines to the head each outcome is at: the case beside a derived result is the
-// one at that result's own commit, and the line that says whether a pass stands names each head
-// that holds no pass, and each head that is not known in words of its own, with its commit and
-// its pull request.
+// A check CI proves, read at two open pull request heads of one issue (#6125's rows, on this
+// branch's renderer). Dispatch's `ci` member is the read at the newest head, and pass_stands
+// carries the read at each head. These rows hold the printed lines to the head each outcome is at:
+// the derived result printed with the check is the one its own `ci` read derived, never another
+// head's result beside that read's case, and each head a pass must stand at has a line of its own
+// with its pull request, its commit and its state, then the pull-request body line Dispatch wrote
+// for that head, which names its run's case. Each fixture is in the shape the server answers: a
+// head's `line` names its case, and a pass and a fail at one head name both results.
 
 const repo = "acme/widgets";
 const run = "unit-tests-2 / test";
@@ -94,50 +96,51 @@ function render(changes: Partial<CheckBlock>): string {
   });
 }
 
-test("a pass at one head prints its own case, and the head with no pass is named as the one that blocks it", () => {
-  expect(render({})).toBe(
-    [
-      "Checks of DSP-1:",
-      "",
-      `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
-      `  A pass stands: no, as this head has no pass: absent at ${newer} (${repo}#8).`,
-      `  Pull request line: ${line}`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/1/job/9`,
-    ].join("\n")
-  );
+const block = (rendered: string) => rendered.split("\n").slice(2);
+
+test("a pass at one head prints on that head's line, and the head with no pass is named with its case", () => {
+  expect(block(render({})).slice(0, 6)).toEqual([
+    `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
+    "  A pass stands: no, as 1 of 2 heads read yes.",
+    `  - #8 at ${newer}: no, as it holds no result.`,
+    `    Pull request line: ${line}`,
+    `  - #7 at ${older}: yes, from ci. Pass ci-run:9 decides it.`,
+    `    Pull request line: - Check gone (before_merge): pass at ${older}, from CI run ${run}.`,
+  ]);
 });
 
-test("each head with no pass is named with its own case, commit and pull request", () => {
+test("each head with no pass is named with its own commit, pull request and case", () => {
   const notCompleted: CheckCI = {
     ...absentAtNewer,
     case: "not_completed",
     detail: `CI run ${run} is in_progress at ${older}, the head of ${repo}#7, and has not concluded.`,
+    line: `- Check gone (before_merge): CI run ${run} has no result (not_completed)`,
     commit: older,
   };
   expect(
-    render({
-      pass_stands: {
-        answer: "no",
-        subjects: [
-          { basis: newerHead, answer: "no", reason: "no_result", ci: absentAtNewer },
-          { basis: olderHead, answer: "no", reason: "no_result", ci: notCompleted },
-        ],
-      },
-      results: [],
-    })
-  ).toBe(
-    [
-      "Checks of DSP-1:",
-      "",
-      `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
-      `  A pass stands: no, as these heads have no pass: absent at ${newer} (${repo}#8), not_completed at ${older} (${repo}#7).`,
-      `  Pull request line: ${line}`,
-    ].join("\n")
-  );
+    block(
+      render({
+        pass_stands: {
+          answer: "no",
+          subjects: [
+            { basis: newerHead, answer: "no", reason: "no_result", ci: absentAtNewer },
+            { basis: olderHead, answer: "no", reason: "no_result", ci: notCompleted },
+          ],
+        },
+        results: [],
+      })
+    )
+  ).toEqual([
+    `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
+    "  A pass stands: no, as 0 of 2 heads read yes.",
+    `  - #8 at ${newer}: no, as it holds no result.`,
+    `    Pull request line: ${line}`,
+    `  - #7 at ${older}: no, as it holds no result.`,
+    `    Pull request line: ${notCompleted.line}`,
+  ]);
 });
 
-test("a head that is not known is named apart from a head with no pass", () => {
+test("a head that is not known is named apart from a head with no pass, with the read that did not answer", () => {
   const unreadAtOlder: CheckCI = {
     ...absentAtNewer,
     state: "unread",
@@ -147,23 +150,65 @@ test("a head that is not known is named apart from a head with no pass", () => {
     commit: older,
   };
   expect(
-    render({
-      pass_stands: {
-        answer: "no",
-        subjects: [
-          { basis: newerHead, answer: "no", reason: "no_result", ci: absentAtNewer },
-          { basis: olderHead, answer: "unknown", reason: "read_failed", ci: unreadAtOlder },
-        ],
-      },
-      results: [],
-    })
-  ).toContain(
-    `  A pass stands: no, as this head has no pass: absent at ${newer} (${repo}#8), and this head is not known: github_unreadable at ${older} (${repo}#7).\n`
-  );
+    block(
+      render({
+        pass_stands: {
+          answer: "no",
+          subjects: [
+            { basis: newerHead, answer: "no", reason: "no_result", ci: absentAtNewer },
+            { basis: olderHead, answer: "unknown", reason: "read_failed", ci: unreadAtOlder },
+          ],
+        },
+        results: [],
+      })
+    ).slice(4)
+  ).toEqual([
+    `  - #7 at ${older}: not known, as Dispatch could not read CI run ${run} there.`,
+    `    Pull request line: ${unreadAtOlder.line}`,
+  ]);
 });
 
-test("a pass and a fail at one head make one reason, named by that reason", () => {
+test("a pass and a fail at one head make one reason, named by both results", () => {
+  const failAtOlder: CheckResult = {
+    ...derivedPass,
+    id: "ci-run:10",
+    verdict: "fail",
+    observed: "conclusion: failure\nhttps://github.com/acme/infra/actions/runs/2/job/10",
+    created_at: "2026-11-28T19:01:00Z",
+  };
   expect(
+    block(
+      render({
+        compared_with: [olderHead],
+        ci: passAtOlder,
+        results: [derivedPass, failAtOlder],
+        pass_stands: {
+          answer: "unknown",
+          reason: "pass_and_fail",
+          subjects: [
+            {
+              basis: olderHead,
+              answer: "unknown",
+              reason: "pass_and_fail",
+              results: ["ci-run:9", "ci-run:10"],
+              ci: passAtOlder,
+            },
+          ],
+        },
+      })
+    ).slice(0, 3)
+  ).toEqual([
+    `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
+    "  A pass stands: not known, as 0 of 1 heads read yes.",
+    `  - #7 at ${older}: not known, as pass ci-run:9 and fail ci-run:10 count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`,
+  ]);
+});
+
+// #6125's fourth row as it wrote it: a pass-and-fail head whose answer names no result. No server
+// sends such an answer (subjectState names the newest pass and the newest fail), and the head's
+// line then says what holds without the ids, as the yes and no paths of subjectStateWords do.
+test("a pass and a fail at one head that names no result read as both, with no id", () => {
+  const lines = block(
     render({
       compared_with: [olderHead],
       ci: passAtOlder,
@@ -175,15 +220,8 @@ test("a pass and a fail at one head make one reason, named by that reason", () =
         ],
       },
     })
-  ).toBe(
-    [
-      "Checks of DSP-1:",
-      "",
-      `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
-      `  A pass stands: not known, as this head is not known: pass_and_fail at ${older} (${repo}#7).`,
-      `  Pull request line: - Check gone (before_merge): pass at ${older}, from CI run ${run}.`,
-      "  Reading: conclusion: success",
-      `https://github.com/${repo}/actions/runs/1/job/9`,
-    ].join("\n")
+  );
+  expect(lines[2]).toBe(
+    `  - #7 at ${older}: not known, as a pass and a fail count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`
   );
 });

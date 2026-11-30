@@ -1,10 +1,6 @@
 package api
 
-import (
-	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-)
+import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -21,23 +17,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"with no role whatever session it names. A role the request names is at most 32 characters of a-z and -, " +
 			"verdict pass or fail, commit 40 lowercase " +
 			"hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or " +
-			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
-			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
-			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
-			"merged GitHub pull request " +
-			"(https://github.com/<owner>/<repo>/pull/<n>) and that Dispatch's GitHub App is installed on and can read; " +
-			"a record reads at most 10 linked pull requests. A commit no such repository holds is 400 " +
-			"RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked and each linked pull request Dispatch " +
-			"could not read or set aside. A read of a linked pull request or a linked repository that did not answer " +
-			"(a rate limit, a 5xx, a transport failure), where no repository is shown to hold the commit, is 502 " +
-			"GITHUB_UNREADABLE naming that repository, and records nothing: record the result again, after the " +
-			"Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one " +
-			"whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a " +
-			"linked read did not answer. A result at the commit of a linked or an attributed pull request's repository " +
-			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
+			"excluded case is 400 RESULT_CONTRADICTS. A result is taken at a commit that the repository the check's " +
+			"issue resolves to holds, that the repository of an open or merged pull request of that issue holds, " +
+			"which for a pull request the issue links may be another repository, or that a repository holds in which " +
+			"the issue's external links name an open or merged GitHub pull request " +
+			"(https://github.com/<owner>/<repo>/pull/<n>): a commit that is the head of a pull request of the issue " +
+			"is taken with no read of GitHub, and any other is asked of the issue's repository, then of the " +
+			"repository of each other pull request of the issue in name order, then of each linked repository; a " +
+			"record reads at most 10 linked pull requests. A commit that each repository asked answers it does not " +
+			"hold is 400 RESULT_COMMIT_UNKNOWN, naming the commit, each repository asked, each linked repository " +
+			"whose links Dispatch set aside because GitHub's naming rule refuses its name, and how many linked pull " +
+			"requests it left unread past that bound. Any other answer from any of them, a repository Dispatch cannot " +
+			"read (one its GitHub App is not installed on, GitHub's 403 that is no rate limit, or a read that does " +
+			"not answer: a rate limit, a 5xx, a transport failure), or no repository at all, stores the result. A " +
+			"result at the commit of a linked or an attributed pull request's repository keeps that repository, " +
+			"which GET /api/v2/issues/{key}/checks compares it in. " +
 			"A closed issue takes a result only for an after_merge or default_branch check " +
-			"(409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes " +
-			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
+			"(409 ISSUE_CLOSED). The check is the block as the block index holds it, read again when the write " +
+			"takes its locks, so a settlement that rewords it leaves the check the result is judged by. Answers 201, " +
 			"line the pull-request body line the result implies, and appends result.recorded on the " +
 			"check's issue; the answer carries role_notice where the request named a role, saying which role " +
 			"Dispatch recorded instead, and where a session's result is stored with no role, saying why (the " +
@@ -49,6 +46,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: checkResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		Refusals: checkResultRefusals(issueClosedRefusal),
 	}
 })

@@ -1,3 +1,10 @@
+import {
+  derivedResult,
+  mergedPullRequestsWords,
+  passFromWords,
+  subjectPlace,
+  subjectStateWords,
+} from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -31,8 +38,9 @@ import { Timestamp } from "../refs/Timestamp";
 /**
  * The one line that answers the gate's question for a check: whether a pass of it stands at
  * what the check compared its results with. The server decides it, and no word here reads a
- * result: a pass and a fail at one head of a `before_merge` check leave that head `unknown`, and
- * a check compared with a branch takes its newest result that counts.
+ * result: a pass and a fail that count at one head of a `before_merge` check leave that head
+ * `unknown`, whoever recorded them, and a check compared with a branch takes its newest result
+ * that counts.
  */
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
   no: "No pass stands",
@@ -123,14 +131,17 @@ function Screenshot({ reference }: { reference: string }): ReactNode {
 }
 
 /** What one basis is, in words: the commit a reader named in the request, the head of a pull
- *  request, or a branch. The commit itself is drawn beside this, whole. A basis in a repository
- *  the issue links a pull request in and does not resolve to names that repository (`repo`), so
- *  it reads apart from a pull request or a branch of the issue's own repository: `owner/repo#7`
- *  is GitHub's own name for that pull request. */
+ *  request, a branch, or the head of a branch a CI job pushed. The commit itself is drawn beside
+ *  this, whole. A basis in a repository the issue links a pull request in and does not resolve
+ *  to names that repository (`repo`), so it reads apart from a pull request or a branch of the
+ *  issue's own repository: `owner/repo#7` is GitHub's own name for that pull request. */
 function basisWords(basis: CheckBasis): string {
   if (basis.kind === "branch") {
     const branch = `branch ${basis.branch ?? ""}`;
     return basis.repo === undefined ? branch : `${branch} of ${basis.repo}`;
+  }
+  if (basis.kind === "branch_head") {
+    return `the head of branch ${basis.branch ?? ""}`;
   }
   if (basis.kind === "pull_request") {
     if (basis.pull_request === undefined) return "the head of the pull request";
@@ -211,6 +222,7 @@ function Result({
   result: CheckResult;
 }): ReactNode {
   const retracted = result.retracted;
+  const notCounted = result.not_counted ?? "";
   return (
     <li className="space-y-2" data-testid="verification-result">
       <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}>
@@ -226,6 +238,9 @@ function Result({
           </span>
         )}
         <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
+        {result.branch === undefined || result.branch === "" ? null : (
+          <span data-testid="verification-result-branch">on branch {result.branch}</span>
+        )}
         <span aria-hidden="true">·</span>
         <Timestamp at={result.created_at} />
       </div>
@@ -282,6 +297,14 @@ function Result({
           ))}
         </div>
       )}
+      {notCounted === "" ? null : (
+        <p
+          className={`text-sm ${textMutedOnSurface}`}
+          data-testid="verification-result-not-counted"
+        >
+          It counts for nothing: {notCounted}
+        </p>
+      )}
     </li>
   );
 }
@@ -302,17 +325,50 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
   ));
 }
 
+/** R13: one row for each head a pass of the check must stand at, under the pill: the pull request,
+ *  its whole head, its state and its roles, in the words `dispatch results` prints on the line of
+ *  that head (`subjectPlace`, `subjectStateWords`), so a pull request of another repository than
+ *  the issue's names that repository beside its number (R18); then the line that counts the merged
+ *  pull requests, which decide nothing while one is open. The pill keeps the answer of the whole
+ *  check. */
+function Heads({ check }: { check: CheckBlock }): ReactNode {
+  const subjects = check.pass_stands.subjects ?? [];
+  if (subjects.length === 0) return null;
+  const merged = mergedPullRequestsWords(check);
+  return (
+    <div className="space-y-1">
+      <ul aria-label={`Heads of ${check.block_id}`} className="space-y-1">
+        {subjects.map((subject) => (
+          <li
+            className={`text-sm break-words ${textSecondaryOnSurface}`}
+            data-pass-stands={subject.answer}
+            data-testid="verification-check-head"
+            key={`${subject.basis.kind}-${subject.basis.repo ?? ""}-${subject.basis.pull_request ?? subject.basis.branch ?? ""}-${subject.basis.commit ?? ""}`}
+          >
+            {subjectPlace(subject.basis)} at{" "}
+            <code className="break-all">{subject.basis.commit ?? "an unnamed commit"}</code>:{" "}
+            {subjectStateWords(subject)}
+          </li>
+        ))}
+      </ul>
+      {merged === undefined ? null : (
+        <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-merged">
+          {merged}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** One check of the Verification document. Its head line's groups, in this order: its standing
- *  (whether its pass stands, and from which roles, and from a session with no role of the issue
- *  where the server says the pass of one stands), then its words; when the line is too narrow
+ *  (whether its pass stands, and from whom, which is the list the head rows and `dispatch
+ *  results` name them from: each role, then a session with no role of the issue where the server
+ *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
-  const from = [
-    ...(check.pass_stands.roles ?? []),
-    ...(check.pass_stands.no_role === true ? ["a session with no role"] : []),
-  ];
+  const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
   return (
     <li
@@ -328,12 +384,12 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           >
             {PASS_STANDS_LABELS[stands]}
           </span>
-          {from.length === 0 ? null : (
+          {from === "" ? null : (
             <span
               className={`text-sm ${textMutedOnSurface}`}
               data-testid="verification-check-roles"
             >
-              from {from.join(", ")}
+              {from}
             </span>
           )}
         </span>
@@ -342,6 +398,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             `check-text` (`DISPATCH_READING_SURFACES`) says why. */}
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{check.text}</span>
       </div>
+      <Heads check={check} />
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
         <Fact label="When" testId="verification-check-when">
           {check.when}
@@ -371,10 +428,14 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-/** A check's results, newest first. A check CI proves holds no recorded result, only the one the
- *  server derives from the CI run it names, drawn as a recorded one is; where that run proved
- *  nothing, the server's sentence saying why stands in its place. The tab reads that run as of
- *  its own load and asks GitHub nothing more. */
+/** A check's results, newest first. A check CI proves holds each result the server derives from
+ *  the CI run it names, one at each head where that run passed or failed, and each one its CI job
+ *  recorded, and a role's result of it counts for nothing, drawn as a recorded one is with the
+ *  server's reason (`not_counted`). Its `ci` is the read of one head, and the result that read
+ *  derived is the one `ci.result` names (`derivedResult`). Where that read derived none, the
+ *  server's sentence saying why comes first, above every result the check holds, one derived at
+ *  another head or recorded by its CI job among them, as `dispatch results --issue` heads the
+ *  check with it. The tab reads that run as of its own load and asks GitHub nothing more. */
 function CheckResults({
   check,
   results,
@@ -382,27 +443,34 @@ function CheckResults({
   check: CheckBlock;
   results: readonly CheckResult[];
 }): ReactNode {
-  if (results.length === 0) {
-    return check.ci === undefined ? (
-      <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-no-results">
-        No result recorded against this check.
-      </p>
-    ) : (
+  const unproved =
+    check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
         {check.ci.detail}
       </p>
     );
+  if (results.length === 0) {
+    return (
+      unproved ?? (
+        <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-no-results">
+          No result recorded against this check.
+        </p>
+      )
+    );
   }
   return (
-    <ul
-      aria-label={`Results of ${check.block_id}`}
-      className="space-y-3"
-      data-testid="verification-check-results"
-    >
-      {results.map((result) => (
-        <Result checkVersion={check.version} key={result.id} result={result} />
-      ))}
-    </ul>
+    <>
+      {unproved}
+      <ul
+        aria-label={`Results of ${check.block_id}`}
+        className="space-y-3"
+        data-testid="verification-check-results"
+      >
+        {results.map((result) => (
+          <Result checkVersion={check.version} key={result.id} result={result} />
+        ))}
+      </ul>
+    </>
   );
 }
 

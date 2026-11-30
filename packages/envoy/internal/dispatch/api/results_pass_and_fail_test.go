@@ -1,8 +1,7 @@
 // results_pass_and_fail_test.go holds GET /api/v1/issues/{key}/results to R4 for a
 // `before_merge` check: a pass and a fail that count at one commit make the state at that commit
 // not known, in either order and from any role. A later pass there does not end that state, and a
-// retraction of the wrong result does. The test reads the route's answer as JSON into the types of
-// this file, so it builds at a commit before the rule and fails there on its own assertion.
+// retraction of the wrong result does.
 package api
 
 import (

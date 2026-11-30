@@ -282,8 +282,8 @@ ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
 AS_OF_TOKEN_NOT_SERVED 403 # #4557, a read at a cut is not served by this build
+BRANCH_NOT_THE_ISSUES 403 # #4230, a CI job records the result of a check its ci_check names, on a branch of that issue
 BROWSER_SIGN_IN_REQUIRED 403 # #4631, closing descendants needs a browser sign-in
-CHECK_CONTENDED 409 # #2468, a write holds its transaction id only for its database statements
 CHECK_NOT_IN_FILES 409 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_NOT_THIS_JOBS 409 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results and nothing else
@@ -316,7 +316,9 @@ PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title 
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
+REF_NOT_A_BRANCH 403 # #4230, a CI job records the result of a check its ci_check names, on a push of a branch
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
+REPOSITORY_NOT_THE_ISSUES 403 # #4230, a CI job records the result of a check its ci_check names, in the issue's own repository
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else

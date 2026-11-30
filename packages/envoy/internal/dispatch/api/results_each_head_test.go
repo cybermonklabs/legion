@@ -1,8 +1,6 @@
 // results_each_head_test.go holds GET /api/v1/issues/{key}/results to the rule of each open head
 // for a `before_merge` check: each open head has one state, that state comes only from the
 // results at its own commit, and a pass of the check stands only when each open head reads yes.
-// Each test reads the route's answer as JSON into the types of this file, not into the server's
-// own, so it builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (

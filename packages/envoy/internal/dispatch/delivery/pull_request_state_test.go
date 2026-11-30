@@ -359,7 +359,7 @@ func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	now := time.Now()
 	stale, eventAt := now.Add(-10*time.Minute), time.Date(2026, 11, 23, 21, 59, 0, 0, time.UTC)
-	if err := UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
+	if err := unrenamed().UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/" + issue,
 		BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
 		EventAt: &eventAt, CheckedAt: &stale,

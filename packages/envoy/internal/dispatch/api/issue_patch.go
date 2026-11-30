@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -778,9 +779,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
 	// refused before the transaction takes its id, and the write phase rewrites the links in one
 	// round trip (writeExternalLinks) rather than a read and an insert per link after its first
-	// write gave it the id.
+	// write gave it the id. Whether the change of the links names a stored pull request is read here
+	// too (readLinksChange), so a patch whose links name none judges no pull request in its write
+	// phase.
+	var linkChange linksChange
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if linkChange, err = s.readLinksChange(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -830,9 +834,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 
+	// The pull requests this change of the links decides the issue of: a pull request is the
+	// issue's while the issue links it (R19 of the spec of several open pull requests), so each is
+	// judged again in this transaction from what Dispatch stored of it
+	// (delivery.Attributor.LinksChanged), with no read of GitHub: a link a person makes by hand is
+	// answered from what Dispatch holds.
+	var changedHeads []delivery.HeadOfChangedLink
 	if input.ExternalLinks != nil {
 		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
+		}
+		if linkChange.namesRows {
+			changedHeads, err = s.deps.Attributor.LinksChanged(ctx, tx, key, linkChange.urls, linkChange.links)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 		changed = true
 	}
@@ -851,10 +867,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq}, nil
 	}
 	// Every owner this transaction appends to must be in one LockOwners call before the
-	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
-	// issue under it that takes its priority from it, which the write appends to where it moves what
-	// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
-	// owner locks, so LockOwners returns at once.
+	// first append: the issue itself, the status-change parent, both ends of a reparent, each issue
+	// under it that takes its priority from it, which the write appends to where it moves what the
+	// issue passes down, and each issue a pull request whose links changed left or reached.
+	// lockPatchOwners and lockPatchOwnersAndParent already hold the owner locks of all but the
+	// last, so LockOwners takes only those.
 	owners := []model.Event{issueOwner(key).event("", actor, nil)}
 	ownerKeys := map[string]bool{key: true}
 	addOwner := func(parentKey *string) {
@@ -873,6 +890,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	for _, below := range inheriting {
 		addOwner(&below.Key)
+	}
+	var moves []model.Event
+	for _, head := range changedHeads {
+		for _, move := range head.AttributionEvents() {
+			addOwner(move.IssueKey)
+			moves = append(moves, move)
+		}
 	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
@@ -996,6 +1020,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
+	// A pull request the change of the links moved: the move on the timeline of the issue it left
+	// and of the issue it reached, after the update that made it, as a head write appends it
+	// (delivery.AttributionEventType).
+	for _, move := range moves {
+		queued, err := s.queueEvent(ledger, move)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, queued)
+	}
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed"))
 		if err != nil {
@@ -1348,6 +1382,62 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 		owners[link.URL] = key
 	}
 	return nil
+}
+
+// changedLinkURLs is the URL of each link the change of an issue's links added or removed: in
+// before, the issue's links before the change, and not in links, its links after it, or the
+// other way round, compared without case, as the attribution compares a link with a pull
+// request's URL (delivery's attributionCandidates).
+func changedLinkURLs(before, links []model.ExternalLink) []string {
+	held := make(map[string]bool, len(before))
+	for _, link := range before {
+		held[strings.ToLower(link.URL)] = true
+	}
+	after := make(map[string]bool, len(links))
+	for _, link := range links {
+		after[strings.ToLower(link.URL)] = true
+	}
+	var changed []string
+	for url := range held {
+		if !after[url] {
+			changed = append(changed, url)
+		}
+	}
+	for url := range after {
+		if !held[url] {
+			changed = append(changed, url)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// linksChange is what a patch's read phase found of the change of an issue's external links, for
+// its write phase: urls, the URL of each link the change adds or removes (changedLinkURLs); links,
+// the URL of each link the issue holds after it; and namesRows, whether the change names a stored
+// pull request (delivery.Attributor.LinksChangeNamesRows).
+type linksChange struct {
+	urls, links []string
+	namesRows   bool
+}
+
+// readLinksChange is the read phase's work on a patch that replaces key's external links, before
+// with links: it refuses links the patch cannot write (refuseTakenExternalLinks), and finds the
+// links the change adds or removes and whether they name a stored pull request, so the write
+// phase judges again only the pull requests such a change names, from the same links.
+func (s *server) readLinksChange(ctx context.Context, tx pgx.Tx, key string, before, links []model.ExternalLink) (linksChange, error) {
+	if err := refuseTakenExternalLinks(ctx, tx, key, links); err != nil {
+		return linksChange{}, err
+	}
+	change := linksChange{urls: changedLinkURLs(before, links), links: make([]string, len(links))}
+	for index, link := range links {
+		change.links[index] = link.URL
+	}
+	var err error
+	if change.namesRows, err = s.deps.Attributor.LinksChangeNamesRows(ctx, tx, key, change.urls, change.links); err != nil {
+		return linksChange{}, err
+	}
+	return change, nil
 }
 
 // writeExternalLinks replaces key's external links with links in one round trip: the delete of

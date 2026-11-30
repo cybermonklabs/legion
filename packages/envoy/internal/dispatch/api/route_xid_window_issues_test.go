@@ -166,6 +166,20 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the batch deleting the issue's links and inserting the twenty it names, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
+	// A patch whose links name a stored pull request judges each row they name again in its
+	// write phase, from what Dispatch stored of it (delivery.Attributor.LinksChanged): the read
+	// of the rows the change names and, for each of the k it judges, its write and at most one
+	// read of the issues its links and stored inputs name, so at most 7 + 2k, `LockOwners` where
+	// a move leaves or reaches another issue; this fixture's move reaches only the patched issue,
+	// so it counts 8. The patch links one pull request a read of GitHub stored, which the link
+	// makes the issue's.
+	{
+		name: "the issue patch linking a stored pull request", route: "PATCH /api/v1/issues/{key} naming a stored pull request's URL (patchIssue, delivery.Attributor.LinksChanged)",
+		ready: readyIssuePatchLinkingStoredPullRequest, window: storetest.XidWindowOf(8,
+			"the batch deleting the issue's links and inserting the one it names, the read of the pull request it names, "+
+				"that row's candidates and its write, the two reads that load the issue it answers with, "+
+				"the batch appending issue.updated and the pull request's move, and its COMMIT"),
+	},
 }
 
 // readyIssueReopen drives PATCH /api/v1/issues/{key} reopening a closed issue whose close
@@ -316,6 +330,34 @@ func readyIssuePatchSettingExternalLinks(t *testing.T, base routeFixture) locked
 			}
 			if patched := decodeBody[model.Issue](t, answer); len(patched.ExternalLinks) != len(links) {
 				t.Fatalf("the patched issue holds %d external links, want %d", len(patched.ExternalLinks), len(links))
+			}
+		})
+}
+
+// readyIssuePatchLinkingStoredPullRequest drives PATCH /api/v1/issues/{key} naming the URL of a
+// pull request a read of GitHub stored before the issue linked it (readPull), with no issue.
+func readyIssuePatchLinkingStoredPullRequest(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	github := &changedLinkGitHub{pulls: map[string]changedLinkPull{
+		"acme/tools#14": {title: "Move the deploy job", headRef: "work/deploy-job", headRepo: "acme/tools",
+			sha: "14e14e14e14e14e14e14e14e14e14e14e14e14e1", merged: true},
+	}}
+	base.options = changedLinkOptions(t, github, base.options)
+	fixture := base.issue(t, "Patch linking a stored pull request")
+	readPull(t, directServer(fixture.deps), "acme/tools", 14)
+	return fixture.routeWrite(t, "the issue's link to the stored pull request and the row the link makes its",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey,
+				map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/tools/pull/14"}}}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("link the stored pull request: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+			if held := fixture.rowCount(t, `
+				select count(*) from pull_request_heads
+				 where repo = 'acme/tools' and number = 14 and issue_key = $1`, fixture.issueKey); held != 1 {
+				t.Fatalf("acme/tools#14 is %s's in %d rows once the issue links it, want 1", fixture.issueKey, held)
 			}
 		})
 }

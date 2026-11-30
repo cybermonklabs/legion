@@ -1,9 +1,7 @@
 // results_ci_each_head_test.go holds GET /api/v1/issues/{key}/results to R8: for a check CI
 // proves, Dispatch derives one result at the head of each open pull request of the issue, from the
 // newest check run of the named job at that head, read in the repository of that pull request's own
-// row. A read whose bound ends before it does makes that head alone not known. The test reads the
-// route's answer as JSON into the types of this file, so it builds at a commit before the rule and
-// fails there on its own assertion.
+// row. A read whose bound ends before it does makes that head alone not known.
 package api
 
 import (
@@ -181,7 +179,8 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 // run at each open head, each in its own pull request's repository, and a read whose bound ends
 // before it does makes that head alone not known.
 func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
-	// Not parallel: it writes the package variable ciReadBound (holdCIReadBounds), which every server of the package reads.
+	// Not parallel: it swaps the package's ciReadBound (holdCIReadBounds) and githubapp.RequestTimeout,
+	// which every test of the process reads.
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
