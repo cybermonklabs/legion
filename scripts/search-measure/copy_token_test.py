@@ -24,8 +24,9 @@ class EndOfTest(Exception):
 
 
 class FakeClock:
-    def __init__(self, start=START):
+    def __init__(self, start=START, late=0):
         self.now = start
+        self.late = late
         self.events = []
 
     def time(self):
@@ -36,7 +37,7 @@ class FakeClock:
         while self.events and self.events[0][0] <= wake:
             self.now, callback = self.events.pop(0)
             callback()
-        self.now = wake
+        self.now = wake + self.late
 
 
 class TokenWriterTest(unittest.TestCase):
@@ -93,6 +94,16 @@ class TokenWriterTest(unittest.TestCase):
             {"at": START + at, "outcome": "failed", "error": "ConnectionError"}
             for at in self.ask_times()[1:]
         ])
+
+    def test_b_still_asks_at_60_seconds_left_when_each_sleep_wakes_late(self):
+        # A live run B skipped the request at 60 s left: its sleep woke 1 ms late.
+        self.clock = FakeClock(late=0.005)
+        with self.assertRaisesRegex(TokenUnavailable, "token has less than 60 s left"):
+            self.run_writer(FakeTokenSource("B", self.clock, file=self.path))
+        exp = token_expiry(self.path.read_text(encoding="ascii"))
+        self.assertEqual([round(exp - record["at"]) for record in self.records[-3:]], [180, 120, 60])
+        self.assertGreater(exp - self.clock.time(), 0)
+        self.assertLess(exp - self.clock.time(), 60)
 
     def test_b_keeps_minting_until_the_first_successful_write(self):
         rename = os.rename

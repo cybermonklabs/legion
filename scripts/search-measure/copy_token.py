@@ -145,7 +145,9 @@ def run_writer(source, file, audience, emit, *, period=DEFAULT_PERIOD, clock=tim
             reason = last.get("error", "no later expiry")
             if exp is None and now >= deadline:
                 raise TokenUnavailable(f"no first token after 300 s; request at {last['at']}: {reason}")
-            if exp is not None and exp - now < _RETRY_SECONDS:
+            # A sleep wakes a little late, so the request due at 60 s left finds
+            # slightly less; stop only at the wake one second after it.
+            if exp is not None and exp - now <= _RETRY_SECONDS - 1:
                 raise TokenUnavailable(f"token has less than 60 s left; refresh at {last['at']}: {reason}")
 
         record = {"at": now, "outcome": "ok"}
