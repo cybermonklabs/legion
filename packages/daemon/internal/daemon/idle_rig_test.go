@@ -526,7 +526,10 @@ func (r *idleWakeRig) boot() {
 	awaitHealthz(r.t, r.cfg, done)
 	transport := &http.Transport{}
 	r.t.Cleanup(transport.CloseIdleConnections)
-	r.api = &daemon{t: r.t, cfg: r.cfg, transport: transport, client: &http.Client{Transport: transport, Timeout: 150 * time.Second},
+	// Every request the rig makes of the daemon carries idleRigRequestContext and no timeout of the
+	// client's own, as every request it makes of the listener does: an answer a loaded machine makes
+	// slow is waited for, and a wait that asks the daemon as it gives up still has its answer.
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: idleRigRequestContext(r.t), transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
 }
@@ -611,7 +614,9 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 	return text, at, nil
 }
 
-// stopDaemon stops the running daemon, if one runs, and waits for it.
+// stopDaemon stops the running daemon, if one runs, and waits for its run to return. The wait sets
+// no span of its own (testwait.Receive): a stop a loaded machine makes slow is waited for, and a
+// run that never returns fails by name 30 s before the test binary's deadline.
 func (r *idleWakeRig) stopDaemon() {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
@@ -621,13 +626,8 @@ func (r *idleWakeRig) stopDaemon() {
 		return
 	}
 	stop()
-	select {
-	case err := <-done:
-		if err != nil {
-			r.t.Errorf("run: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		r.t.Error("the daemon did not stop")
+	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
+		r.t.Errorf("run: %v", err)
 	}
 }
 
@@ -894,8 +894,17 @@ func (r *idleWakeRig) quietIssues(issues ...idleRigIssue) {
 // aged, so a report written between the two statements is aged as well. The ageing is the one
 // quiet makes of the claim rows: the daemon reads this row against its own clock and nothing
 // else.
+//
+// It returns only once a pass of the daemon's idle tick has read the gate shut, which the
+// daemon's line idleRigGateTooOld says: a pass reads the gate once, at its start
+// (workflowRuntime.releaseIdlePods), and then decides each pod in turn, which takes seconds on a
+// loaded machine, so a pass that read the gate open just before the ageing goes on releasing pods
+// after it. The line is logged only by a pass that read the gate shut, and the passes run one at a
+// time (workflowRuntime.tickIdle), so once the count of that line has grown past the count taken
+// before the trigger, every pass that could have read the gate open has ended.
 func (r *idleWakeRig) keepListenerGateShut() {
 	r.t.Helper()
+	gated := r.logged(idleRigGateTooOld, nil)
 	if _, err := r.pool.Exec(context.Background(), `
 		create function idle_rig_age_listener_report() returns trigger language plpgsql as $$
 		begin
@@ -916,6 +925,9 @@ func (r *idleWakeRig) keepListenerGateShut() {
 		r.t.Fatalf("there is no listener report of %s to age: the daemon has read none, so a pass made now is held by a gate this test did not shut",
 			r.project)
 	}
+	idleRigEventually(r.t, "a pass of the daemon's idle tick reading the listener gate shut (its line \""+idleRigGateTooOld+"\")", func() bool {
+		return r.logged(idleRigGateTooOld, nil) > gated
+	})
 }
 
 // awaitReleased waits for every issue's claim to be suspended with the source `released` and its
@@ -1020,10 +1032,9 @@ func (r *idleWakeRig) claimLines(issue idleRigIssue) []string {
 //
 // The claim rows are back-dated every couple of seconds, for the reason awaitReleased
 // back-dates them: they are the clock the daemon reads the quiet period against. The listener's
-// report is the other clock, and a trigger in the rig's database ages every write of it for as
-// long as the test runs (keepListenerGateShut), so this wait does nothing about it. A failure
-// names where the pod stood when the wait last read it, beside the launchers' log and the
-// daemon's.
+// report is the other clock, which keepListenerGateShut keeps aged for the whole test, so this
+// wait does nothing about it. A failure names where the pod stood when the wait last read it,
+// beside the launchers' log and the daemon's.
 func (r *idleWakeRig) awaitUnownedReleased(issue idleRigIssue) {
 	r.t.Helper()
 	before := r.claimLines(issue)
@@ -1188,8 +1199,9 @@ const idleRigPoll = idleRigTick
 // less testwait's margin (testwait.Remaining), so the work behind a wait, which a loaded runner
 // with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
 // listener on it makes slow, is waited for, and a fault (a release that never happens) fails the
-// wait by name before Go's alarm. A condition that asks the listener is answered as the wait gives
-// up, because the rig's requests to it end only after every wait has (idleRigListenerContext).
+// wait by name before Go's alarm. A condition that asks the listener or the daemon is answered as
+// the wait gives up, because the rig's requests to them end only after every wait has
+// (idleRigRequestContext).
 // The cost is testwait's own (its package comment): a fault holds the test binary until that
 // moment, and every later wait in the binary begins with the moment passed, asks its question
 // once and fails, where a span of its own once failed one row and left the rest of the binary its

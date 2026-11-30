@@ -69,11 +69,8 @@ const idleRigSessionForgotten = "api: a fresh session left the claim's recorded 
 func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigOperatorRetry, idleRigFreshSession, idleRigQueuedStart)
-	// From here no pod of the rig is released for being idle. The gate is shut now and kept
-	// shut for the rest of the test by a trigger in the rig's database that ages every listener
-	// report in the statement that writes it, because the listener republishes a ready report
-	// every five minutes and the claim rows this test back-dates stay back-dated: a report the
-	// daemon read as fresh on any tick would open the gate on pods that are quiet.
+	// From here no pod of the rig is released for being idle: the gate is shut for the rest of
+	// the test (idleWakeRig.keepListenerGateShut).
 	rig.keepListenerGateShut()
 
 	t.Run("TheOperatorsRetryMakesThePodAgainInTheClaimsOwnSession", func(t *testing.T) {
@@ -294,10 +291,9 @@ func idleRigReleasable(state string) bool {
 // live. The pod's name is the claim's (sandbox.SandboxName), so a pod made again is the pod
 // whose name the release deleted.
 //
-// The listener gate stays shut while this waits, as it does for the whole test: the pods this
-// test made quiet stay quiet while a pod comes up, so one tick that read a fresh listener report
-// would release them, and every report is aged as it is written
-// (idleWakeRig.keepListenerGateShut).
+// The listener gate stays shut while this waits, as it does for the whole test
+// (idleWakeRig.keepListenerGateShut): the pods this test made quiet stay quiet while a pod comes
+// up, so one tick that read the gate open would release them.
 func idleRigPodMadeAgain(t *testing.T, rig *idleWakeRig, issue idleRigIssue, registrations int) {
 	t.Helper()
 	token := rig.token(issue)
