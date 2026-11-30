@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,22 +24,6 @@ type Output struct {
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
-
-var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
-
-// Lines reads LF, CRLF and CR lines without their terminators.
-func Lines(text string) iter.Seq[string] {
-	if strings.Contains(text, "\r") {
-		text = lineEndings.Replace(text)
-	}
-	return func(yield func(string) bool) {
-		for line := range strings.Lines(text) {
-			if !yield(strings.TrimSuffix(line, "\n")) {
-				return
-			}
-		}
-	}
-}
 
 type Command struct {
 	Args        []string

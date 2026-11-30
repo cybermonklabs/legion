@@ -21,10 +21,17 @@ import (
 const Pipeline = "pipeline schema 1"
 
 type Row struct {
-	Model, Property, Stage string
-	Verdict                verdict.Verdict
-	Backend, Bounds, Seed  string
-	Elapsed                *time.Duration
+	Model, Property, Stage, Fault string
+	Verdict                       verdict.Verdict
+	Backend, Bounds, Seed         string
+	Elapsed                       *time.Duration
+}
+
+func (r Row) check() string {
+	if r.Fault != "" {
+		return r.Stage + " fault " + r.Fault
+	}
+	return r.Stage
 }
 
 func (r Row) Line() string {
@@ -47,7 +54,7 @@ func (r Row) Line() string {
 	if seed == "" {
 		seed = "none"
 	}
-	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.Stage, r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
+	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.check(), r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
 }
 
 type Timing struct {
@@ -56,10 +63,11 @@ type Timing struct {
 }
 
 type Run struct {
-	Models   []selection.Model
-	Rows     []Row
-	Timings  map[string][]Timing
-	GoEvents []string
+	Models      []selection.Model
+	Rows        []Row
+	Timings     map[string][]Timing
+	GoEvents    []string
+	Interrupted bool
 }
 
 func (r *Run) Record(stdout io.Writer, row Row) {
@@ -268,7 +276,7 @@ func (r Run) Summary() string {
 		if row.Property != "" {
 			name += " / " + props[subject{row.Model, row.Property}]
 		}
-		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
+		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.check(), row.Verdict.Status, row.Verdict.Detail)
 	}
 	grouped := r.group()
 	for _, model := range r.Models {
@@ -280,7 +288,9 @@ func (r Run) Summary() string {
 			}
 		}
 	}
-	if len(r.Models) == 0 {
+	if r.Interrupted {
+		out.WriteString("Run interrupted.\n")
+	} else if len(r.Models) == 0 {
 		out.WriteString("No models selected.\n")
 	} else if allPass {
 		out.WriteString("All selected checks passed.\n")

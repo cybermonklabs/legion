@@ -19,61 +19,26 @@ var (
 	axiomError   = regexp.MustCompile(`(?m)^(?:error:|.+:[0-9]+:[0-9]+: error:).*$`)
 )
 
-type leanDiagnosis struct {
+// BuildResult holds the baseline verdict and the theorems named by build errors.
+type BuildResult struct {
+	Verdict
 	failing map[string]bool
 }
 
-var noFailingTheorems leanDiagnosis
-
-// LeanBuild classifies a build and retains its diagnosis for TheoremBuild.
-func LeanBuild(out checker.Output, proofs, directory string) (Verdict, error) {
-	early, names, err := analyzeLeanBuild(out, proofs, directory)
-	if err != nil {
-		return Verdict{}, err
+func LeanBuild(out checker.Output, proofs, directory string) (BuildResult, error) {
+	unavailable := func(detail string) BuildResult {
+		return BuildResult{Verdict: Unavailable(out, detail)}
 	}
-	if len(names) == 0 {
-		early.leanBuild = &noFailingTheorems
-	} else {
-		early = Unavailable(out, "build failed in "+strings.Join(sortedNames(names), ", "))
-		early.leanBuild = &leanDiagnosis{failing: names}
-	}
-	return early, nil
-}
-
-// TheoremBuild uses the baseline from the same build, unless the error is
-// attributable to this theorem. A separately supplied baseline is also accepted
-// (for example, a build that finished but did not make the expected executable).
-func TheoremBuild(out checker.Output, baseline Verdict, proofs, directory, theorem string) (Verdict, error) {
-	if baseline.Status == Pass {
-		return baseline, nil
-	}
-	if baseline.leanBuild == nil {
-		classified, err := LeanBuild(out, proofs, directory)
-		if err != nil {
-			return Verdict{}, err
-		}
-		if classified.Status == Pass {
-			return baseline, nil
-		}
-		baseline = classified
-	}
-	if out.Code != 0 && baseline.leanBuild.failing[theorem[strings.LastIndexByte(theorem, '.')+1:]] {
-		return Verdict{Status: Fail, Detail: "lake build failed in " + theorem, Trace: out.Text, Counterexample: true}, nil
-	}
-	return baseline, nil
-}
-
-// analyzeLeanBuild returns either an early verdict or the failing theorem names.
-func analyzeLeanBuild(out checker.Output, proofs, directory string) (Verdict, map[string]bool, error) {
 	if out.Incomplete() {
-		return Unavailable(out, "lake build did not complete"), nil, nil
+		return unavailable("lake build did not complete"), nil
 	}
-	errors := leanError.FindAllStringSubmatch(out.Text, -1)
+	text := manifest.NormalizeLines(out.Text)
+	errors := leanError.FindAllStringSubmatch(text, -1)
 	if len(errors) == 0 {
-		if out.Code == 0 && leanComplete.MatchString(out.Text) {
-			return Verdict{Status: Pass, Detail: "lake build completed successfully"}, nil, nil
+		if out.Code == 0 && leanComplete.MatchString(text) {
+			return BuildResult{Verdict: Verdict{Status: Pass, Detail: "lake build completed successfully"}}, nil
 		}
-		return Unavailable(out, "lake did not report a completed build"), nil, nil
+		return unavailable("lake did not report a completed build"), nil
 	}
 	proofPath := filepath.Join(directory, proofs)
 	resolvedProof := resolved(proofPath)
@@ -83,19 +48,19 @@ func analyzeLeanBuild(out checker.Output, proofs, directory string) (Verdict, ma
 			path = filepath.Join(directory, path)
 		}
 		if path != proofPath && resolved(path) != resolvedProof {
-			return Unavailable(out, fmt.Sprintf("build error outside %s: %s:%s", proofs, issue[1], issue[2])), nil, nil
+			return unavailable(fmt.Sprintf("build error outside %s: %s:%s", proofs, issue[1], issue[2])), nil
 		}
 	}
 	source, err := manifest.ReadSource(proofPath)
 	if err != nil {
-		return Verdict{}, nil, err
+		return BuildResult{}, err
 	}
 	var declarations []struct {
 		line int
 		name string
 	}
 	lineNum := 0
-	for line := range strings.SplitSeq(string(source), "\n") {
+	for line := range manifest.Lines(string(source)) {
 		lineNum++
 		if name := manifest.LeanTheoremName(line); name != "" {
 			declarations = append(declarations, struct {
@@ -115,11 +80,21 @@ func analyzeLeanBuild(out checker.Output, proofs, directory string) (Verdict, ma
 			name = decl.name
 		}
 		if name == "" {
-			return Unavailable(out, fmt.Sprintf("build error before any theorem: %s:%s", proofs, issue[2])), nil, nil
+			return unavailable(fmt.Sprintf("build error before any theorem: %s:%s", proofs, issue[2])), nil
 		}
 		names[name] = true
 	}
-	return Verdict{}, names, nil
+	result := unavailable("build failed in " + strings.Join(slices.Sorted(maps.Keys(names)), ", "))
+	result.failing = names
+	return result, nil
+}
+
+// TheoremBuild uses the baseline unless a failed build names this theorem.
+func TheoremBuild(out checker.Output, result BuildResult, theorem string) Verdict {
+	if out.Code != 0 && result.failing[theorem[strings.LastIndexByte(theorem, '.')+1:]] {
+		return Verdict{Status: Fail, Detail: "lake build failed in " + theorem, Trace: out.Text, Counterexample: true}
+	}
+	return result.Verdict
 }
 
 func resolved(path string) string {
@@ -134,9 +109,10 @@ func Axioms(out checker.Output, theorem string) Verdict {
 		return Unavailable(out, "axioms script did not complete")
 	}
 	pattern := regexp.MustCompile(`(?m)^'` + regexp.QuoteMeta(theorem) + `' (?:depends on axioms: \[([^\]\n]*)\]|does not depend on any axioms)\.?$`)
-	matched := pattern.FindAllStringSubmatch(out.Text, -1)
+	text := manifest.NormalizeLines(out.Text)
+	matched := pattern.FindAllStringSubmatch(text, -1)
 	if len(matched) == 0 {
-		errors := slices.AppendSeq(axiomError.FindAllString(out.Text, -1), checker.Lines(out.Stderr))
+		errors := slices.AppendSeq(axiomError.FindAllString(text, -1), manifest.Lines(out.Stderr))
 		if out.Code != 0 || len(errors) > 0 {
 			for i, line := range errors {
 				errors[i] = strconv.Quote(line)
@@ -172,5 +148,3 @@ func Axioms(out checker.Output, theorem string) Verdict {
 	}
 	return Verdict{Status: Pass, Detail: theorem + " axioms: " + detail}
 }
-
-func sortedNames(set map[string]bool) []string { return slices.Sorted(maps.Keys(set)) }

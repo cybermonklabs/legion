@@ -33,7 +33,7 @@ type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
 }
-type Fault struct{ Patch string }
+type Fault struct{ Name, Patch, Violates string }
 type Input struct{ Path, Depth, Use string }
 
 type Depth struct {
@@ -63,7 +63,7 @@ func (m Manifest) Models() []Model {
 				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags")}
 			}),
 			Inputs: array(o, "inputs", func(t object) Input { return Input{t.text("path"), t.text("depth"), t.text("use")} }),
-			Faults: array(o, "faults", func(t object) Fault { return Fault{t.text("patch")} }),
+			Faults: array(o, "faults", func(f object) Fault { return Fault{f.text("name"), f.text("patch"), f.text("violates")} }),
 			Depths: map[string]Depth{"ci": runnerDepth(o.obj("depths").obj("ci")), "deep": runnerDepth(o.obj("depths").obj("deep"))},
 		}
 	})

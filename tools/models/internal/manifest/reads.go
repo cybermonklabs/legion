@@ -16,7 +16,7 @@ func patchPaths(path string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(data), "\n")
+	lines := slices.Collect(Lines(string(data)))
 	paths := make(map[string]bool)
 	for i := 0; i+2 < len(lines); i++ {
 		old, new := lines[i], lines[i+1]

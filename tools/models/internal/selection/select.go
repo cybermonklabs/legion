@@ -130,10 +130,17 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 		return candidates, nil
 	}
 	changed, err := ChangedPaths(ctx, root, *o.ChangedSince)
+	if ctx.Err() != nil {
+		return candidates, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
-	return Changed(ctx, root, candidates, changed, lister.List, stderr), nil
+	selected := Changed(ctx, candidates, changed, lister.List, stderr)
+	if ctx.Err() != nil {
+		return candidates, ctx.Err()
+	}
+	return selected, nil
 }
 
 func noteUnknown(w io.Writer, id string, err error) {

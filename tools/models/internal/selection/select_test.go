@@ -48,7 +48,7 @@ func TestRunSelectsTheTouchedModel(t *testing.T) {
 	}
 	for _, p := range []string{"models/example/Proofs.lean", "products/app/code/new.go", "faults/example.patch", "inputs/seeds/new", "products/app/checks/test.go", "products/app/go.mod", m.Lean.AxiomsScript, "products/app/library/dependency.go", "products/app/library/data.txt", "docs/model-notes.md", "models/example-other/file", "products/app/library/sub/file.go"} {
 		t.Run(p, func(t *testing.T) {
-			got := Changed(t.Context(), "", selected, []string{p}, fixturePackages, io.Discard)
+			got := Changed(t.Context(), selected, []string{p}, fixturePackages, io.Discard)
 			want := !slices.Contains([]string{"docs/model-notes.md", "models/example-other/file", "products/app/library/sub/file.go"}, p)
 			if want && (len(got) != 1 || got[0].ID != "airlock") || !want && len(got) != 0 {
 				t.Fatalf("selected: %+v", got)
@@ -63,7 +63,7 @@ func TestChangedEmbeddedFileSelectsModel(t *testing.T) {
 		path string
 		want int
 	}{{"products/app/library/templates/x.html", 1}, {"products/app/library/templates/y.html", 0}} {
-		if got := Changed(t.Context(), "", model, []string{tc.path}, fixturePackages, io.Discard); len(got) != tc.want {
+		if got := Changed(t.Context(), model, []string{tc.path}, fixturePackages, io.Discard); len(got) != tc.want {
 			t.Fatalf("%s selects %+v", tc.path, got)
 		}
 	}
@@ -74,7 +74,7 @@ func TestNoGoListOutsideTheModule(t *testing.T) {
 		t.Fatal("listed Go packages outside their module")
 		return nil, nil
 	}
-	if got := Changed(t.Context(), "", []Model{{Model: catalog()[0]}}, []string{"unknown.go"}, list, io.Discard); len(got) != 0 {
+	if got := Changed(t.Context(), []Model{{Model: catalog()[0]}}, []string{"unknown.go"}, list, io.Discard); len(got) != 0 {
 		t.Fatal(got)
 	}
 }
@@ -122,7 +122,7 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 		models = append(models, Model{Model: m})
 	}
 	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools/install.sh", ".github/workflows/ci.yaml", ".github/actions/install-elan/action.yml", ".github/actions/go-test-events-upload/action.yml", "tools/go.mod", "tools/go.sum"} {
-		if got := Changed(t.Context(), "", models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
+		if got := Changed(t.Context(), models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
 			t.Errorf("%s selected %+v", p, got)
 		}
 	}
@@ -131,11 +131,29 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 func TestUnknownGoReadsSelectTheModelAndSayWhy(t *testing.T) {
 	var stderr bytes.Buffer
 	models := []Model{{Model: catalog()[0]}}
-	got := Changed(t.Context(), "", models, []string{"packages/fixture/unknown.go"}, func(context.Context, manifest.GoTest) (map[string][]string, error) {
+	got := Changed(t.Context(), models, []string{"packages/fixture/unknown.go"}, func(context.Context, manifest.GoTest) (map[string][]string, error) {
 		return nil, errors.New("go list failed")
 	}, &stderr)
 	if !reflect.DeepEqual(got, models) || stderr.String() != "Selecting fixture: the Go packages its tests compile are unknown: go list failed\n" {
 		t.Fatalf("%v %s", got, &stderr)
+	}
+}
+
+func TestDefaultStagesForEachModelKind(t *testing.T) {
+	got, err := Select(t.Context(), "", catalog(), Options{All: true, Depth: "ci", Jobs: 1}, nil, io.Discard)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("selected %+v (%v)", got, err)
+	}
+	for i, want := range []struct {
+		id     string
+		stages []string
+	}{
+		{"fixture", []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}},
+		{"airlock", []string{"build", "axioms", "go-tests", "fuzz"}},
+	} {
+		if got[i].ID != want.id || !slices.Equal(got[i].Stages, want.stages) {
+			t.Errorf("%s selected stages %v; want %s %v", got[i].ID, got[i].Stages, want.id, want.stages)
+		}
 	}
 }
 

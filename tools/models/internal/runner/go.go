@@ -128,7 +128,7 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		if listing.Incomplete() || listing.Code != 0 {
 			return noresult(listing, "Go could not list selected tests")
 		}
-		for line := range checker.Lines(listing.Text) {
+		for line := range manifest.Lines(listing.Text) {
 			if manifest.IsIdent(line) {
 				expected = append(expected, line)
 			}

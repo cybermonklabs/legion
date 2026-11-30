@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -171,6 +174,83 @@ func TestRunRequiresModelsOrAll(t *testing.T) {
 func TestRunAllOnEmptyManifest(t *testing.T) {
 	root := runRepo(t, `{"schema":1,"models":[]}`)
 	command(t, root, []string{"run", "--all", "--depth", "ci"}, 0, "## Formal models\n\nNo models selected.\n", "")
+}
+
+func TestCancellationDuringManifestLoad(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
+	for _, name := range []string{"run", "validate", "list"} {
+		t.Run(name, func(t *testing.T) {
+			root := runRepo(t, catalog)
+			patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
+			if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			interruptGit(t, "apply")
+			args := []string{name}
+			if name == "run" {
+				assertInterruptedRun(t, root, append(args, "lock", "--depth", "ci"))
+				return
+			}
+			ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
+			defer stop()
+			var stdout, stderr bytes.Buffer
+			if code := executeContext(ctx, root, args, &stdout, &stderr); code != 1 || stdout.Len() != 0 || stderr.String() != "models: interrupted\n" {
+				t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestCancellationDuringChangedSince(t *testing.T) {
+	root := runRepo(t, lockCatalog)
+	interruptGit(t, "rev-parse")
+	assertInterruptedRun(t, root, []string{"run", "--all", "--depth", "ci", "--changed-since", "base"})
+}
+
+// The stand-in signals only after the expected Git call starts, then waits for cancellation.
+func interruptGit(t *testing.T, operation string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\n[ \"$1\" = " + operation + " ] || exit 9\nkill -USR1 \"$PPID\"\nexec /bin/sleep 30\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+}
+
+func assertInterruptedRun(t *testing.T, root string, args []string) {
+	t.Helper()
+	dir := t.TempDir()
+	reportPath, summaryPath := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "summary.md")
+	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
+	defer stop()
+	var stdout, stderr bytes.Buffer
+	code := executeContext(ctx, root, append(args, "--report", reportPath, "--summary", summaryPath), &stdout, &stderr)
+	const row = "NORESULT lock selection: interrupted"
+	if code != 1 || stderr.String() != "models: interrupted\n" || !strings.Contains(stdout.String(), row) {
+		t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
+	}
+	report, err := os.ReadFile(reportPath)
+	if err != nil || !bytes.Contains(report, []byte(row)) {
+		t.Fatalf("report = %s (%v)", report, err)
+	}
+	summary, err := os.ReadFile(summaryPath)
+	if err != nil || !bytes.Contains(summary, []byte("- `lock` (selection): **NORESULT** — interrupted")) || !bytes.HasSuffix(stdout.Bytes(), summary) {
+		t.Fatalf("summary = %s (%v)", summary, err)
+	}
+}
+
+func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, name := range []string{"run", "validate", "list", "tools"} {
+		var stdout, stderr bytes.Buffer
+		args := []string{name, "--unknown"}
+		code := executeContext(ctx, t.TempDir(), args, &stdout, &stderr)
+		if code != 1 || stdout.Len() != 0 || stderr.String() != "models: interrupted\n" {
+			t.Errorf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
+		}
+	}
 }
 
 func TestRunRejectsGroupWritableQuintTools(t *testing.T) {

@@ -20,6 +20,11 @@ func TestTypecheckRequiresStructuredResult(t *testing.T) {
 		{"missing", "", NoResult, 0},
 		{"types and effects", `{"stage":"typechecking","modules":[{}],"types":{}}`, Pass, 0},
 		{"errors", `{"errors":[{"message":"wrong type"}]}`, Fail, 1},
+		{"empty errors", `{"stage":"typechecking","errors":[],"modules":[{}],"types":null}`, Pass, 0},
+		{"missing types", `{"stage":"typechecking","modules":[{}]}`, NoResult, 0},
+		{"empty modules", `{"stage":"typechecking","modules":[],"types":{}}`, NoResult, 0},
+		{"non-list modules", `{"stage":"typechecking","modules":{"module":{}},"types":{}}`, NoResult, 0},
+		{"non-list errors", `{"stage":"typechecking","errors":true,"modules":[{}],"types":{}}`, NoResult, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.data != "" {
@@ -34,25 +39,9 @@ func TestTypecheckRequiresStructuredResult(t *testing.T) {
 	}
 }
 
-func TestTruthyJSON(t *testing.T) {
-	for _, tc := range []struct {
-		json string
-		want bool
-	}{
-		{"", false}, {"null", false}, {"false", false}, {"true", true},
-		{`""`, false}, {`"0"`, true}, {"0", false}, {"-0.0", false},
-		{"1e-999", false}, {"-1e999", true},
-		{"[ \r\n ]", false}, {"[null]", true}, {"{ }", false}, {`{"key":false}`, true},
-	} {
-		if got := truthyJSON(json.RawMessage(tc.json)); got != tc.want {
-			t.Errorf("truthyJSON(%q) = %t, want %t", tc.json, got, tc.want)
-		}
-	}
-}
-
 func TestQuintTestsRequireCompletionAndRefuseFetch(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
-		{"done\n", NoResult}, {"  1 passing (3ms)\n", Pass}, {"  1 failed\n", Fail},
+		{"done\n", NoResult}, {"  1 passing (3ms)\r\n", Pass}, {"header\r  1 failed\rfooter", Fail},
 		{"Fetching Rust evaluator\n  1 passing (3ms)\n", NoResult},
 	} {
 		if got := QuintTest(checker.Output{Text: tc.text}); got.Status != tc.want {
@@ -68,7 +57,7 @@ func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := checker.Output{Text: "error: Proofs.lean:4:2: unsolved goals\n", Code: 1}
+	out := checker.Output{Text: "header\rerror: Proofs.lean:4:2: unsolved goals\r\n", Code: 1}
 	baseline, err := LeanBuild(out, proofs, dir)
 	if err != nil || baseline.Status != NoResult || baseline.Detail != "build failed in second" {
 		t.Fatalf("baseline = %+v, %v", baseline, err)
@@ -78,26 +67,34 @@ func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, want string }{{"M.first", NoResult}, {"M.second", Fail}} {
-		if got, err := TheoremBuild(out, baseline, proofs, dir, tc.name); err != nil || got.Status != tc.want {
-			t.Fatalf("%s: %+v %v, want %s", tc.name, got, err, tc.want)
+		if got := TheoremBuild(out, baseline, tc.name); got.Status != tc.want {
+			t.Fatalf("%s: %+v, want %s", tc.name, got, tc.want)
 		}
 	}
 	out.Text += "error: Model.lean:4:2: type mismatch\n"
-	if got, err := TheoremBuild(out, Verdict{}, proofs, dir, "M.second"); err != nil || got.Status != NoResult || !strings.Contains(got.Detail, "outside Proofs.lean") {
-		t.Fatalf("%+v %v", got, err)
+	baseline, err = LeanBuild(out, proofs, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := TheoremBuild(out, baseline, "M.second"); got.Status != NoResult || !strings.Contains(got.Detail, "outside Proofs.lean") {
+		t.Fatalf("%+v", got)
 	}
 }
 
 func TestTheoremBuildKeepsMissingExecutableVerdict(t *testing.T) {
-	out := checker.Output{Text: "Build completed successfully.\n"}
-	baseline := Verdict{Status: NoResult, Detail: "lake build did not make an executable model"}
-	if got, err := TheoremBuild(out, baseline, "Proofs.lean", t.TempDir(), "M.T1"); err != nil || got != baseline {
-		t.Fatalf("got %+v, %v; want %+v", got, err, baseline)
+	out := checker.Output{Text: "Build completed successfully.\r\n"}
+	build, err := LeanBuild(out, "Proofs.lean", t.TempDir())
+	if err != nil || build.Status != Pass {
+		t.Fatalf("build = %+v, %v", build, err)
+	}
+	build.Verdict = Verdict{Status: NoResult, Detail: "lake build did not make an executable model"}
+	if got := TheoremBuild(out, build, "M.T1"); got != build.Verdict {
+		t.Fatalf("got %+v; want %+v", got, build.Verdict)
 	}
 }
 
 func TestAxiomsAreCheckedByTheorem(t *testing.T) {
-	out := checker.Output{Text: "'M.T1' depends on axioms: [propext, Classical.choice, Quot.sound]\n'M.T2' depends on axioms: [sorryAx]\n", Code: 1, Stderr: "axiom outside the three: sorryAx"}
+	out := checker.Output{Text: "'M.T1' depends on axioms: [propext, Classical.choice, Quot.sound]\r\n'M.T2' depends on axioms: [sorryAx]\r", Code: 1, Stderr: "axiom outside the three: sorryAx"}
 	for _, tc := range []struct{ theorem, want string }{{"M.T1", Pass}, {"M.T2", Fail}, {"M.missing", NoResult}} {
 		t.Run(tc.theorem, func(t *testing.T) {
 			if got := Axioms(out, tc.theorem); got.Status != tc.want {

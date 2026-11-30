@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 const installer = ".github/actions/install-model-tools/install.sh"
@@ -113,7 +113,7 @@ func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	}
 	values := make(map[string]string, len(required))
 	order := make([]string, 0, len(required))
-	for line := range checker.Lines(string(output)) {
+	for line := range manifest.Lines(string(output)) {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || value == "" || !slices.Contains(required, key) || values[key] != "" {
 			return nil, nil, fmt.Errorf("unexpected model tools installer output: %s", strconv.Quote(line))

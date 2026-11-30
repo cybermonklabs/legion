@@ -71,7 +71,7 @@ func TestReportFramesAndEnds(t *testing.T) {
 			if row.Verdict.Status != verdict.NoResult {
 				want = append(want, "output", strings.ToLower(row.Verdict.Status))
 			}
-			if !slices.Equal(actions(own), want) || own[1].OutputType != "frame" || own[1].Output != "=== RUN   "+row.Property+"\n" || own[2].Output != row.Line()+"\n" || strings.Contains(own[2].Output, "time=") {
+			if !slices.Equal(actions(own), want) || own[1].OutputType != "frame" || own[1].Output != "=== RUN   "+row.Property+"\n" || own[2].OutputType != "" || own[2].Output != row.Line()+"\n" || strings.Contains(own[2].Output, "time=") {
 				t.Fatalf("events: %+v", own)
 			}
 			if len(want) > 3 {

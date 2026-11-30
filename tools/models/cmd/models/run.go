@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -23,18 +25,7 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	var changed, seed string
 	var samples, steps int
 	cmd := &cobra.Command{Use: "run [model...]", Short: "Run the selected checks", RunE: func(cmd *cobra.Command, args []string) error {
-		if err := selection.CheckDepth(filters.Depth); err != nil {
-			return err
-		}
-		root, err := repoRoot(dir)
-		if err != nil {
-			return err
-		}
 		ctx := cmd.Context()
-		catalog, err := manifest.Load(ctx, root)
-		if err != nil {
-			return err
-		}
 		filters.Models = args
 		flags := cmd.Flags()
 		if flags.Changed("seed") {
@@ -49,13 +40,22 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 		if flags.Changed("changed-since") {
 			filters.ChangedSince = &changed
 		}
-		packages := &selection.Packages{Root: root, Run: checker.Capture}
-		selected, err := selection.Select(ctx, root, catalog.Models(), filters, packages, stderr)
-		if err != nil {
+		packages := &selection.Packages{Run: checker.Capture}
+		selected, err := selectRun(ctx, dir, filters, packages, stderr)
+		if ctx.Err() != nil {
+			if selected == nil && !filters.All {
+				// The requested names are known even if there is no validated catalog.
+				for _, id := range args {
+					if !slices.ContainsFunc(selected, func(m selection.Model) bool { return m.ID == id }) {
+						selected = append(selected, selection.Model{Model: manifest.Model{ID: id}})
+					}
+				}
+			}
+		} else if err != nil {
 			return err
 		}
 		options.Depth = filters.Depth
-		r := runner.Runner{Root: root, Stdout: stdout, Stderr: stderr, Packages: packages.List}
+		r := runner.Runner{Root: packages.Root, Stdout: stdout, Stderr: stderr, Packages: packages.List}
 		status, err := r.Run(ctx, selected, options)
 		if err != nil {
 			return err
@@ -78,4 +78,26 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&options.Report, "report", "", "write Go test JSON events to this file")
 	flags.StringVar(&options.Summary, "summary", "", "also write the Markdown summary to this file")
 	return cmd
+}
+
+func selectRun(ctx context.Context, dir string, filters selection.Options, packages *selection.Packages, stderr io.Writer) ([]selection.Model, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := selection.CheckDepth(filters.Depth); err != nil {
+		return nil, err
+	}
+	root, err := repoRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	packages.Root = root
+	catalog, err := manifest.Load(ctx, root)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return selection.Select(ctx, root, catalog.Models(), filters, packages, stderr)
 }

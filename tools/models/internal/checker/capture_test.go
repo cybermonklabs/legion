@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,14 +39,6 @@ func TestCaptureStderrAndUTF8(t *testing.T) {
 				t.Fatalf("capture: %+v", out)
 			}
 		})
-	}
-}
-
-func TestLinesNormalizesLineEndings(t *testing.T) {
-	got := slices.Collect(Lines("first\r\nsecond\r\n\rthird\nlast\n"))
-	want := []string{"first", "second", "", "third", "last"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("lines = %q, want %q", got, want)
 	}
 }
 

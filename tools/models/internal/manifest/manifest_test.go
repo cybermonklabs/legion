@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -299,6 +300,14 @@ func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
 	f.addLean()
 	f.write(fixtureDir+"/Proofs.lean", "-- note\rtheorem verified : True := by trivial\r\n")
 	f.valid(2)
+}
+
+func TestLinesNormalizesLineEndings(t *testing.T) {
+	got := slices.Collect(Lines("first\r\nsecond\r\n\rthird\nlast\n"))
+	want := []string{"first", "second", "", "third", "last"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
 }
 
 func TestLeanProofsWithInvalidUTF8NameField(t *testing.T) {

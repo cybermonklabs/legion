@@ -2,11 +2,13 @@ package verdict
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 type goEvent struct{ Action, Package, Test, Output, OutputType string }
@@ -21,7 +23,7 @@ func Go(out checker.Output, expected []string, importPath string, fuzz, keepEven
 	var raw []string
 	var events []goEvent
 	malformed := false
-	for line := range checker.Lines(out.Text) {
+	for line := range manifest.Lines(out.Text) {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal([]byte(line), &fields) != nil {
 			malformed = true
@@ -107,7 +109,7 @@ func goVerdict(out checker.Output, expected []string, events []goEvent, malforme
 			if child && event.Action == "fail" && slices.Contains(failed, parent) {
 				children[event.Test] = true
 			}
-			if fuzz && slices.Contains(failed, event.Test) && fuzzPanic.MatchString(event.Output) {
+			if fuzz && slices.Contains(failed, event.Test) && fuzzPanic.MatchString(manifest.NormalizeLines(event.Output)) {
 				targetPanic = true
 			}
 		}
@@ -117,7 +119,7 @@ func goVerdict(out checker.Output, expected []string, events []goEvent, malforme
 			return Verdict{Status: NoResult, Detail: "the comparison did not complete cleanly", Trace: text}
 		}
 		if len(children) != 0 {
-			failed = sortedNames(children)
+			failed = slices.Sorted(maps.Keys(children))
 		}
 		return Verdict{Status: Fail, Detail: "Go tests failed: " + strings.Join(failed, ", "), Trace: text, Counterexample: true}
 	case len(failed) == 0 && packageEnd == "pass":
@@ -134,7 +136,7 @@ func goVerdict(out checker.Output, expected []string, events []goEvent, malforme
 }
 
 func hasFrame(text, prefix string) bool {
-	for line := range checker.Lines(text) {
+	for line := range manifest.Lines(text) {
 		if strings.HasPrefix(line, prefix) {
 			return true
 		}

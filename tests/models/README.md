@@ -113,7 +113,8 @@ Without `--stage`, `run` selects every stage of each selected model.
 | Lean | `fuzz` | Properties whose Go tests name a fuzz target, for the chosen depth's `fuzz` duration. |
 
 The Go command does not yet execute Quint's `simulate` and `exhaustive` stages or the planted faults.
-Available search stages that are selected but cannot run are `NOTRUN`.
+Selected search stages that are available at the chosen depth and selected planted faults are `NOTRUN`.
+A planted fault is selected only if its property and a stage that checks the fault are selected.
 Quint `typecheck` and `test` give results for the model, not for individual properties.
 Quint `test` uses the depth's simulation sample count, or 10,000 if the depth lacks a `simulate` entry.
 At `ci` it uses the simulation seed, or `0x51a7` if the depth lacks a `simulate` entry.
@@ -156,6 +157,8 @@ It lists `FAIL`, `NORESULT` and `NOTRUN` rows and properties not decided by this
 A selected deciding stage that produces no result records `NORESULT`.
 If no selected check ran for a model, the model also records `NORESULT`.
 On interruption, each model that did not start gets a `NORESULT` row with detail `interrupted`.
+An interrupted command exits `1` and prints `models: interrupted`.
+An interrupted run still writes its report and summary.
 The binary exits `1` for `FAIL` or `NORESULT`, `2` for incorrect usage, and `3` for `NOTRUN` if no check failed.
 Otherwise it exits `0`.
 
@@ -177,6 +180,8 @@ Lean and Go checks also copy the model's `code` paths.
 The axioms check uses the build's tree and copies the declared script.
 Go checks copy the module pins, package and same-module dependency files, embeds, test data and selected Go inputs.
 Go checks of a Quint model also copy the tool pins for the replay harness.
+The runner refuses to copy a symlink that leaves the repository, a non-regular file, or a directory cycle.
+If the runner refuses a copy, the check gives `NORESULT`.
 The runner removes its scratch trees after the checks.
 
 ### Tools

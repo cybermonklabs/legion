@@ -39,6 +39,9 @@ func executeContext(ctx context.Context, dir string, args []string, stdout, stde
 	var selectionErr *selection.Error
 	var runStatus runExit
 	switch {
+	case ctx.Err() != nil:
+		fmt.Fprintln(stderr, "models: interrupted")
+		return 1
 	case err == nil:
 		return 0
 	case errors.As(err, &manifestErr), errors.As(err, &selectionErr):
@@ -81,6 +84,9 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 	var asJSON, java bool
 	command := func(name, description string, run func(*cobra.Command, string) error) *cobra.Command {
 		return &cobra.Command{Use: name, Short: description, Args: root.Args, RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			repo, err := repoRoot(dir)
 			if err != nil {
 				return err
@@ -89,7 +95,11 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		}}
 	}
 	validate := command("validate", "Validate the model manifest", func(cmd *cobra.Command, repo string) error {
-		m, err := manifest.Load(cmd.Context(), repo)
+		ctx := cmd.Context()
+		m, err := manifest.Load(ctx, repo)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return err
 		}
@@ -97,7 +107,11 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		return err
 	})
 	list := command("list", "List models and their settings", func(cmd *cobra.Command, repo string) error {
-		m, err := manifest.Load(cmd.Context(), repo)
+		ctx := cmd.Context()
+		m, err := manifest.Load(ctx, repo)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -45,7 +46,8 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 		r.InstallLake = r.installLake
 	}
 	s := session{Runner: r, options: options, results: report.Run{Models: models}}
-	if len(models) != 0 {
+	var toolsErr error
+	if ctx.Err() == nil && len(models) != 0 {
 		work, err := os.MkdirTemp("", "legion-models-")
 		if err != nil {
 			return 1, err
@@ -54,7 +56,6 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 		s.work = work
 		s.env = checker.Environment()
 		s.env["NO_COLOR"], s.env["FORCE_COLOR"] = "1", "0"
-		var toolsErr error
 		if slices.ContainsFunc(models, func(m selection.Model) bool { return m.Kind == "quint" }) {
 			var settings map[string]string
 			settings, toolsErr = s.Tools(ctx, s.Root, false, s.Stderr)
@@ -63,23 +64,26 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 				s.env.PrependPath(filepath.Dir(s.env["QUINT"]))
 			}
 		}
-		for i, model := range models {
-			if ctx.Err() != nil {
-				for _, skipped := range models[i:] {
-					s.record(report.Row{Model: skipped.ID, Stage: "selection", Verdict: noResult("interrupted"), Backend: report.Pipeline})
-				}
-				break
+	}
+	for i, model := range models {
+		if ctx.Err() != nil {
+			for _, skipped := range models[i:] {
+				s.record(report.Row{Model: skipped.ID, Stage: "selection", Verdict: noResult("interrupted"), Backend: report.Pipeline})
 			}
-			s.model(ctx, model, toolsErr)
+			break
 		}
+		s.model(ctx, model, toolsErr)
 	}
+	s.results.Interrupted = ctx.Err() != nil
+	var reportErr error
 	if options.Report != "" {
-		if err := s.results.Write(options.Report); err != nil {
-			return 1, err
-		}
+		reportErr = s.results.Write(options.Report)
 	}
-	if err := s.results.WriteSummary(r.Stdout, options.Summary); err != nil {
+	if err := errors.Join(reportErr, s.results.WriteSummary(r.Stdout, options.Summary)); err != nil {
 		return 1, err
+	}
+	if s.results.Interrupted {
+		return 1, nil
 	}
 	return s.results.ExitCode(), nil
 }
@@ -103,7 +107,15 @@ func noResult(detail string) verdict.Verdict {
 func (s *session) model(ctx context.Context, model selection.Model, toolsErr error) {
 	start := len(s.results.Rows)
 	m, stages := model.Model, model.Stages
-	depth := m.Depths[s.options.Depth]
+	profile := s.options.Depth
+	if profile == "sim" {
+		profile = "ci"
+	}
+	depth, ok := m.Depths[profile]
+	if !ok {
+		s.record(report.Row{Model: m.ID, Stage: "selection", Verdict: noResult("model has no depth " + profile), Backend: report.Pipeline})
+		return
+	}
 	goSelected := slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest != "" })
 	goTests := goSelected && slices.Contains(stages, "go-tests")
 	fuzz := ""
@@ -119,6 +131,9 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 		s.record(report.Row{Model: m.ID, Stage: "selection", Verdict: noResult("no selected check ran at this depth"), Backend: report.Pipeline})
 	}
 	s.recordMissing(model, start, fuzz)
+	if ctx.Err() == nil {
+		s.recordFaults(model, depth)
+	}
 }
 
 func (s *session) runChecks(ctx context.Context, model selection.Model, depth manifest.Depth, goTests bool, fuzz string) error {
@@ -131,8 +146,7 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 		// Search stages are recorded as NOTRUN, so they never count as a proof.
 		for _, prop := range m.Properties {
 			for _, stage := range report.DecidingStages(prop) {
-				present := stage == "simulate" && (depth.Simulate != nil || s.options.Depth == "sim") || stage == "exhaustive" && depth.Exhaustive != nil
-				if present && slices.Contains(stages, stage) {
+				if searchAtDepth(stage, s.options.Depth, depth) && slices.Contains(stages, stage) {
 					s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: stage, Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "search stage is not available"}, Backend: report.Pipeline})
 				}
 			}
@@ -164,6 +178,41 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 		}
 	}
 	return nil
+}
+
+func searchAtDepth(stage, profile string, depth manifest.Depth) bool {
+	return stage == "simulate" && (depth.Simulate != nil || profile == "sim") ||
+		stage == "exhaustive" && depth.Exhaustive != nil && profile != "sim"
+}
+
+func (s *session) recordFaults(model selection.Model, depth manifest.Depth) {
+	for _, fault := range model.Faults {
+		i := slices.IndexFunc(model.Properties, func(p manifest.Property) bool { return p.Name == fault.Violates })
+		if i < 0 {
+			continue
+		}
+		prop := model.Properties[i]
+		selected := func(stage string) bool { return slices.Contains(model.Stages, stage) }
+		var stage string
+		switch {
+		case prop.GoTest != "":
+			if selected("go-tests") {
+				stage = "go-tests"
+			}
+		case prop.Theorem != "":
+			if selected("axioms") {
+				stage = "axioms"
+			}
+		case selected("exhaustive") && searchAtDepth("exhaustive", s.options.Depth, depth):
+			stage = "exhaustive"
+		case !prop.Temporal && prop.Kind != "witness" && selected("simulate") && searchAtDepth("simulate", s.options.Depth, depth):
+			stage = "simulate"
+		}
+		if stage != "" {
+			s.record(report.Row{Model: model.ID, Property: prop.Name, Stage: stage, Fault: fault.Name,
+				Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "planted faults run in the next pull request"}, Backend: report.Pipeline})
+		}
+	}
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz string) {
@@ -254,15 +303,12 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 			if prop.Theorem == "" {
 				continue
 			}
-			v, err := verdict.TheoremBuild(out, baseline, m.Lean.Proofs, dir, prop.Theorem)
-			if err != nil {
-				return "", err
-			}
+			v := verdict.TheoremBuild(out, baseline, prop.Theorem)
 			s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: "build", Verdict: v, Backend: backend, Elapsed: out.Elapsed})
 			recorded = true
 		}
 		if !recorded {
-			s.record(report.Row{Model: m.ID, Stage: "build", Verdict: baseline, Backend: backend, Elapsed: out.Elapsed})
+			s.record(report.Row{Model: m.ID, Stage: "build", Verdict: baseline.Verdict, Backend: backend, Elapsed: out.Elapsed})
 		}
 	}
 	if axioms {

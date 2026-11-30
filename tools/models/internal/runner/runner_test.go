@@ -116,6 +116,51 @@ func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 	}
 }
 
+func TestGoInputsRequireTheSelectedDepth(t *testing.T) {
+	s, m, _ := fixture(t)
+	delete(m.Depths, "ci")
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		t.Fatalf("ran %v without the selected depth", c.Args)
+		return checker.Output{}
+	}
+	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	rows := s.results.Rows
+	if len(rows) != 1 || rows[0].Model != m.ID || rows[0].Property != "" || rows[0].Stage != "selection" ||
+		rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "model has no depth ci" || s.results.ExitCode() != 1 {
+		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
+	}
+}
+
+func TestSelectedPlantedFaultsAreNotRun(t *testing.T) {
+	s, m, stdout := fixture(t)
+	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}}
+	m.GoTests[0].Run = "^TestComparison$"
+	m.Faults = []manifest.Fault{
+		{Name: "break-agreement", Violates: "agrees"},
+		{Name: "break-mutex", Violates: "mutex"},
+		{Name: "break-filtered-property", Violates: "filtered"},
+	}
+	m.Properties = append(m.Properties, manifest.Property{Name: "mutex", Kind: "hold"})
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if c.Args[1] == "list" {
+			return checker.Output{Text: goPackage + "\n"}
+		}
+		return checker.Output{Text: goEvents("TestComparison", "pass")}
+	}
+	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
+	s.results.Models = []selection.Model{model}
+	s.model(t.Context(), model, nil)
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
+		rows[1].Verdict.Status != verdict.NotRun || s.results.ExitCode() != 3 {
+		t.Fatalf("rows=%+v, status=%d", rows, s.results.ExitCode())
+	}
+	const line = "NOTRUN fixture agrees go-tests fault break-agreement: planted faults run in the next pull request"
+	if !strings.Contains(stdout.String(), line) || !strings.Contains(s.results.Summary(), "go-tests fault break-agreement") {
+		t.Fatalf("stdout:\n%s\nsummary:\n%s", stdout, s.results.Summary())
+	}
+}
+
 func TestGoTagsReachListingAndTest(t *testing.T) {
 	s, m, stdout := fixture(t)
 	s.options.Report = filepath.Join(s.Root, "report.jsonl")
@@ -159,7 +204,7 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 	packages := &selection.Packages{Root: s.Root, Run: s.Capture}
 	s.Packages = packages.List
 	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
-	if got := selection.Changed(t.Context(), s.Root, []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
+	if got := selection.Changed(t.Context(), []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
 		t.Fatal(got)
 	}
 	s.model(t.Context(), model, nil)

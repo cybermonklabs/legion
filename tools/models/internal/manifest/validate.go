@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,23 +202,32 @@ func ReadSource(path string) ([]byte, error) {
 			i += n
 		}
 	}
-	start := bytes.IndexByte(data, '\r')
-	if start < 0 {
-		return data, nil
+	if bytes.IndexByte(data, '\r') >= 0 {
+		data = []byte(NormalizeLines(string(data)))
 	}
-	out := data[:start]
-	for i, b := range data[start:] {
-		if b == '\r' {
-			// Drop CR before LF; replace a lone CR with LF.
-			next := start + i + 1
-			if next < len(data) && data[next] == '\n' {
-				continue
+	return data, nil
+}
+
+var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+// NormalizeLines treats CRLF and lone CR as LF.
+func NormalizeLines(text string) string {
+	if strings.ContainsRune(text, '\r') {
+		return lineEndings.Replace(text)
+	}
+	return text
+}
+
+// Lines reads LF, CRLF and CR lines without their terminators.
+func Lines(text string) iter.Seq[string] {
+	text = NormalizeLines(text)
+	return func(yield func(string) bool) {
+		for line := range strings.Lines(text) {
+			if !yield(strings.TrimSuffix(line, "\n")) {
+				return
 			}
-			b = '\n'
 		}
-		out = append(out, b)
 	}
-	return out, nil
 }
 
 func product(path string) string {

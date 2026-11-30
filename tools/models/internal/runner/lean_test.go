@@ -28,6 +28,7 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	}
 	m := selection.Model{Model: manifest.Model{ID: "airlock", Kind: "lean", Dir: "lean", Lean: manifest.Lean{Exe: "airlock-model", Proofs: "Proofs.lean", AxiomsScript: "scripts/axioms.sh", ExeEnv: "MODEL_EXE"},
 		Properties: []manifest.Property{{Name: "T1", Theorem: "Airlock.T1"}, {Name: "T2", Theorem: "Airlock.T2"}},
+		Depths:     map[string]manifest.Depth{"ci": {}},
 	}}
 	r.Capture = func(_ context.Context, c checker.Command) checker.Output { return lakeOutput(t, c) }
 	return r, m, &stdout
@@ -134,7 +135,9 @@ func TestLeanOnlyDoesNotInstallQuint(t *testing.T) {
 func TestFailedQuintInstallDoesNotStopLean(t *testing.T) {
 	r, m, stdout := leanFixture(t)
 	m.Stages = []string{"build", "axioms", "go-tests"}
-	q := selection.Model{Model: manifest.Model{ID: "fixture", Kind: "quint", Properties: []manifest.Property{{Name: "lockAgrees", GoTest: "replay"}}}, Stages: []string{"go-tests"}}
+	q := selection.Model{Model: manifest.Model{ID: "fixture", Kind: "quint", Properties: []manifest.Property{{Name: "lockAgrees", GoTest: "replay"}},
+		Depths: map[string]manifest.Depth{"ci": {Simulate: &manifest.Search{}}},
+	}, Stages: []string{"go-tests"}}
 	installs := 0
 	r.Tools = func(_ context.Context, root string, java bool, _ io.Writer) (map[string]string, error) {
 		installs++

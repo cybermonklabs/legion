@@ -40,7 +40,7 @@ func ChangedPaths(ctx context.Context, root, rev string) ([]string, error) {
 
 type ListPackages func(context.Context, manifest.GoTest) (map[string][]string, error)
 
-func Changed(ctx context.Context, root string, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
+func Changed(ctx context.Context, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -53,6 +53,9 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 	}
 	var selected []Model
 	for _, model := range models {
+		if ctx.Err() != nil {
+			break
+		}
 		keys := append([]string{model.Dir}, model.Code...)
 		for _, f := range model.Faults {
 			keys = append(keys, f.Patch)
@@ -75,6 +78,9 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					return false
 				}
 				packages, err := list(ctx, test)
+				if ctx.Err() != nil {
+					return false
+				}
 				if err != nil {
 					noteUnknown(stderr, model.ID, err)
 					return true
@@ -150,7 +156,7 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 		return nil, fmt.Errorf("go list exited %d", out.Code)
 	}
 	packages := map[string][]string{}
-	for line := range checker.Lines(out.Text) {
+	for line := range manifest.Lines(out.Text) {
 		if line == "" {
 			continue
 		}
