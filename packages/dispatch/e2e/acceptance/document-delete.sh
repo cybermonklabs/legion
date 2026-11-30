@@ -30,16 +30,17 @@
 # server's own database, which with-harness.sh exports too, on a loopback address: the run writes
 # it directly for what no route writes, a project made private (other-project) and an ask left
 # withdrawn as an earlier build's close would leave it (repair, repair-control), and reads there
-# the versions a document stores and the database's clock), and DOCUMENT_DELETE_CLI_ENTRY (the
-# `dispatch` entry the rows run, by default this checkout's packages/envoy-client/bin/dispatch.ts;
-# a base run names the base's). The bearer is e2e-token, the shared token the harness pins, which
-# acts for nobody and proves no session. DISPATCH_URL, DISPATCH_TOKEN and DISPATCH_TOKEN_FILE are
-# not read: a shell that runs this beside its own Dispatch credential, an agent's pod among them,
-# would otherwise send every write of the run to that Dispatch under that credential. The server
+# the versions a document stores, the settlements each document owes and the database's clock),
+# and DOCUMENT_DELETE_CLI_ENTRY (the `dispatch` entry the rows run, by default this checkout's
+# packages/envoy-client/bin/dispatch.ts; a base run names the base's). The bearer is e2e-token, the
+# shared token the harness pins, which acts for nobody and proves no session. DISPATCH_URL,
+# DISPATCH_TOKEN and DISPATCH_TOKEN_FILE are not read: a shell that runs this beside its own
+# Dispatch credential, an agent's pod among them, would otherwise send every write of the run to
+# that Dispatch under that credential. The server
 # must serve the dev sign-in (the person alice reviews, answers, mints a read-only token and
 # deletes with her cookie), the harness's fake broker (a session the broker proves, through
-# broker-session.ts), its test hooks (POST /api/v1/artifacts/_test/quiesce and POST
-# /api/v1/issues/{key}/_test/ask-repair), and, for the meaning rows, an embedder:
+# broker-session.ts), its test hook POST /api/v1/issues/{key}/_test/ask-repair, and, for the
+# meaning rows, an embedder:
 # DISPATCH_E2E_EMBEDDER=1 starts the dev embedder (e2e/run-server.sh), and a server with none fails
 # those rows rather than skipping them. DOCUMENT_DELETE_ROWS, optional, names the rows of the
 # section to run, space-separated, by the names the `rows` lists at the end of this file give them;
@@ -320,11 +321,24 @@ wait_until() {
   pass "$row" "$what"
 }
 
-# quiesce: the test hook that closes every live document and finishes the settlements in flight,
-# so the settlements a write marked owed have run.
-quiesce() {
-  send POST "/api/v1/artifacts/_test/quiesce" '{}'
-  want_status 200 "$row" "POST /api/v1/artifacts/_test/quiesce"
+# settled DOCUMENT…: waits until each live DOCUMENT owes no settlement, read from
+# doc_settlements_pending as the api package's own tests read it (awaitSettled), so a check after it
+# reads what the settlements a write marked owed wrote. It never names a deleted document: a
+# settlement of a deleted document ends without a word and keeps its pending row for the restore.
+# The test hook POST /api/v1/artifacts/_test/quiesce is no such wait: it stops every settlement that
+# is armed and has not started, so the settlement a write just owed never runs.
+settled() {
+  local ids
+  ids="$(printf "'%s'," "$@")"
+  ids="${ids%,}"
+  local deadline=$((SECONDS + 60))
+  while :; do
+    query "$row" "read the settlements $* owe" \
+      "select count(*) from doc_settlements_pending where artifact_id in ($ids)"
+    [[ "$answer" == 0 ]] && return 0
+    ((SECONDS < deadline)) || fail "$row" "the settlements of $* run" "$answer still pending after 60 s"
+    sleep 0.5
+  done
 }
 
 # clock: sets $cut to the database's clock, the time a read at a past time names.
@@ -1783,13 +1797,13 @@ row_copy_open() {
   pass "$row" "no ask indexes the copy's block before the delete"
   checks
   delete_doc v1 agent "$design" design.md
-  quiesce
+  settled "$notes"
   withdrawn "$source" "design.md's ask"
   own=""
   wait_until "the copy's block indexes an open ask of its own, not the withdrawn one" 60 own_ask "$notes" shared_q "$source"
   local copy_own="$own"
   restore_doc v1 agent "$design" design.md
-  quiesce
+  settled "$design" "$notes"
   ask_reads "$source" '["open",null]' "the restore opens design.md's ask"
   ask_reads "$copy_own" '["open",null]' "the copy keeps its own ask, open"
   indexed "issue:$key" "$notes" shared_q || fail "$row" "the copy's own ask still indexes its block" "$(body)"
@@ -1811,11 +1825,10 @@ row_copy_held() {
   wait_until "design.md's block is a copy of source.md's ask" 60 text_holds "issue:$key" "$design_slug" "copied_from=\"$source\""
   checks
   delete_doc v1 agent "$design" design.md
-  quiesce
   ask_reads "$source" '["open",null]' "source.md's ask stays open"
   answer "$source" Files
   restore_doc v1 agent "$design" design.md
-  quiesce
+  settled "$design" "$source_doc"
   # The copy settles again once its source is answered and once the restore settles it, each a
   # moment after the write that owes it.
   wait_until "the restored copy shows source.md's ask as it now stands, answered" 60 text_holds "issue:$key" \
@@ -1844,7 +1857,7 @@ row_copy_answered() {
     '{ops: [{op: "insert", after: "end", markdown: "A line that settles the copy."}], actor: $w}')"
   want_status 200 "$row" "an edit of notes.md, which settles the copy"
   pass "$row" "edited notes.md, which settles the copy"
-  quiesce
+  settled "$notes"
   ask_reads "$source" '["answered",null]' "design.md's answered ask stays answered"
   text_holds "issue:$key" "$notes_slug" "copied_from=\"$source\"[^}]*state=\"answered\"|state=\"answered\"[^}]*copied_from=\"$source\"" ||
     fail "$row" "the copy still shows the answer" "$(body)"
@@ -1868,7 +1881,7 @@ row_answer_refused() {
   ask_of "issue:$key" "$doc_id" dropped_q
   local dropped="$ask"
   answer "$kept" Postgres
-  quiesce
+  settled "$doc_id"
   get "/api/v1/artifacts/$doc_id"
   want_status 200 "$row" "count design.md's versions"
   local versions
@@ -1894,7 +1907,7 @@ row_answer_refused() {
   expect "$row" "the answered ask keeps its answer" '["answered",["Postgres"]]' '[.ask.state, .ask.answer.selected]'
   withdrawn "$dropped" "the withdrawn ask"
   restore_doc v1 agent "$doc_id" design.md
-  quiesce
+  settled "$doc_id"
   get "/api/v1/artifacts/$doc_id"
   expect "$row" "after the restore design.md holds the $versions version(s) it held before the delete" \
     "$versions" '.versions | length'
