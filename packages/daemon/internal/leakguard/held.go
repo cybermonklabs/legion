@@ -2,6 +2,7 @@ package leakguard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -14,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// heldReadBound limits ls-remote because the hook's context has no deadline. In #3946, seven
-// reads of Legion's 5,749 branches and tags from an issue pod took 0.58–0.67 s (median 0.63 s).
+// heldReadBound limits ls-remote because the hook's context has no deadline. Seven reads of
+// cybermonklabs/legion's 5,749 branches and tags from an issue pod took 0.58–0.67 s (median 0.63 s).
 var heldReadBound = 2 * time.Minute
 
 func init() {
@@ -34,11 +35,18 @@ var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/de
 // / with no git configuration but its own command line (heldReadInherits, readsNoConfigFile,
 // heldReadCredential): git hands the hook a URL dir's configuration has rewritten once, and a read
 // under that configuration can rewrite it again to another repository. A relative local path is
-// read against dir (againstDir), as git read it for the push. A read that cannot run, fails or
-// outlasts heldReadBound is an error naming url without its credential, never a destination read
-// as holding nothing. A line whose first field is no object id (isObjectID) holds nothing, and so
-// does a sha that one cat-file --batch-check in dir, fetching nothing, answers as no commit dir has.
+// read against dir (againstDir), as git read it for the push. An empty url names no destination,
+// and a read that cannot run, fails or outlasts heldReadBound is an error naming url without its
+// credential, never a destination read as holding nothing. A line whose first field is no object
+// id (isObjectID) holds nothing. One cat-file --batch-check in dir, fetching nothing, is handed
+// each remaining sha as "<sha> <sha>" and prints the object it resolves to, then the asked sha;
+// a sha holds only where git resolved it to itself as a commit. A sha dir lacks prints
+// "<sha> missing", and a full-length id of the other hash, which git reads as a ref name,
+// resolves to another id, so neither holds.
 func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, err error) {
+	if url == "" {
+		return "", errors.New("the hook was handed no URL, so there is no destination to read")
+	}
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
 	var stderr strings.Builder
@@ -64,20 +72,22 @@ func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, er
 		}
 		seen[sha] = true
 		shas.WriteString(sha)
+		shas.WriteByte(' ')
+		shas.WriteString(sha)
 		shas.WriteByte('\n')
 	}
 	if shas.Len() == 0 {
 		return "", nil
 	}
-	types, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check")
+	types, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
 	if err != nil {
 		return "", err
 	}
 	var exclusions strings.Builder
-	// Git prints "<oid> <type> <size>", or "<input> missing".
+	// Git prints "<objectname> <objecttype> <rest>", or "<sha> missing".
 	for line := range strings.Lines(types) {
-		sha, rest, _ := strings.Cut(line, " ")
-		if kind, _, ok := strings.Cut(rest, " "); ok && kind == "commit" {
+		sha, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if kind, asked, _ := strings.Cut(rest, " "); kind == "commit" && asked == sha {
 			exclusions.WriteByte('^')
 			exclusions.WriteString(sha)
 			exclusions.WriteByte('\n')
@@ -105,8 +115,9 @@ var heldReadCredential = func() []string {
 	return args
 }()
 
-// againstDir resolves a relative local path from dir. Git treats a colon before any slash as
-// scp syntax. Joining without cleaning preserves how Git resolves .. after a symbolic link.
+// againstDir resolves a relative local path from dir; advertised refuses an empty URL before it
+// gets here. Git treats a colon before any slash as scp syntax. Joining without cleaning preserves
+// how Git resolves .. after a symbolic link.
 func againstDir(dir, url string) string {
 	if strings.Contains(url, "://") || filepath.IsAbs(url) {
 		return url
@@ -119,8 +130,10 @@ func againstDir(dir, url string) string {
 	return dir + string(filepath.Separator) + url
 }
 
-// isObjectID accepts a full SHA-1 or SHA-256 as Git prints it. This prevents cat-file from
-// interpreting the destination's output as a local revision name or expression.
+// isObjectID accepts 40 or 64 lower-case hex digits, a full SHA-1 or SHA-256 as Git prints it, so
+// cat-file never reads the destination's output as a revision name, a revision expression, an
+// abbreviated sha or a sha in capitals. It cannot tell the two hashes apart: advertised's echo
+// comparison keeps out a full-length id of the other hash, which git would read as a ref name.
 func isObjectID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

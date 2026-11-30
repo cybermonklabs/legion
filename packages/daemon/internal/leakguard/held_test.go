@@ -163,19 +163,27 @@ func TestOnlyWhatTheDestinationAdvertisesHoldsACommit(t *testing.T) {
 // again during a read in the clone. The decoy holds the refused commit, but the destination does
 // not, even when the hook inherits GIT_DIR from a push made with git --git-dir, as jj makes one.
 // A relative path is resolved from the clone, where it reaches the destination that holds the
-// commit. A URL that only the clone's insteadOf can reach fails rather than counting as empty.
+// commit. A URL that only the clone's insteadOf can reach fails rather than counting as empty, and
+// an empty URL fails rather than reading the clone's own refs.
 func TestTheReadOfWhatTheDestinationHoldsIsMadeOutsideTheClone(t *testing.T) {
 	for _, tc := range []struct {
-		name                          string
-		gitDir, relative, unreachable bool
+		name                                 string
+		gitDir, relative, unreachable, empty bool
 	}{
 		{name: "a push URL the clone's pushInsteadOf names and its insteadOf rewrites"},
 		{name: "the same push made with git --git-dir, as jj makes one", gitDir: true},
 		{name: "a URL that is a relative local path", relative: true},
 		{name: "a destination the clone's own insteadOf alone reaches", unreachable: true},
+		{name: "an empty URL", empty: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := aPushOf(t, map[string]string{"notes.md": heldLine}).req
+			if tc.empty {
+				req.URL = ""
+				guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+				wantSetupFailure(t, guard.Push(bound(t), req), req.Remote, "the hook was handed no URL, so there is no destination to read")
+				return
+			}
 			fixture := fixturegit.Isolated(t, t.TempDir())
 			repo, head := req.Dir, req.Updates[0].LocalSHA
 			destination := filepath.Join(filepath.Dir(repo), "destination.git")
@@ -394,28 +402,32 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	wantNoHeldCredential(t, failed)
 }
 
-// A line whose first field is not an object ID as Git prints one (40 or 64 lower-case hex
-// digits) holds nothing. In the clone, cat-file can resolve a revision name, a revision
-// expression, an abbreviated SHA or an upper-case SHA to the pushed commit. The stand-in
-// advertises each in turn, but the commit must still be read and refused.
-// A full SHA-256 ID counts as held, so the same push passes.
+// A line whose first field is no object ID of the clone's own hash (40 or 64 lower-case hex
+// digits that cat-file resolves to themselves) holds nothing. In the clone, cat-file can resolve
+// a revision name, a revision expression, an abbreviated SHA, an upper-case SHA or a branch named
+// like a full-length ID of the other hash to the pushed commit. The stand-in advertises each in
+// turn, but the commit must still be read and refused. The head's full SHA-256 ID counts as held,
+// so the same push passes.
 func TestALineOfTheDestinationsRefsWhoseFieldIsNoObjectIDHoldsNothing(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		field  func(string) string
-		sha256 bool
+		name           string
+		field          func(string) string
+		sha256, branch bool
 	}{
 		{name: "a revision name", field: func(string) string { return "HEAD" }},
 		{name: "a revision expression", field: func(string) string { return "main~0" }},
 		{name: "an abbreviated sha", field: func(head string) string { return head[:12] }},
 		{name: "an upper-case sha", field: strings.ToUpper},
+		{name: "a 64-digit field that a local branch of a SHA-1 clone is named", field: func(string) string { return strings.Repeat("ab", 32) }, branch: true},
+		{name: "a 40-digit field that a local branch of a SHA-256 clone is named", field: func(string) string { return strings.Repeat("cd", 20) }, sha256: true, branch: true},
 		{name: "a full SHA-256 ID", field: func(head string) string { return head }, sha256: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var fixture fixturegit.Runner
 			var req PushRequest
 			if tc.sha256 {
 				repo := t.TempDir()
-				fixture := fixturegit.Isolated(t, t.TempDir())
+				fixture = fixturegit.Isolated(t, t.TempDir())
 				fixture.Run(repo, "git", "init", "--quiet", "--object-format=sha256", "--initial-branch=main")
 				base := commitHeldFile(t, fixture, repo, "README.md", "one\n")
 				head := commitHeldFile(t, fixture, repo, "notes.md", heldLine)
@@ -424,15 +436,24 @@ func TestALineOfTheDestinationsRefsWhoseFieldIsNoObjectIDHoldsNothing(t *testing
 				}
 				req = mainPush(repo, base, head, "origin", filepath.Join(repo, "destination.git"))
 			} else {
-				_, req = pushOverHeldBase(t)
+				fixture, req = pushOverHeldBase(t)
+			}
+			head := req.Updates[0].LocalSHA
+			field := tc.field(head)
+			if tc.branch {
+				fixture.Run(req.Dir, "git", "branch", field, head)
+				resolved := fixture.Run(req.Dir, "sh", "-c", `printf '%s\n' "$1" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check`, "_", field)
+				if !strings.HasPrefix(resolved, head+" commit ") {
+					t.Fatalf("the case would prove nothing: cat-file resolved %s as %q, want %s commit", field, resolved, head)
+				}
 			}
 			guard := gitFirst(t, `case " $* " in
-*" ls-remote "*) printf '%s\trefs/heads/main\n' `+shQuote(tc.field(req.Updates[0].LocalSHA))+`; exit 0 ;;
+*" ls-remote "*) printf '%s\trefs/heads/main\n' `+shQuote(field)+`; exit 0 ;;
 esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
 			err := guard.Push(bound(t), req)
-			if tc.sha256 {
+			if tc.sha256 && !tc.branch {
 				wantReport(t, err)
 				return
 			}
