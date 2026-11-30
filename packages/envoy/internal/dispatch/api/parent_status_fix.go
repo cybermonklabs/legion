@@ -262,12 +262,12 @@ func parentStatusFixSteps(issues []ruleIssue) []parentStatusFixStep {
 // locks before any step writes. It reads the plan with plain reads, then, in a transaction
 // of its own that writes nothing, takes the owner locks of every step's issue and of each step's
 // current and new parent in one store.LockOwners call, reads the plan again under them, and checks
-// the whole plan as Dispatch's system actor writes it (refuseIssueWritePlan), with the rule on: a
-// plan that breaks the rule is refused before any step writes. A plan whose issues moved between
-// the two reads, so that it needs a lock the transaction does not hold, starts over with what the
-// second read found, as planStatusChange does, and a plan that moves at every attempt is refused
-// with nothing applied. The transaction rolls back before the first step, and each step takes
-// its own locks in its own transaction.
+// the whole plan (parentStatusConflictOf) as Dispatch's system actor writes it, which names no
+// project, with the rule on: a plan that breaks the rule is refused before any step writes. A
+// plan whose issues moved between the two reads, so that it needs a lock the transaction does not
+// hold, starts over with what the second read found, as planStatusChange does, and a plan that
+// moves at every attempt is refused with nothing applied. The transaction rolls back before the
+// first step, and each step takes its own locks in its own transaction.
 func (s *server) planParentStatusFix(ctx context.Context) ([]parentStatusFixStep, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -327,7 +327,7 @@ func (s *server) planParentStatusFixUnderLocks(ctx context.Context, steps []pare
 		again[index].title, again[index].project = row.title, row.project
 		writes.steps = append(writes.steps, again[index].issueWriteStep)
 	}
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, parentStatusFixWriter(), writes)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes, "")
 	if err != nil {
 		return nil, false, err
 	}

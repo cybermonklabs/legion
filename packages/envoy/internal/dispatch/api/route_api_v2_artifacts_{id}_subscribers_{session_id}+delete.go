@@ -14,7 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"subscription.removed are appended on the document. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +
 			"404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED, 503 " +
 			"ENVOY_UNAVAILABLE, 400 ARTIFACT_LINKED or ARTIFACT_AGENT_OWNED, 404 ARTIFACT_NOT_FOUND for a document that " +
-			"does not exist or is of a project the caller does not see, before any other refusal.",
+			"does not exist or is of a project the caller does not see, answered before any refusal the handler makes " +
+			"and before the Envoy listener is asked.",
 		Handler:  s.unsubscribeArtifactSessionV2,
 		Resource: "subscribers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

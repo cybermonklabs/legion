@@ -1,7 +1,6 @@
 // comment_actions_id_input_test.go is what the four action routes of a comment thread answer a
 // path id that is no id at all: the resolve, the accept and the reject of a suggestion, and the
-// reopen. Since dispatch://INFRA-6654 every credential that may write a project reaches the
-// accept, the reject and the reopen, as it reached the resolve before. Each route must refuse a
+// reopen. Each route must refuse a
 // path id that is no uuid and no id written short with 400 COMMENT_ID_INPUT (requireUUIDPath), as
 // the comment's edit, delete and reads do (post_corrections_id_input_test.go): a value that
 // reaches a `::uuid` column as written answers 500, which says the server broke where the request

@@ -1,10 +1,10 @@
 package api
 
-// v2_merge64_routes_test.go holds the /api/v2 successors of what main's #3125 added to /api/v1
-// (merge 64 of dispatch://INFRA-4071): GET /api/v2/known-sessions, the successor of GET
-// /api/v1/agents/known; and the authority of GET /api/v2/agents/{session_id}/artifacts, whose list
-// form keeps the person scope GET /api/v1/agents/{session_id}/artifacts needs while its slug= form
-// keeps the authority of GET /api/v1/agents/{session_id}/artifacts/{slug}.
+// v2_merge64_routes_test.go holds the /api/v2 successors of GET /api/v1/agents/known and of the
+// agent artifacts' authority: GET /api/v2/known-sessions; and GET
+// /api/v2/agents/{session_id}/artifacts, whose list form keeps the person scope GET
+// /api/v1/agents/{session_id}/artifacts needs while its slug= form keeps the authority of GET
+// /api/v1/agents/{session_id}/artifacts/{slug}.
 
 import (
 	"net/http"

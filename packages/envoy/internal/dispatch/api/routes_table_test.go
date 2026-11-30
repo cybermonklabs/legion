@@ -780,12 +780,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 }
 
-// Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
+// Every route Dispatch refused a bearer token on, and each later row the list
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
 // declarations alone with nothing mounted. The exceptions are the writes that record the writer
-// correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`
-// since INFRA-1523, whose author is a session for an agent's comment, so a person scope would shut
+// correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`,
+// whose author is a session for an agent's comment, so a person scope would shut
 // every author of one out of its own edit, and the route holds the caller to that author instead
 // (editComment); and a document's title correction, a suggestion's accept and reject and a
 // thread's reopen, which record the session or the person that made them. Three reads are

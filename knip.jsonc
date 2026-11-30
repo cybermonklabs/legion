@@ -101,6 +101,9 @@
         // e2e/acceptance/ci-check.sh.
         "e2e/acceptance/socket-scope.ts",
         "e2e/fake-github.ts",
+        // e2e/acceptance/writer-refusals.sh.
+        "e2e/acceptance/writer-refusals-broker.ts",
+        "e2e/acceptance/writer-refusals-dpop-pem.ts",
         // e2e/visual-run.sh.
         "e2e/harness-up.ts",
         "e2e/visual-seed.ts",

@@ -249,7 +249,7 @@ const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
 // issueWritePlanCheck is the one check of a write's plan, which a judged writer calls before its
 // first write: R24's judgement of the plan (parent_status_rule.go).
-const issueWritePlanCheck = "refuseIssueWritePlan"
+const issueWritePlanCheck = "parentStatusConflictOf"
 
 // statusLabelsOrParentWriters is every place of the module that may write an issue's status,
 // labels or parent, each with the reason it may. A path that ends in a slash is a directory, and
@@ -445,7 +445,7 @@ func callsFunction(file *ast.File, name string) bool {
 
 // TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent holds every write of an issue's
 // status, labels or parent to the writers it names. R24 (the parent-status rule) judges each
-// write of an issue's status or parent through refuseIssueWritePlan (parent_status_rule.go), so
+// write of an issue's status or parent through parentStatusConflictOf (parent_status_rule.go), so
 // the rule holds only while every such write goes through that check or judges the rule itself: a
 // route or a job that writes one of the columns past the check can leave a parent's status out
 // of line with its children's.
@@ -456,12 +456,12 @@ func callsFunction(file *ast.File, name string) bool {
 //   - for a write outside the writers statusLabelsOrParentWriters names, each with its reason;
 //   - for a named writer in which the scan finds no write, because a scan that finds nothing
 //     proves nothing;
-//   - when the judged writer, issue_patch.go, does not call refuseIssueWritePlan.
+//   - when the judged writer, issue_patch.go, does not call parentStatusConflictOf.
 //
 // The scan reads the module's Go source alone, so it leaves out the migrations, which are SQL. A
 // migration runs once, at the boot of the release that brings it, and no caller's request runs
 // it, so it makes no call for the rule to judge. A new writer belongs behind the check: make it
-// call refuseIssueWritePlan before its first write, then name it here.
+// call parentStatusConflictOf before its first write, then name it here.
 func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -516,8 +516,8 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 // checks that the guard finds each. It checks that the guard finds nothing in code that writes
 // none of the three columns: an update of another column, a read of the three, a write of
 // another table, and a CopyFrom into issues of other columns. It checks that the guard tells a
-// call of refuseIssueWritePlan from a mention of it. It checks that only the named writers' paths
-// are allowed.
+// call of parentStatusConflictOf from a mention of it. It checks that only the named writers'
+// paths are allowed.
 func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 	t.Parallel()
 	parse := func(t *testing.T, declarations string) moduleSource {
@@ -564,12 +564,12 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 		t.Errorf("the guard counts %q as writes of an issue's status, labels or parent", found)
 	}
 	for body, want := range map[string]bool{
-		`s.refuseIssueWritePlan(ctx, tx, call.writer, plan)`:      true,
-		`refuseIssueWritePlan(ctx, tx, writer, plan)`:             true,
-		`log("refuseIssueWritePlan")`:                             false,
-		`judge := s.refuseIssueWritePlan; _ = judge`:              false,
-		`s.refuseIssueWritePlanLater(ctx, tx, call.writer, plan)`: false,
-		`if _, err := s.refuseIssueWritePlan(); err != nil {}`:    true,
+		`parentStatusConflictOf(ctx, tx, plan, call.writer.callerProject)`:      true,
+		`api.parentStatusConflictOf(ctx, tx, plan, writer.callerProject)`:       true,
+		`log("parentStatusConflictOf")`:                                         false,
+		`judge := parentStatusConflictOf; _ = judge`:                            false,
+		`parentStatusConflictOfLater(ctx, tx, plan, call.writer.callerProject)`: false,
+		`if _, err := parentStatusConflictOf(); err != nil {}`:                  true,
 	} {
 		if got := callsFunction(plant(t, body).file, issueWritePlanCheck); got != want {
 			t.Errorf("the guard reads %q as a call of %s: %t, want %t", body, issueWritePlanCheck, got, want)

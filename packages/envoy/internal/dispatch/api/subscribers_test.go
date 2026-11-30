@@ -848,8 +848,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 // A /api/v2 subscriber DELETE reads its optional body once, in the /api/v2 decoder: a session's own
 // broker token removing that session's subscription with an empty JSON body of no stated length,
 // as a client that streams its body sends it (chunked), is answered 204, on an issue and on a
-// project document, and each removal reaches the listener. A handler that read the body a second
-// time found it drained and answered 400.
+// project document, and each removal reaches the listener.
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := newFakeListener(t, nil, nil)

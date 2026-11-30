@@ -64,7 +64,7 @@ func (rule ParentStatusRule) On() bool { return rule.on }
 // the fix leaves. A status that an option writes stays the caller's.
 var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
 
-// issueWriter is who makes a write of an issue, as refuseIssueWritePlan judges it.
+// issueWriter is who makes a write of an issue.
 type issueWriter struct {
 	// actor is the actor the write records (actorFrom).
 	actor model.Actor
@@ -116,9 +116,9 @@ type statusChangeOptions struct {
 	includeParent bool
 }
 
-// issueWritePlan is a write of one or more issues, step by step, as refuseIssueWritePlan judges it
-// before the first step writes. A step may write the status, the parent, or neither (the plan of
-// a PATCH that writes the title or the labels alone).
+// issueWritePlan is a write of one or more issues, step by step, as parentStatusConflictOf judges
+// it before the first step writes. A step may write the status, the parent, or neither (the plan
+// of a PATCH that writes the title or the labels alone).
 type issueWritePlan struct {
 	steps []issueWriteStep
 }
@@ -268,16 +268,6 @@ func (call *issueWriteCall) unlinkFrom(parent string) {
 	}
 }
 
-// refuseIssueWritePlan is the one check of a plan, which its caller runs before the plan's first
-// write, with the owner lock of each step's issue held, and for a step that writes a status or a
-// parent, the locks of its current and new parent too. It answers the conflict with R24
-// (parentStatusConflictOf), or nil when the plan keeps the rule. Every caller refuses the
-// conflict only while the rule is on, but for a dry run of the route, and the PATCH asks it only
-// then. So the rule alone judges a close with include_children, whoever writes it.
-func (s *server) refuseIssueWritePlan(ctx context.Context, q pgx.Tx, writer issueWriter, plan issueWritePlan) (*parentStatusConflict, error) {
-	return parentStatusConflictOf(ctx, q, plan, writer.callerProject)
-}
-
 // plannedIssue is an issue that a plan involves, as q read it and with each step of the plan
 // written over it, with its project and whether that project is private.
 type plannedIssue struct {
@@ -286,16 +276,20 @@ type plannedIssue struct {
 	private                     bool
 }
 
-// parentStatusConflictOf judges the pairs that the plan changes on the state after every step:
-// it reads the issues involved (each judged step's issue, its parent, and the direct children of
-// each issue whose status a step changes) and writes each step's status and parent over them. A
-// status change judges the issue with its parent and with each direct child. A change of parent
-// judges the issue with its new parent. A pair that no step changes is not judged, so a plan that
-// changes no pair reads nothing. Every writer of a pair holds the parent's owner lock, so two
-// writes of one pair are judged one after the other. The issues are listed in the order of the
-// steps, a parent before the children, and the children in the order of their numbers. The rule
-// judges every pair, an issue that caller, the one project the request's credential names, cannot
-// see included. The answer leaves out each such issue (seenConflictIssues).
+// parentStatusConflictOf is the one check of a plan, which its caller runs before the plan's
+// first write, with the owner lock of each step's issue held, and for a step that writes a status
+// or a parent, the locks of its current and new parent too. It answers the conflict with R24, or
+// nil when the plan keeps the rule. It judges the pairs that the plan changes on the state after
+// every step: it reads the issues involved (each judged step's issue, its parent, and the direct
+// children of each issue whose status a step changes) and writes each step's status and parent
+// over them. A status change judges the issue with its parent and with each direct child. A
+// change of parent judges the issue with its new parent. A pair that no step changes is not
+// judged, so a plan that changes no pair reads nothing. Every writer of a pair holds the parent's
+// owner lock, so two writes of one pair are judged one after the other. The issues are listed in
+// the order of the steps, a parent before the children, and the children in the order of their
+// numbers. The rule judges every pair, an issue that caller, the one project the request's
+// credential names (empty where it names none), cannot see included. The answer leaves out each
+// such issue (seenConflictIssues).
 func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
 	var judged []issueWriteStep
 	var parentsOfChildren []string

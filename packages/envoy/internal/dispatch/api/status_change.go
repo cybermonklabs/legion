@@ -413,8 +413,8 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 // plan each step whose issue is in a private project that the credential does not name, and each
 // step whose issue the cascade reaches only through such an issue: a descendant below it, or an
 // ancestor above it (statusChangeRead.leftOut). Then it checks the whole plan
-// (refuseIssueWritePlan). A plan whose issues moved between the two reads, so that it needs a lock
-// the transaction does not hold, starts over with what the second read found, as
+// (parentStatusConflictOf). A plan whose issues moved between the two reads, so that it needs a
+// lock the transaction does not hold, starts over with what the second read found, as
 // lockPatchOwnersAndParent does, and a plan that moves at every attempt is 409 PARENT_CONTENDED
 // with nothing applied. The transaction rolls back before the first step, and each step takes its
 // own locks in its own transaction.
@@ -554,7 +554,7 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, writer, writes)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}

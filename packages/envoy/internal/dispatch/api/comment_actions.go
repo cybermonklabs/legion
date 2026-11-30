@@ -177,22 +177,8 @@ func (s *server) rejectComment(w http.ResponseWriter, r *http.Request) {
 	s.commentAction(w, r, "reject")
 }
 
-// reopenComment answers POST /api/v1/comments/{id}/reopen: the reopen reopenCommentAs makes, by
-// the writer correctionActor resolves from the optional body's actor. A path id that is no id is
-// refused 400 COMMENT_ID_INPUT before the body is read (requireUUIDPath).
 func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
-		return
-	}
-	var input actorInput
-	if !s.decodeOptionalJSON(w, r, &input) {
-		return
-	}
-	actor, ok := s.correctionActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.reopenCommentAs(w, r, actor)
+	s.commentAction(w, r, "reopen")
 }
 
 // reopenCommentAs reopens the comment thread the path's {id} names as actor, once the route has
@@ -461,11 +447,12 @@ func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger
 	return s.queueEvent(ledger, event)
 }
 
-// commentAction answers POST /api/v1/comments/{id}/resolve, /accept and /reject: the work
-// commentActionAs does, by the writer resolved from the optional body's actor. A resolve resolves
-// it through requireActor; an accept and a reject through correctionActor, which also takes a
-// person's own credential that names no writer as that person. A path id that is no id is refused
-// 400 COMMENT_ID_INPUT before the body is read (requireUUIDPath).
+// commentAction answers POST /api/v1/comments/{id}/resolve, /accept, /reject and /reopen: the
+// work commentActionAs does, or reopenCommentAs for a reopen, by the writer resolved from the
+// optional body's actor. A resolve resolves it through requireActor; an accept, a reject and a
+// reopen through correctionActor, which also takes a person's own credential that names no writer
+// as that person. A path id that is no id is refused 400 COMMENT_ID_INPUT before the body is read
+// (requireUUIDPath).
 func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action string) {
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
@@ -482,6 +469,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 		actor, ok = s.correctionActor(w, r, input.Actor)
 	}
 	if !ok {
+		return
+	}
+	if action == "reopen" {
+		s.reopenCommentAs(w, r, actor)
 		return
 	}
 	s.commentActionAs(w, r, actor, action)

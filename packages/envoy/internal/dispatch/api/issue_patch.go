@@ -597,9 +597,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		statusAfter = &status
 	}
 	// The parent-status rule, while it is on, judges the plan of every write of the status or the
-	// parent (refuseIssueWritePlan); with it off, the PATCH judges no plan.
+	// parent (parentStatusConflictOf); with it off, the PATCH judges no plan. Every writer refuses
+	// the conflict only while the rule is on, but for a dry run of a status change, and the PATCH
+	// asks for it only then. So the rule alone judges a close with include_children, whoever
+	// writes it.
 	if s.deps.ParentStatusRule.On() {
-		conflict, err := s.refuseIssueWritePlan(ctx, tx, call.writer, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent))
+		conflict, err := parentStatusConflictOf(ctx, tx, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent), callerProject)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
