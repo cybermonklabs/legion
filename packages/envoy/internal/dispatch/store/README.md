@@ -74,6 +74,7 @@ Each pins `search_path` to `pg_catalog, public`, and `TestEveryTriggerAndFunctio
 `AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
 `AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
 There, under a viewer whose transaction `AsOwner` would switch, the settings statement sets the role to `none` where it would set `dispatch_app`, so the statement runs as the owner and still goes with its begin, settings and commit as one round trip, and the role ends with that transaction.
+`QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
 `../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
 
 **A read at a past time binds each statement to the cut.**

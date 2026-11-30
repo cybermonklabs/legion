@@ -1883,7 +1883,7 @@ func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Toke
 
 // releasedTrees runs a release whose common table expressions return, under the name released, the
 // issue of every row it released, and reports the tree each of those issues stands in now, by key:
-// the trees whose architects the release must write a fresh catch-up to (workflow.HandOverKept).
+// the trees whose architects the release must write a fresh catch-up to (workflow.Engine.HandOverKept).
 func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, release+`
 		select distinct owner.tree from issues owner
@@ -3439,6 +3439,21 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
+	}
+	return pending, nil
+}
+
+// OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
+// step names. A published row is finished and deleted, so any such row is one still to publish. An
+// owner-step of another run of the place, or of another place, is not that telling: the executor
+// finishes it undelivered when it runs (the daemon's ownerStepRuns).
+func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
+		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return pending, nil
 }

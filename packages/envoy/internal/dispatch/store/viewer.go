@@ -754,24 +754,17 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 // in an aborted transaction but its rollback. A rule that reads through AsOwner again, inside fn,
 // finds the owner role the outer call set and switches nothing.
 //
-// A transaction the pool did not track (trackedOf: a system pool's under a context that holds no
-// mark or step, or one a test opened on a connection of its own) is asked for its role, as it
-// always was: select current_user.
+// Whether it switches is switchesToOwner's answer, which a write phase's owner section
+// (QueueAsOwner) reads too.
 func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
-	tracked := trackedOf(tx)
-	if tracked != nil {
-		if tracked.inOwner || !tracked.settings.runsAsRequestRole() || tracked.settings.readsEveryRow() {
-			return fn(tx)
-		}
-	} else {
-		var user string
-		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {
-			return fmt.Errorf("store: read the role a rule's transaction runs as: %w", err)
-		}
-		if user != RequestRole {
-			return fn(tx)
-		}
+	switches, err := switchesToOwner(ctx, tx)
+	if err != nil {
+		return err
 	}
+	if !switches {
+		return fn(tx)
+	}
+	tracked := trackedOf(tx)
 	if _, err := tx.Exec(ctx, `select set_config('role', 'none', true)`); err != nil {
 		return fmt.Errorf("store: run a rule as the owner: %w", err)
 	}
@@ -791,6 +784,23 @@ func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 		return errors.Join(ruleErr, fmt.Errorf("store: after a rule run as the owner the transaction runs as %q, not %s; it is rolled back", back, RequestRole))
 	}
 	return ruleErr
+}
+
+// switchesToOwner reports whether a statement run as the owner on tx needs tx switched to the
+// owner first: whether tx runs as RequestRole under policies that do not pass every row, outside
+// a rule AsOwner already runs as the owner (AsOwner). A transaction the pool tracks answers from
+// the settings it began with, sending nothing; one it does not track (trackedOf: a system pool's
+// under a context that holds no mark or step, or one a test opened on a connection of its own) is
+// asked for its role: select current_user.
+func switchesToOwner(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if tracked := trackedOf(tx); tracked != nil {
+		return !tracked.inOwner && tracked.settings.runsAsRequestRole() && !tracked.settings.readsEveryRow(), nil
+	}
+	var user string
+	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {
+		return false, fmt.Errorf("store: read the role a rule's transaction runs as: %w", err)
+	}
+	return user == RequestRole, nil
 }
 
 // Queryer is what a rule read as the owner sends its statements through (AsOwnerIn): a pool's

@@ -992,7 +992,7 @@ var (
 	groupACut   = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 	groupASince = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 	// groupASearchArguments bind search's keyword statement, of the present and at a cut, for
-	// groupAWord over every project, as runFusedSearchQuery binds them.
+	// groupAWord over every project, as runKeywordSearch binds them.
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
 	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, ""), groupACut)
@@ -1108,6 +1108,12 @@ var (
 			select a.id, 1, '# ' || a.name || chr(10) || chr(10)
 			       || case when a.id = '%[1]s' then 'The %[2]s count.' else 'Routine survey notes, ' || a.slug || '.' end || chr(10), '[]'
 			from artifacts a where a.project_key = '%[3]s'`, groupADocument, groupAWord, groupAProject),
+		// The candidate functions' plans join artifacts to document_search, and the EXPLAIN
+		// analyzes the index's own table alone (document_search), so the fixture analyzes the two
+		// it writes as well: otherwise the planner prices artifacts from whatever statistics the
+		// database last took of it, and where those say it held next to nothing, it reads
+		// artifacts first by its key and never asks the GIN index.
+		`analyze artifacts, artifact_versions`,
 	}
 	// groupADocumentFixture is the documents' fixture of document_search_vector's readers.
 	groupADocumentFixture = groupAFixture(append(slices.Clone(groupADocumentRows), groupAPendingListMoved("document_search_vector"))...)

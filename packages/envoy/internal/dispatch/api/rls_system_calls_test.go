@@ -166,7 +166,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"request_keys.go server.writeUnjudgedKeyInFlight context.WithoutCancel#1":       {apiRequestWork, whyKeyedLayer},
 	"search.go server.beginSearchScan context.WithoutCancel#1":                      {apiRequestWork, whyRollbackCopy},
 	"search.go server.beginSearchScan context.WithoutCancel#2":                      {apiRequestWork, whyRollbackCopy},
-	"search.go server.runFusedSearchQuery context.WithoutCancel#1":                  {apiRequestWork, whyRollbackCopy},
+	"search.go server.runKeywordSearch context.WithoutCancel#1":                     {apiRequestWork, whyRollbackCopy},
 	"search.go server.runMeaningSearch context.WithoutCancel#1":                     {apiRequestWork, whyRollbackCopy},
 	"server.go backgroundWork.goDetached go#1":                                      {apiRequestWork, "the detached work a request leaves running: " + whyMarkedLoopOrRe},
 	"server.go detachedFrom context.WithoutCancel#1":                                {apiRequestWork, "the copy of a request's context that the work it leaves running takes (createBroadcast, sendOwedBroadcastRecipients, createGoingRequest, displayTreeReader.storeOf): " + whyRequestCopy},

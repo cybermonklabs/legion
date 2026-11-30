@@ -285,14 +285,19 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"route_roster_session_projects": {RowSecurityListenerAnswer, reasonListenerAnswer},
 
 	// R-repo: repository rows.
-	"delivery_pull_requests": {RowSecurityRepositories, "the issue it names (issue_key), else the repository rule on repo (dispatch_repo_visible)"},
-	"delivery_runs":          {RowSecurityRepositories, reasonRepository},
-	"delivery_run_jobs":      {RowSecurityRepositories, reasonRepository},
-	"delivery_run_warnings":  {RowSecurityRepositories, reasonRepository},
-	"delivery_changes":       {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible); a change of no repository passes an open viewer"},
-	"branch_commits":         {RowSecurityRepositories, reasonRepository},
-	"commit_holds":           {RowSecurityRepositories, reasonRepository},
-	"deploys":                {RowSecurityRepositories, reasonRepository},
+	"delivery_pull_requests":     {RowSecurityRepositories, "the issue it names (issue_key), else the repository rule on repo (dispatch_repo_visible)"},
+	"delivery_runs":              {RowSecurityRepositories, reasonRepository},
+	"delivery_run_jobs":          {RowSecurityRepositories, reasonRepository},
+	"delivery_run_warnings":      {RowSecurityRepositories, reasonRepository},
+	"delivery_changes":           {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible); a change of no repository passes an open viewer"},
+	"branch_commits":             {RowSecurityRepositories, reasonRepository},
+	"commit_holds":               {RowSecurityRepositories, reasonRepository},
+	"deploys":                    {RowSecurityRepositories, reasonRepository},
+	"merge_window_merge_groups":  {RowSecurityRepositories, reasonRepository},
+	"merge_window_repositories":  {RowSecurityRepositories, reasonRepository},
+	"pull_request_reviews":       {RowSecurityRepositories, reasonRepository},
+	"pull_request_window_checks": {RowSecurityRepositories, reasonRepository},
+	"pull_request_window_facts":  {RowSecurityRepositories, reasonRepository},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},

@@ -148,7 +148,7 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // account and writes nothing, as every read-only token does. The broker narrows no job's token.
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
-// outside the read class (routeDecl.Read, v2ReadClasses) and on GET /ws/live, ahead of the scope
+// outside the read class (routeDecl.Read, routeRow.Read) and on GET /ws/live, ahead of the scope
 // gate, the sign-in check, an account entry's write as its account and everything else the route
 // does. A token that carries a cut is answered as of its cut on every read of kind answers
 // (asOfGate), and GET /api/v1/whoami and GET /api/v2/me name the cut (asOfCaller); every other

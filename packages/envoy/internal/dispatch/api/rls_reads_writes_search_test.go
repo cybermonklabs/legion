@@ -913,6 +913,84 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("a_pull_request_of_no_issue_reads_as_its_repository_however_github_spells_it", func(t *testing.T) {
+		// HUSH's default repository is stored lower case, acme/widgets; GitHub spells it
+		// Acme/Widgets in the rows its deliveries write. A pull request of no issue is read by the
+		// repository rule, which compares the two without case, as GitHub does: bob, an open
+		// member HUSH does not list, reads neither row, and lena, a limited member it lists, both.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at)
+			values ('Acme/Widgets', 79, 'A pull request of no issue', 'https://github.com/Acme/Widgets/pull/79', 'octocat', now(), now())`)
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('Acme/Widgets', 79, 'c0ffee79c0ffee79c0ffee79c0ffee79c0ffee79', 'feature/capitals', 'main', 'open', null)`)
+		const pulls = `select (select count(*) from delivery_pull_requests where repo = 'Acme/Widgets' and number = 79)
+			+ (select count(*) from pull_request_heads where repo = 'Acme/Widgets' and number = 79)`
+		if read := countAs(t, bobSees, pulls); read != 0 {
+			t.Errorf("bob, whom HUSH does not list, reads %d of the pull request rows of Acme/Widgets, HUSH's acme/widgets, want none", read)
+		}
+		if read := countAs(t, personViewer(t, w.database, rlsGrouped), pulls); read != 2 {
+			t.Errorf("lena, a limited member HUSH lists, reads %d of the pull request rows of Acme/Widgets, HUSH's acme/widgets, want both", read)
+		}
+	})
+
+	t.Run("a_merge_window_row_of_hushs_repository_is_read_only_by_a_viewer_who_sees_hush", func(t *testing.T) {
+		// HUSH's default repository is acme/widgets (class R-repo): alice (and lena, a limited
+		// member HUSH lists) reads HUSH's merge-window rows, and bob, an unlisted open viewer while
+		// HUSH is private, reads none.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ('acme/widgets', 'main', 'base-81', '{}', now())`)
+		seed(t, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+			values ('acme/widgets', 'group-81', 'gh-readonly-queue/main/pr-81', 'base-81')`)
+		seed(t, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+			values ('acme/widgets', 81, 'alice', 8101, 'APPROVED', 'head-81', now(), true)`)
+		seed(t, `insert into pull_request_window_facts (repo, number, head_sha)
+			values ('acme/widgets', 81, 'head-81')`)
+		seed(t, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+			values ('acme/widgets', 81, 'head-81', '{}'::jsonb, '{}')`)
+		const windowRows = `select (select count(*) from merge_window_repositories where repo = 'acme/widgets')
+			+ (select count(*) from merge_window_merge_groups where repo = 'acme/widgets' and head_sha = 'group-81')
+			+ (select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 81)
+			+ (select count(*) from pull_request_window_facts where repo = 'acme/widgets' and number = 81)
+			+ (select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 81)`
+		if read := countAs(t, bobSees, windowRows); read != 0 {
+			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %d of HUSH's merge-window rows, want none", read)
+		}
+		if read := countAs(t, aliceSees, windowRows); read != 5 {
+			t.Errorf("alice, who sees HUSH, reads %d of HUSH's merge-window rows, want all 5", read)
+		}
+		if read := countAs(t, personViewer(t, w.database, rlsGrouped), windowRows); read != 5 {
+			t.Errorf("lena, a limited member HUSH lists, reads %d of HUSH's merge-window rows, want all 5", read)
+		}
+	})
+
+	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
+		// lena, a limited member HUSH lists, cites a component of HUSH in a remark on HUSH-1: the
+		// write answers 201 and she reads the reference back.
+		component := rlsHush + "/svc"
+		written := w.as(t, rlsGrouped, http.MethodPost, "/api/v1/issues/"+hush.issue+"/comments", map[string]any{
+			"body": "Lena's note on dispatch://" + rlsHush + "/component/svc.",
+		})
+		if written.Code != http.StatusCreated {
+			t.Fatalf("lena's remark on %s citing the component %s: status=%d body=%s, want 201", hush.issue, component, written.Code, cutBody(written.Body.String()))
+		}
+		const toComponent = `select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_kind = 'component' and to_id = $2`
+		if read := countAs(t, personViewer(t, w.database, rlsGrouped), toComponent, decodeBody[model.Comment](t, written).ID, component); read != 1 {
+			t.Errorf("lena reads her own remark's reference to %s, a component of her project, %d times, want 1", component, read)
+		}
+		// alice's remark on OPEN-1 cites that component and a block of each of HUSH's remark, ask
+		// and message: bob sees OPEN-1 and not HUSH, so he reads none of the four references.
+		seed(t, `insert into refs (from_kind, from_id, to_kind, to_id, created_at) values
+			('comment', $1, 'component', $2, now()), ('comment', $1, 'comment_block', 'comment/' || $3 || '#b-1', now()),
+			('comment', $1, 'ask_block', 'ask/' || $4 || '#question', now()), ('comment', $1, 'message_block', 'message/' || $5 || '#b-1', now())`,
+			open.comment, component, hush.comment, hush.ask, hush.message)
+		const fromOpen = `select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_kind in ('component', 'comment_block', 'ask_block', 'message_block')`
+		if hidden, seen := countAs(t, bobSees, fromOpen, open.comment), countAs(t, aliceSees, fromOpen, open.comment); hidden != 0 || seen != 4 {
+			t.Errorf("the references of %s's remark to a component and to blocks of HUSH's remark, ask and message read %d times for bob (want 0) and %d for alice (want 4)",
+				open.issue, hidden, seen)
+		}
+	})
+
 	t.Run("a_workflow_node_insert_and_its_update_pass_in_one_transaction_and_a_viewer_who_cannot_see_its_issue_reads_no_node", func(t *testing.T) {
 		viewed := store.WithViewer(ctx, aliceSees)
 		tx, err := w.deps.Store.Pool.Begin(viewed)
@@ -1241,6 +1319,102 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		if folds := strings.Count(source, "dispatch_canonical_login("); folds != len(logins) || strings.Contains(source, "translate(") {
 			t.Errorf("dispatch_going_request_visible folds a login %d times, want the %d of dispatch_canonical_login and no other spelling:\n%s", folds, len(logins), source)
+		}
+	})
+
+	// R3 and R5 for what a write cites (the architect's ruling 1 on review 6109973196): while HUSH
+	// is private, bob writes a visible issue's spec and a remark on it, each citing a key nobody
+	// holds, HUSH-1, which he does not see, and OPEN-1, which he does. Each write succeeds and
+	// answers as on main, naming nothing of HUSH: the reference rows and the spec's mention
+	// tuples a write derives from its own text are written as the owner inside its transaction
+	// (store.WriteBatch.AsOwner). Bob reads OPEN-1's citation alone, alice, who sees HUSH, reads
+	// the backlink HUSH-1 gains, and once bob edits the citations out that backlink is gone.
+	t.Run("a_write_citing_a_missing_a_hidden_and_a_visible_issue_succeeds_and_its_edit_drops_the_hidden_backlink", func(t *testing.T) {
+		cites := "The missing dispatch://" + rlsMissingIssue + ".\n\nThe hidden dispatch://" + hush.issue + ".\n\nThe visible dispatch://" + open.issue + ".\n"
+		filed := bob(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": rlsOpen, "title": "Bob's citing issue", "spec": "# Spec\n\n" + cites, "force": true})
+		if filed.Code != http.StatusCreated {
+			t.Fatalf("bob's issue whose spec cites %s, %s and %s: status=%d body=%s, want 201", rlsMissingIssue, hush.issue, open.issue, filed.Code, cutBody(filed.Body.String()))
+		}
+		requireNothingHidden(t, "bob's answer to the issue he filed", filed.Body.String(), hidden)
+		issue := decodeBody[model.Issue](t, filed)
+		commented := bob(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Bob's citations.\n\n" + cites})
+		if commented.Code != http.StatusCreated {
+			t.Fatalf("bob's remark on %s citing %s, %s and %s: status=%d body=%s, want 201", issue.Key, rlsMissingIssue, hush.issue, open.issue, commented.Code, cutBody(commented.Body.String()))
+		}
+		requireNothingHidden(t, "bob's answer to his remark", commented.Body.String(), hidden)
+		remark := decodeBody[model.Comment](t, commented).ID
+		awaitSettledDocuments(t, w.database)
+
+		const stored = `select count(*) from refs where from_kind = $1 and from_id = $2 and to_kind = 'issue' and to_id = any($3)`
+		citedKeys := []string{rlsMissingIssue, hush.issue, open.issue}
+		sources := []struct{ what, kind, id, ref string }{
+			{"spec", "artifact", issue.PrimaryArtifactID, "dispatch://" + issue.Key + "/spec"},
+			{"remark", "comment", remark, "dispatch://" + issue.Key + "/comment/" + remark},
+		}
+		for _, source := range sources {
+			if held := countAs(t, aliceSees, stored, source.kind, source.id, citedKeys); held != 2 {
+				t.Errorf("alice reads %d of the references bob's %s holds to %v, want the 2 to the issues she sees", held, source.what, citedKeys)
+			}
+			var held int
+			if err := w.database.Pool.QueryRow(ctx, stored, source.kind, source.id, citedKeys).Scan(&held); err != nil || held != 3 {
+				t.Errorf("bob's %s holds %d reference rows to %v (%v), want all 3, as on main", source.what, held, citedKeys, err)
+			}
+			response := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape(source.ref), nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("bob's read of what his %s cites: status=%d body=%s", source.what, response.Code, cutBody(response.Body.String()))
+			}
+			var issues []string
+			for _, edge := range decodeBody[model.GraphReferences](t, response).Edges {
+				if edge.Node.Kind == "issue" && slices.Contains(citedKeys, edge.Node.ID) && !slices.Contains(issues, edge.Node.ID) {
+					issues = append(issues, edge.Node.ID)
+				}
+			}
+			if !slices.Equal(issues, []string{open.issue}) {
+				t.Errorf("bob reads his %s citing the issues %v, want %s alone", source.what, issues, open.issue)
+			}
+		}
+		backlinks := func(t *testing.T) string {
+			t.Helper()
+			return w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/references?to="+url.QueryEscape("dispatch://"+hush.issue), nil, http.StatusOK).Body.String()
+		}
+		held := backlinks(t)
+		requireHolds(t, "alice's backlinks of "+hush.issue, held, remark)
+		requireHolds(t, "alice's backlinks of "+hush.issue, held, issue.PrimaryArtifactID)
+		// The spec's blocks' links to HUSH-1 the store asserts now, as alice reads them.
+		const assertedLinks = `select count(*) from (
+			select distinct on (t.from_id, t.kind) t.asserted from graph_tuples t
+			where t.from_kind = 'block' and t.to_kind = 'issue' and t.to_id = $2
+			  and t.from_id like (select a.ref_key from artifacts a where a.id = $1::uuid) || '#%'
+			order by t.from_id, t.kind, t.seq desc) current
+			where current.asserted`
+		if links := countAs(t, aliceSees, assertedLinks, issue.PrimaryArtifactID, hush.issue); links == 0 {
+			t.Errorf("alice reads no link of bob's spec's blocks to %s while the spec cites it", hush.issue)
+		}
+
+		edited := bob(t, http.MethodPatch, "/api/v1/comments/"+remark, map[string]any{"body": "Bob's citations, withdrawn."})
+		if edited.Code != http.StatusOK {
+			t.Fatalf("bob's edit of his remark: status=%d body=%s, want 200", edited.Code, cutBody(edited.Body.String()))
+		}
+		ops := []map[string]any{}
+		for _, key := range citedKeys {
+			ops = append(ops, map[string]any{"op": "replace", "find": "dispatch://" + key + ".", "with": "issue, uncited."})
+		}
+		if specEdit := bob(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": ops}); specEdit.Code/100 != 2 {
+			t.Fatalf("bob's edit of his spec: status=%d body=%s", specEdit.Code, cutBody(specEdit.Body.String()))
+		}
+		awaitSettledDocuments(t, w.database)
+		for _, source := range sources {
+			var left int
+			if err := w.database.Pool.QueryRow(ctx, stored, source.kind, source.id, citedKeys).Scan(&left); err != nil || left != 0 {
+				t.Errorf("bob's %s, its citations edited out, still holds %d reference rows to %v (%v), want none", source.what, left, citedKeys, err)
+			}
+		}
+		held = backlinks(t)
+		if strings.Contains(held, remark) || strings.Contains(held, issue.PrimaryArtifactID) {
+			t.Errorf("alice's backlinks of %s still name bob's remark or spec once he edited the citations out: %s", hush.issue, cutBody(held))
+		}
+		if links := countAs(t, aliceSees, assertedLinks, issue.PrimaryArtifactID, hush.issue); links != 0 {
+			t.Errorf("alice reads %d links of bob's spec's blocks to %s once he edited the citation out, want none", links, hush.issue)
 		}
 	})
 }

@@ -441,13 +441,13 @@ type writtenBlock struct {
 // planLinks is the step of a pass that plans the links the version's blocks hold (the
 // indexing's pairs) against those index holds (planBlockRefs), adds what it states of them to
 // the pass's write, and answers the links the index holds once the indexing is written.
-// statement is the store's own statement of the document where that is stale (planBlockNodes),
-// and changed the blocks whose text this version changed (blockTexts).
+// statement is the blocks the store's own statement of the document holds where that is stale
+// (planBlockNodes), and changed the blocks whose text this version changed (blockTexts).
 func (b *BlockIndexing) planLinks(
 	ctx context.Context,
 	q Queryer,
 	index BlockIndex,
-	statement map[string][]heldLink,
+	statement []string,
 	changed map[string]struct{},
 	writer model.Actor,
 ) ([]indexedLink, error) {
@@ -461,12 +461,13 @@ func (b *BlockIndexing) planLinks(
 	}
 	b.stated.Tuples = append(b.stated.Tuples, links...)
 	// Where the store's statement is stale, the links another release's version dropped have
-	// no row left for the delete to drop, and the store still asserts them (unheldLinks). They
-	// move no count and no panel, and neither do the blocks goneSinceStated names: what a reader
-	// is shown of a block and its links is read through their rows (graph_edges answers a
-	// block's tuple only while its document_blocks or block_refs row stands), and that release
-	// deleted those rows, and moved what they showed, when it wrote its version.
-	b.stated.Tuples = append(b.stated.Tuples, unheldLinks(statement, b.refKey, b.pairs, links, b.versionAt, writer)...)
+	// no row left for the delete to drop, and the store still asserts them (unheldLinks), which
+	// the store retracts as the owner, reading them itself. They move no count and no panel, and
+	// neither do the blocks goneSinceStated names: what a reader is shown of a block and its links
+	// is read through their rows (graph_edges answers a block's tuple only while its
+	// document_blocks or block_refs row stands), and that release deleted those rows, and moved
+	// what they showed, when it wrote its version.
+	b.stated.Unheld = unheldLinks(statement, b.refKey, b.pairs, links, b.versionAt, writer)
 	// A pair held by a block whose text this version moved is a link whose excerpt moved with
 	// it: the blocks the node step (planBlockNodes) stated nodes for, until KeepRespelled takes
 	// the blocks it keeps out of that set and sets these targets again (moveChangedBlockLinks).

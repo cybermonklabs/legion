@@ -123,17 +123,22 @@ func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, 
 
 // QueueRecordExcerpts queues RecordExcerpts' update on a write phase's batch, without the targets
 // it moved, which the writer worked out in its read phase (ExcerptsMoved). It writes the rows
-// RecordExcerpts writes: an owed one, or one holding an older version's excerpt.
+// RecordExcerpts writes: an owed one, or one holding an older version's excerpt. It runs as the
+// owner (store.QueueAsOwner), as Replacement.Queue writes the rows: each excerpt is the document's
+// own text, and a row whose far end the writer does not see is the document's too. It returns no
+// row.
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := excerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, `
-		with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
-		update refs r
-		set excerpt_version = $2,
-		    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
-		where r.from_kind = 'artifact' and r.from_id = $1
-		  and (r.excerpt_version is null or r.excerpt_version < $2)
-	`, fromID, version, kinds, ids, blockIDs, texts)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("record reference excerpts of "+fromID, `
+			with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
+			update refs r
+			set excerpt_version = $2,
+			    (excerpt_block_id, excerpt_text) = (select e.block_id, e.text from e where e.kind = r.to_kind and e.id = r.to_id)
+			where r.from_kind = 'artifact' and r.from_id = $1
+			  and (r.excerpt_version is null or r.excerpt_version < $2)
+		`, fromID, version, kinds, ids, blockIDs, texts)
+	})
 }
 
 // ExcerptsMoved is what RecordExcerpts would return for the document fromID's version, worked out
