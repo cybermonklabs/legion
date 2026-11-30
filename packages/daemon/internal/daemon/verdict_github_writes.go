@@ -199,17 +199,17 @@ func shownConclusion(conclusion verdict.Conclusion) verdict.Conclusion {
 // legion_verdict_write line. It reads what the store records it wrote at the head and what GitHub
 // shows there (restHeadView), and writes what owedWrites says is owed.
 //
-// A head with no conclusion is written on only when overForeign is set, which is the writers'
-// sweep's ask to put failure over each run and status of the App there that does not show it; a
-// write a fact asks for writes nothing there and makes no GitHub call. Where the token source mints
-// no verdict token (token mode, or a source with none) it writes nothing and logs that once. So it
-// does while it holds no App id: an id that is no number tells no run as the App's, its own among
-// them, and a write would make a new run at each write; the one ERROR where the writer is built says
-// why (newVerdictWriter). One goroutine makes every write (writeVerdicts), so no two writes of one
-// head read its runs together and each create one. once is the write's reading of the store at the
-// head (recordedVerdictWrites).
-func (w *workflowRuntime) writeDecided(ctx context.Context, target verdictTarget, decided verdictDecision, overForeign bool, once *headWrites) error {
-	if decided.conclusion == verdict.None && !overForeign || w.verdicts.appID == 0 {
+// A head with no conclusion is written on only when target's overForeign is set, which is the
+// writers' sweep's ask to put failure over each run and status of the App there that does not show
+// it; a write a fact asks for writes nothing there and makes no GitHub call. Where the token source
+// mints no verdict token (token mode, or a source with none) it writes nothing and logs that once.
+// So it does while it holds no App id: an id that is no number tells no run as the App's, its own
+// among them, and a write would make a new run at each write; the one ERROR where the writer is
+// built says why (newVerdictWriter). One goroutine makes every write (writeVerdicts), so no two
+// writes of one head read its runs together and each create one. once is the write's reading of the
+// store at the head (recordedVerdictWrites).
+func (w *workflowRuntime) writeDecided(ctx context.Context, target verdictTarget, decided verdictDecision, once *headWrites) error {
+	if decided.conclusion == verdict.None && !target.overForeign || w.verdicts.appID == 0 {
 		return nil
 	}
 	serving := w.repositories.serving(target.repository)

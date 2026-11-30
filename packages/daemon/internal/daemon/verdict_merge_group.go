@@ -67,6 +67,6 @@ func (w *workflowRuntime) writeMergeGroup(ctx context.Context, target verdictTar
 		}
 	}
 	decided.conclusion = shownConclusion(decided.conclusion)
-	group := verdictTarget{repository: target.repository, number: target.number, head: target.group}
-	return w.writeDecided(ctx, group, decided, target.overForeign, &headWrites{})
+	group := verdictTarget{repository: target.repository, number: target.number, head: target.group, overForeign: target.overForeign}
+	return w.writeDecided(ctx, group, decided, &headWrites{})
 }
