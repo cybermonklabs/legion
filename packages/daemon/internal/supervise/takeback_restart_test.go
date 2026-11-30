@@ -247,6 +247,42 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	wantTakeBackPending(h, task)
 }
 
+// A late refusal of an acknowledged prompt that started no turn is takeBackPending's take-back of a
+// task no turn confirmed, the other caller's half of the row above. When its delivery write fails
+// owed, the operator's suspension still writes the claim alone and leaves the task pending. The
+// negative control sets the carry anyway, as the condition at fb6bfbe1 did: the suspension's
+// write then carries the delivery and fails, leaving the stored claim ready.
+func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	const task = "the task"
+	h.must(RequestDeliver{Claim: testToken, Task: task})
+	refused := h.wantPrompts(1)[0].DeliveryID
+	if p := h.pending(); !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending = %+v, want the acknowledged task unconfirmed", p)
+	}
+
+	h.store.fail("PutDelivery", errBoom)
+	if err := h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: refused, Error: "No API key found for anthropic"}); !errors.Is(err, errBoom) {
+		t.Fatalf("late refusal returned %v, want its take-back's write to fail with %v", err, errBoom)
+	}
+	wantTakeBackPending(h, task)
+	err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	stored := h.store.load(testToken)
+	if stored.State != StateSuspended || err != nil {
+		t.Errorf("suspension returned %v and stored state %s, want nil and %s", err, stored.State, StateSuspended)
+	}
+	h.m.mu.Lock()
+	carry := h.m.carriesPending()
+	h.m.mu.Unlock()
+	if carry {
+		t.Error("the claim still carries a delivery that was never confirmed")
+	}
+	if stored.Pending == nil || stored.Pending.Task != task || !stored.Pending.ConfirmedAt.IsZero() {
+		t.Errorf("stored pending = %+v, want task %q pending and unconfirmed", stored.Pending, task)
+	}
+}
+
 // workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its
 // second turn has confirmed the task, and the store still counts the death against that task.
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
