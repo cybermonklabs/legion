@@ -14239,3 +14239,122 @@ test("with rows of the project List marked, the Inbox drawer opened over the Lis
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
+
+// INFRA-3135, round 32 (the tester's), on the goal red team's O1 of 2026-11-30 13:40Z
+// (dispatch://INFRA-3135/comment/7a4bcdf4-2b2a-4f94-930f-b074948b4693): a landing of the Inbox
+// drawer's selection bar counts the project List's bar, which the drawer covers, as a cover at the
+// drawer's foot, since `barAtFoot()` (SelectionBar.tsx) takes the first selection bar in the
+// document, the List's while List rows are marked. Measured on f3962b93 merged with main 8d354c25
+// in builds Job infra-3135-r32o1-fm25s, in Chromium, Firefox and WebKit at 1440x900 and 1280x800:
+// with two rows of the drawer marked and the mark of the row marked last 30 px above the drawer's
+// bottom edge, the drawer bar's Clear selection lands the focus on that mark and scrolls the
+// drawer's list 36 px with two List rows marked, which stands the mark on the List bar's top edge
+// (842 px at 1440), and 0 px with none. The rule (design note v15, "A bar at the foot keeps the
+// list's end room", and dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a): only
+// the bar that stands over a list counts for that list, so the drawer's landing is the same with
+// List rows marked as with none.
+// SLOW(>=2s): thirty issues and eighteen asks seeded, and the drawer opened twice at each of two widths.
+test("with rows of the project List marked, a landing of the Inbox drawer's selection bar near the drawer's foot scrolls the drawer's list no more than with none marked, at 1440 and 1280", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const keys: string[] = [];
+  for (let index = 0; index < 30; index++) {
+    keys.push((await createIssue({ project: "CORE", title: `Drawer row ${index}` })).key);
+  }
+  for (let index = 0; index < 18; index++) {
+    await createAsk(
+      keys[index] ?? "",
+      { options: [{ label: "Yes" }, { label: "No" }], question: `Drawer ask ${index}: ship it?` },
+      asSession()
+    );
+  }
+  const listBar = page.getByRole("toolbar", { name: "Selected issues" });
+  const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
+  const aside = page.getByTestId("inbox-drawer");
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+  /** Opens the drawer over the List, marks two of its rows, the mark of the row marked last 30 px
+   *  above the drawer's bottom edge, and presses the drawer bar's Clear selection: gives how far
+   *  that landing scrolled the drawer's list and whether the focus is on that mark. */
+  const clearLanding = async (): Promise<{ focused: boolean; moved: number }> => {
+    await peekTrigger(page).click();
+    await expect(drawer(page)).toBeVisible();
+    await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
+    const ids = await aside.evaluate((node) =>
+      [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
+        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
+        .map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    const last = ids[7] ?? "";
+    // Stands the mark of the row marked last with its centre 30 px above the drawer's bottom edge.
+    const place = async () => {
+      await markOf(last).evaluate((mark) => {
+        const box = mark.closest('[data-testid="inbox-drawer"]');
+        if (box === null) return;
+        const own = mark.getBoundingClientRect();
+        const bottom = Math.min(window.innerHeight, box.getBoundingClientRect().bottom);
+        box.scrollTop += (own.top + own.bottom) / 2 - (bottom - 30);
+      });
+      await settledScrollTop(aside);
+      await nextFrames(page);
+    };
+    await place();
+    for (const id of [ids[5] ?? "", last]) {
+      await markOf(id).focus();
+      await page.keyboard.press("Space");
+      await expect(markOf(id)).toBeChecked();
+    }
+    await expect(drawerBar).toBeVisible();
+    await place();
+    await drawerBar.getByRole("button", { exact: true, name: "Clear selection" }).focus();
+    const before = await aside.evaluate((node) => node.scrollTop);
+    await page.keyboard.press("Enter");
+    await expect(drawerBar).toHaveCount(0);
+    await settledScrollTop(aside);
+    await nextFrames(page);
+    // One read is the answer: the bar has gone, its landing is made, and nothing moves now.
+    return {
+      focused: await markOf(last).evaluate((mark) => mark === document.activeElement),
+      moved: (await aside.evaluate((node) => node.scrollTop)) - before,
+    };
+  };
+  const wrong: string[] = [];
+  for (const size of [
+    { height: 900, width: 1440 },
+    { height: 800, width: 1280 },
+  ]) {
+    await page.setViewportSize(size);
+    const where = `the Inbox drawer over the project List at ${size.width}x${size.height}`;
+    await page.goto("/projects/CORE/issues");
+    await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(8);
+    const none = await clearLanding();
+    await page.goto("/projects/CORE/issues");
+    await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(8);
+    const order = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[data-issue-row]")]
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map((row) => row.getAttribute("data-issue-row") ?? "")
+    );
+    for (const key of [order[2] ?? "", order[3] ?? ""]) {
+      const mark = page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      await mark.focus();
+      await page.keyboard.press("Space");
+      await expect(mark).toBeChecked();
+    }
+    await expect(listBar).toContainText("2 selected");
+    const marked = await clearLanding();
+    await expect(listBar, `${where}: the List's bar went with the drawer's landing`).toHaveCount(1);
+    if (!none.focused || !marked.focused) {
+      wrong.push(
+        `${where}: the drawer bar's Clear selection left the focus off the mark of the row marked last`
+      );
+    }
+    if (!(Math.abs(marked.moved - none.moved) <= 1)) {
+      wrong.push(
+        `${where}: the drawer bar's Clear selection, landing on a mark 30 px above the drawer's bottom edge, scrolled the drawer's list ${Math.round(marked.moved)} px with two List rows marked, against ${Math.round(none.moved)} px with none`
+      );
+    }
+  }
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
