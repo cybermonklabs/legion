@@ -836,11 +836,11 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 	}
 }
 
-// A completion ends the retro only while its role works the retro. The reviewer's own approval
-// moves the issue on before the reviewer's completion lands (the review event takes reviewing to
-// its task's next step, accepting in the default steps this issue walks), and the architect's
-// sign-off takes it on to retro, since the acceptance is the task's last step there, so the
-// reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
+// A completion ends the retro only while its role works the retro. The reviewer's approve moves
+// the issue on (its completion takes reviewing to its task's next step, accepting in the default
+// steps this issue walks), and the architect's sign-off takes it on to retro, since the acceptance
+// is the task's last step there, so a later completion of reviewing by the reviewer finds the
+// issue in retro and is recorded on its own row
 // (workflow's leftItsPhase), ending nothing. From a plugin that must rate, it is not asked for a
 // rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing
 // recorded. The same completion without the rating is then taken on the reviewer's row, and the
@@ -855,7 +855,7 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 		t.Fatalf("the reviewer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
 	own := reviewer.writeHandoff("review", 1)
-	late := HandoffCompleteRequest{Summary: "approved", HandoffID: own, HandoffVersion: 1}
+	late := HandoffCompleteRequest{Summary: "approved", Verdict: "approve", Commit: "ccddee", HandoffID: own, HandoffVersion: 1}
 
 	rated := late
 	rated.GrantID, rated.PlanRating, rated.PlanReason = reviewer.grant(t), new(4), new("The plan fit the work.")

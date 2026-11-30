@@ -156,6 +156,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/intake/discard":        {none: controller + "; " + noFact},
 		"POST /legion/v1/pull-request-reviewer": {none: controller + "; " + noFact},
 		"POST /legion/v1/pull-request-verdict":  {none: controller + "; " + noFact},
+		"POST /legion/v1/review-verdict": {none: "its agent sends it only past review, where it runs no step: accepting's step is the architect's, " +
+			"retro's the implementer's and merging's the merger's"},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)

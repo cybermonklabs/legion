@@ -1,0 +1,38 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/phase/backward",
+      "addFieldPaths": [
+        "commit"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/review-verdict",
+      "change": "add",
+      "addFieldPaths": [
+        "commit",
+        "grantId",
+        "issue",
+        "summary",
+        "verdict"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/signoff",
+      "addFieldPaths": [
+        "commit"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "empty-object",
+      "routes": [
+        "POST /legion/v1/review-verdict"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

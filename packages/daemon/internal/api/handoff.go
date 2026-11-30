@@ -350,11 +350,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
 		return
 	}
-	// A verdict is a verdict on one head, the head the handoff record names, which the completion
-	// reports as its commit. It is held to one past every fence above and past the record itself,
-	// so a completion those refuse is told what they say rather than to name a head first, and a
-	// record read back as this completion's own is what is missing that head.
-	if verdict != "" && req.Commit == "" {
+	// A review step's verdict is a verdict on one head, the head the handoff record names, which the
+	// completion reports as its commit. It is held to one past every fence above and past the
+	// record itself, so a completion those refuse is told what they say rather than to name a head
+	// first, and a record read back as this completion's own is what is missing that head. The
+	// tester's pass or fail stays as it was before the step verdicts: a record naming no head
+	// reports none.
+	if stepRoles[string(grant.Role)].Type == plan.TypeReview && req.Commit == "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_COMMIT_REQUIRED", fmt.Sprintf(
 			"the %s's verdict is a verdict on one head, and this completion names no commit: name that head as `head` in the body of your handoff record, write the record again with `dispatch handoff-write`, and complete again; nothing was recorded", grant.Role))
 		return
