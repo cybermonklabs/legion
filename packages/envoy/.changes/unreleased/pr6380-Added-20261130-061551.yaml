@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A project names the repositories whose approved spec of The Spec it holds: its spec sources
+  (`GET /api/v1/projects/{key}/spec-sources`, and `PUT` and `DELETE` of
+  `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`), each read from a branch and on or off,
+  several per project, as architecture sources are. Migration `20261130044848_spec_sources`
+  adds the `spec_sources` table. Nothing reads the setting yet: the approval of a change request
+  of an issue of a source reads it in a later change.
+time: 2026-11-30T06:15:51Z
+custom:
+    Issue: pr6380

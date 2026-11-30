@@ -3494,6 +3494,48 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
+    name: "dispatch_spec_source",
+    example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+    description:
+      "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +
+      "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
+      "source; remove takes repo off the list. 404 SOURCE_NOT_FOUND when remove names no source of the " +
+      "project.",
+    arguments: (z) => ({
+      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
+      project: z
+        .string()
+        .describe("Project key whose spec sources to change or list, such as CORE."),
+      repo: z
+        .string()
+        .describe(
+          "The repository, owner/name, that add names or remove takes off; list takes none."
+        )
+        .optional(),
+      branch: z
+        .string()
+        .describe("The branch whose files The Spec of the repository is read from; add needs it.")
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { action, repo, branch } = value as {
+          readonly action?: unknown;
+          readonly repo?: unknown;
+          readonly branch?: unknown;
+        };
+        if (action === "list") return repo === undefined && branch === undefined;
+        if (typeof repo !== "string" || !ARCHITECTURE_SOURCE_REPO_PATTERN.test(repo)) return false;
+        return action === "add"
+          ? typeof branch === "string" && branch.trim() !== ""
+          : branch === undefined;
+      },
+      message:
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+    },
+    strict: true,
+  },
+  {
     name: "dispatch_open_asks",
     example: {},
     description:

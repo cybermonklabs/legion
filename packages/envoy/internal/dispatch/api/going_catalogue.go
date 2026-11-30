@@ -4,17 +4,18 @@ package api
 // graph, and serves it at GET /api/v1/going/catalogue and at GET /api/v2/going-actions, each
 // naming the rows of its own version.
 //
-// The catalogue is the dispatch tools that write, all but two: the specs in
+// The catalogue is the dispatch tools that write, all but three: the specs in
 // packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all day,
 // each carried whole through contracts.DispatchTools — its own curated description, which is
 // what a model chooses on, and its own argument schema. The catalogue holds every tool that
-// writes but dispatch_review and dispatch_project_update, and that many actions is under the
-// count where a model's choice measurably falls apart, so the list is read whole: nothing
-// searches it, and no second schema is authored per route. It leaves the two out on purpose: a
-// review records an approval or a changes request in a person's name, dispatch_project_update
-// turns a check of a project on or off (its proven-sessions setting), and the loop that proposes
-// operations on Dispatch's graph must never propose either, so goingToolRoutes names no row for
-// them.
+// writes but dispatch_review, dispatch_project_update and dispatch_spec_source, and that many
+// actions is under the count where a model's choice measurably falls apart, so the list is read
+// whole: nothing searches it, and no second schema is authored per route. It leaves the three out
+// on purpose: a review records an approval or a changes request in a person's name,
+// dispatch_project_update turns a check of a project on or off (its proven-sessions setting),
+// dispatch_spec_source names which repositories' approved spec a project holds (its spec
+// sources), and the loop that proposes operations on Dispatch's graph must never propose any of
+// them, so goingToolRoutes names no row for them.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
