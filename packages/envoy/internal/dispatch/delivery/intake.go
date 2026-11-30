@@ -45,8 +45,9 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
 // Intake wires the NATS consumer to the database, the GitHub App client, the event broker the
-// issue.deployed events go through (RecordDeployedEvents) and the importer a push of a branch is
-// handed to (PushImports). StartIntakes builds it, and only with the App configured.
+// issue.deployed events go through (RecordDeployedEvents), the importer a push of a branch is
+// handed to (PushImports) and the comparer of its spec files (SpecPushes). StartIntakes builds
+// it, and only with the App configured.
 type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
@@ -55,6 +56,10 @@ type Intake struct {
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
 	pushes PushImports
+	// specs is what a push of a branch is handed to beside pushes: the comparer of the spec files
+	// in the server, which StartIntakes sets. nil hands pushes to no comparer. A field for the
+	// reason pushes is one.
+	specs SpecPushes
 	// settings is the delivery settings every message is routed by, shared with the job intake
 	// (StartIntakes).
 	settings *SettingsCache
@@ -89,6 +94,22 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 // and the message acknowledged, as deliver does for a handler's error other than ErrHeadNotStored.
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
+}
+
+// SpecPushes is what the intake hands a push of a branch to beside the importer: the comparer of
+// the spec files (specpush.Comparer.SpecPushed), which stores the spec files of the pushed commit
+// and of the commit it is compared from for every project that names the repository a spec source
+// (R2). repo and branch are as PushImports has them, and after is the commit the branch moved to,
+// the payload's `after`. The delivery package declares it rather than importing the comparer, as
+// it declares PushImports.
+//
+// SpecPushed runs as Pushed does, on the push's key's goroutine under the message's deadline
+// (intakeMessageTimeout), and its GitHub reads hold the message's in-flight slot as a pull
+// request's reads do; ctx holds no connection of the pool. A failure it answers is logged and the
+// message acknowledged: the commit then has no comparison, which a read answers as an error, never
+// as the empty tree.
+type SpecPushes interface {
+	SpecPushed(ctx context.Context, repo, branch, after string) error
 }
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
