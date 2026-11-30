@@ -236,16 +236,17 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 }
 
 // sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
-// test's own, and SessionConsumers beside it.
+// test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
+// requests wait to the test's give-up and not the bus's ten seconds.
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -1594,7 +1595,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	}
 	// A connection of this row's own, on the test's account: closing it ends no other row's
 	// pull and no cleanup of the connection sessionConsumersOnStream hands out.
-	mine, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil)
+	mine, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
 	}
@@ -1682,12 +1683,12 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	// Both clients read the user's seed from an environment of their own (testnats.SeedOnly), not
 	// the process's, so the test runs beside the others.
 	environment := WithEnvironment(testnats.SeedOnly(seed))
-	owner, err := ConnectOwningStream([]string{uri}, environment)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, environment)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, environment)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, environment)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -2255,7 +2256,7 @@ func TestInactiveThresholdForIsNeverBelowItsFloor(t *testing.T) {
 func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -2272,7 +2273,7 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 		{"opened with a negative threshold", "ses_threshold_negative", -time.Minute, SessionConsumerInactiveThreshold},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			consumers, err := ConnectSessionConsumers([]string{uri}, tc.threshold, nil)
+			consumers, err := ConnectSessionConsumers([]string{uri}, tc.threshold, nil, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}

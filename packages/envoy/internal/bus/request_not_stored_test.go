@@ -24,7 +24,7 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 	t.Parallel()
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
+	client := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithStreamMaxBytes(limit))...)
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, Stream)
 

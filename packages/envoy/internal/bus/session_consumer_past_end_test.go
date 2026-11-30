@@ -29,17 +29,18 @@ const pastTheEnd = 1 << 20
 // sessionConsumersLogging is sessionConsumersOnStream with a logger of the test's own: the
 // SessionConsumers writes its lines (create, recordResumeFloorAt) as JSON into the returned logs,
 // as it writes them through the listener's JSON logger (ConnectSessionConsumers), and the
-// process's default logger is left alone.
+// process's default logger is left alone. Both clients are built through answered, so their
+// JetStream requests wait to the test's give-up and not the bus's ten seconds.
 func sessionConsumersLogging(t *testing.T) (*Client, *SessionConsumers, *capturedLogs) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	logs := captureLogs()
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logs.logger)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logs.logger, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

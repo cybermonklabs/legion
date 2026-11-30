@@ -37,7 +37,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	const teamT, teamU, teamOther = "notifications.team.t", "notifications.team.u", "notifications.team.other"
 
 	// Step 1: the stream, at three copies with a leader.
-	owner := startOnCluster(t, cluster, WithReplicas(3))
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
 	js := cluster.JetStream(t)
 	info := testnats.AwaitSettledStream(t, js, Stream)
 	if info.Config.Replicas != 3 || info.Cluster == nil || info.Cluster.Leader == "" {
@@ -81,7 +81,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	t.Logf("a JetStream publish on %s while narrowed returned %v, and the stream's last sequence stayed %d", teamT, err, settled.State.LastSeq)
 
 	// Step 3: the consumer's create and update, each naming the narrowed subject, each kept as sent.
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil)
+	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

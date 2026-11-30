@@ -20,16 +20,17 @@ const cutReconnectWait = 10 * time.Millisecond
 
 // cutClients connects the two clients of a cut to the server at uri, each redialling at
 // cutReconnectWait: the stream's owner, on a stream of one replica, and then the session
-// consumers, which write their lines to logger (nil for the client's own). The test's cleanup
-// closes both.
+// consumers, which write their lines to logger (nil for the client's own). Both are built through
+// answered, so their JetStream requests wait to the test's give-up and not the bus's ten seconds.
+// The test's cleanup closes both.
 func cutClients(t *testing.T, uri string, logger *slog.Logger) (*Client, *SessionConsumers) {
 	t.Helper()
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithReconnectWait(cutReconnectWait))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1), WithReconnectWait(cutReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logger, WithReconnectWait(cutReconnectWait))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, logger, answered(t, WithReconnectWait(cutReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
