@@ -89,7 +89,7 @@ var ghFormattedValues = map[string]string{
 	"ghWrapperPath: %w err":                                         "a read error of the wrapper's own path on PATH",
 	"runGhChild: %w cause":                                          "the cause of a stop: a signal or a deadline",
 	"runGhChild: %w err (2 places)":                                 "exec's error of starting LEGION_GH_PATH, a configured path",
-	"ghCallLogValue: strconv.Quote(value)":                          "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
+	"ghCallLogValue: strconv.Quote(ghCallLogCut(value))":            "the call log's fields (role, issue, a placed repository, gh's command path, a visibility), no refusal",
 	"appendGhCallLog: %s ghCallLogValue(commandPath)":               "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ISSUE\"])":     "the call log's field, quoted by ghCallLogValue",
 	"appendGhCallLog: %s ghCallLogValue(env[\"LEGION_ROLE\"])":      "the call log's field, quoted by ghCallLogValue",

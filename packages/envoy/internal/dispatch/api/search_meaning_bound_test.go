@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -38,11 +39,8 @@ import (
 // TestEverySearchStatementRunsInsideItsBoundedTransaction and
 // TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction among them. Swapping them is safe
 // only because every test that writes one - this helper's callers
-// (TestSearchReportsAMeaningStatementTheServerEnded,
-// TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAStatementAtACutTheServerEnded,
-// TestASearchWhoseClientLeftIsNotATimeout and
-// TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout), which write the bound, and
-// TestMeaningScanRollsBackWhenASettingFails, which writes searchMeaningScan - calls no
+// (including the search fallback and access-log tests), which change the bound, and
+// TestMeaningScanRollsBackWhenASettingFails, which changes searchMeaningScan, calls no
 // t.Parallel: Go runs the part of a top-level test after its t.Parallel only once every
 // top-level test that does not call it has returned and put the variables back, so no reader
 // sees a shortened bound or a replaced list. A writer that called t.Parallel would race every one
@@ -164,7 +162,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(ctx)
+	tx, err := directServer(deps).beginKeywordScan(ctx, searchStatementBound)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -237,11 +235,8 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	}
 }
 
-// The search route reports a meaning statement the server ended as what it is - 503
-// SEARCH_TIMEOUT, naming the bound in force - and never as an answer. runSearch keeps its
-// keyword-only answer for a query whose embedding could not be had; papering a cut-off search
-// over as a degraded result would serve a caller a page of keyword hits as though meaning search
-// had run.
+// A meaning statement timeout returns 503 SEARCH_TIMEOUT and names the bound when the
+// keyword fallback finds no matches.
 //
 // It holds for a search naming no kind, which runs searchQueryMeaning, and for one naming the
 // issue's kind, which runs the meaning statement of its own set of kinds (searchKinds.statements)
@@ -283,6 +278,35 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 			release()
 			requireSearchTimedOut(t, ended, bound, issue.Key)
 		})
+	}
+}
+
+// A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
+func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
+	// Not parallel: it changes searchStatementBound and swaps the process-wide logger.
+	const title, query = "Celestial navigation device maintenance", "navigation"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
+	logged := captureLog(t)
+	endSearchStatementsAt(t, 100*time.Millisecond)
+	release := holdMeaningStatements(t, database)
+	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
+	release()
+
+	if answer.Code != http.StatusOK {
+		t.Fatalf("search with keyword matches after meaning timeout: status=%d body=%s, want 200", answer.Code, answer.Body)
+	}
+	var result model.SearchResponse
+	if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Degraded != "meaning_timeout" || len(result.Results) != 1 || result.Results[0].ID != issue.Key {
+		t.Fatalf("search after meaning timeout: degraded=%q results=%+v, want meaning_timeout and %s",
+			result.Degraded, result.Results, issue.Key)
+	}
+	if !strings.Contains(logged.String(), "SQLSTATE 57014") {
+		t.Fatalf("search did not log the original PostgreSQL timeout: %s", logged.String())
 	}
 }
 
@@ -837,7 +861,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		begin   func(context.Context) (pgx.Tx, error)
 		meaning bool
 	}{
-		{"keyword", served.beginKeywordScan, false},
+		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginKeywordScan(ctx, searchStatementBound)
+		}, false},
 		{"meaning", served.beginMeaningScan, true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {

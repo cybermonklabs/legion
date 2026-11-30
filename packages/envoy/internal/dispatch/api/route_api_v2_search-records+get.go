@@ -8,6 +8,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
+		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
+		Read: readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +

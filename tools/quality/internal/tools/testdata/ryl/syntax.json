@@ -1,0 +1,5 @@
+{
+  "Stdout": "syntax.yaml:2:1: [error] syntax error: invalid indentation (syntax)\n",
+  "Stderr": "",
+  "Exit": 1
+}
