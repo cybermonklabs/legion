@@ -356,6 +356,43 @@ async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetT
   return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
 }
 
+/**
+ * Grows the expanded sheet by a block `height` px tall, as content that arrives in it does, and
+ * answers the selection bar's bottom edge and the sheet's top edge, in viewport px, read in a
+ * ResizeObserver of the row's own on the sheet. The sheet's own observer (`MarginSheet.tsx`)
+ * publishes the height that places the bar, and this one is made after it, so the browser calls
+ * the two in that order, in the frame that lays the grown sheet out and before that frame paints:
+ * the reading is of the bar where the newly published height puts it, as the painted frame
+ * shows it.
+ */
+function growTheSheetAndReadTheEdges(
+  page: Page,
+  height: number
+): Promise<{ barBottom: number; sheetTop: number }> {
+  return page.getByTestId("margin-sheet").evaluate(
+    (sheet, grow) =>
+      new Promise<{ barBottom: number; sheetTop: number }>((resolve, reject) => {
+        const reading = new ResizeObserver(() => {
+          reading.disconnect();
+          const bar = document.querySelector(".dispatch-action-bar");
+          if (bar === null) {
+            reject(new Error("the selection bar is gone"));
+            return;
+          }
+          resolve({
+            barBottom: bar.getBoundingClientRect().bottom,
+            sheetTop: sheet.getBoundingClientRect().top,
+          });
+        });
+        reading.observe(sheet);
+        const block = document.createElement("div");
+        block.style.height = `${grow}px`;
+        sheet.append(block);
+      }),
+    height
+  );
+}
+
 // With the review panel open, the selection bar docks above the sheet's top edge by the height
 // the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
 // with no render of the sheet - here a block that arrives in it, as a picture loading would - and
@@ -384,15 +421,8 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);
 
-    await sheet.evaluate((element) => {
-      const block = document.createElement("div");
-      block.style.height = "240px";
-      element.append(block);
-    });
-    await expect
-      .poll(async () => (await barAndSheetEdges(page)).sheetTop)
-      .toBeLessThan(before.sheetTop - 100);
-    const after = await barAndSheetEdges(page);
+    const after = await growTheSheetAndReadTheEdges(page, 240);
+    expect(after.sheetTop).toBeLessThan(before.sheetTop - 100);
     expect(after.barBottom).toBeLessThanOrEqual(after.sheetTop + 0.5);
   } finally {
     await alice.close();
