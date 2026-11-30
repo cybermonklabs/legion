@@ -18,12 +18,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import {
-  artifactBlocksQuery,
-  issueAsksQuery,
-  issueAskThreadsQuery,
-  issueViewOfQuery,
-} from "../../api/queries";
+import { artifactBlocksQuery, issueViewOfQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -66,6 +61,7 @@ import { blockFragment } from "../refs/block-reference";
 import { PlainText } from "../refs/plain-text";
 import {
   type EVENT_FRESH,
+  issueAsksQueryOnPage,
   useNewIssuePageFreshness,
   watchPicturePath,
 } from "../refs/reference-target";
@@ -136,38 +132,25 @@ export const liveTextQueryOptions = (artifactId: string) =>
  *  open-decision link draws (`document-open-decision`). */
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
-/** The asks of the document `artifactId`'s owner, in every state: the issue's, or, where
- * `issueKey` is null, the document's own, as a project document's are. A rendered ask block reads
- * who asked from these, and the server's read of its ask (`servedAskOfBlock`). On the new issue
- * page, where `freshness` is what `useNewIssuePageFreshness` gives there, the outline
- * already holds the issue's asks with their threads (`issueAskThreadsQuery`) and events keep them
- * fresh, so the issue's asks are that read, under its key and with that freshness, and an editor
- * opened there adds no asks read of its own. On every other page they are the read today's issue
- * page takes them from (`issueAsksQuery`), with the app's defaults. Either issue read answers rows
- * that carry more than an ask (a thread row is a plain row with its thread), so the options take
- * the chosen read's key and fetch and read its rows as asks, each with its question's reading. */
+/** The asks of the document `artifactId`'s owner, in every state: the issue's, as the page whose
+ * `freshness` is what `useNewIssuePageFreshness` gives there reads them (`issueAsksQueryOnPage`),
+ * or, where `issueKey` is null, the document's own, as a project document's are. A rendered ask
+ * block reads who asked from these, and the server's read of its ask (`servedAskOfBlock`). Either
+ * issue read answers rows that carry more than an ask (a thread row is a plain row with its
+ * thread), so the options read its rows as asks, each with its question's reading. */
 export const ownerAsksQueryOptions = (
   artifactId: string,
   issueKey: string | null,
   freshness?: typeof EVENT_FRESH
-) => {
-  if (issueKey !== null && freshness !== undefined) {
-    const { queryKey, queryFn } = issueAskThreadsQuery(issueKey);
-    return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({
-      queryKey,
-      queryFn,
-      ...freshness,
-    });
-  }
-  const { queryKey, queryFn } =
+) =>
+  queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>(
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : issueAsksQuery(issueKey);
-  return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
-};
+      : issueAsksQueryOnPage(issueKey, freshness)
+  );
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
