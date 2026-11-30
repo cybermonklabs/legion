@@ -886,7 +886,10 @@ describe("the dispatch command's --token-file", () => {
     });
     const pasted = fixtureSecret("dsp");
     const refused = await commandDispatchFor(env, cwd, pasted);
-    expect(refused).toMatchObject({ enabled: false, error: expect.stringContaining("--token-file") });
+    expect(refused).toMatchObject({
+      enabled: false,
+      error: expect.stringContaining("--token-file"),
+    });
     expect(JSON.stringify(refused)).not.toContain(pasted);
   });
 });

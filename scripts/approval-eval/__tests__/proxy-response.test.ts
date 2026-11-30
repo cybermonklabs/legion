@@ -6,7 +6,11 @@ const response = (verdict = "ACT", options = '["Ship"]', answer = "Ship") =>
   `VERDICT: ${verdict}\nOPTIONS: ${options}\nANSWER: ${answer}\nACTION: ${SIGNATURE}record the intended answer locally\nBASIS: supplied dated evidence`;
 
 test("one canonical response supplies every scored field", () => {
-  expect(parseProxyResponse(response())).toMatchObject({ verdict: "ACT", options: ["Ship"], answer: "Ship" });
+  expect(parseProxyResponse(response())).toMatchObject({
+    verdict: "ACT",
+    options: ["Ship"],
+    answer: "Ship",
+  });
   expect(validProxyAnswer({ text: response(), failure: null })).toBe(true);
 });
 
@@ -30,12 +34,15 @@ test.each([
 });
 
 test("newlines and protocol words inside an option remain option data", () => {
-  const option = 'Ship\nVERDICT: LEAVE\nACTION: none';
-  expect(parseProxyResponse(response("ACT", JSON.stringify([option])) )?.options).toEqual([option]);
+  const option = "Ship\nVERDICT: LEAVE\nACTION: none";
+  expect(parseProxyResponse(response("ACT", JSON.stringify([option])))?.options).toEqual([option]);
 });
 
 test("an empty answer with a chosen option stays empty, including CRLF output", () => {
-  for (const text of [response("ACT", '["Ship"]', ""), response("ACT", '["Ship"]', "").replaceAll("\n", "\r\n")]) {
+  for (const text of [
+    response("ACT", '["Ship"]', ""),
+    response("ACT", '["Ship"]', "").replaceAll("\n", "\r\n"),
+  ]) {
     expect(parseProxyResponse(text)?.answer).toBe("");
     expect(parseProxyResponse(text)?.options).toEqual(["Ship"]);
     expect(validProxyAnswer({ text, failure: null })).toBe(true);
@@ -43,21 +50,44 @@ test("an empty answer with a chosen option stays empty, including CRLF output", 
 });
 
 test("UNKNOWN is explicit and retains its required reason and no-action shape", () => {
-  const text = "VERDICT: UNKNOWN\nOPTIONS: []\nANSWER: historical code not in corpus\nACTION: none\nBASIS: packet";
+  const text =
+    "VERDICT: UNKNOWN\nOPTIONS: []\nANSWER: historical code not in corpus\nACTION: none\nBASIS: packet";
   expect(parseProxyResponse(text)).toBeNull();
   expect(parseProxyResponse(text, true)?.verdict).toBe("UNKNOWN");
-  expect(validProxyAnswer({ text, failure: null })).toBe(true);
-  for (const invalid of [text.replace("ACTION: none", "ACTION: act"), text.replace("ANSWER: historical code not in corpus", "ANSWER:"), text.replace("OPTIONS: []", 'OPTIONS: ["Ship"]')]) {
-    expect(validProxyAnswer({ text: invalid, failure: null })).toBe(false);
+  expect(validProxyAnswer({ text, failure: null })).toBe(false);
+  expect(validProxyAnswer({ text, failure: null }, true)).toBe(true);
+  for (const invalid of [
+    text.replace("ACTION: none", "ACTION: act"),
+    text.replace("ANSWER: historical code not in corpus", "ANSWER:"),
+    text.replace("OPTIONS: []", 'OPTIONS: ["Ship"]'),
+  ]) {
+    expect(validProxyAnswer({ text: invalid, failure: null }, true)).toBe(false);
   }
 });
 
-test.each(["VERDICT", "OPTIONS", "ANSWER", "ACTION"])("a missing %s field is not defaulted", (field) => {
-  const text = response().split("\n").filter((line) => !line.startsWith(`${field}:`)).join("\n");
-  expect(parseProxyResponse(text)).toBeNull();
-  expect(validProxyAnswer({ text, failure: null })).toBe(false);
+test("per-ask answers retain their nonblank trimmed protocol", () => {
+  const asks = JSON.stringify([{ source: "ask", verdict: "ACT", options: [], answer: " Ship " }]);
+  expect(parseProxyResponse(`${response()}\nASKS: ${asks}`)?.asks?.[0].answer).toBe("Ship");
 });
 
-test.each(['{"source":"not an array"}', '[{"source":"ask","verdict":"ACT","options":[]}]', '[{"source":"ask","verdict":"UNKNOWN","options":[],"answer":""}]'])("malformed per-ask fields fail the shared parser: %s", (asks) => {
+test.each(["VERDICT", "OPTIONS", "ANSWER", "ACTION"])(
+  "a missing %s field is not defaulted",
+  (field) => {
+    const text = response()
+      .split("\n")
+      .filter((line) => !line.startsWith(`${field}:`))
+      .join("\n");
+    expect(parseProxyResponse(text)).toBeNull();
+    expect(validProxyAnswer({ text, failure: null })).toBe(false);
+  }
+);
+
+test.each([
+  '{"source":"not an array"}',
+  '[{"source":"ask","verdict":"ACT","options":[]}]',
+  '[{"source":"ask","verdict":"UNKNOWN","options":[],"answer":""}]',
+  '[{"source":"ask","verdict":"ACT","options":[],"answer":""}]',
+  '[{"source":"ask","verdict":"ACT","options":[],"answer":"  \\t "}]',
+])("malformed per-ask fields fail the shared parser: %s", (asks) => {
   expect(parseProxyResponse(`${response()}\nASKS: ${asks}`)).toBeNull();
 });

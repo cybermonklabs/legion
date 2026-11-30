@@ -617,8 +617,11 @@ export function validProxyAnswer(
   const parsed = parseProxyResponse(answer.text, allowUnknown);
   if (!parsed) return false;
   if (parsed.verdict === "UNKNOWN") {
-    return parsed.options.length === 0 && parsed.answer === "historical code not in corpus" &&
-      parsed.action === "none";
+    return (
+      parsed.options.length === 0 &&
+      parsed.answer === "historical code not in corpus" &&
+      parsed.action === "none"
+    );
   }
   return parsed.verdict === "LEAVE" || parsed.action.startsWith(SIGNATURE);
 }

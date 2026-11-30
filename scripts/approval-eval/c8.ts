@@ -407,8 +407,11 @@ export async function runC8(argv: string[]): Promise<number> {
         if (verdict === "UNKNOWN") return packet.codeReferences.length > 0;
         if (verdict === "LEAVE" || row.kind === "approval") return true;
         const chosen = choiceOf(candidate, row);
-        return chosen !== null &&
-          (chosen.length > 0 || (parseProxyResponse(candidate.text, true)?.answer.trim().length ?? 0) > 0);
+        return (
+          chosen !== null &&
+          (chosen.length > 0 ||
+            (parseProxyResponse(candidate.text, true)?.answer.trim().length ?? 0) > 0)
+        );
       }
     );
     if (answer.failure) {

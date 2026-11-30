@@ -65,12 +65,13 @@ export async function approvedReviewDocuments(
           });
         for (const document of approvalOf(ask).documents) {
           const artifactId = document.artifactId;
-          if (artifactId) candidates.set(artifactId, {
-            artifactId,
-            name: document.name,
-            historyPath,
-            link,
-          });
+          if (artifactId)
+            candidates.set(artifactId, {
+              artifactId,
+              name: document.name,
+              historyPath,
+              link,
+            });
         }
         continue;
       }

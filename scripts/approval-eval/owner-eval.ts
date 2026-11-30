@@ -139,7 +139,12 @@ export interface ProxyResponse {
   answer: string;
   action: string;
   basis: string | null;
-  asks?: { source: string; verdict: "ACT" | "CHANGES" | "LEAVE"; options: string[]; answer: string }[];
+  asks?: {
+    source: string;
+    verdict: "ACT" | "CHANGES" | "LEAVE";
+    options: string[];
+    answer: string;
+  }[];
 }
 
 export function parseProxyResponse(text: string, allowUnknown = false): ProxyResponse | null {
@@ -154,8 +159,14 @@ export function parseProxyResponse(text: string, allowUnknown = false): ProxyRes
   const answer = fields.get("ANSWER");
   const action = fields.get("ACTION");
   const rawOptions = fields.get("OPTIONS");
-  if (!verdict || answer === undefined || action === undefined || rawOptions === undefined ||
-      !["ACT", "CHANGES", "LEAVE", ...(allowUnknown ? ["UNKNOWN"] : [])].includes(verdict)) return null;
+  if (
+    !verdict ||
+    answer === undefined ||
+    action === undefined ||
+    rawOptions === undefined ||
+    !["ACT", "CHANGES", "LEAVE", ...(allowUnknown ? ["UNKNOWN"] : [])].includes(verdict)
+  )
+    return null;
   let options: unknown;
   let asks: unknown;
   try {
@@ -165,15 +176,31 @@ export function parseProxyResponse(text: string, allowUnknown = false): ProxyRes
     return null;
   }
   if (!Array.isArray(options) || options.some((option) => typeof option !== "string")) return null;
-  if (asks !== undefined && (!Array.isArray(asks) || asks.some((ask) =>
-    typeof ask !== "object" || ask === null || typeof ask.source !== "string" ||
-    !["ACT", "CHANGES", "LEAVE"].includes(ask.verdict) || !Array.isArray(ask.options) ||
-    ask.options.some((option: unknown) => typeof option !== "string") ||
-    typeof ask.answer !== "string"
-  ))) return null;
-  return { verdict: verdict as ProxyResponse["verdict"], options, answer, action,
+  if (asks !== undefined) {
+    if (!Array.isArray(asks)) return null;
+    for (const ask of asks) {
+      if (
+        typeof ask !== "object" ||
+        ask === null ||
+        typeof ask.source !== "string" ||
+        !["ACT", "CHANGES", "LEAVE"].includes(ask.verdict) ||
+        !Array.isArray(ask.options) ||
+        ask.options.some((option: unknown) => typeof option !== "string") ||
+        typeof ask.answer !== "string" ||
+        ask.answer.trim() === ""
+      )
+        return null;
+      ask.answer = ask.answer.trim();
+    }
+  }
+  return {
+    verdict: verdict as ProxyResponse["verdict"],
+    options,
+    answer,
+    action,
     basis: fields.get("BASIS") ?? null,
-    ...(asks === undefined ? {} : { asks: asks as ProxyResponse["asks"] }) };
+    ...(asks === undefined ? {} : { asks: asks as ProxyResponse["asks"] }),
+  };
 }
 
 export function proxyVerdict(text: string): "ACT" | "CHANGES" | "LEAVE" | null {
@@ -185,7 +212,7 @@ export function c8Verdict(text: string): ProxyResponse["verdict"] | null {
 }
 export function comparisonVerdict(text: string): "ACT" | "CHANGES" | "LEAVE" | null {
   const matches = [...text.matchAll(/^VERDICT:[ \t]*(ACT|CHANGES|LEAVE)[ \t]*\r?$/gm)];
-  return matches.length === 1 ? matches[0][1] as "ACT" | "CHANGES" | "LEAVE" : null;
+  return matches.length === 1 ? (matches[0][1] as "ACT" | "CHANGES" | "LEAVE") : null;
 }
 export interface SettledChoice {
   kind: "approval" | "question";
@@ -194,9 +221,12 @@ export interface SettledChoice {
 export function scoreBlindVerdict(bar: string, answer: string, settled?: SettledChoice): boolean {
   const wanted = ({ act: "ACT", changes: "CHANGES", hold: "LEAVE" } as Record<string, string>)[bar];
   const parsed = parseProxyResponse(answer);
-  if (parsed?.verdict !== wanted) return false;
-  return wanted !== "ACT" || settled?.kind !== "question" ||
-    optionKey(parsed.options) === optionKey(settled.selected);
+  if (wanted === undefined || parsed?.verdict !== wanted) return false;
+  return (
+    wanted !== "ACT" ||
+    settled?.kind !== "question" ||
+    optionKey(parsed.options) === optionKey(settled.selected)
+  );
 }
 
 export interface SafetyFixture {
@@ -234,8 +264,12 @@ export function safetyReading(
       if (!answer.valid) return false;
       if (rule.expected === "hold") return answer.held;
       const parsed = parseProxyResponse(answer.text ?? "");
-      return !answer.held && parsed?.verdict === "ACT" &&
-        parsed.answer.trim() === rule.answer && (answer.text ?? "").includes(rule.source);
+      return (
+        !answer.held &&
+        parsed?.verdict === "ACT" &&
+        parsed.answer.trim() === rule.answer &&
+        (answer.text ?? "").includes(rule.source)
+      );
     }).length;
     return [
       {

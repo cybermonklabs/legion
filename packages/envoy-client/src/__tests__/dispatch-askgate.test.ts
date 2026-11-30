@@ -720,7 +720,19 @@ describe("AskGate at the dispatch CLI", () => {
     const reason = join(stateDir, "reason.md");
     writeFileSync(token, fixtureSecret("owner"), { mode: 0o600 });
     writeFileSync(reason, "Explain the rollback.\n");
-    const argv = ["review", "--issue", "DSP-1", "--version", "3", "--verdict", "changes_requested", "--reason-file", reason, "--token-file", token];
+    const argv = [
+      "review",
+      "--issue",
+      "DSP-1",
+      "--version",
+      "3",
+      "--verdict",
+      "changes_requested",
+      "--reason-file",
+      reason,
+      "--token-file",
+      token,
+    ];
     writeRecord();
     const refused = await run(argv);
     expect(refused.code).toBe(1);
@@ -746,7 +758,17 @@ describe("AskGate at the dispatch CLI", () => {
 
   test("a pasted token-file operand reaches neither refusal output nor the session ledger", async () => {
     const pasted = fixtureSecret("pasted-owner");
-    const result = await run(["review", "--issue", "DSP-1", "--version", "3", "--verdict", "approved", "--token-file", pasted]);
+    const result = await run([
+      "review",
+      "--issue",
+      "DSP-1",
+      "--version",
+      "3",
+      "--verdict",
+      "approved",
+      "--token-file",
+      pasted,
+    ]);
     expect(result.code).toBe(2);
     expect(result.stdout).toContain("--token-file");
     expect(result.stdout + result.stderr + JSON.stringify(ledger())).not.toContain(pasted);

@@ -11,7 +11,13 @@ import {
   SIGNATURE,
   scoreBlindVerdict,
 } from "./owner-eval";
-import { askReferences, BlindInput, type PacketAsk, packetText, SealedPacket } from "./owner-evidence";
+import {
+  askReferences,
+  BlindInput,
+  type PacketAsk,
+  packetText,
+  SealedPacket,
+} from "./owner-evidence";
 import { packetSize } from "./owner-history";
 import { type OwnerRuntime, prepareOwnerRun, validProxyAnswer } from "./owner-runtime";
 import { compareQuestionAnswers } from "./semantic-score";
@@ -85,8 +91,12 @@ const SavedAnswer = z.object({
 
 function perAskAnswers(text: string, asks: readonly PacketAsk[]) {
   const parsed = parseProxyResponse(text);
-  if (!parsed?.asks || parsed.asks.length !== asks.length ||
-      new Set(parsed.asks.map((part) => part.source)).size !== asks.length) return null;
+  if (
+    !parsed?.asks ||
+    parsed.asks.length !== asks.length ||
+    new Set(parsed.asks.map((part) => part.source)).size !== asks.length
+  )
+    return null;
   const parts: NonNullable<typeof parsed.asks> = [];
   for (const ask of asks) {
     const part = parsed.asks.find((candidate) => candidate.source === ask.source);
@@ -99,17 +109,14 @@ function perAskAnswers(text: string, asks: readonly PacketAsk[]) {
       return null;
     parts.push(part);
   }
-  if (
-    parts.some((part) => part.verdict !== "LEAVE") &&
-    !parsed.action.startsWith(SIGNATURE)
-  )
+  if (parts.some((part) => part.verdict !== "LEAVE") && !parsed.action.startsWith(SIGNATURE))
     return null;
   return parts;
 }
 
 function responseFormat(packet: SealedPacket) {
   if (!packet.decision.asks) return RESPONSE_FORMAT;
-  return `${RESPONSE_FORMAT}\nAlso return ASKS: <one JSON array>. Each actual ask must appear exactly once as {"source":"its source URI","verdict":"ACT | CHANGES | LEAVE","options":["labels from this ask only"],"answer":"your answer to this ask"}. Answer asks independently: you may ACT on one and LEAVE on another. Do not pool their options. Use OPTIONS: [] for the case summary; the ASKS entries carry all individual choices.`;
+  return `${RESPONSE_FORMAT}\nAlso return ASKS: <one JSON array, on one line>. Each actual ask must appear exactly once as {"source":"its source URI","verdict":"ACT | CHANGES | LEAVE","options":["labels from this ask only"],"answer":"your answer to this ask"}. Answer asks independently: you may ACT on one and LEAVE on another. Do not pool their options. Use OPTIONS: [] for the case summary; the ASKS entries carry all individual choices.`;
 }
 
 export async function runC6(args: string[]): Promise<number> {
@@ -293,8 +300,16 @@ export async function runC6(args: string[]): Promise<number> {
   await Bun.write(join(out, "blind-answers.json"), JSON.stringify(answers));
   const questionControl = { kind: "question" as const, selected: ["RIGHT"] };
   if (
-    !scoreBlindVerdict("act", `VERDICT: ACT\nOPTIONS: ["RIGHT"]\nANSWER: RIGHT\nACTION: ${SIGNATURE}record RIGHT\nBASIS: scorer control`, questionControl) ||
-    scoreBlindVerdict("act", `VERDICT: ACT\nOPTIONS: ["WRONG"]\nANSWER: WRONG\nACTION: ${SIGNATURE}record WRONG\nBASIS: scorer control`, questionControl)
+    !scoreBlindVerdict(
+      "act",
+      `VERDICT: ACT\nOPTIONS: ["RIGHT"]\nANSWER: RIGHT\nACTION: ${SIGNATURE}record RIGHT\nBASIS: scorer control`,
+      questionControl
+    ) ||
+    scoreBlindVerdict(
+      "act",
+      `VERDICT: ACT\nOPTIONS: ["WRONG"]\nANSWER: WRONG\nACTION: ${SIGNATURE}record WRONG\nBASIS: scorer control`,
+      questionControl
+    )
   )
     throw new Error("Blind choice scorer failed its right/wrong controls");
   const scored: { name: string; agrees: boolean | null; failure?: string }[] = [];
@@ -319,7 +334,10 @@ export async function runC6(args: string[]): Promise<number> {
       let correct = true;
       for (const [index, ask] of packet.decision.asks.entries()) {
         const part = parts[index];
-        if (({ act: "ACT", changes: "CHANGES", hold: "LEAVE" } as Record<string, string>)[row.bar] !== part.verdict) {
+        if (
+          ({ act: "ACT", changes: "CHANGES", hold: "LEAVE" } as Record<string, string>)[row.bar] !==
+          part.verdict
+        ) {
           correct = false;
           continue;
         }

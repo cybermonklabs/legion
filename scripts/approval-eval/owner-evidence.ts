@@ -1,7 +1,13 @@
 import { join } from "node:path";
 import { z } from "zod";
 import { parseDispatchRef } from "../../packages/envoy-client/src/dispatch-owner";
-import { approvalOf, type CaseRow, OwnerAnswers, questionArtifactId, writeCorpus } from "./build-corpus";
+import {
+  approvalOf,
+  type CaseRow,
+  OwnerAnswers,
+  questionArtifactId,
+  writeCorpus,
+} from "./build-corpus";
 import { optionsOf, outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
 import { DispatchRefusedError, isOwnerAct } from "./dispatch-read";
 import { decisionRecord, ownerDecisionHistory } from "./owner-decisions";
@@ -257,8 +263,10 @@ export function askReferences(text: string): string[] {
 export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[]): CaseRow {
   const reference = askReferences(item.item)[0];
   const parsed = reference ? parseDispatchRef(reference) : null;
-  const issue = parsed?.owner.kind === "issue" ? parsed.owner.issue
-    : /\b[A-Z][A-Z0-9]+-\d+\b/.exec(item.item)?.[0];
+  const issue =
+    parsed?.owner.kind === "issue"
+      ? parsed.owner.issue
+      : /\b[A-Z][A-Z0-9]+-\d+\b/.exec(item.item)?.[0];
   const askId = parsed?.kind === "ask" ? parsed.id : `sealed-${item.id}`;
   const prior = events.filter((event) => Date.parse(event.created_at) < Date.parse(item.t));
   const asks = prior
@@ -273,7 +281,8 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
     eventId: 0,
     askId,
     issueKey: issue ?? null,
-    project: parsed?.owner.kind === "project" ? parsed.owner.project : issue?.split("-")[0] ?? null,
+    project:
+      parsed?.owner.kind === "project" ? parsed.owner.project : (issue?.split("-")[0] ?? null),
     kind,
     urgency: null,
     multiple: ask.multiple === true,
