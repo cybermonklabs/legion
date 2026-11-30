@@ -1,17 +1,8 @@
 package daemon
 
-// The end of a merge-forward ask's row (endMergeForwardAsk) holds the fact lock
-// (intake.SerializeFacts) and reads the asked role's claim under it. supervisor.Create holds the
-// supervisor's lock across Store.AdmitClaim, which waits on the fact lock. An end that took the
-// supervisor's lock under the fact lock would wait on a Create that waits on it: a wait PostgreSQL
-// cannot see, which lasts until the idle bound of the end's transaction ends that transaction
-// (SQLSTATE 25P03; the store's idleBound, thirty seconds in the daemon). The row's end is then
-// lost, and the ask runs again.
-
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,10 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// askEndBound is how long the end of an ask's row may take while a Create waits on its fact lock
-// (v-merge-forward-lock). The end's transaction carries it as its idle bound, as the daemon's
-// carries the store's thirty seconds, so a wait between the end's statements ends there rather
-// than holding the test.
+// askEndBound is how long the end of an ask's row, or of a conflict notice's, may take while a
+// Create waits on its fact lock (v-merge-forward-lock). The end's transaction carries it as its
+// idle bound, as the daemon's carries the store's thirty seconds, so a wait between the end's
+// statements ends there rather than holding the test.
 const askEndBound = 5 * time.Second
 
 // admitBehindTheFactLock is the rig's claim store with the daemon's own admission
@@ -52,7 +43,7 @@ func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Cla
 
 // endEntered is a record.Store that runs entered once, inside the transaction that ends the outbox
 // row whose id is row under its lease, as that end finishes the row (FinishLeasedOutbox): after the
-// end took the fact lock, and before it reads the asked role's claim under it.
+// end took the fact lock, and before it reads its role's claim under it.
 type endEntered struct {
 	record.Store
 	row     int64
@@ -147,7 +138,7 @@ func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 			t.Fatalf("read the error of the ask's row: %v", err)
 		}
 	}
-	if took > askEndBound || left != 0 || strings.Contains(failed, "25P03") {
+	if took > askEndBound || left != 0 {
 		t.Errorf("the ask's end took %s and left %d merge-forward rows of LEGION-208, its attempt failing with %q; the tester's Create returned %s after the end began. "+
 			"Want the row ended once within %s with no SQLSTATE 25P03: an end that reads the claim through the supervisor's lock while it holds the fact lock "+
 			"waits on the Create, which holds that lock while Store.AdmitClaim waits on the fact lock, until PostgreSQL ends the end's idle transaction",

@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The end of a merge-forward ask no longer stops every fact of the project for 30 seconds. It took the fact lock and then the supervisor''s lock, while the admission of a new claim holds the supervisor''s lock and waits for the fact lock, so the two waited on each other until PostgreSQL ended the transaction (SQLSTATE 25P03) and the ask ran again. The end of a conflict notice, and every other read of a supervised claim under the fact lock, waited the same way, and the conflict notice was sent again. Every read of a supervised claim by the outbox now uses the lock-free read of the machine list, as a step''s read of its agent does, and takes no supervisor lock.'
+time: 2026-11-30T08:27:11.000000000Z
+custom:
+    Issue: pr6409
