@@ -750,9 +750,9 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `cmd/listener`, the
-  broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, and the 20 smaller
-  packages of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  broker's `internal/cipher/requests`, `internal/cipher/api`, `internal/cipher/oauth` and
+  `cmd/cipherd`, and the 20 smaller packages of "A test in Dispatch's smaller packages runs beside
+  the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -874,6 +874,12 @@ process shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
 could push past, or to a product latency carried by a context's deadline, as the judge's
 `JudgeRowReserve` and the half of what is left that `LogJudged`'s read of a landed approval spends.
+
+## A test in the broker's `oauth` package runs beside the others
+
+`packages/envoy/internal/cipher/oauth` holds to the rule above as the broker's `requests`, `api` and `cmd/cipherd` packages do, and its `TestMain` runs 4 at once (`oauthTestParallelism`) for their reason: each test has a database of its own (`storetest.URL`) and servers of its own.
+Its six serial tests change the default logger (`capturedLog`, which calls `logtest.SetDefault`), and each says so on its first line.
+Its `TestMain` also puts the default transport under `sharedTransport`, since product code in its test binary sends on that transport beside other tests' servers ("A request on `http.DefaultTransport` beside other tests' servers").
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
@@ -1509,6 +1515,7 @@ A request that is about to reuse one of those connections at that instant fails 
 So the package's `TestMain` puts the default transport under `sharedTransport`, a type whose one method is `RoundTrip`, and no server's `Close` reaches those requests; `TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen` fails without it.
 A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
+`internal/cipher/oauth`'s `TestMain` puts the default transport under a `sharedTransport` of its own, with a `TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen` of its own, because there product code (the issuers' discovery and key reads, a project-access client made with none) sends on it beside the tests' own requests.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
 
 ## A test that starts jj or git names a working directory
