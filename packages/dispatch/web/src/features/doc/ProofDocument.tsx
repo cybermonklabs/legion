@@ -458,12 +458,18 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
+  useEffect(() => {
+    if (page || admission === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(admission.message);
+  }, [admission, page]);
   // The page's own surface says nothing upward unless its host asks (`reportsUnavailable`): the
   // issue page's outline waits for this editor for the row a reader is editing, and a document
-  // that cannot be opened leaves that row waiting for nothing, so it is told as a pane is. The
-  // repair and the rebuild this surface offers stand as they are.
+  // that cannot be opened leaves that row waiting for nothing, so it is told as a pane is (above).
+  // The repair and the rebuild this surface offers stand as they are.
   useEffect(() => {
-    if ((page && !reportsUnavailable) || admission === undefined) {
+    if (!page || !reportsUnavailable || admission === undefined) {
       return;
     }
     onUnavailableRef.current?.(admission.message);
