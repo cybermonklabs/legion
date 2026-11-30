@@ -6,6 +6,9 @@ body: |-
   Where the question asks for counts that a read it made holds, it gives those counts in digits.
   The answer is checked against the read that fills the block drawn beside it. Where the run made
   that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
-  progress block, one that gives none of the counts that read holds, is refused; where the run has
-  not made that read, an answer that says Dispatch holds no answer is asked to make it first. A
-  refused reply reaches no reader, and the model is asked for the answer once more.
+  progress block, one that gives none of the counts that read holds, is refused. Where the run has
+  not made that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or
+  a progress block, one that gives no count, is asked to make it first, and so is an answer that
+  says Dispatch holds no answer beside no block the server draws, to words that ask for a block,
+  before the run made any read that fills one. A refused reply reaches no reader, and the model is
+  asked for the answer once more.

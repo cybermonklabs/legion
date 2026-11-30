@@ -459,10 +459,12 @@ func TestTheShortAnswerNamesEachItemByItsKey(t *testing.T) {
 // the counts that read holds, is asked for once more, in the same conversation, with a sentence
 // that names the read and says it holds the answer, or, beside a chart that read cannot fill, says
 // why and names the tables the read holds; beside a chart whose read the run has not made, a reply
-// of no answer is asked to make that read first. A reply that gives the counts, one beside a block
-// the server does not draw and one beside no block are accepted at once. The reader is shown the
-// reply the run accepts and no word of a refused one: its text frames could not be taken back once
-// sent, so none was.
+// of no answer, or one that writes no count, is asked to make that read first; and beside a block
+// the server does not draw, before any read, a reply of no answer is asked to make a read that
+// fills the chart the words ask for, as with no block. A reply that gives the counts, and one
+// beside no block after the read, are accepted at once. The reader is shown the reply the run
+// accepts and no word of a refused one: its text frames could not be taken back once sent, so none
+// was.
 func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 	const (
 		words    = "Show a chart of the DEMO project's issues by status."
@@ -518,6 +520,14 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 			reads:   1,
 		},
 		{
+			name:    "no count beside a chart whose read the run has not made",
+			replies: []goingtest.Reply{reply(noCount, chart), read, reply(counts, chart)},
+			askedAt: 1,
+			again:   "Your answer gives no count, and the block you drew is filled by " + source + ", a read you have not made in this run: call read_progress with those arguments, then write the answer with the counts it holds, or, where it holds none, say so and write block kind none.",
+			answer:  counts,
+			reads:   1,
+		},
+		{
 			name:    "no count beside a chart whose read holds counts",
 			replies: []goingtest.Reply{read, reply(noCount, chart), reply(counts, chart)},
 			askedAt: 2,
@@ -533,10 +543,12 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 			reads:   1,
 		},
 		{
-			name:    "no answer beside a block the server does not draw",
-			replies: []goingtest.Reply{reply(noAnswer, undrawn)},
-			askedAt: -1,
-			answer:  noAnswer,
+			name:    "no answer beside a block the server does not draw, before any read",
+			replies: []goingtest.Reply{reply(noAnswer, undrawn), read, reply(counts, chart)},
+			askedAt: 1,
+			again:   "Your answer says Dispatch holds no answer, but the words ask for a chart, which read_progress fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so.",
+			answer:  counts,
+			reads:   1,
 		},
 		{
 			name:    "no count beside no block",
