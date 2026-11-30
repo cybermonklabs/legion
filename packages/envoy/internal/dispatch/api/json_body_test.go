@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -34,8 +33,7 @@ func TestReadJSONBodyRefusesAnythingButWhiteSpaceAfterItsValue(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body := value + test.suffix
-			request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts", strings.NewReader(body))
-			request.Header.Set("Content-Type", "application/json")
+			request := rawJSONRequest(http.MethodPost, "/api/v1/artifacts", body)
 			var decoded struct {
 				Name string `json:"name"`
 			}

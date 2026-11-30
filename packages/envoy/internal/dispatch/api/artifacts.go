@@ -1811,8 +1811,7 @@ func replaceTakes(member string) bool {
 // body says either: a decoded op's With is "" both for no with and for with "", which deletes the
 // match on purpose, a JSON null with is none, and a member model.EditOp does not declare decodes
 // to nothing. So a batch holding a replace reads body a second time, for each op's member names
-// alone (jsonMember). The second read stops after that value. The first read (readJSONBody)
-// already refused anything but white space after it.
+// alone (jsonMember).
 func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 	if !slices.ContainsFunc(ops, func(op model.EditOp) bool { return op.Op == "replace" }) {
 		return nil
@@ -1820,7 +1819,7 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 	var named struct {
 		Ops []map[string]jsonMember `json:"ops"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&named); err != nil {
+	if err := json.Unmarshal(body, &named); err != nil {
 		return fmt.Errorf("read the edit's members: %w", err)
 	}
 	if len(named.Ops) != len(ops) {

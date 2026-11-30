@@ -496,7 +496,7 @@ func TestAValueThatIsNotJSONIsRefusedNamingNoPartOfIt(t *testing.T) {
 func TestCanonicalRefusesAnythingButWhiteSpaceAfterItsValue(t *testing.T) {
 	const value = `{"b":2, "a":1}`
 	const canonical = `{"a":1,"b":2}`
-	const refusal = "signedrecord: a field that cannot be signed: the value holds more than one JSON value"
+	refusal := signedrecord.ErrBadField.Error() + ": the value holds more than one JSON value"
 	for _, test := range []struct {
 		name   string
 		suffix string

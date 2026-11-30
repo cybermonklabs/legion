@@ -195,21 +195,8 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 // bad_request), answering in the hold routes' refusal, whose message names the field and the kind
 // of failure (holdBodyFault), never a value the body holds.
 func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
+	err := decodeOneJSONValue(w, r, v)
 	var tooLarge *http.MaxBytesError
-	err := decoder.Decode(v)
-	if err == nil {
-		tail := decoder.Decode(&struct{}{})
-		switch {
-		case errors.Is(tail, io.EOF):
-		case errors.As(tail, &tooLarge):
-			err = tail
-		default:
-			err = errors.New("body must contain one JSON value")
-		}
-	}
 	switch {
 	case err == nil:
 		return true

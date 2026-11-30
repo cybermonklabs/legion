@@ -316,7 +316,7 @@
   - TestAnAsksPartsAreIndexedOnEveryWrite  # 1.2 s
   - TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit  # 2.4 s
   - TestAnEditBesideABrokenCICheckIsNotRefused  # 1.0 s
-  - TestAnEditBodyEndingInAStrayBracketIsReadAsItsOneValue  # 0.8 s
+  - TestAnEditBodyEndingInAStrayBracketIsRefused  # 0.8 s
   - TestAnEmptyCommentListAnswersOneETagPerReading  # 0.5 s
   - TestAnEventAppendQueuesNoChange  # 0.5 s
   - TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn  # 1.7 s

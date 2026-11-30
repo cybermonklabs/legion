@@ -838,25 +838,35 @@ func bearer(r *http.Request) string {
 // maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
-// readJSON decodes r's body as exactly one JSON value into v: at most maxJSONBodyBytes (413
-// REQUEST_TOO_LARGE), no field v does not declare and nothing after the value but white space
-// (400 with invalidCode). It writes the refusal itself and reports whether decoding succeeded.
-func readJSON(w http.ResponseWriter, r *http.Request, v any, invalidCode string) bool {
+// decodeOneJSONValue decodes r's body as exactly one JSON value into v, for readJSON and
+// readHoldBody, which each answer its error in their own refusal: at most maxJSONBodyBytes (the
+// reader's *http.MaxBytesError), no field v does not declare and nothing after the value but white
+// space (an error of its own, whatever follows the value).
+func decodeOneJSONValue(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	var tooLarge *http.MaxBytesError
-	err := decoder.Decode(v)
-	if err == nil {
-		tail := decoder.Decode(&struct{}{})
-		switch {
-		case errors.Is(tail, io.EOF):
-		case errors.As(tail, &tooLarge):
-			err = tail
-		default:
-			err = errors.New("body must contain one JSON value")
-		}
+	if err := decoder.Decode(v); err != nil {
+		return err
 	}
+	var tooLarge *http.MaxBytesError
+	switch tail := decoder.Decode(&struct{}{}); {
+	case errors.Is(tail, io.EOF):
+		return nil
+	case errors.As(tail, &tooLarge):
+		return tail
+	default:
+		return errors.New("body must contain one JSON value")
+	}
+}
+
+// readJSON decodes r's body as exactly one JSON value into v (decodeOneJSONValue): at most
+// maxJSONBodyBytes (413 REQUEST_TOO_LARGE), no field v does not declare and nothing after the
+// value but white space (400 with invalidCode). It writes the refusal itself and reports whether
+// decoding succeeded.
+func readJSON(w http.ResponseWriter, r *http.Request, v any, invalidCode string) bool {
+	err := decodeOneJSONValue(w, r, v)
+	var tooLarge *http.MaxBytesError
 	switch {
 	case err == nil:
 		return true
