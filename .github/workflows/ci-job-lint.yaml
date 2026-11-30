@@ -200,6 +200,16 @@ jobs:
             exit 1
           fi
 
+      # A change that adds, removes, renames or moves a Go package changes its line in
+      # .github/go-legs.yaml in the same change (docs/testing.md). A leg only warns on a package no
+      # place names, and runs it in its module's `unlisted` leg, and daemon-go and envoy-go run in
+      # the merge queue and not on a pull request without their label, so this job, which every
+      # change runs, is what fails the pull request that leaves the line out. Its `go list -find`
+      # with GOPROXY=off (go_legs.py's go_packages) downloads no module and compiles nothing.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
+      - name: Check .github/go-legs.yaml gives every Go package of the daemon and of envoy its place
+        run: python3 .github/scripts/go_legs.py --listed
+
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 

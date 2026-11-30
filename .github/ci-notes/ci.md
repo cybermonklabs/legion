@@ -3265,7 +3265,8 @@ runs once, in one leg, which `.github/scripts/go_legs.py` holds against `go list
 a package the file names in no place runs in the last leg of the job `unlisted` names (here
 envoy-go, whose leg 5 is the rest of the module), with a warning in every leg, since envoy-go is
 held back on a pull request and a package added with no line would otherwise pass the pull
-request and fail every leg of both jobs in the merge group; the gate's Run for the plain legs is
+request and fail every leg of both jobs in the merge group (the lint job's `go_legs.py --listed`
+fails that pull request instead); the gate's Run for the plain legs is
 built from the module's `go list ./...` rather than from the file
 (`.github/scripts/ci_job_reads.py#leg_run_packages`), so a change to only such a package's test
 files still starts envoy-go; a package added under one of the race lane's trees

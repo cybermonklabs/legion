@@ -1050,7 +1050,9 @@ its tests in each of several legs of one job (or under `elsewhere`, with the job
 package the module's `twice` names, as envoy's `internal/cipher/natscallout` is, runs once in a
 leg of each of two jobs, a plain one and a race one, each in a mode of its own.
 When you add, remove, rename or move a package of either module, change its line there in the same
-change. A package `go list ./...` prints and the file does not name still runs, in exactly one
+change: the lint job runs `python3 .github/scripts/go_legs.py --listed`, which fails the pull
+request when a package has no place in the file or a place names no package. A package `go list
+./...` prints and the file does not name still runs, in exactly one
 leg: the last leg of the job the module's `unlisted` names (daemon-go, envoy-go), and every leg
 of the module warns, naming it, until the file does. A package under one of envoy's race trees
 (`internal/dispatch/delivery`, `internal/dispatch/store`, `internal/kvwatch`) must be listed in

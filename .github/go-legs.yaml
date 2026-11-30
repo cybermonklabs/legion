@@ -10,10 +10,11 @@
 # each run in a mode of their own (a plain leg and a race leg) is named under the module's `twice`,
 # with why, and is then in the legs of exactly those two jobs, once in each. Every module names
 # under `unlisted` its plain job, whose last leg runs each package `go list ./...` prints and no
-# place here names, with a warning in every leg, so a pull request that adds a package and no line
-# here neither fails the merge group nor runs the package nowhere; list every package all the same,
-# in the same change that adds it (docs/testing.md), and a package under a tree of envoy's race lane
-# must be listed in its race leg, which ci_job_reads.py's hold_envoy_legs holds.
+# place here names, with a warning in every leg, so a package added with no line here fails no leg
+# and still runs, once. The lint job's `go_legs.py --listed` fails the pull request that adds it, or
+# that leaves a line naming no package, so list every package in the same change that adds it
+# (docs/testing.md); a package under a tree of envoy's race lane must be listed in its race leg,
+# which ci_job_reads.py's hold_envoy_legs holds.
 # .github/scripts/go_legs.py, which each leg's go test step runs, holds all of that before the
 # leg's tests run; which readings are errors that stop a leg and which are warnings it works
 # through is written in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
@@ -340,6 +341,7 @@ packages/envoy:
       - internal/dispatch/benchtime
       - internal/dispatch/githubapp/githubapptest
       - internal/dispatch/retry
+      - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode
       - internal/dispatch/docs/crafted
@@ -371,10 +373,12 @@ packages/envoy:
       - internal/legionagents                   # 4 s
       - internal/legionrole
       - internal/bus/kvrecords                  # 4 s
+      - programfile                             # 4 s (run 46413987982)
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
+      - testexec                                # 2 s (run 46413987982)
       - internal/mcpbridge                      # 1 s
       - internal/testwait                       # 1 s
       - agentloop                               # 1 s
@@ -467,6 +471,7 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
+      - lockwaittest
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:

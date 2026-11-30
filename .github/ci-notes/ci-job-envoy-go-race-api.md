@@ -58,4 +58,5 @@ package no place names. So a pull request that adds an envoy package and no line
 fail these legs: every leg warns, and envoy-go's last leg runs the package, once. A pull request
 that removes or renames a package the entry still names does fail them: `go_legs.py` refuses a
 name `go list ./...` no longer prints, in every leg of every job that reads the entry, until the
-line goes with the package.
+line goes with the package. Either pull request fails the lint job first, whose step
+`go_legs.py --listed` holds the entry to `go list ./...`.
