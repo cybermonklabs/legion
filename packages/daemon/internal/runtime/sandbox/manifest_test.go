@@ -3712,14 +3712,16 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	}
 }
 
-// Every Oh My Pi launch names the model the pod's overlay puts on the `default` role, resuming or
-// not: @default is Oh My Pi's own name for that role, and without the flag a resumed session runs
-// the session file's recorded model. From Oh My Pi 18.18.6 of the fork
-// (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
+// Every Oh My Pi launch of a role whose settings name no model names the model the pod's overlay
+// puts on the `default` role. @default is Oh My Pi's own name for that role. A resumed launch names
+// it too, since without the flag a resumed session runs the session file's recorded model. A role
+// of `roles` that names a model is launched with that model instead. From Oh My Pi 18.18.6 of the
+// fork (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
 // `model_change` for its resolved model, which later launches without the flag read.
 // (TestTheResumedAgentRunsTheConfiguredModel measures that durable replacement on the real
 // binary.) Its place in the argv is fixed here, after the two extension roots and before
-// `--resume`. A Claude role's command is claudelaunch's and names no model at all.
+// `--resume`. A Claude role's command is claudelaunch's and names a model only where a role of
+// `roles` names one.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3730,6 +3732,9 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	resuming := workerSpec(t)
 	resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 	resumed := launchOf(t, r, resuming)
+	modelled := workerSpec(t)
+	modelled.Model = "checker-model"
+	named := launchOf(t, r, modelled)
 	for _, tc := range []struct {
 		name string
 		l    launch
@@ -3741,10 +3746,19 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
 			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
+			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},
 	} {
 		if got := tc.l.agentArgv(r.agent); !slices.Equal(got, tc.want) {
 			t.Errorf("%s runs %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	modelledClaude := claudeWorkerSpec(t)
+	modelledClaude.Model = "checker-model"
+	if claude := launchOf(t, r, modelledClaude).agentArgv(r.agent); !slices.Contains(claude, "--model") ||
+		claude[slices.Index(claude, "--model")+1] != "checker-model" {
+		t.Errorf("the Claude pod's command for a spec naming its role's model = %q, want it to hold --model checker-model", claude)
 	}
 	if claude := launchOf(t, r, claudeWorkerSpec(t)).agentArgv(r.agent); slices.Contains(claude, "--model") {
 		t.Errorf("the Claude pod's command %q names a model, want claudelaunch's own command", claude)

@@ -863,7 +863,9 @@ Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that star
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
+The role's agent's prompt is `mechanics/headless.md`, its `prompt_file` and the daemon's `worker-common.md`.
 The `model` is any non-empty string.
+Where it names one, the `model` is the model the role's agent runs, and without it the agent's own settings choose.
 The `github_app` is `implement` or `review`, `review` by default, and the loader refuses `implement` for a role of the type `review`.
 `role_types` lists the types a deployment adds to Legion's five, each named once.
 The daemon's start reads each role's `prompt_file` and refuses one it cannot read (`roles.<name>.prompt_file <path> cannot be read: <error>`).
@@ -937,7 +939,7 @@ shapes both runtimes build from those paths — the agent command, the session i
 rules, the MCP document and Claude Code's own variables — are one package,
 `packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes.md`.
 
-The daemon names no model for Claude Code under either runtime. In a pane its key reaches it the
+The daemon names no model for Claude Code under either runtime, except the `model` a role of `roles` names, which its launch passes as `--model`. In a pane its key reaches it the
 way an Oh My Pi pane's does: `provider_keys` (for example
 `ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion claude-bridge`'s
 environment, which Claude Code inherits, and into every Oh My Pi pane's as well. A key meant for the

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A launch of a role of `roles` gives its agent the role's own prompt and model. The prompt is
+  `mechanics/headless.md`, then the role's `prompt_file`, then the daemon's `worker-common.md`.
+  The role's `model`, where it names one, is passed as `--model` to Oh My Pi or to Claude Code, in
+  a pane and in a pod. A role that names no model, and each of Legion's roles, still runs Oh My Pi
+  on `@default` and names no model to Claude Code. Nothing starts a role of `roles` yet.
+time: 2026-11-30T16:28:40Z
+custom:
+    Issue: prNEW
