@@ -79,8 +79,8 @@
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
 #      its condition fails (the `ci-ok (dispatch)` name of the main CI workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, ci.yaml's
-#      `private-names`) is held to its own `if:` but sets no condition for the other jobs of its
+#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF,
+#      `.github/workflows/ci.yaml#private-names`) is held to its own `if:` but sets no condition for the other jobs of its
 #      file, since such a check holds no pull request out of the queue. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.

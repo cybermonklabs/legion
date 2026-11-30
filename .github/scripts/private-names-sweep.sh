@@ -18,12 +18,19 @@
 # carries a `private-names` check run of any state is passed over too: a failed one is a finding,
 # not a missing row.
 #
-# The listing is GraphQL, 50 pull requests a call with each head's check runs of that name, so a
-# sweep of 500 open pull requests reads them in 10 calls. Each edit costs two REST calls, and the
-# sweep reads X-RateLimit-Remaining off each edit's own answer and stops, naming what it left,
-# when fewer than SWEEP_KEEP_CALLS (default 5000) remain: the REST budget is shared by every
-# session the token serves. SWEEP_PAUSE_SECONDS (default 1) is the wait after each edit, which
-# keeps the run under GitHub's secondary limit on requests that create content (80 a minute).
+# The listing is GraphQL, PAGE (10) pull requests a call with each head's check runs of that name,
+# so a sweep of 450 open pull requests reads them in 45 calls. A larger page is refused live: on
+# 2026-11-30, 50 pull requests with 50 check suites each failed with "Resource limits for this
+# query exceeded" on every try, and pages of 25 failed on the 13th page, where pages of 10 read
+# every pull request. A page that fails with that answer or a server error (HTTP 5xx) is asked
+# again after SWEEP_RETRY_SECONDS (default 20), up to RETRIES times in all, before it is UNKNOWN.
+#
+# Each edit costs two REST calls. The sweep reads X-RateLimit-Remaining and X-RateLimit-Limit off
+# each edit's own answer and stops, naming what it left, when fewer than SWEEP_KEEP_CALLS remain
+# (default a third of the limit): the REST budget is shared by every session the token serves. A
+# read or an edit GitHub refuses with 403 or 429, a spent budget or a secondary limit, stops it the
+# same way. SWEEP_PAUSE_SECONDS (default 1) is the wait after each edit, which keeps the run under
+# GitHub's secondary limit on requests that create content (80 a minute).
 #
 # Usage: GH_REPO=<owner>/<repo> .github/scripts/private-names-sweep.sh [--dry-run]
 # --dry-run lists the pull requests it would edit and edits none. gh needs a token that can read
@@ -31,12 +38,12 @@
 #
 # A read that fails, a page that holds no list, a head whose check suites the listing could not
 # see whole, or a listing short of the total GitHub reports is UNKNOWN, never passed over as
-# carrying the check: the first three stop the sweep, the last is named at the end with exit 1. A
-# failed edit is named, the sweep goes on, and it exits 1 at the end. The last line counts what it
-# listed and what it did with each, so a listing of none says 0.
+# carrying the check: the first three stop the sweep, the last is named at the end with exit 1. Any
+# other failed edit is named, the sweep goes on, and it exits 1 at the end. The last line counts
+# what it listed and what it did with each, so a listing of none says 0.
 #
-# Run it right after main's ruleset requires `private-names` (dispatch://INFRA-6739's plan,
-# administrator step 6). Its tests are private-names-sweep.test.sh.
+# Run it with --dry-run before main's ruleset requires `private-names`, and without it right after
+# (dispatch://INFRA-6739's plan, administrator step 6). Its tests are private-names-sweep.test.sh.
 set -euo pipefail
 
 repo=${GH_REPO:?GH_REPO must name the repository as owner/repo}
@@ -48,10 +55,13 @@ if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != --dry-run ]; }; then
 fi
 [ $# -eq 1 ] && dry_run=yes
 pause=${SWEEP_PAUSE_SECONDS:-1}
-keep=${SWEEP_KEEP_CALLS:-5000}
+retry_wait=${SWEEP_RETRY_SECONDS:-20}
+keep=${SWEEP_KEEP_CALLS:-}
 MARKER='<!-- private-names: a sweep edited this body to start the private-names check -->'
 CHECK=private-names
 SUITES=50
+PAGE=10
+RETRIES=3
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -61,10 +71,19 @@ unknown() {
   exit 1
 }
 
+# refused <file holding gh's error output> <what was asked>: stops the sweep when GitHub refused
+# the call with 403 or 429, as the budget floor does, and does nothing otherwise.
+refused() {
+  if grep -q -E 'HTTP (403|429)' "$1"; then
+    echo "::error::private-names-sweep: stopped: GitHub refused $2 with $(grep -o -E 'HTTP (403|429)' "$1" | head -n 1), a spent budget or a secondary limit; run the sweep again after the reset" >&2
+    exit 1
+  fi
+}
+
 read -r -d '' query << GRAPHQL || true
 query(\$owner: String!, \$repo: String!, \$after: String) {
   repository(owner: \$owner, name: \$repo) {
-    pullRequests(states: OPEN, baseRefName: "main", first: 50, after: \$after) {
+    pullRequests(states: OPEN, baseRefName: "main", first: $PAGE, after: \$after) {
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -84,9 +103,18 @@ GRAPHQL
 : > "$work/pulls"
 after=() total=''
 while :; do
-  if ! gh api graphql -f query="$query" -F owner="${repo%%/*}" -F repo="${repo#*/}" "${after[@]}" > "$work/page.json"; then
-    unknown "the open pull requests into main of $repo could not be listed, so none was edited"
-  fi
+  for ((try = 1; ; try++)); do
+    if gh api graphql -f query="$query" -F owner="${repo%%/*}" -F repo="${repo#*/}" "${after[@]}" \
+      > "$work/page.json" 2> "$work/error"; then
+      break
+    fi
+    if [ "$try" -lt "$RETRIES" ] && grep -q -E 'Resource limits for this query exceeded|HTTP 5[0-9][0-9]' "$work/error"; then
+      echo "private-names-sweep: a page of the listing failed ($(head -n 1 "$work/error")); asking again in ${retry_wait}s (try $((try + 1)) of $RETRIES)" >&2
+      sleep "$retry_wait"
+      continue
+    fi
+    unknown "the open pull requests into main of $repo could not be listed ($(head -n 1 "$work/error"), try $try of $RETRIES), so none was edited"
+  done
   if ! jq -e '.data.repository.pullRequests | (.nodes | type) == "array" and (.totalCount | type) == "number"' \
     "$work/page.json" > /dev/null; then
     unknown "GitHub answered the listing of $repo's open pull requests with no list, so none was edited"
@@ -126,27 +154,33 @@ while IFS=$'\t' read -r number sha origin state oid suites runs; do
     edited=$((edited + 1))
     continue
   fi
-  if gh api "repos/$repo/pulls/$number" > "$work/pull.json" &&
+  if gh api "repos/$repo/pulls/$number" > "$work/pull.json" 2> "$work/error" &&
     jq --arg m "$MARKER" '(.body // "") as $b | {body: (
       if $b == $m then ""
       elif ($b | endswith("\n\n" + $m)) then $b[0:($b | length) - ($m | length) - 2]
       elif $b == "" then $m
       else $b + "\n\n" + $m end)}' "$work/pull.json" > "$work/edit.json" &&
-    gh api --include --method PATCH "repos/$repo/pulls/$number" --input "$work/edit.json" > "$work/answer"; then
+    gh api --include --method PATCH "repos/$repo/pulls/$number" --input "$work/edit.json" \
+      > "$work/answer" 2> "$work/error"; then
     echo "private-names-sweep: edited #$number's body, which starts $CHECK on head $sha"
     edited=$((edited + 1))
-    remaining=$(tr -d '\r' < "$work/answer" | awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { print $2; exit }')
-    if ! [[ $remaining =~ ^[0-9]+$ ]]; then
-      unknown "the edit of #$number answered no X-RateLimit-Remaining, so the budget left is unknown and the sweep stopped"
+    tr -d '\r' < "$work/answer" > "$work/headers"
+    remaining=$(awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { print $2; exit }' "$work/headers")
+    limit=$(awk -F': *' 'tolower($1) == "x-ratelimit-limit" { print $2; exit }' "$work/headers")
+    if ! [[ $remaining =~ ^[0-9]+$ && $limit =~ ^[0-9]+$ ]]; then
+      unknown "the edit of #$number answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and the sweep stopped"
     fi
-    if [ "$remaining" -lt "$keep" ]; then
-      echo "::error::private-names-sweep: stopped after #$number: $remaining REST calls are left this hour, under the $keep kept for other sessions; run the sweep again after the reset" >&2
+    floor=${keep:-$((limit / 3))}
+    if [ "$remaining" -lt "$floor" ]; then
+      echo "::error::private-names-sweep: stopped after #$number: $remaining of the $limit REST calls of this hour are left, under the $floor kept for other sessions; run the sweep again after the reset" >&2
       exit 1
     fi
     sleep "$pause"
   else
-    echo "::error::private-names-sweep: #$number's body could not be edited, so its head $sha still carries no $CHECK check run" >&2
+    refused "$work/error" "#$number's read or edit"
+    echo "::error::private-names-sweep: #$number's body could not be edited ($(head -n 1 "$work/error")), so its head $sha still carries no $CHECK check run" >&2
     failed+=("#$number")
+    sleep "$pause"
   fi
 done < "$work/pulls"
 

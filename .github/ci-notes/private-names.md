@@ -70,7 +70,8 @@ job has checked.
 
 The same rule holds back every open pull request whose head saw none of this workflow's events
 since it merged: such a head has no `private-names` row, and a required check with no row never
-passes. .github/scripts/private-names-sweep.sh, run right after the ruleset requires the name,
+passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ruleset requires the
+name and without it right after,
 lists the open pull requests into main whose ready, same-repository head carries no
 `private-names` check run and edits each body once (an HTML comment appended, or removed where the
 body ends with it). That `edited` event runs this workflow and pr-title.yaml, not ci.yaml, so no

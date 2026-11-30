@@ -2,15 +2,20 @@
 # Tests for `private-names-sweep.sh`: of the open pull requests into main, it edits the body of each
 # same-repository, ready one whose head carries no `private-names` check run, appending the marker
 # or removing it where the body already ends with it, and passes over a fork's, a draft's and one
-# that carries the check; --dry-run edits nothing; a listing, a page or a head it cannot read whole
-# is UNKNOWN and edits nothing past it; a failed edit is named while the others go on; a budget
-# under the floor stops it; and a listing of none says 0.
+# that carries the check; it lists 10 pull requests a page and asks a page again after a resource
+# limit or a server error, up to three tries; --dry-run edits nothing; a listing, a page or a head
+# it cannot read whole is UNKNOWN and edits nothing past it; a failed edit is named while the
+# others go on; a budget under a third of the limit, or under the floor set, stops it, and so does
+# a 403 or 429; and a listing of none says 0.
 #
 # A stand-in `gh` on PATH answers the script's three calls from files a case writes: the GraphQL
-# listing (`api graphql`, one page a file, `page.<cursor or first>`), a pull request's REST read
-# (`pull.<number>`) and its edit (`api --include --method PATCH`, whose body it keeps as
-# `edited.<number>` and whose answer carries `X-RateLimit-Remaining: <budget>`). It refuses a call of
-# any other shape, and logs each call to `calls`.
+# listing (`api graphql`, one page a file, `page.<cursor or first>`; each line of `list-failures`
+# is the error output of one failed call, in order, before the page is served), a pull request's
+# REST read (`pull.<number>`, or the error output `fail-read.<number>` holds) and its edit
+# (`api --include --method PATCH`, failing with the error output `fail-edit.<number>` holds, else
+# keeping its body as `edited.<number>` and answering with the `X-RateLimit-Remaining` and
+# `X-RateLimit-Limit` that `budget` holds, `9000 15000` by default). It refuses a call of any other
+# shape, and logs each call to `calls`.
 #
 # Run from anywhere: .github/scripts/private-names-sweep.test.sh
 # CI runs it in ci.yaml's test job.
@@ -45,20 +50,27 @@ if [ "$1 $2" = "api graphql" ]; then
     esac
   done
   [ "$owner/$repo" = acme/widgets ] || { echo "stub gh: listing of $owner/$repo" >&2; exit 64; }
-  [ ! -e "$dir/fail-list" ] || { echo "HTTP 502" >&2; exit 1; }
+  if [ -s "$dir/list-failures" ]; then
+    head -n 1 "$dir/list-failures" >&2
+    tail -n +2 "$dir/list-failures" > "$dir/list-failures.rest"
+    mv "$dir/list-failures.rest" "$dir/list-failures"
+    exit 1
+  fi
   cat "$dir/page.$after"
   exit 0
 fi
 if [ "$1" = api ] && [ $# -eq 2 ] && [[ $2 =~ ^repos/acme/widgets/pulls/([0-9]+)$ ]]; then
+  [ ! -e "$dir/fail-read.${BASH_REMATCH[1]}" ] || { cat "$dir/fail-read.${BASH_REMATCH[1]}" >&2; exit 1; }
   cat "$dir/pull.${BASH_REMATCH[1]}"
   exit 0
 fi
 if [ "$1 $2 $3 $4" = "api --include --method PATCH" ] && [[ $5 =~ ^repos/acme/widgets/pulls/([0-9]+)$ ]] &&
   [ "$6" = --input ] && [ $# -eq 7 ]; then
   number=${BASH_REMATCH[1]}
-  [ ! -e "$dir/fail-edit.$number" ] || { echo "HTTP 422" >&2; exit 1; }
+  [ ! -e "$dir/fail-edit.$number" ] || { cat "$dir/fail-edit.$number" >&2; exit 1; }
   cp "$7" "$dir/edited.$number"
-  printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: %s\r\n\r\n{}\n' "$(cat "$dir/budget" 2> /dev/null || echo 9000)"
+  read -r remaining limit < <(cat "$dir/budget" 2> /dev/null || echo 9000 15000)
+  printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: %s\r\nX-Ratelimit-Remaining: %s\r\n\r\n{}\n' "$limit" "$remaining"
   exit 0
 fi
 echo "stub gh: unexpected call: $*" >&2
@@ -108,7 +120,8 @@ run_sweep() {
   local dir=$1
   shift
   set +e
-  out=$(STUB_DIR="$dir" PATH="$work/bin:$PATH" GH_REPO=acme/widgets SWEEP_PAUSE_SECONDS=0 "$sweep" "$@" 2>&1)
+  out=$(STUB_DIR="$dir" PATH="$work/bin:$PATH" GH_REPO=acme/widgets SWEEP_PAUSE_SECONDS=0 SWEEP_RETRY_SECONDS=0 \
+    "$sweep" "$@" 2>&1)
   status=$?
   set -e
 }
@@ -126,6 +139,8 @@ run_sweep "$dir"
 check "exits 0" "$(is "$status" 0)"
 check "asks for the head's check runs named private-names alone" \
   "$(contains "$(cat "$dir/query")" 'checkRuns(filterBy: {checkName: "private-names"}, first: 1)')"
+check "asks for 10 pull requests a page, the size GitHub answers" \
+  "$(contains "$(cat "$dir/query")" 'pullRequests(states: OPEN, baseRefName: "main", first: 10, after: \$after)')"
 check "reads the second page by the first page's cursor" "$(contains "$(cat "$dir/calls")" '^api graphql .* -f after=c1$')"
 check "appends the marker after a blank line" \
   "$(is "$(edited_body "$dir" 1)" "$(printf 'Fixes the order.\n\nRefs LEGION-7\n\n%s' "$marker")")"
@@ -148,14 +163,30 @@ check "names the pull request it would edit" "$(contains "$out" '^private-names-
 check "makes no edit and reads no body" "$(is "$(grep -c -v '^api graphql' "$dir/calls" || true)" 0)"
 check "counts it as would edit" "$(contains "$out" ' 1 would edit$')"
 
-echo "case: a listing that fails, or holds no list, is UNKNOWN and edits nothing"
+echo "case: a page that fails with a resource limit or a server error is asked again"
+dir=$(stub list-retried)
+page "$dir" first 1 "" "$(pr 1 same false 1)"
+printf '%s\n' 'gh: Resource limits for this query exceeded.' 'gh: Bad Gateway (HTTP 502)' > "$dir/list-failures"
+run_sweep "$dir"
+check "two failures, then the page: exits 0" "$(is "$status" 0)"
+check "asks the page three times" "$(is "$(grep -c '^api graphql' "$dir/calls")" 3)"
+check "says why it asks again" "$(contains "$out" 'a page of the listing failed (gh: Resource limits for this query exceeded.); asking again in 0s (try 2 of 3)')"
+
+echo "case: a listing that fails three times, fails another way, or holds no list is UNKNOWN and edits nothing"
 dir=$(stub list-fails)
 page "$dir" first 1 "" "$(pr 1 same false 0)"
-touch "$dir/fail-list"
+printf 'gh: Resource limits for this query exceeded.\n%.0s' 1 2 3 > "$dir/list-failures"
 run_sweep "$dir"
-check "a failed listing: exits 1" "$(is "$status" 1)"
-check "says UNKNOWN" "$(contains "$out" 'UNKNOWN: the open pull requests into main of acme/widgets could not be listed')"
+check "a resource limit on every try: exits 1" "$(is "$status" 1)"
+check "says UNKNOWN after the third try" \
+  "$(contains "$out" 'UNKNOWN: the open pull requests into main of acme/widgets could not be listed (gh: Resource limits for this query exceeded., try 3 of 3)')"
 check "edits nothing" "$(is "$(grep -c PATCH "$dir/calls" || true)" 0)"
+dir=$(stub list-unauthorized)
+page "$dir" first 1 "" "$(pr 1 same false 0)"
+echo 'gh: Bad credentials (HTTP 401)' > "$dir/list-failures"
+run_sweep "$dir"
+check "another failure: exits 1 at once, after one try" \
+  "$(is "$status:$(grep -c '^api graphql' "$dir/calls")" 1:1)"
 dir=$(stub list-not-a-list)
 printf '{"data":{"repository":{"pullRequests":null}}}\n' > "$dir/page.first"
 run_sweep "$dir"
@@ -175,22 +206,59 @@ dir=$(stub edit-fails)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 body "$dir" 1 '"one"'
 body "$dir" 2 '"two"'
-touch "$dir/fail-edit.1"
+echo 'gh: Validation Failed (HTTP 422)' > "$dir/fail-edit.1"
 run_sweep "$dir"
 check "exits 1" "$(is "$status" 1)"
 check "edits the other" "$(is "$(edited_body "$dir" 2)" "$(printf 'two\n\n%s' "$marker")")"
 check "names the one it could not edit" "$(contains "$out" ' 1 edited, 1 could not be edited (#1)$')"
 
-echo "case: a budget under the floor stops the sweep after the edit that read it"
+echo "case: a 403 or 429 stops the sweep where it is"
+for code in 403 429; do
+  dir=$(stub "refused-$code")
+  page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
+  body "$dir" 1 '"one"'
+  body "$dir" 2 '"two"'
+  echo "gh: refused (HTTP $code)" > "$dir/fail-edit.1"
+  run_sweep "$dir"
+  check "an edit refused with $code: exits 1" "$(is "$status" 1)"
+  check "says it stopped, and why" "$(contains "$out" "stopped: GitHub refused #1's read or edit with HTTP $code")"
+  check "edits nothing after it" "$(is "$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" untouched)"
+done
+dir=$(stub refused-read)
+page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
+body "$dir" 2 '"two"'
+echo 'gh: API rate limit exceeded (HTTP 403)' > "$dir/fail-read.1"
+run_sweep "$dir"
+check "a body read refused with 403: exits 1 and edits nothing after it" \
+  "$(is "$status:$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" 1:untouched)"
+
+echo "case: a budget under a third of the limit stops the sweep after the edit that read it"
 dir=$(stub budget)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 body "$dir" 1 '"one"'
 body "$dir" 2 '"two"'
-echo 4999 > "$dir/budget"
+echo '4999 15000' > "$dir/budget"
 run_sweep "$dir"
 check "exits 1" "$(is "$status" 1)"
-check "says how many calls are left and the floor" "$(contains "$out" 'stopped after #1: 4999 REST calls are left this hour, under the 5000 kept')"
+check "says how many calls are left, of what, and the floor" \
+  "$(contains "$out" 'stopped after #1: 4999 of the 15000 REST calls of this hour are left, under the 5000 kept')"
 check "edits nothing after it" "$(is "$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" untouched)"
+dir=$(stub budget-small-token)
+page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
+body "$dir" 1 '"one"'
+body "$dir" 2 '"two"'
+echo '4999 5000' > "$dir/budget"
+run_sweep "$dir"
+check "a token of 5000 an hour with 4999 left goes on: exits 0, both edited" \
+  "$(is "$status:$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" 0:edited)"
+dir=$(stub budget-floor-set)
+page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
+body "$dir" 1 '"one"'
+body "$dir" 2 '"two"'
+echo '4999 5000' > "$dir/budget"
+SWEEP_KEEP_CALLS=6000 run_sweep "$dir"
+check "SWEEP_KEEP_CALLS sets the floor: exits 1 after one edit" \
+  "$(is "$status:$([ -e "$dir/edited.2" ] && echo edited || echo untouched)" 1:untouched)"
 
 echo "case: a listing short of GitHub's total is UNKNOWN"
 dir=$(stub short)
