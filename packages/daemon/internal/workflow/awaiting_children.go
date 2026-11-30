@@ -404,7 +404,9 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 		notice.Summary = summary
 		words["summary"] = hold.Replaced.Words["summary"]
 	}
-	if held := hold.CauseWords; held != nil {
+	// A string words field with no text is no field of the payload (texts.WordsPaths), so a cause
+	// whose words were cut to none keeps its mark in the held start alone, as the summary above does.
+	if held := hold.CauseWords; held != nil && held.Text != "" {
 		notice.HeldWords = held.Text
 		words["held_words"] = held.WordsMeta
 	}

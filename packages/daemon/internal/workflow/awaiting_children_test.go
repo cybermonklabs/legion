@@ -522,6 +522,45 @@ func TestAReviewsBodyReachesTheNoticeAndTheHeldTaskInABlockAndInNoOtherField(t *
 	}
 }
 
+// A review's body that Envoy's normalizer cut before the daemon saw it can reach the daemon as no
+// text and the mark that more follows (rejectionBody), and the implementer's task keeps that mark.
+// The held start keeps it too, by its author at the time of the review, under the one rule for no
+// words (texts.Words.Empty), so the task a return builds for a rebuilt step can carry it.
+func TestAReviewBodyCutToNoTextKeepsItsMarkInTheHeldStart(t *testing.T) {
+	t.Parallel()
+	submitted := cwAt.Add(-time.Minute)
+	pool := migratedPool(t)
+	cwSeedParent(t, pool, cwParent, phase.Reviewing, 42)
+	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	reviewer := record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer, Decision: &record.ReviewDecision{State: "changes_requested", BodyCut: true,
+		Author: "user:alice", Person: true, SubmittedAt: submitted, ID: 7}}
+
+	cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", reviewer, "")
+
+	held := storedIssue(t, pool, cwParent).ChildrenWait
+	if held == nil || held.Words == nil || held.Words.Text != "" || held.Words.By != "user:alice" || !held.Words.At.Equal(submitted) ||
+		!held.Words.More || held.Words.Rest != 0 {
+		t.Fatalf("the held start = %+v, want its words to keep the mark that more follows, by user:alice at %s, with no text", held, submitted)
+	}
+	_, blocks := texts.FirstRecord(held.Task)
+	var found bool
+	for _, block := range blocks {
+		if block.Name() == "body" && strings.Contains(held.Task[block.Start:block.End], `more="true"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the held task has no body block with the mark that more follows among %d blocks: the implementer's task keeps it", len(blocks))
+	}
+	told := noticesOfKind(t, pool, cwParent, texts.AwaitingChildren)
+	if len(told) != 1 {
+		t.Fatalf("awaiting-children notices = %+v, want one", told)
+	}
+	if _, kept := told[0].Words["held_words"]; kept || told[0].HeldWords != "" {
+		t.Fatalf("the notice = %+v, want no held_words field and no words entry for it: a string words field with no text is no field", told[0])
+	}
+}
+
 // The move cancels every open backstop of the parent's pod in its own transaction, through the
 // engine's pod tables; an engine built without them moves the parent all the same and cancels
 // nothing.

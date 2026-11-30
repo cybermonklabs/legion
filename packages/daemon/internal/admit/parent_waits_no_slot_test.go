@@ -272,20 +272,21 @@ func pnWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 // pnMovedParent is a live tree whose root, the parent, stands in from holding the slot that phase
 // keeps, with its pull request #42 open and one child filed and not released, and seed for what
 // else the case needs; fact, applied from source, is the move the child holds. It fails unless the
-// parent waits in awaiting_children holding the start of start for cause, and answers the pool,
-// the admission and the held start.
+// parent waits in awaiting_children holding the start of start for cause, the daemon's own
+// sentence, with the words behind it kept apart (nil for none), and answers the pool, the admission
+// and the held start.
 func pnMovedParent(t *testing.T, from phase.Phase, seed func(*testing.T, *pgxpool.Pool), source string, fact intake.Fact,
-	start phase.Phase, cause string,
+	start phase.Phase, cause string, words *pwWords,
 ) (*pgxpool.Pool, *Admission, record.ChildrenWait) {
 	t.Helper()
 	pool := migratedPool(t)
-	admission, wait := pnMoveParent(t, pool, from, seed, source, fact, start, cause)
+	admission, wait := pnMoveParent(t, pool, from, seed, source, fact, start, cause, words)
 	return pool, admission, wait
 }
 
 // pnMoveParent is pnMovedParent on a pool the caller holds.
 func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(*testing.T, *pgxpool.Pool), source string, fact intake.Fact,
-	start phase.Phase, cause string,
+	start phase.Phase, cause string, words *pwWords,
 ) (*Admission, record.ChildrenWait) {
 	t.Helper()
 	admission := pnAdmission(t, pool, 2)
@@ -296,7 +297,7 @@ func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(
 		seed(t, pool)
 	}
 	pwApplied(t, pool, admission, source, "move", fact)
-	return admission, pwHeld(t, pool, spParent, start, cause, spChild+" (todo)")
+	return admission, pwHeldWords(t, pool, spParent, start, cause, words, spChild+" (todo)")
 }
 
 // pnChildDone takes the parent's one child to done with its pull request #51 merged, as a child
@@ -311,7 +312,8 @@ func pnChildDone(t *testing.T, pool *pgxpool.Pool, admission *Admission) record.
 
 // pnHeldStart is one start a parent can hold in awaiting_children, and the move of the engine that
 // holds it: the phase the parent stands in, what seeds the move beyond the parent, its pull request
-// and its open child, the fact that makes it, and what the held start was for.
+// and its open child, the fact that makes it, what the held start was for in the daemon's own
+// sentence, and the words of another author behind it, nil for none.
 type pnHeldStart struct {
 	start  phase.Phase
 	from   phase.Phase
@@ -319,6 +321,7 @@ type pnHeldStart struct {
 	source string
 	fact   intake.Fact
 	cause  string
+	words  *pwWords
 }
 
 // pnArchitect is the claim of the architect of spParent's tree, which the architect's own
@@ -336,7 +339,8 @@ func pnHeldStarts(t *testing.T) []pnHeldStart {
 	return []pnHeldStart{
 		{start: phase.Planning, from: phase.Accepting, source: "api",
 			fact:  intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect, To: phase.Planning, Reason: replan, By: pnArchitect(t)},
-			cause: "moved back to planning by the architect: " + replan},
+			cause: "moved back to planning by the architect",
+			words: &pwWords{text: replan, by: "architect", at: fixedNow}},
 		{start: phase.Implementing, from: phase.Testing, source: "api",
 			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester", Summary: "the empty list panics",
 				Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
@@ -375,7 +379,7 @@ func pnReturnsAs(held phase.Phase, merged bool) phase.Phase {
 // held, on the held task, and a held accepting starts no role, tells the architect under the wait's
 // own notice kind and raises no entry. No task asks for a forward merge.
 func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
-	pool, admission, wait := pnMovedParent(t, held.from, held.seed, held.source, held.fact, held.start, held.cause)
+	pool, admission, wait := pnMovedParent(t, held.from, held.seed, held.source, held.fact, held.start, held.cause, held.words)
 	if merged {
 		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
 		if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren {
@@ -518,7 +522,7 @@ func pnTestingPaths() []pnTestingPath {
 		Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1}
 	returned := func(merged bool) func(*testing.T, *pgxpool.Pool) *Admission {
 		return func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission, _ := pnMoveParent(t, pool, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
+			admission, _ := pnMoveParent(t, pool, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing", nil)
 			if merged {
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
 			}
@@ -1018,7 +1022,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 	t.Run("a held implementing after a tester's fail comes back with the tester's reason in the task", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, nil, "api", tested("fail", "the empty list panics"),
-			phase.Implementing, "the tester completed testing")
+			phase.Implementing, "the tester completed testing", nil)
 
 		back := pnChildDone(t, pool, admission)
 
@@ -1047,7 +1051,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// merged: the child did not merge.
 	t.Run("a child moved out from under the waiting parent to no parent ends the wait, and the parent comes back at the start it held", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, nil, "api", tested("fail", "the empty list panics"),
-			phase.Implementing, "the tester completed testing")
+			phase.Implementing, "the tester completed testing", nil)
 
 		pwApplied(t, pool, admission, "dispatch", "moved-out", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2,
 			Type: "issue.updated", Status: "todo", Title: spChild, Rank: spChild})
@@ -1075,7 +1079,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		const reason = "the plan missed the empty list"
 		pool, admission, wait := pnMovedParent(t, phase.Accepting, nil, "api",
 			intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect, To: phase.Planning, Reason: reason, By: pnArchitect(t)},
-			phase.Planning, "moved back to planning by the architect: "+reason)
+			phase.Planning, "moved back to planning by the architect", &pwWords{text: reason, by: "architect", at: fixedNow})
 
 		back := pnChildDone(t, pool, admission)
 
@@ -1127,7 +1131,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// ask for no forward merge.
 	t.Run("a parent that comes back at implementing, retried with a fresh session and resumed after a daemon restart, gets tasks that ask for no forward merge", func(t *testing.T) {
 		pool, admission, _ := pnMovedParent(t, phase.Testing, nil, "api", tested("fail", "the empty list panics"),
-			phase.Implementing, "the tester completed testing")
+			phase.Implementing, "the tester completed testing", nil)
 		if back := pnChildDone(t, pool, admission); back.Phase != phase.Implementing {
 			t.Fatalf("the parent after its child's close = phase %s, want implementing", back.Phase)
 		}
@@ -1167,7 +1171,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("a parent whose head conflicted with its base before the wait comes back as R12 says, with no forward merge asked", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, func(t *testing.T, pool *pgxpool.Pool) {
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
-		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
+		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing", nil)
 		if left := pwForwardOf(t, pool); left != nil {
 			t.Fatalf("the merge forward of %s after the move = %+v, want it dropped", spParent, left)
 		}
@@ -1192,7 +1196,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		gate := record.DesignGate{Issue: spParent, ArtifactID: "5b0c2d7e-1f43-4a8e-9c6d-2e7f1a3b8d40", LatestVersion: 3,
 			ApprovedVersion: &approved, EverOpened: true}
 		pool, admission, _ := pnMovedParent(t, phase.Implementing, func(t *testing.T, pool *pgxpool.Pool) { seedGate(t, pool, gate) },
-			"api", implemented, phase.Testing, "the implementer completed implementing")
+			"api", implemented, phase.Testing, "the implementer completed implementing", nil)
 
 		back := pnChildDone(t, pool, admission)
 		spPass(t, pool, admission)

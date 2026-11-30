@@ -425,10 +425,29 @@ func pwStatuses(t *testing.T, pool *pgxpool.Pool, key string, want []record.Stat
 	}
 }
 
+// pwWords is the words of another author behind a held start's cause, as the wait keeps them
+// (record.ChildrenWait.Words) and the notice carries them in a block of their own (held_words,
+// named in the notice's words object): the text, its author and the time of the act
+// (dispatch://INFRA-3686 R1). The reason and the notice's held_for hold the daemon's sentence alone.
+type pwWords struct {
+	text string
+	by   string
+	at   time.Time
+}
+
 // pwNotice fails unless one awaiting-children notice is queued for key, out of from, naming the
-// start it holds and what that start was for, and each open child with its Dispatch status, and
-// answers it. The notice goes to the architect, as its kind's readers say.
+// start it holds and what that start was for in the daemon's own sentence, no words behind that
+// cause, and each open child with its Dispatch status, and answers it. The notice goes to the
+// architect, as its kind's readers say.
 func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause string, open ...string) record.Notice {
+	t.Helper()
+	return pwNoticeWords(t, pool, from, start, cause, nil, open...)
+}
+
+// pwNoticeWords is pwNotice for a start whose cause has words behind it: the notice carries them
+// in held_words, by their author at their time, and none in held_for. A nil words says the cause
+// has none, and the notice carries no held_words.
+func pwNoticeWords(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause string, words *pwWords, open ...string) record.Notice {
 	t.Helper()
 	told := spNotices(t, pool, spParent)
 	if len(told) != 1 {
@@ -437,6 +456,15 @@ func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause s
 	notice := told[0]
 	if notice.Issue != spParent || notice.Phase != from || notice.HeldStart != start || notice.HeldFor != cause {
 		t.Fatalf("the notice = %+v, want it of %s, out of %s, holding the start of %s for %q", notice, spParent, from, start, cause)
+	}
+	meta, held := notice.Words["held_words"]
+	switch {
+	case words == nil:
+		if notice.HeldWords != "" || held {
+			t.Fatalf("the notice's held_words = %q, words object %+v; want none: the cause has no words behind it", notice.HeldWords, notice.Words)
+		}
+	case notice.HeldWords != words.text || !held || meta.By != words.by || !meta.At.Equal(words.at) || meta.Rest != 0 || meta.More:
+		t.Fatalf("the notice's held_words = %q, words object %+v; want the text %q by %q at %s", notice.HeldWords, notice.Words, words.text, words.by, words.at)
 	}
 	named := make([]string, len(notice.Children))
 	for i, child := range notice.Children {
@@ -449,9 +477,18 @@ func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause s
 }
 
 // pwHeld fails unless key waits in awaiting_children holding the start of start since the engine's
-// clock, its reason cause followed by each open child with its Dispatch status, showing
-// in_progress, holding no admission slot and no start of a worker, and answers the held start.
+// clock, its reason cause, the daemon's own sentence, followed by each open child with its Dispatch
+// status, and no words behind that cause, showing in_progress, holding no admission slot and no
+// start of a worker, and answers the held start.
 func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cause string, open ...string) record.ChildrenWait {
+	t.Helper()
+	return pwHeldWords(t, pool, key, start, cause, nil, open...)
+}
+
+// pwHeldWords is pwHeld for a start whose cause has words behind it: the wait keeps them apart
+// from its reason, by their author at their time. A nil words says the cause has none, and the wait
+// keeps none.
+func pwHeldWords(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cause string, words *pwWords, open ...string) record.ChildrenWait {
 	t.Helper()
 	got := issue(t, pool, key)
 	wait := got.ChildrenWait
@@ -461,6 +498,14 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 	}
 	if want := cause + ", while these Dispatch children of " + key + " were open: " + strings.Join(open, ", "); wait.Reason != want {
 		t.Fatalf("the held start's reason = %q, want %q", wait.Reason, want)
+	}
+	switch kept := wait.Words; {
+	case words == nil:
+		if kept != nil {
+			t.Fatalf("the held start's words = %+v, want none: the cause has no words behind it", kept)
+		}
+	case kept == nil || kept.Text != words.text || kept.By != words.by || !kept.At.Equal(words.at) || kept.Rest != 0 || kept.More:
+		t.Fatalf("the held start's words = %+v, want the text %q by %q at %s", kept, words.text, words.by, words.at)
 	}
 	if !wait.Since.Equal(fixedNow) || !strings.Contains(wait.Task, "phase: "+string(start)) {
 		t.Fatalf("the held start = %+v, want the task of %s, held since %s", wait, start, fixedNow)
@@ -479,7 +524,8 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 
 // pwMove is one of the ten moves R9 holds for an open child: the phase it leaves, what seeds it
 // beyond the parent, its pull request and its open child, the fact that makes it, and what the
-// held start, the replaced notice and the counts read after it.
+// held start, the replaced notice and the counts read after it. cause is the daemon's own sentence
+// of what the start was for, and words the words of another author behind it, nil for none.
 type pwMove struct {
 	name    string
 	from    phase.Phase
@@ -488,6 +534,7 @@ type pwMove struct {
 	fact    intake.Fact
 	start   phase.Phase
 	cause   string
+	words   *pwWords
 	summary string
 	verdict string
 	pass    int
@@ -535,23 +582,29 @@ func pwMoves(t *testing.T) []pwMove {
 		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("APPROVED", "the change is right"),
 			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
+		// A person's review is by its login, at the time it was submitted (pwReview); a worker's
+		// move back is by that worker's role, at the time of the move (the engine's clock).
 		{name: "the reviewer's request for changes counts one round", from: phase.Reviewing,
 			seed:   func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("CHANGES_REQUESTED", "rename the widget"),
-			start: phase.Implementing, cause: "a review asked for changes: rename the widget", summary: pwReviewSummary,
-			pass: 1, rounds: 1, pairs: map[string]int{"reviewing-implementing": 1}},
+			start: phase.Implementing, cause: "a review asked for changes", summary: pwReviewSummary,
+			words: &pwWords{text: "rename the widget", by: "a-maintainer", at: fixedNow.Add(-time.Minute)},
+			pass:  1, rounds: 1, pairs: map[string]int{"reviewing-implementing": 1}},
 		{name: "the architect's request_backward_move from accepting to implementing", from: phase.Accepting, source: "api",
 			fact:  back(claim.RoleArchitect, phase.Implementing, "the acceptance found a gap"),
-			start: phase.Implementing, cause: "moved back to implementing by the architect: the acceptance found a gap",
-			pass: 1, pairs: map[string]int{"accepting-implementing": 1}},
+			start: phase.Implementing, cause: "moved back to implementing by the architect",
+			words: &pwWords{text: "the acceptance found a gap", by: "architect", at: fixedNow},
+			pass:  1, pairs: map[string]int{"accepting-implementing": 1}},
 		{name: "the architect's request_backward_move from accepting to testing", from: phase.Accepting, source: "api",
 			fact:  back(claim.RoleArchitect, phase.Testing, "the checks must run again"),
-			start: phase.Testing, cause: "moved back to testing by the architect: the checks must run again",
-			pass: 1, pairs: map[string]int{"accepting-testing": 1}},
+			start: phase.Testing, cause: "moved back to testing by the architect",
+			words: &pwWords{text: "the checks must run again", by: "architect", at: fixedNow},
+			pass:  1, pairs: map[string]int{"accepting-testing": 1}},
 		{name: "the tester's request_backward_move to implementing", from: phase.Testing, source: "api",
 			fact:  back(claim.RoleTester, phase.Implementing, "the build is red"),
-			start: phase.Implementing, cause: "moved back to implementing by the tester: the build is red",
-			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
+			start: phase.Implementing, cause: "moved back to implementing by the tester",
+			words: &pwWords{text: "the build is red", by: "tester", at: fixedNow},
+			pass:  1, pairs: map[string]int{"testing-implementing": 1}},
 	}
 }
 
@@ -576,8 +629,8 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 
 	pwApplied(t, pool, admission, move.source, "move", move.fact)
 
-	pwHeld(t, pool, spParent, move.start, move.cause, spChild+" (todo)")
-	notice := pwNotice(t, pool, move.from, move.start, move.cause, spChild+" (todo)")
+	pwHeldWords(t, pool, spParent, move.start, move.cause, move.words, spChild+" (todo)")
+	notice := pwNoticeWords(t, pool, move.from, move.start, move.cause, move.words, spChild+" (todo)")
 	if notice.Summary != move.summary || notice.Verdict != move.verdict {
 		t.Fatalf("the notice = %+v, want the summary %q and the verdict %q of the notice it replaces", notice, move.summary, move.verdict)
 	}
@@ -987,7 +1040,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 		pwApplied(t, pool, admission, "github", "changes", pwReview("CHANGES_REQUESTED", "rename the widget"))
 
-		pwHeld(t, pool, spParent, phase.Implementing, "a review asked for changes: rename the widget", spChild+" (todo)")
+		pwHeldWords(t, pool, spParent, phase.Implementing, "a review asked for changes",
+			&pwWords{text: "rename the widget", by: "a-maintainer", at: fixedNow.Add(-time.Minute)}, spChild+" (todo)")
 		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
@@ -1600,11 +1654,14 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 				Reason: "the runner is back"})
 
-			wait := pwHeld(t, pool, spParent, held.from, "the runner is back", spChild+" (todo)")
+			// The retry's reason is the architect's words, at the time of the retry; the sentence
+			// names who retried.
+			retried := &pwWords{text: "the runner is back", by: "architect", at: fixedNow}
+			wait := pwHeldWords(t, pool, spParent, held.from, "the architect retried this held phase", retried, spChild+" (todo)")
 			if !pwRetriedWith(wait.Task, "the runner is back") {
 				t.Fatalf("the held task = %q, want the retry's task", wait.Task)
 			}
-			pwNotice(t, pool, held.from, held.from, "the runner is back", spChild+" (todo)")
+			pwNoticeWords(t, pool, held.from, held.from, "the architect retried this held phase", retried, spChild+" (todo)")
 			pwStatuses(t, pool, spParent, pwInProgressOver(workflow.PhaseStatus(held.from)))
 		})
 	}

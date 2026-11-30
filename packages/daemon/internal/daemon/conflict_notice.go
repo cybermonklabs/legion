@@ -16,13 +16,15 @@ import (
 )
 
 // conflictRoleMessage uses held delivery because the conflict can still require the owner's
-// attention after that role resumes. A stale row finishes without waking the role. It tells what
-// the row's own fields hold, as any role message does (roleMessageTold), with the one field the
-// row's conflict delivery does not fence drawn again: the delivery pins the pull request, its head
-// and the notice's owner, not its base, and a retarget can change the base under the same head
-// (workflow's pullRequestSynchronized) while the workflow never queues the notice again, so the
-// record's conflicts_with is the base the pull request has now. A row of no kind, which an earlier
-// release queued, tells its body.
+// attention after that role resumes. A stale row finishes without waking the role. It tells the
+// record of the conflict drawn from the pull request at delivery (record.ConflictNotice), at the
+// urgency the list gives the kind, and never what the row holds: the delivery pins the pull
+// request, its head and the notice's owner, which is all that record states but the base, and a
+// retarget can change the base under the same head (workflow's pullRequestSynchronized) while the
+// workflow never queues the notice again, so conflicts_with is the base the pull request has now.
+// A row of a kind holds that record as it was queued. A row of no kind, which an earlier release
+// queued, holds a body that names the base the pull request had then; that release's delivery
+// drew the record at delivery and left the body unread, and so does this one.
 func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.supervisor == nil {
 		return errors.New("conflict notice executor has no claim supervisor")
@@ -44,16 +46,10 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
 		return nil
 	}
-	message, urgency, err := roleMessageTold(row, payload)
-	if err != nil {
-		return err
-	}
-	if told, kinded := message.(*texts.ConflictNoticeRecord); kinded {
-		told.ConflictsWith = pr.Base
-	}
+	told := record.ConflictNotice(row.Issue, pr)
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, summary: noticeSummary(texts.ConflictNotice, row.Issue),
-		payload: message, urgency: urgency, attributes: attributes,
+		payload: &told, urgency: texts.UrgencyOf(texts.ConflictNotice, role, texts.Variant{}), attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox conflict notice delivered",
 		end: func(ctx context.Context, delivered bool, told uint64) error {

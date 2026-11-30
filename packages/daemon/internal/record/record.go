@@ -720,9 +720,11 @@ type WaitWords struct {
 	texts.WordsMeta
 }
 
-// WaitWordsOf is words as a wait keeps them, nil for none.
+// WaitWordsOf is words as a wait keeps them, nil for none: the rule for no words is texts' own
+// (texts.Words.Empty), so a body Envoy's normalizer cut to an empty text keeps the mark that more
+// follows.
 func WaitWordsOf(words *texts.Words) *WaitWords {
-	if words == nil || words.Text == "" {
+	if words == nil || words.Empty() {
 		return nil
 	}
 	return &WaitWords{Text: words.Text, WordsMeta: texts.WordsMeta{By: words.By, At: words.At, Rest: words.Rest, More: words.More}}

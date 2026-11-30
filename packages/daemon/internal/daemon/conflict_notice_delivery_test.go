@@ -249,11 +249,14 @@ func TestAConflictNoticeNamesTheBaseThePullRequestHasWhenItIsDelivered(t *testin
 }
 
 // A conflict notice main's release queued is a role message with its body and its conflict
-// delivery and no kind. The runner publishes it once as its body, at the urgency the list gives the
-// conflict notice for the tester, under the kind's summary, and the workflow tells the conflict
-// once: the queued row stands for the notice until it is delivered, and a later read of the same
+// delivery and no kind. Main's delivery drew the record of the conflict from the pull request at
+// delivery and left the body unread, so the runner tells the same record, at the urgency the list
+// gives the conflict notice for the tester, under the kind's summary, whatever base the body
+// names: the pull request is retargeted after the row was queued, under the head the row's
+// delivery pins, and the notice names the base it has now. The workflow tells the conflict once:
+// the queued row stands for the notice until it is delivered, and a later read of the same
 // conflict queues no other.
-func TestAConflictNoticeAnEarlierReleaseQueuedIsPublishedOnceAsItsBody(t *testing.T) {
+func TestAConflictNoticeAnEarlierReleaseQueuedIsPublishedOnceAsTheRecordDrawnAtDelivery(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	const body = "Pull request https://github.com/acme/widgets/pull/86 at sha-1 conflicts with main. No merge forward request is open."
@@ -277,6 +280,12 @@ func TestAConflictNoticeAnEarlierReleaseQueuedIsPublishedOnceAsItsBody(t *testin
 		where id = $1`, rows[0].ID, body); err != nil {
 		t.Fatalf("write the row as main's release queued it: %v", err)
 	}
+	applyFact(t, pool, "github", "retargeted", intake.PullRequestSynchronized{
+		Repo: read.Repo, Number: read.Number, Branch: "legion/" + key, Base: "release", HeadSHA: read.HeadSHA, Before: read.HeadSHA,
+	}, engine)
+	if after := roleMessageRows(t, pool, key); len(after) != 1 || after[0].ID != rows[0].ID {
+		t.Fatalf("role messages after the retarget = %+v, want the one row queued before it", after)
+	}
 
 	token := launchedClaim(t, sup, key, key, claim.RoleTester)
 	machine, ok := sup.Machine(token)
@@ -286,14 +295,16 @@ func TestAConflictNoticeAnEarlierReleaseQueuedIsPublishedOnceAsItsBody(t *testin
 	publisher.setAbsent()
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	drainAt(t, runner, 4*time.Minute, "the tester's launch holds the role")
+	read.Base = "release"
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-repeat", read, engine)
 	drainAt(t, runner, 8*time.Minute, "another read of the same conflict")
 	_, delivered := publisher.snapshot()
-	want := outboxPublish{topic: topic, message: noticeSummary(texts.ConflictNotice, key), key: record.OutboxKey(rows[0].ID), payload: body,
+	told := record.ConflictNotice(key, &record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: "release"})
+	want := outboxPublish{topic: topic, message: noticeSummary(texts.ConflictNotice, key), key: record.OutboxKey(rows[0].ID), payload: &told,
 		urgency: texts.UrgencyOf(texts.ConflictNotice, claim.RoleTester, texts.Variant{}), holder: machine.Claim().Session}
 	if len(delivered) != 1 || !reflect.DeepEqual(delivered[0], want) {
-		t.Fatalf("delivered %+v, want one publish %+v of the row's body", delivered, want)
+		t.Fatalf("delivered %+v, want one publish %+v of the record drawn at delivery, naming the base release and not the body's main", delivered, want)
 	}
 	if rows := roleMessageRows(t, pool, key); len(rows) != 0 {
 		t.Fatalf("role messages after the delivery and a later read of the conflict = %+v, want none", rows)

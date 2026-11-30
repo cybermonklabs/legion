@@ -194,20 +194,25 @@ func TestACatchUpKeepsTheRelaunchFactsItWasQueuedWithWhenItIsDelivered(t *testin
 }
 
 // A catch-up row that main's release queued carries the sentence of what the architect's last
-// process ended twice: in front of its reason, and in the catch-up itself (catch_up.relaunch,
-// main's da1b3f82), with no relaunch facts beside it. Such a row can still be queued when this
-// release starts: it decodes (the outbox refuses a key it does not know, and a row it refuses
-// fails every read of the project's state that passes it and the release of every notice of its
-// architect), and it is delivered once, with the sentence reaching the architect once: in the
-// reason, which goes out as the row holds it. The row itself keeps the key.
-func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenceOnce(t *testing.T) {
+// process ended twice: in front of its reason, which main composed again at each delivery as the
+// sentence, a blank line and its prose of the tree, and in the catch-up itself (catch_up.relaunch),
+// with no relaunch facts beside it. Such a row can still be queued when this release starts: it
+// decodes (the outbox refuses a key it does not know, and a row it refuses fails every read of the
+// project's state that passes it and the release of every notice of its architect), and it is
+// delivered once, with the sentence alone as its reason and the key cleared, and the fields stating
+// the tree as the delivery reads it, never the prose of the tree the row was queued with. The row
+// itself keeps the key.
+func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenceAlone(t *testing.T) {
 	t.Parallel()
+	const prose = "the spec of LEGION-1 stands at version 7"
 	for _, tc := range []struct {
 		name     string
 		sentence string
+		prose    string
 	}{
-		{name: "a short sentence", sentence: "Your previous process ended because the process died: gone. The subagent that you started stopped with that process."},
-		{name: "a long sentence", sentence: "Your previous process ended because " + strings.Repeat("the process died. ", 300)},
+		{name: "a short sentence", sentence: "Your previous process ended because the process died: gone. The subagent that you started stopped with that process.", prose: prose},
+		{name: "a long sentence", sentence: "Your previous process ended because " + strings.Repeat("the process died. ", 300), prose: prose},
+		{name: "a reason that is the sentence alone", sentence: "Your previous process ended because the process died: gone."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newCatchUpDelivery(t)
@@ -220,9 +225,12 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 				generation = root.Generation
 				return nil
 			})
-			// The payload as main's queueCatchUp wrote it (36267ca7, workflow/catch_up.go): the
-			// sentence in front of the tree's reason, and again in catch_up.relaunch.
-			reason := tc.sentence + "\n\nthe tree of LEGION-1"
+			// The payload as main's queueCatchUp wrote it: the sentence in front of the tree's
+			// prose as the reason, and again in catch_up.relaunch.
+			reason := tc.sentence
+			if tc.prose != "" {
+				reason += "\n\n" + tc.prose
+			}
 			payload, err := json.Marshal(map[string]any{"kind": "catch-up", "role": "architect", "reason": reason,
 				"catch_up": map[string]any{"generation": generation, "launch": 1, "relaunch": tc.sentence, "gates": []any{}, "issues": []any{}}})
 			if err != nil {
@@ -250,8 +258,8 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 			if err != nil {
 				t.Fatalf("main's catch-up row does not decode after the delivery: %v", err)
 			}
-			if notice, ok := stored.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != tc.sentence {
-				t.Fatalf("the row holds %+v after the delivery, want the sentence of %d characters in catch_up.relaunch: the row keeps what main queued", stored, len(tc.sentence))
+			if notice, ok := stored.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != tc.sentence || notice.Reason != reason {
+				t.Fatalf("the row holds %+v after the delivery, want the sentence of %d characters in catch_up.relaunch and the reason as main queued it", stored, len(tc.sentence))
 			}
 			if len(published) != 1 {
 				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
@@ -260,34 +268,44 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 			if err != nil {
 				t.Fatalf("encode the published catch-up: %v", err)
 			}
-			if published[0].Reason != reason || published[0].CatchUp.Relaunch != "" || strings.Count(string(told), tc.sentence) != 1 {
-				t.Fatalf("the published catch-up carries the sentence %d times (reason %d characters, catch_up.relaunch %d), want once, in the reason as the row holds it",
+			if published[0].Reason != tc.sentence || published[0].CatchUp.Relaunch != "" || strings.Count(string(told), tc.sentence) != 1 {
+				t.Fatalf("the published catch-up carries the sentence %d times (reason %d characters, catch_up.relaunch %d), want once, as the reason alone",
 					strings.Count(string(told), tc.sentence), len(published[0].Reason), len(published[0].CatchUp.Relaunch))
+			}
+			if strings.Contains(string(told), prose) {
+				t.Fatalf("the published catch-up carries %q, the prose of the tree the row was queued with, want the fields alone to state the tree", prose)
+			}
+			want := []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Document: "dispatch://LEGION-1/spec"}}
+			if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the published catch-up states the gates %+v, want %+v as the delivery reads them", got, want)
 			}
 		})
 	}
 }
 
-// The key a catch-up of main's release keeps beside its reason goes out in no copy only where the
-// reason carries its sentence; one whose reason does not is told as it stands, so no sentence is
-// lost, and the row's own payload is never changed.
-func TestTheRelaunchKeyOfMainsCatchUpGoesOutOnlyWhereTheReasonCarriesItsSentence(t *testing.T) {
+// The reason of a catch-up of main's release goes out as its sentence alone, and the key beside it
+// goes out in no copy, only where the reason starts with that sentence; one whose reason does not
+// is told as it stands, so no sentence is lost, and the row's own payload is never changed.
+func TestTheRelaunchKeyOfMainsCatchUpGoesOutOnlyWhereTheReasonStartsWithItsSentence(t *testing.T) {
 	t.Parallel()
 	const sentence = "Your previous process ended because the process died: gone."
 	for _, tc := range []struct {
-		name, reason, want string
+		name, reason, wantReason, wantKey string
 	}{
-		{name: "the reason carries the sentence", reason: sentence + "\n\nthe tree of LEGION-1", want: ""},
-		{name: "the reason does not", reason: "the tree of LEGION-1", want: sentence},
+		{name: "the reason starts with the sentence and goes on with the tree's prose", reason: sentence + "\n\nthe tree of LEGION-1", wantReason: sentence},
+		{name: "the reason is the sentence alone", reason: sentence, wantReason: sentence},
+		{name: "the reason does not carry it", reason: "the tree of LEGION-1", wantReason: "the tree of LEGION-1", wantKey: sentence},
+		{name: "the reason carries it past its start", reason: "the tree of LEGION-1\n\n" + sentence, wantReason: "the tree of LEGION-1\n\n" + sentence, wantKey: sentence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			notice := record.Notice{Kind: texts.CatchUp, Role: claim.RoleArchitect, Reason: tc.reason,
 				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Relaunch: sentence}}
-			if got := withoutMainsRelaunch(notice).CatchUp.Relaunch; got != tc.want {
-				t.Fatalf("the key goes out as %q, want %q", got, tc.want)
+			told := (&recomposedCatchUp{}).told(notice)
+			if told.Reason != tc.wantReason || told.CatchUp.Relaunch != tc.wantKey {
+				t.Fatalf("the notice goes out with the reason %q and the key %q, want %q and %q", told.Reason, told.CatchUp.Relaunch, tc.wantReason, tc.wantKey)
 			}
-			if notice.CatchUp.Relaunch != sentence {
-				t.Fatalf("the row's own payload holds %q, want it unchanged", notice.CatchUp.Relaunch)
+			if notice.Reason != tc.reason || notice.CatchUp.Relaunch != sentence {
+				t.Fatalf("the row's own payload holds the reason %q and the key %q, want it unchanged", notice.Reason, notice.CatchUp.Relaunch)
 			}
 		})
 	}

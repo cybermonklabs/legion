@@ -2423,8 +2423,8 @@ const lowNoticeRecheck = time.Hour
 // that read states, so a gate registered or an issue added while the row waited reaches the
 // architect with the catch-up (dispatch://INFRA-2819). What the architect's last process ended,
 // which the row was queued with (record.Notice.Relaunch), stays the row's; a row main queued
-// carries the sentence of it in its reason, which goes out as the row holds it, and the key it
-// keeps beside it for decoding goes out in no copy (withoutMainsRelaunch). The kept decisions it
+// carries the sentence of it in its catch-up instead (record.CatchUp.Relaunch), which goes out as
+// the reason alone (recomposedCatchUp.told). The kept decisions it
 // tells are written again in that read from the ones the row claimed, each asked of the gates as
 // they stand then (workflow.CatchUpKept, workflow.SupersedingApproval), so a decision that stopped
 // being the person's word while the row waited is not named, and the kept approval is named as a
@@ -2622,7 +2622,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		told = r.supervisedClaim(architect).Claim
 	}
 	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue),
-		recomposed.told(withoutMainsRelaunch(notice)), urgency, key)
+		recomposed.told(notice), urgency, key)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
@@ -2691,8 +2691,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // woken. A row whose debt has ended takes the path above unchanged.
 //
 // A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld). It tells what any
-// role message tells (roleMessageTold).
+// claim while the conflict still applies (conflictRoleMessage and deliverHeld). It tells the
+// record of the conflict drawn at delivery, with the base the pull request has then, whatever its
+// row holds, a row of no kind that an earlier release queued with its body included.
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
@@ -2778,11 +2779,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 // roleMessageTold is what payload, the role message of row, tells its holder: for a row of a kind,
 // the record its fields hold (record.RoleMessage.Record), at the urgency its builder decided; for
 // a row of no kind, which an earlier release queued, its body as the text it is, at med, the
-// urgency the list gives a role message that no rule names. A conflict notice's row of no kind is
-// one of these and tells its body as it was queued; its row of a kind tells the record it holds
-// with the base drawn again from the pull request (conflictRoleMessage). Both
-// deliveries of a role message call it (roleMessage, conflictRoleMessage), each naming the summary
-// its publish goes under.
+// urgency the list gives a role message that no rule names. A conflict notice is told by
+// conflictRoleMessage instead, which draws its record at delivery and reads neither.
 func roleMessageTold(row record.OutboxRow, payload record.RoleMessage) (message any, urgency texts.Urgency, err error) {
 	if payload.Kind == "" {
 		return payload.Body, texts.Med, nil

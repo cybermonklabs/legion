@@ -156,3 +156,37 @@ func TestStoreRoundTripsTheWordsBehindAHeldStart(t *testing.T) {
 		}
 	})
 }
+
+// A wait keeps words by the one rule for no words, texts', and drops them by that rule alone: none
+// at all, no text, no cut and no mark that more follows. A body Envoy's normalizer cut to an empty
+// text keeps its mark that more follows, and one whose text the bound cut to nothing keeps the
+// count of what it cut, each by its author at its time.
+func TestWaitWordsOfDropsWordsOnlyWhereTextsRuleSaysThereAreNone(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		words *texts.Words
+		want  *WaitWords
+	}{
+		{name: "none at all"},
+		{name: "an author and a time and nothing else", words: &texts.Words{By: "user:alice", At: at}},
+		{name: "a text", words: &texts.Words{Text: "rename the widget", By: "user:alice", At: at},
+			want: &WaitWords{Text: "rename the widget", WordsMeta: texts.WordsMeta{By: "user:alice", At: at}}},
+		{name: "no text and the mark that more follows", words: &texts.Words{By: "user:alice", At: at, More: true},
+			want: &WaitWords{WordsMeta: texts.WordsMeta{By: "user:alice", At: at, More: true}}},
+		{name: "no text and the count of what was cut", words: &texts.Words{By: "user:alice", At: at, Rest: 40},
+			want: &WaitWords{WordsMeta: texts.WordsMeta{By: "user:alice", At: at, Rest: 40}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := WaitWordsOf(tc.words)
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("WaitWordsOf(%+v) = %+v, want %+v", tc.words, got, tc.want)
+			}
+			if tc.words != nil && tc.words.Empty() != (got == nil) {
+				t.Fatalf("texts' rule says the words %+v are empty = %t, and the wait kept %+v", tc.words, tc.words.Empty(), got)
+			}
+		})
+	}
+}

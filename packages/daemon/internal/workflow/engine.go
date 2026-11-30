@@ -671,11 +671,13 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 // same write as a field (RestartedByTodo).
 const restartReason = "the issue was set to todo while its task was stopped"
 
-// retryCause is what a retry of a held phase was for, the cause its hold keeps where open children
-// hold the retried start (childrenHold.Cause): the architect's own words where it gave any, and
-// otherwise the daemon's own reason for the retry, which names who made it: a todo on the held
-// issue, the operator's restart of the phase's worker, or the architect's retry with no words.
-// The restarted role's task names the same fact as a field (RetriedBy…).
+// retryCause is what a retry of a held phase was for as the log lines of its release and of its
+// restart say it (retryPhase): the architect's own words where it gave any, and otherwise the
+// daemon's own reason for the retry, which names who made it: a todo on the held issue, the
+// operator's restart of the phase's worker, or the architect's retry with no words. Where open
+// children hold the retried start, the cause its hold keeps is retryHeldCause's, the daemon's own
+// sentence with the words apart, and its Reason branch serves those log lines alone. The restarted
+// role's task names the same fact as a field (RetriedBy…).
 func retryCause(retry PhaseMove) string {
 	switch {
 	case retry.Reason != "":

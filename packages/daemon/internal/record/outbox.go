@@ -1230,14 +1230,16 @@ type SilentIssue = texts.SilentIssue
 // publish, so a re-held copy, which carries only what the publish carried (Published), keeps it
 // for its own delivery.
 //
-// A row main's release queued carries that sentence in the catch-up too (Relaunch, main's
-// da1b3f82: "Your previous process ended because ..."), beside the same sentence in front of its
-// reason, and with no Notice.Relaunch: it stays the row's. The sentence reaches the architect once,
-// in the reason, which a row of an earlier release is told with as the row holds it, and the key
-// goes out in no copy. This release writes the key nowhere, so a rollback leaves no row the
-// earlier release refuses for it, and the key is here only so that a row main queued still
-// decodes (DecodeOutboxPayload refuses a key it does not know, and a row it refuses fails every
-// state read that passes it).
+// A row main's release queued carries that sentence in the catch-up too (Relaunch: "Your previous
+// process ended because ..."), and in front of its reason, which main composed again at each
+// delivery as the sentence, a blank line and its prose of the tree, with no Notice.Relaunch. That
+// prose is not told here: the fields state the tree as the delivery reads it, and the prose queued
+// with the row would name the tree as it stood then. So the delivery tells the sentence alone as
+// the reason, where the row's reason starts with it, and the key goes out in no copy (the daemon's
+// recomposedCatchUp.told); the row keeps both. This release writes the key nowhere, so a rollback
+// leaves no row the earlier release refuses for it, and the key is here only so that a row main
+// queued still decodes (DecodeOutboxPayload refuses a key it does not know, and a row it refuses
+// fails every state read that passes it).
 //
 // It keeps record's own type rather than naming texts.CatchUpFacts, so that Gates keeps its
 // DesignStep and Kept its DecisionKind; its JSON, CatchUpTree's keys in its place, is that
@@ -2235,8 +2237,9 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // runner publishes, Record), and Urgency the urgency its builder decided for its reader from the
 // list (texts.UrgencyOf), since the builder knows the reader and the issue's phase. NewRoleMessage
 // builds one. A row an older daemon queued has no kind: its Body is the whole of what the holder
-// is told, and it is published as that text for one release, at med, a conflict notice's (Conflict
-// set) too.
+// is told, and it is published as that text for one release, at med. A conflict notice's row of
+// no kind (Conflict set) is the exception: it tells the record of the conflict drawn at delivery
+// in place of its body (ConflictNotice), as a row of a kind does.
 //
 // A low message to a role whose claim is released is told nothing either, and is not woken for:
 // the row finishes without a publish. The message's three senders in the workflow - tellChecks

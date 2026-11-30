@@ -514,11 +514,10 @@ type CatchUpRecord struct {
 // issue it owns and is still in the workflow (Resting, CatchUpResting). Kept is what a person
 // decided on the tree while nobody could hear it, with the words of each decision. Decided is the
 // text of those decisions that an older daemon wrote, which this daemon writes no more. Relaunch is
-// the sentence of what the architect's last process ended, which the release before the list's
-// records wrote in the catch-up beside the same sentence in front of its reason (main's
-// da1b3f82): this daemon writes none, since the facts of that are CatchUpRecord's own Relaunch,
-// and the key is here so that a row of that release still queued decodes. It is told once, in the
-// row's reason, and goes out in no copy (the daemon's withoutMainsRelaunch).
+// the sentence of what the architect's last process ended, which a row main's release queued
+// carries in the catch-up: this daemon writes none, since the facts of that are CatchUpRecord's
+// own Relaunch, and the key is here so that such a row still queued decodes (record.CatchUp's
+// Relaunch says what the delivery tells of it).
 type CatchUpFacts struct {
 	Generation uint64            `json:"generation"`
 	Launch     uint64            `json:"launch"`

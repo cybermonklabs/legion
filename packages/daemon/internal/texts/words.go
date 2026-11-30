@@ -112,11 +112,11 @@ func wordsPathsOf(paths []string, v reflect.Value, path string) []string {
 		}
 		switch {
 		case field.Type == wordsType:
-			if !value.Interface().(Words).empty() {
+			if !value.Interface().(Words).Empty() {
 				paths = append(paths, name)
 			}
 		case field.Type == wordsPtrType:
-			if !value.IsNil() && !value.Elem().Interface().(Words).empty() {
+			if !value.IsNil() && !value.Elem().Interface().(Words).Empty() {
 				paths = append(paths, name)
 			}
 		case field.Tag.Get("texts") == wordsTag:
@@ -537,8 +537,10 @@ func drawBlock(tag string, w Words) string {
 	return b.String()
 }
 
-// empty says whether w carries nothing at all: no words, no cut and no mark that more follows.
-func (w Words) empty() bool {
+// Empty says whether w carries nothing at all: no words, no cut and no mark that more follows. It
+// is the one rule for no words, which a block is left out by and a wait's words are kept by
+// (record.WaitWordsOf).
+func (w Words) Empty() bool {
 	return w.Text == "" && w.Rest == 0 && !w.More
 }
 

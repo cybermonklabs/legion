@@ -136,36 +136,27 @@ type recomposedCatchUp struct {
 // told is notice, which is the row's catch-up notice, as the architect is told it: where the row
 // names kept decisions (record.CatchUp.Kept), the ones this read tells in their place, and the
 // words that name their answers, and none of the text an earlier release wrote of them
-// (record.CatchUp.Decided), which the row's decisions replace whole. The notice is a copy, since
-// the row's own payload keeps what the row claimed, which the settling and a re-held copy read. A
-// row that names none is told as it holds it, and so is every notice that is no catch-up, for
-// which c is nil.
+// (record.CatchUp.Decided), which the row's decisions replace whole; and where the row's reason
+// starts with the sentence its catch-up carries (record.CatchUp.Relaunch), that sentence alone as
+// the reason and the key cleared, since the fields state the tree as this read has it. The notice
+// is a copy, since the row's own payload keeps what the row claimed, which the settling reads and
+// the copy a receipt timeout re-holds is built from (noticeAnswered, over Notice.Published). A copy
+// re-held from a listener's exception report decodes the notice as it was published instead
+// (exceptionNotice), so it carries the decisions as they were told here, narrowed, and the
+// sentence alone. A row that names none and carries no such sentence is told as it holds it, and
+// so is every notice that is no catch-up, for which c is nil.
 func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
-	if c == nil || notice.CatchUp == nil || notice.CatchUp.Kept == nil {
+	if c == nil || notice.CatchUp == nil {
 		return notice
 	}
 	catchUp := *notice.CatchUp
-	catchUp.Kept, catchUp.Decided = c.kept, ""
-	notice.CatchUp, notice.Words = &catchUp, c.words
-	return notice
-}
-
-// withoutMainsRelaunch is notice, the row's catch-up notice, without the key a catch-up of main's
-// release carries beside its reason (record.CatchUp.Relaunch). Main wrote the sentence of what the
-// architect's last process ended twice, in front of the reason and in that key, which it kept so
-// that its delivery composed the reason again (workflow.CatchUpReason at 36267ca7). This delivery
-// publishes the reason as the row holds it, as it does for every notice an earlier release
-// queued, so the sentence reaches the architect once, there; the key stays in the row so that a
-// row still queued at the deploy decodes (DecodeOutboxPayload refuses a key it does not know), and
-// goes out in no copy. A key whose sentence the reason does not carry goes out as it stands, so no
-// sentence is lost. A row this release queued never sets the key, and the row's own payload keeps
-// it either way.
-func withoutMainsRelaunch(notice record.Notice) record.Notice {
-	if notice.CatchUp == nil || notice.CatchUp.Relaunch == "" || !strings.Contains(notice.Reason, notice.CatchUp.Relaunch) {
-		return notice
+	if relaunch := catchUp.Relaunch; relaunch != "" && strings.HasPrefix(notice.Reason, relaunch) {
+		notice.Reason, catchUp.Relaunch = relaunch, ""
 	}
-	catchUp := *notice.CatchUp
-	catchUp.Relaunch = ""
+	if catchUp.Kept != nil {
+		catchUp.Kept, catchUp.Decided = c.kept, ""
+		notice.Words = c.words
+	}
 	notice.CatchUp = &catchUp
 	return notice
 }
