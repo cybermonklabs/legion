@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/access", Auth: authAny,
+		Read:        readNoHistory,
 		Description: "Read the project's owner, visibility, and access list. closing_since is when the project's closing state began, the first step of its owner's switch to private, and is absent while it is in none. A hidden or missing project is 404 PROJECT_NOT_FOUND.",
 		Handler:     s.getProjectAccess,
 		Resource:    "access", Kind: kindSingleton,
