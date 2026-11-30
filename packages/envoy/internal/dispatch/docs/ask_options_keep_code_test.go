@@ -12,10 +12,10 @@ import (
 )
 
 // An option sent back as its stored line, inline code included, is that option unchanged, so the
-// edit that adds another option beside it succeeds and keeps the line's code; and a question an
-// ask edit writes keeps its inline code as code (INFRA-4345 R4, from dispatch://INFRA-2374: the
-// option was refused as a rewrite of a line holding markup, and the question stored each backtick
-// escaped).
+// edit that adds another option beside it succeeds, keeps the line's code and leaves the ask open,
+// since an option an agent adds retracts no ask; and a question an ask edit writes keeps its
+// inline code as code (INFRA-4345 R4, from dispatch://INFRA-2374: the option was refused as a
+// rewrite of a line holding markup, and the question stored each backtick escaped).
 func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	t.Parallel()
 	const switchLine = "Switch only: `coqc` and `rocqchk` take a switch"
@@ -39,13 +39,13 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 			t.Fatalf("the ask reads\n%s\nwant the stored line with its code and the new option", markdown)
 		}
 		settleCurrentGeneration(t, service, artifactID)
-		_, _, held := blockAskRow(t, service, artifactID, "ask-lists")
-		if !slices.Equal(held, []model.AskOption{
+		state, _, held := blockAskRow(t, service, artifactID, "ask-lists")
+		if state != "open" || !slices.Equal(held, []model.AskOption{
 			{Label: "Switch only", Description: "coqc and rocqchk take a switch"},
 			{Label: "Hold", Description: "Wait"},
 			{Label: "Both", Description: "Do both"},
 		}) {
-			t.Fatalf("the ask row lists %#v, want the three options", held)
+			t.Fatalf("the ask row is %q listing %#v, want it still open listing the three options", state, held)
 		}
 	})
 

@@ -88,6 +88,41 @@ func TestALessThanThatOpensNothingAndALoneBacktickAreWrittenAsTheyAre(t *testing
 	}
 }
 
+// A find quoting each of R12's sentences as the writer sent it matches the stored document once:
+// the store writes a lone backtick with no backslash, so the stored text is the sentence as sent,
+// and an agent that quotes what it wrote, rather than what an escape made of it, finds it with no
+// occurrence to pick (INFRA-4345 R12, check c-backtick-kept).
+func TestAFindQuotingASentenceWithALoneBacktickAsSentMatchesItsStoredTextOnce(t *testing.T) {
+	t.Parallel()
+	for _, sentence := range []string{
+		"A lone ` backtick in text.",
+		"He said \"use `a` and ` b\" now.",
+	} {
+		doc, err := Parse(sentence + "\n")
+		if err != nil {
+			t.Fatalf("Parse(%q) = %v", sentence, err)
+		}
+		stored, err := Render(doc)
+		if err != nil {
+			t.Fatalf("Render(Parse(%q)) = %v", sentence, err)
+		}
+		back, err := Parse(stored)
+		if err != nil {
+			t.Fatalf("Parse(%q) = %v", stored, err)
+		}
+		found, err := FindQuote(back, sentence, nil, nil)
+		if err != nil {
+			t.Errorf("a find of %q in the stored %q = %v, want one match", sentence, stored, err)
+			continue
+		}
+		// The paragraph's text opens at position 1, inside the paragraph's own opening token, so
+		// the one match is the whole sentence.
+		if whole := (Range{From: 1, To: 1 + len16(TextContent(back))}); found != whole {
+			t.Errorf("a find of %q in the stored %q matches %+v, want the whole sentence at %+v", sentence, stored, found, whole)
+		}
+	}
+}
+
 // A `<` in a typed block's attribute is written as it is, so the attribute reads back as `<` and
 // never as `&lt;` (INFRA-4345 R11: a check's run attribute `a < b` read back as `a &lt; b` on
 // 2026-11-23). The parse reads it back as the same value, as the engine does.
