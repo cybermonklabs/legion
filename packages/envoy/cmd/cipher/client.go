@@ -95,10 +95,12 @@ func newClient(baseURL cipheraddr.Address) *client {
 // clients meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the broker client
 // (newClient); every client internal/cipherclient.HTTPClient makes once main has set it
 // (recordTLSTimeouts): each trade, the sign-in issuer's calls, the pool identity's Google token
-// exchange, the GitHub Actions token endpoint and the external-account exchange; and the result
-// grant's trade (cmdResultGrant). The line names the host the call went to, the phases of a fresh
-// Go handshake and a curl handshake to it, this process's CPU and the cgroup's, at most once a
-// minute. Its curl starts as cmd.Start starts it (startTLSTimeoutCurl). A test replaces it.
+// exchange, the GitHub Actions token endpoint and the external-account exchange; the Google
+// userinfo read of `--owner me`, on that same transport (internal/cipher/secretstore/gcp's
+// userinfo); and the result grant's trade (cmdResultGrant). The line names the host the call went
+// to, the phases of a fresh Go handshake and a curl handshake to it, this process's CPU and the
+// cgroup's, at most once a minute. Its curl starts as cmd.Start starts it (startTLSTimeoutCurl). A
+// test replaces it.
 var tlsTimeouts = &tlstimeout.Recorder{Client: "agent-secrets", Stderr: os.Stderr, Start: startTLSTimeoutCurl}
 
 // startTLSTimeoutCurl is the start of the record's curl (tlstimeout.Recorder.Start): cmd.Start,

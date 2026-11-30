@@ -260,9 +260,10 @@ func main() {
 
 // recordTLSTimeouts puts every client internal/cipherclient makes for agent-secrets
 // (cipherclient.HTTPClient: each trade, sign-in and machine identity exchange, login's and the
-// machine cache's among them) on http.DefaultTransport with a record of each TLS handshake timeout
-// it meets (tlsTimeouts), as the broker client's own transport is (newClient). main calls it
-// once, before any client is made; run, which the in-process tests call at once, does not.
+// machine cache's among them), and the gcp store's userinfo read, which sends over that client's
+// transport, on http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlsTimeouts), as the broker client's own transport is (newClient). main calls it once, before
+// any client is made; run, which the in-process tests call at once, does not.
 func recordTLSTimeouts() {
 	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts))
 }

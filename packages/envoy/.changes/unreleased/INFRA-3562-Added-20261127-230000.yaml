@@ -1,8 +1,9 @@
 kind: Added
 body: |-
-  `agent-secrets` records a call that fails with `net/http: TLS handshake timeout`, to the broker
-  or in a trade, a sign-in or a machine identity's exchange, as one line on its standard error, at
-  that moment: `agent-secrets: tls handshake timeout recorded: host=<host> event=handshake_timeout
+  `agent-secrets` records a call that fails with `net/http: TLS handshake timeout`, to the broker,
+  in a trade, a sign-in or a machine identity's exchange, or in its read of Google's userinfo
+  endpoint for `--owner me`, as one line on its standard error, at that moment: `agent-secrets:
+  tls handshake timeout recorded: host=<host> event=handshake_timeout
   …`, naming the host and port alone, the phases of a fresh Go handshake and of one `curl`
   handshake to it (each probe bounded at 5 s,
   `curl` given no credential), the process's user and system CPU, and the cgroup's CPU quota,
