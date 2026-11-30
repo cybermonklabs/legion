@@ -388,7 +388,7 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 				pulls: strings.Join(numbers, ",")})
 		}
 	}
-	entries, err := w.queueEntries(ctx, verdictLease.Token, serving, &listed)
+	entries, err := w.queueEntries(ctx, lease.Token, serving, &listed)
 	if err != nil {
 		return err
 	}
@@ -532,8 +532,9 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 }
 
 // queueEntries is every entry of the merge queue of repository's default branch (mergeQueueQuery),
-// sweptEntriesPerPage to a page, read with token, the verdict token, the one token of the daemon's
-// that holds merge_queues: read (appauth's verdictPermissions); it adds its queries, and the points
+// sweptEntriesPerPage to a page, read with token, the implement App's read token, which holds no
+// merge_queues permission and needs none: GitHub answered the queue's entries, with their group
+// commits and pull requests, to an App's token that held none. It adds its queries, and the points
 // GitHub charged them, to listing. Before each query it makes none while GitHub's GraphQL limit
 // stands on repository's owner (verdictLimit). A repository whose default branch has no merge queue
 // has no entry. A page GitHub answered with errors fails the read, which the next pass makes again:

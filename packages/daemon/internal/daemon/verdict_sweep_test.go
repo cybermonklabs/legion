@@ -353,7 +353,7 @@ func (g *sweepGitHub) queued(number int, group string) {
 }
 
 // listQueue answers the sweep's GraphQL read of acme/widgets' merge queue, queuePerPage entries to
-// a page from the cursor after, as GitHub answers it to the verdict token: each entry's group commit
+// a page from the cursor after, as GitHub answers it to the read token: each entry's group commit
 // (null for an entry not grouped yet) and pull request, with the point GitHub charges the query.
 // beta/gadgets' queue holds no entry.
 func (g *sweepGitHub) listQueue(t *testing.T, w http.ResponseWriter, r *http.Request) {
@@ -364,8 +364,8 @@ func (g *sweepGitHub) listQueue(t *testing.T, w http.ResponseWriter, r *http.Req
 		t.Errorf("decode the GraphQL query: %v", err)
 	}
 	owner, _ := sent.Variables["owner"].(string)
-	if r.Header.Get("Authorization") != "Bearer "+verdictToken(owner) {
-		t.Errorf("the merge queue was read with %q, want the verdict token", r.Header.Get("Authorization"))
+	if r.Header.Get("Authorization") != "Bearer "+readToken(owner) {
+		t.Errorf("the merge queue was read with %q, want the read token", r.Header.Get("Authorization"))
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
