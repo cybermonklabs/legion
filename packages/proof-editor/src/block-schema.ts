@@ -52,7 +52,6 @@ function elementVersions(schema: BlockSchema, kind: 'node' | 'mark', name: strin
   return schema.nodes?.find((node) => node.name === name) ?? schema.types.find((type) => type.name === name);
 }
 
-/** Why an editor built from `schema` may not create `node` itself, its marks or its attributes. */
 function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
@@ -73,11 +72,6 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
   return undefined;
 }
 
-/**
- * Throws when `content`, which an editor built from `schema` is about to write, holds a node, a
- * mark, a typed block, an attribute or an enum choice that the editor may not create yet. A typed
- * block holds such an attribute only when its source names one (`schemaAttrs`).
- */
 export function assertCreatable(schema: BlockSchema, content: Fragment): void {
   let refusal: string | undefined;
   content.descendants((node) => {
@@ -217,7 +211,6 @@ function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | u
   return parsed;
 }
 
-/** An attribute value as markdown and HTML carry it, the inverse of `parseAttribute`. */
 function attributeText(attribute: BlockAttributeSchema, value: unknown): string {
   if (attribute.kind === 'string[]') return JSON.stringify(value);
   if (attribute.kind === 'block[]') return (value as readonly string[]).join(' ');
