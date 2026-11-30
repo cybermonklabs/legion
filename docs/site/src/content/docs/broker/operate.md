@@ -188,7 +188,7 @@ Use `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account or `BROKER_NATS_GOOGLE_A
 The broker reads every entry once at startup.
 It rejects a malformed entry before it checks the kind or account.
 
-For a Legion daemon, `daemon/-/-` uses the account's exchange entry to limit the projects it can read.
+For a Legion daemon, write `daemon/-/-=<account>`: the auth service uses the account's exchange entry to limit the projects it can read.
 The entry must name a person who is not a limited member and who can see each listed project.
 Set `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL and `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the broker's projected token file as described in [Dispatch access answers](#dispatch-access-answers).
 With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
@@ -196,8 +196,8 @@ The auth service refreshes those answers outside connection decisions.
 While Dispatch cannot be asked, it uses each answer it holds until that answer is one hour old (`projectaccess.KeptAnswerTTL`), as the token exchange does.
 After that it refuses the connection with `project_access_unknown`, or `member_kind_unknown` for the person's member kind.
 For each listed project `<P>`, the held grant permits `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` and no other consumer delete.
-The `daemon/-/*` entry keeps the unscoped grant with no consumer delete.
-Both answers restrict replies to the daemon account's inbox prefix.
+The broker refuses a `daemon/-/*` entry and does not start: its error names the form to write, `daemon/-/-=<account>`, and the setting whose entry must list the account's projects, `BROKER_EXCHANGE_ACCOUNTS` for a Kubernetes account or `BROKER_VM_EXCHANGE_ACCOUNTS` for a Google one.
+The held grant restricts replies to the daemon account's inbox prefix.
 Upgrade the daemon before switching it to a service token.
 See [The NATS grant a Legion daemon needs](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs).
 

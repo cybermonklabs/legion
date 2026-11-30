@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  envoy-infra's hub user for a Legion daemon now names its project, and the broker refuses a daemon entry that names no project.
+
+  A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `daemon: true` takes a new field, `daemonProject: <KEY>`, where `<KEY>` is the daemon's own `project` in `legion.yaml`.
+  The user is granted `DaemonPermissions(<KEY>)` (`natsgrant.DaemonOfProject`): the info, the create on its one filter, the pull and the acknowledgements of each of that project's five durables, the create of its two probes, the delete of `legion-go-<KEY>-dispatch-server`, the public role exceptions and `_INBOX.>`.
+  Its consumer, probe and delete subjects are the ones the held `daemon/-/-` answer gives for the same project, and it reaches no other consumer of the stream.
+  nats-server does not check a create's delivery mode, so the holder can still create one of its own consumers as a push consumer.
+  The hub refuses `daemon: true` with no `daemonProject`, naming `users[<i>].daemonProject` and the form to write, `daemonProject: <KEY>` beside `daemon: true`, so the preview fails.
+  It also refuses a `daemonProject` that is not a project key, and a `daemonProject` beside any other kind of user.
+  Each project's daemon takes a hub user, a seed and a `daemonProject` of its own; a user that several projects' daemons share has no `daemon` form, and a deployment that keeps one writes `permissions`.
+  The grant serves a daemon of a release that carries cybermonklabs/legion#6234 and no earlier one: an earlier daemon creates its Dispatch and GitHub consumers on a subject that names no filter and reads the stream's info and stored messages, which the grant refuses.
+  So move a hub to the envoy-infra release that carries this change only in the change that gives each daemon user its `daemonProject`, once its daemon runs a release that carries cybermonklabs/legion#6234.
+  That change replaces a `gcp:NatsHub`'s VM once; a `gcp:ClusteredNatsHub` reloads its users.
+  A daemon under the hub's grant deletes its earlier consumer, `legion-go-<KEY>-dispatch-server`, at its start, with no refusal.
+
+  The broker refuses a `daemon/-/*` entry of `BROKER_NATS_SERVICES` and does not start: its error names the form to write, `daemon/-/-=<account>`, and the setting whose entry must list the account's projects, `BROKER_EXCHANGE_ACCOUNTS` for a Kubernetes account or `BROKER_VM_EXCHANGE_ACCOUNTS` for a Google one.
+  A broker that carries cybermonklabs/legion#6234 takes both forms, so move each daemon entry to `daemon/-/-=<account>`, with its exchange entry, before deploying the Envoy image that carries this change.
+  The auth service refuses a daemon entry built in code with every project, under `daemon_all_projects`.
+  `natsgrant.DaemonAnswer`, the answer to `daemon/-/*`, is removed, and `daemon/-/-` keeps its held answer (`natsgrant.WithinProjects`), under which a daemon also deletes its earlier consumer of each of its exchange projects at its start.
+time: 2026-11-30T21:33:23Z
+custom:
+    Issue: INFRA-6846

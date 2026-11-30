@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A Legion daemon's NATS grant now names its own project's consumers alone, and two daemon settings that name no project are refused; change both before you upgrade the broker or the hub.
+  The broker of the Envoy image that carries this change refuses a `daemon/-/*` entry of `BROKER_NATS_SERVICES` and does not start, so before you deploy it, list each daemon's account as `daemon/-/-=<account>`, with an entry of `BROKER_EXCHANGE_ACCOUNTS` for a Kubernetes account, or of `BROKER_VM_EXCHANGE_ACCOUNTS` for a Google one, that lists the daemon's project.
+  The envoy-infra release that carries this change refuses a hub user with `daemon: true` and no `daemonProject`, so in the change that moves a hub to it, give each daemon user `daemonProject: <KEY>` beside `daemon: true`, where `<KEY>` is that daemon's own `project` in `legion.yaml`.
+  Each project's daemon takes a hub user, a seed and a `daemonProject` of its own, since the grant refuses every create of another project's consumers and the daemon's boot then fails; a user that several projects' daemons share has no `daemon` form, and a deployment that keeps one writes `permissions`.
+  The hub's grant serves a daemon of a release that carries cybermonklabs/legion#6234 and no earlier one, so upgrade the daemon first.
+  Under the hub's grant and under `daemon/-/-` alike, the daemon deletes its earlier consumer, `legion-go-<project>-dispatch-server`, at its start, with no refusal logged.
+time: 2026-11-30T21:33:23Z
+custom:
+    Issue: INFRA-6846
