@@ -1,9 +1,11 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { IssueTreeRead } from "@legion/contracts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import { MemoryRouter } from "react-router-dom";
 
 import {
   type FakeDocumentRuntime,
@@ -20,7 +22,7 @@ import {
   artifact as spec,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import { issueViewOfQuery } from "../../api/queries";
+import { issueAskThreadsQuery, issueViewOfQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactText,
@@ -30,10 +32,13 @@ import type {
   Version,
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
-import { marginComposeSendKey } from "../margin/margin-context";
+import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
+import { MarginProvider, marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
+import { ProofDocument } from "./ProofDocument";
+import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, viewBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1864,5 +1869,104 @@ test("a hash change on the page already open focuses the block it names, whole a
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
+  }
+});
+
+/** The Details drawer, which the new issue page's shell hands the margin and no other page does. */
+const DETAILS_DRAWER: MarginDrawer = { open: true, setOpen: () => {}, setPage: () => {} };
+
+/** The page's editor of this file's spec, owned by the issue CORE-1, in a shell that hands it the
+ *  new issue page's Details drawer where `drawer` is given and no drawer otherwise, as every other
+ *  page draws it. The harness's page takes no drawer, so this draws the document itself, with no
+ *  more around it than the editor needs. `opened` resolves once the editor is open. */
+function renderInShell(client: QueryClient, drawer: MarginDrawer | undefined) {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={fake.runtime}>
+          <MarginProvider>
+            <MarginSlotProvider drawer={drawer}>
+              <ProofDocument
+                artifact={artifact}
+                highlight={undefined}
+                isClosed={false}
+                onVersionChange={() => {}}
+                owner={{ key: "CORE-1", kind: "issue" }}
+                showDiff={false}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
+              />
+            </MarginSlotProvider>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    async opened() {
+      await waitFor(() => expect(fake.connections).toHaveLength(1));
+      await act(async () => {
+        fake.sync();
+      });
+      await waitFor(() => expect(fake.editors).toHaveLength(1));
+    },
+    view,
+  };
+}
+
+// On the new issue page the outline already holds the issue's asks with their threads and events
+// keep them fresh (`issueAskThreadsQuery`), so an editor opened there reads its ask blocks' asks
+// from that read and sends no asks read of its own. Every other page reads them as it always has.
+test("on the new issue page the editor reads the issue's asks from the outline's thread read, and on every other page from the plain read", async () => {
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+    { ...openDecision, last_reply: null },
+  ]);
+  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
+  try {
+    const newPageClient = createQueryClient();
+    newPageClient.setQueryData(issueAskThreadsQuery("CORE-1").queryKey, [
+      {
+        ...openDecision,
+        last_reply: null,
+        thread: {
+          answers: [],
+          claimant: null,
+          edits: [],
+          followers: [],
+          replies: [],
+          route: null,
+          route_holder: null,
+          route_status: null,
+          route_status_reason: null,
+        },
+      },
+    ]);
+    const newPage = renderInShell(newPageClient, DETAILS_DRAWER);
+    try {
+      await newPage.opened();
+      expect(listIssueAsks).not.toHaveBeenCalled();
+      // The outline's read is held, so the editor reads it from the cache and asks for it no more.
+      expect(listIssueAskThreads).not.toHaveBeenCalled();
+      // The open decision the navigator draws is the outline's row, the only read of it held.
+      expect(
+        await within(newPage.view.container).findByRole("navigation", { name: "Open decisions" })
+      ).toBeDefined();
+      expect(listIssueAsks).not.toHaveBeenCalled();
+    } finally {
+      newPage.view.unmount();
+    }
+
+    const otherPage = renderInShell(createQueryClient(), undefined);
+    try {
+      await otherPage.opened();
+      await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
+      expect(listIssueAsks).toHaveBeenCalledWith("CORE-1", "all");
+      expect(listIssueAskThreads).not.toHaveBeenCalled();
+    } finally {
+      otherPage.view.unmount();
+    }
+  } finally {
+    listIssueAsks.mockRestore();
+    listIssueAskThreads.mockRestore();
   }
 });
