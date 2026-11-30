@@ -1,15 +1,9 @@
-import {
-  type ReactNode,
-  type RefCallback,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-} from "react";
+import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect } from "react";
 
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
-import { closestMatching, watchFocusLeaving } from "../shell/roving";
+import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
@@ -75,12 +69,10 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
  * phone's More holds the head's Snooze and Copy reference) is reached through `reach`, which
  * shows it before the landing acts on it.
  *
- * A focus on the body as the target draws says only that a control went, not who took it: the
- * pick's own hiding of the list, or a live update that took away a control the reader moved to
- * while the view drew its skeleton, and a removal sends no event to tell the two apart. So the
- * pick watches the reader's focus while its landing waits (`watchFocusLeaving`): a focus that
- * comes into anything but a row, or a press there, drops the landing, as a focus found there
- * does, and the reader keeps where they went even once a live update has taken it away.
+ * A focus on the body as the target draws is the pick's own doing, its hiding of the list, only
+ * while the reader has not moved the focus since the pick (`useLeavingWatch`): a focus that comes
+ * into anything but a row, or a press there, drops the landing, as a focus found there does, and
+ * the reader keeps where they went even once a live update has taken it away.
  */
 export function useReadingViewLanding({
   columns,
@@ -99,40 +91,33 @@ export function useReadingViewLanding({
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
-  const pending = useRef<{ id: string; target: ReadingViewTarget } | null>(null);
-  /** What ends the watch of the pending landing while it is live: it drops the landing when the
-   *  reader moves the focus out of the rows. */
-  const pendingWatch = useRef<(() => void) | null>(null);
-  /** Drops the pending landing and ends its watch, before a landing moves the focus itself. */
-  const drop = () => {
-    pending.current = null;
-    pendingWatch.current?.();
-    pendingWatch.current = null;
-  };
+  /** The landing the pick waits to make, held until it lands or the reader moves the focus out of
+   *  the rows. */
+  const pending = useLeavingWatch<{ id: string; target: ReadingViewTarget }>();
   useLayoutEffect(() => {
-    const want = pending.current;
+    const want = pending.held();
     const view = viewRef.current;
-    if (want === null) return;
+    if (want === undefined) return;
     if (want.id !== openId) {
-      drop();
+      pending.take();
       return;
     }
     if (view === null) return;
     const land = (): boolean => {
       // The watch dropped the landing: the reader moved on while the view drew.
-      if (pending.current !== want) return true;
+      if (pending.held() !== want) return true;
       const active = document.activeElement;
       if (
         active !== null &&
         active !== document.body &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
-        drop();
+        pending.take();
         return true;
       }
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
-      drop();
+      pending.take();
       if ("press" in landing) reach(landing.press, (control) => control.click());
       else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
       return true;
@@ -144,19 +129,12 @@ export function useReadingViewLanding({
     observer.observe(view, { childList: true, subtree: true });
     return () => observer.disconnect();
   });
-  // Leaving the page, the landing leaves nothing watching the reader's focus.
-  useEffect(() => () => pendingWatch.current?.(), []);
   return (id, target = READING_VIEW_SCROLLER) => {
     if (!columns) {
-      pending.current = { id, target };
-      pendingWatch.current?.();
       // A row is no place the reader moved to: the pick is made from one, and the list hides it.
-      pendingWatch.current = watchFocusLeaving(
-        (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null,
-        () => {
-          pending.current = null;
-          pendingWatch.current = null;
-        }
+      pending.start(
+        { id, target },
+        (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
       );
     }
     open(id);

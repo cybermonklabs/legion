@@ -2,6 +2,7 @@ import {
   type RefCallback,
   type RefObject,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -63,28 +64,17 @@ export function useFocusHandOff(
  * the reader's own. So a press in the element - a pointer's, a touch's, or the click a screen
  * reader sends - is held, and as the element leaves, a focus on the body is handed on as one
  * inside it would be while that press holds. The press holds until the reader moves the focus out
- * of the element or presses outside it (`watchFocusLeaving`): a focus on the body after that may
- * be one that a live update left there when it took away the control they moved to, which no act
- * of theirs caused, and it stays where it is.
+ * of the element or presses outside it (`useLeavingWatch`).
  */
 export function useFormFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined
 ): RefCallback<HTMLElement> {
   const handOn = useHandOn(to);
+  const pressHeld = useLeavingWatch();
   return useCallback(
     (element: HTMLElement | null) => {
       if (element === null) return undefined;
-      // Ends the watch of the press that holds, or is null while no press holds.
-      let held: (() => void) | null = null;
-      const press = () => {
-        held?.();
-        held = watchFocusLeaving(
-          (into) => element.contains(into),
-          () => {
-            held = null;
-          }
-        );
-      };
+      const press = () => pressHeld.start(true, (into) => element.contains(into));
       const listening = new AbortController();
       for (const type of ["pointerdown", "click"] as const) {
         element.addEventListener(type, press, { capture: true, signal: listening.signal });
@@ -93,15 +83,67 @@ export function useFormFocusHandOff(
       // the reader's press left it.
       return () => {
         listening.abort();
-        const pressHeld = held !== null;
-        held?.();
-        if (element.contains(document.activeElement) || (pressHeld && focusOnDocument())) {
+        const held = pressHeld.take() !== undefined;
+        if (element.contains(document.activeElement) || (held && focusOnDocument())) {
           handOn(element);
         }
       };
     },
-    [handOn]
+    [handOn, pressHeld]
   );
+}
+
+/** A watch of the reader's focus from an act of theirs on, holding `T` while it is live. */
+export interface LeavingWatch<T> {
+  /** Ends the live watch, then starts one holding `value` until the reader moves the focus to a
+   *  node `stays` does not accept, or presses one (`watchFocusLeaving`). */
+  start(value: T, stays: (into: Node, by: "focus" | "press") => boolean): void;
+  /** The value of the live watch, or undefined while none is live. */
+  held(): T | undefined;
+  /** Ends the live watch and answers its value, or undefined where none was live. */
+  take(): T | undefined;
+}
+
+/**
+ * A watch of whether the reader has moved the focus out of the place of an act of theirs since
+ * the act, for a hand-on that answers the act once its wait is over: a send landing, a save, a
+ * read answering. A focus on the page's body then says only that a control went, not who took
+ * it: the act's own answer, or a live update that took away a control the reader moved to while
+ * the act was out. A removal or a disable that drops the focus to the body sends no event, so the
+ * act's own loss ends no watch, while a move of the reader's sends a focus or a pointer press
+ * (`watchFocusLeaving`). Once the reader has moved the focus out of the act's place, a later loss
+ * may be a live update's, and the focus stays on the body, as `components/focus-place.ts`
+ * states. So the act starts a watch, and its hand-on moves the focus only while that watch is
+ * live. The watch is the same object in every render, and the component's unmount ends it.
+ */
+export function useLeavingWatch<T = true>(): LeavingWatch<T> {
+  const live = useRef<{ readonly end: () => void; readonly value: T } | null>(null);
+  const [watch] = useState(
+    (): LeavingWatch<T> => ({
+      held: () => live.current?.value,
+      start: (value, stays) => {
+        live.current?.end();
+        live.current = {
+          end: watchFocusLeaving(stays, () => {
+            live.current = null;
+          }),
+          value,
+        };
+      },
+      take: () => {
+        const taken = live.current;
+        live.current = null;
+        taken?.end();
+        return taken?.value;
+      },
+    })
+  );
+  useEffect(() => {
+    return () => {
+      watch.take();
+    };
+  }, [watch]);
+  return watch;
 }
 
 /** Notes an element that leaves the page with a focus to hand on, and in the next commit that

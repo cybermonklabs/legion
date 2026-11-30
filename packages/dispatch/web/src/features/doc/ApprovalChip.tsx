@@ -13,6 +13,7 @@ import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
@@ -46,7 +47,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { focusOnDocument, watchFocusLeaving } from "../shell/roving";
+import { focusOnDocument } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -536,50 +537,41 @@ export function ApprovalChip({
   // and the read has taken the sent review's own button off the page, Approve for an approval and
   // Request changes for a change request, a focus that fell with it to the document
   // (`focusOnDocument`) goes to the chip, while the reader has not moved the focus out of the chip
-  // since the send; a focus anywhere else is left where it is. A focus on the document says only
-  // that a control went, not who took it: the read that took the sent review's button, or a live
-  // update that took away a control the reader moved to while the review was out, and a removal
-  // sends no event to tell the two apart. So the send starts a watch (`watchFocusLeaving`), and
-  // `sentWatch` holds what ends it until the reader moves the focus out of the chip or presses
-  // outside it: the Request changes dialog is drawn inside the chip, so its round trip keeps the
-  // watch, and so does its give-back to the body (`useDialog`) once the read took away Request
-  // changes, which opened it, since a focus the page puts on the body is no move of the reader's.
-  // Once the watch has fired, the focus stays on the body, as `components/focus-place.ts`
-  // states. A change request refused while its dialog is open keeps the dialog open with its
-  // error, and the focus in it. One refused after the reader closed its dialog moves no focus: its
-  // refusal is in the shell's write indicator, and the dialog opened next shows its error, as it
-  // shows any refusal of a review left over, until a submit or a close clears it. The review is
-  // forgotten, and its watch ended, whenever the write stops pending, landed or not. It is state,
-  // not a ref, so the render the press makes reads the write pending, and a write that ends before
-  // its own pending render is drawn still ends it.
+  // since the send (`sentWatch`, `useLeavingWatch`); a focus anywhere else is left where it is.
+  // The Request changes dialog is drawn inside the chip, so its round trip keeps the watch, and so
+  // does its give-back of the focus to the body (`useDialog`) once the read took away Request
+  // changes, which opened it: a focus the page puts on the body is no move of the reader's. A
+  // pointer press on the body is one, and ends the watch. A change request refused while its
+  // dialog is open keeps the dialog open with its error, and the focus in it. One refused after
+  // the reader closed its dialog moves no focus: its refusal is in the shell's write indicator,
+  // and the dialog opened next shows its error, as it shows any refusal of a review left over,
+  // until a submit or a close clears it. The review is forgotten, and its watch ended, whenever
+  // the write stops pending, landed or not. It is state, not a ref, so the render the press makes
+  // reads the write pending, and a write that ends before its own pending render is drawn still
+  // ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
-  const sentWatch = useRef<(() => void) | null>(null);
+  const sentWatch = useLeavingWatch();
   /** Remembers `state` as the review sent, and starts its watch, ending the watch of any review
    *  before it. */
   const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
     setSentReview(state);
-    sentWatch.current?.();
-    sentWatch.current = watchFocusLeaving(
-      (node) => node === document.body || chipRef.current?.contains(node) === true,
-      () => {
-        sentWatch.current = null;
-      }
+    sentWatch.start(
+      true,
+      (node, by) =>
+        (by === "focus" && node === document.body) || chipRef.current?.contains(node) === true
     );
   };
-  useEffect(() => () => sentWatch.current?.(), []);
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (sentReview === null || review.isPending) return;
     setSentReview(null);
-    const owed = sentWatch.current !== null;
-    sentWatch.current?.();
-    sentWatch.current = null;
+    const owed = sentWatch.take() !== undefined;
     if (requestChangesOpen || !owed) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
     if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
-  }, [sentReview, review.isPending, requestChangesOpen]);
+  }, [sentReview, review.isPending, requestChangesOpen, sentWatch]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`aria-disabled`
   // below), and a header that its host drew again while the press was out takes the focus it

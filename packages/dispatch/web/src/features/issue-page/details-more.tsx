@@ -12,12 +12,12 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageInkText, pageRowBorder } from "../../theme/classes";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
-import { watchFocusLeaving } from "../shell/roving";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
@@ -125,26 +125,18 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   };
   const readRetry = useRetryHandOff(afterRetry);
   const writeRetry = useRetryHandOff(afterRetry);
-  // The control of the row the focus is on (`onFocus` below), while it stays in the row; each
-  // agent's Unsubscribe as the last drawing left it, with the session it is of; and the session
-  // whose Unsubscribe the reader pressed and confirmed, until that Unsubscribe leaves the page or
-  // its write fails, which took nothing away.
-  const held = useRef<Element | null>(null);
+  // The control of the row the focus is on (`onFocus` below), held while the focus stays in the
+  // row (`useLeavingWatch`): an Unsubscribe that leaves once the reader has moved the focus out of
+  // the row, or pressed outside it, did not hold the focus, and the body keeps it. The Confirm
+  // dialog is drawn inside the row, so its round trip keeps the watch, and its give-back names
+  // the Unsubscribe again. Then each agent's Unsubscribe as the last drawing left it, with the
+  // session it is of; and the session whose Unsubscribe the reader pressed and confirmed, until
+  // that Unsubscribe leaves the page or its write fails, which took nothing away.
+  const focusInRow = useLeavingWatch<Element>();
   const unsubscribes = useRef<
     readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
   >([]);
   const unsubscribing = useRef<string | null>(null);
-  // A focus on the page's body as the pressed Unsubscribe leaves says only that a control went,
-  // not which: a live update can take away a control outside the row that the reader moved to
-  // while the write was out, and a removal sends no event to tell the two apart. So `held` is
-  // forgotten once the reader moves the focus out of the row, or presses outside it
-  // (`watchFocusLeaving`, started as the focus comes into the row): the Unsubscribe that then
-  // leaves did not hold the focus, and the body keeps it. The Confirm dialog is drawn inside the
-  // row, so its round trip keeps the watch, and its give-back names the Unsubscribe again.
-  // `leavingRow` holds what ends the watch while it is live.
-  const leavingRow = useRef<(() => void) | null>(null);
-  // Leaving the page, the row leaves nothing watching the reader's focus.
-  useEffect(() => () => leavingRow.current?.(), []);
   useLayoutEffect(() => {
     const before = unsubscribes.current;
     const now = drawnUnsubscribes();
@@ -164,8 +156,8 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
     // A press belongs to the Unsubscribe it was made on: once that leaves, with the focus or not,
     // the press answers no later loss.
     unsubscribing.current = null;
-    if (held.current !== gone) return;
-    held.current = null;
+    if (focusInRow.held() !== gone) return;
+    focusInRow.take();
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     const next =
       now.slice(at).find((control) => !control.disabled) ??
@@ -178,16 +170,9 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
   return (
     <>
       <WideRow
-        onFocus={(event) => {
-          held.current = event.target;
-          leavingRow.current ??= watchFocusLeaving(
-            (node) => subscribersRow.current?.contains(node) === true,
-            () => {
-              held.current = null;
-              leavingRow.current = null;
-            }
-          );
-        }}
+        onFocus={(event) =>
+          focusInRow.start(event.target, (node) => subscribersRow.current?.contains(node) === true)
+        }
         ref={subscribersRow}
       >
         <button

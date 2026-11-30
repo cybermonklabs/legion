@@ -4823,6 +4823,62 @@ test("an issue list that answers after a live update took away the control the r
   }
 });
 
+// The Issue list's open watches the places it leaves the focus in - the row itself, the toggle and
+// the list - and not every control the row draws, which holds the session's other sends with
+// controls of their own. Here a live-view send of the session, out past its deadline, shows Stop
+// trying in the row, and the reader moves to it while the list is loading: that send lands by
+// itself and its turn leaves, which drops the focus to the body, and the list answering leaves it
+// there rather than pulling the reader into its text box.
+test("an issue list that answers after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
+  const page = await renderPlannerLiveView();
+  const held = Promise.withResolvers<IssueSummary[]>();
+  page.listIssues.mockImplementation(() => held.promise);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+
+  try {
+    await sendFromLiveView(user, "Status please");
+    await jump(1_000);
+    await backToAgents(user);
+    const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
+    const other = within(planner).getByTestId("agent-send-held");
+    const stop = within(other).getByRole("button", { name: "Stop trying" });
+
+    act(() => {
+      planner.focus();
+    });
+    await user.keyboard("i");
+    await jump(0);
+    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(page.listIssues).toHaveBeenCalledWith({ open: true });
+    expect(planner).toHaveFocus();
+
+    act(() => stop.focus());
+    page.createAgentMessage.mockResolvedValue(message("Status please"));
+    await jump(2_000);
+    expect(other.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      held.resolve([coreIssue]);
+      await held.promise;
+    });
+    await jump(0);
+    const list = issueList(planner);
+    expect(within(list).getByRole("option", { name: "CORE-1 · Core work" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+    expect(within(list).getByRole("combobox", { name: "Issue" })).not.toHaveFocus();
+  } finally {
+    held.resolve([coreIssue]);
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // One failed poll of the registry is not the agents leaving: each row keeps what it holds - here
 // a draft - and the page says the list could not be refreshed.
 test("a registry poll that fails keeps every row and what it holds, and says so", async () => {
@@ -5100,6 +5156,63 @@ test("a send pressed with the focus off its field gives the focus back to the fi
     expect(field()).toHaveFocus();
   } finally {
     sent.resolve(message("Status please"));
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A send's watch is of its own composer's form, not of the whole box, which draws the session's
+// other sends too, each with controls of its own. Here a live-view send of the session, out past
+// its deadline, shows Stop trying in the row; the reader sends from the row's composer, a send
+// that waits behind it, and moves to that Stop trying. The live-view send then lands by itself
+// and its turn leaves, which drops the focus to the body, and the row's own send landing after it
+// leaves the focus there rather than pulling the reader back into the field.
+test("a send that lands after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
+  const page = await renderPlannerLiveView();
+  const sent = Promise.withResolvers<Message>();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+
+  try {
+    await sendFromLiveView(user, "Status please");
+    await jump(1_000);
+    await backToAgents(user);
+    const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
+    const other = within(planner).getByTestId("agent-send-held");
+    const stop = within(other).getByRole("button", { name: "Stop trying" });
+
+    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
+    await type(user, field(), "Ship it");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await jump(0);
+    expect(field().closest("fieldset")?.getAttribute("aria-disabled")).toBe("true");
+    expect(field()).toHaveFocus();
+
+    act(() => stop.focus());
+    page.createAgentMessage.mockImplementation((_session, input) =>
+      input.body === "Ship it" ? sent.promise : Promise.resolve(message(input.body))
+    );
+    await jump(2_000);
+    expect(other.isConnected).toBe(false);
+    expect(page.createAgentMessage).toHaveBeenLastCalledWith(
+      "planner-session",
+      expect.objectContaining({ body: "Ship it" }),
+      expect.anything()
+    );
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      sent.resolve(message("Ship it"));
+      await sent.promise;
+    });
+    await jump(0);
+    expect(field()).toHaveValue("");
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    sent.resolve(message("Ship it"));
+    realClock();
     page.view.unmount();
     page.restore();
   }

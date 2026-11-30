@@ -15,26 +15,25 @@ export function focusOnDocument(): boolean {
 /**
  * Watches whether the reader moves the focus out of a place: from the call on, the first focus
  * that lands on a node `stays` does not accept, or the first pointer press on one, calls `moved`
- * once and ends the watch. Answers what ends the watch without calling `moved`.
- *
- * A focus on the document (`focusOnDocument`) says only that a control holding it went, not who
- * took it. A hand-on that answers an act of the reader's once that act's wait is over - a send
- * landing, a list answering - gives a focus on the document back only while this has not fired
- * since the act. A removal or a disable that drops the focus to the body sends neither event, so
- * the act's own loss ends nothing; once the reader has moved the focus elsewhere, the control
- * that lost it may be one a live update took away, which no act of theirs caused, and the focus
- * stays on the body, as `components/focus-place.ts` states.
+ * once and ends the watch. `stays` is told which of the two it reads: `"focus"` for a focus that
+ * lands (`focusin`), `"press"` for a pointer press (`pointerdown`). Answers what ends the watch
+ * without calling `moved`. A removal or a disable that drops the focus to the body sends neither
+ * event, so it ends no watch; `useLeavingWatch` (`hooks/useFocusHandOff.ts`) says why a hand-on
+ * that answers an act of the reader's watches the focus from the act on.
  */
-export function watchFocusLeaving(stays: (into: Node) => boolean, moved: () => void): () => void {
+export function watchFocusLeaving(
+  stays: (into: Node, by: "focus" | "press") => boolean,
+  moved: () => void
+): () => void {
   const watch = new AbortController();
-  const leaving = (event: Event) => {
-    if (!(event.target instanceof Node) || stays(event.target)) return;
+  const leaving = (by: "focus" | "press") => (event: Event) => {
+    if (!(event.target instanceof Node) || stays(event.target, by)) return;
     watch.abort();
     moved();
   };
   const options = { capture: true, signal: watch.signal };
-  document.addEventListener("focusin", leaving, options);
-  document.addEventListener("pointerdown", leaving, options);
+  document.addEventListener("focusin", leaving("focus"), options);
+  document.addEventListener("pointerdown", leaving("press"), options);
   return () => watch.abort();
 }
 

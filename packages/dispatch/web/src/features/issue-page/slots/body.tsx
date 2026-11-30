@@ -10,6 +10,7 @@ import {
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
@@ -18,7 +19,6 @@ import {
 } from "../../../theme/classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
-import { watchFocusLeaving } from "../../shell/roving";
 import {
   type AddressFallback,
   landingPath,
@@ -107,41 +107,27 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // A press of the Retry of an item's failed read (`ItemReadFailed`) reads the item again, and
   // the line its read answers with - the item gone, or the several items a short id names - is
   // drawn in place of the failure, Retry with it, so the focus Retry held falls to the page's
-  // body: a loss the reader's own press caused, which that line answers by taking the focus. A
-  // focus on the body says only that a control went, not which, and a removal sends no event to
-  // tell the two apart, so the press watches the reader's focus from the press on
-  // (`watchFocusLeaving`): once the reader moves it out of the body's box (`box`), or presses
-  // outside it, a later loss is not the press's. `retried` holds what ends that watch while the
-  // press is owed a line: until a line takes the focus (`takesFocus`), the read answers with no
-  // line drawn in the failure's place, the watch fires, or the body leaves the page.
+  // body: a loss the reader's own press caused, which that line answers by taking the focus while
+  // the reader has not moved the focus out of the body's box (`box`), or pressed outside it, since
+  // the press (`retried`, `useLeavingWatch`). The press is owed a line until a line takes the
+  // focus (`takesFocus`), the read answers with no line drawn in the failure's place, or the watch
+  // fires.
   const box = useRef<HTMLDivElement>(null);
-  const retried = useRef<(() => void) | null>(null);
-  const endRetried = useCallback(() => {
-    retried.current?.();
-    retried.current = null;
-  }, []);
+  const retried = useLeavingWatch();
   const retry = useCallback(
     (again: () => void) => {
-      endRetried();
-      retried.current = watchFocusLeaving(
-        (node) => box.current?.contains(node) === true,
-        () => {
-          retried.current = null;
-        }
-      );
+      retried.start(true, (node) => box.current?.contains(node) === true);
       again();
     },
-    [endRetried]
+    [retried]
   );
   // The read a Retry sent has answered. A line drawn in the failure's place took the focus in
   // that commit, as a child's effect runs before its parent's; a read that failed again leaves
   // the failure drawn, with the focus on its Retry, and the press is owed nothing more.
   const retrying = fallback?.kind === "landing" && fallback.retrying;
   useEffect(() => {
-    if (!retrying) endRetried();
-  }, [endRetried, retrying]);
-  // Leaving the page, the body leaves nothing watching the reader's focus.
-  useEffect(() => endRetried, [endRetried]);
+    if (!retrying) retried.take();
+  }, [retried, retrying]);
   // Whether a line drawn in the outline's place takes the focus (`useFocusOnDraw`): always while
   // the reader has not acted since they followed the address, as the address's row does, and
   // after an act only where the reader's own Retry took the focus off the page with the failure
@@ -152,11 +138,11 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const takesFocus = useCallback(
     (drawn: HTMLElement) => {
       if (acts.current?.signal.aborted !== true) return true;
-      if (retried.current === null || !focusIsLoose(drawn)) return false;
-      endRetried();
+      if (retried.held() === undefined || !focusIsLoose(drawn)) return false;
+      retried.take();
       return true;
     },
-    [acts, endRetried]
+    [acts, retried]
   );
   // The document a row of the outline is being edited in, and that document's one editor, which
   // the body draws for the row to take onto its own stage (`useOutlineEditing`).

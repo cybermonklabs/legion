@@ -10,6 +10,7 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
 import { dateKey } from "../activity/activity-model";
@@ -17,7 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { focusOnDocument, watchFocusLeaving } from "../shell/roving";
+import { focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
@@ -560,21 +561,19 @@ export function IssueHistory({
   // the hand-on; then a focus left on the page moves, and so does one still on that control once
   // what it asked for is drawn, while a read that failed leaves it there, beside the line that
   // says so. A reader who has put the focus elsewhere by then keeps it there, and so does one
-  // whose focus a change they did not make took to the page: a focus on the page's body says
-  // only that a control went, not which, and a live update can take away a control the reader
-  // moved to while the read was out, where a removal sends no event to tell the two apart. So a
-  // press watches the reader's focus from the press on (`holdPress`): a focus that comes into
-  // anything but the pressed control, or a press on anything else, drops the press, and what it
-  // asked for is then drawn with no hand-on. From the press until its reads settle, Details keeps
-  // the place of the entry next to the pressed control (`keepEntryBeside`), so the entries drawn
-  // under it leave that entry where the reader saw it.
+  // whose focus a change they did not make took to the page: the press is held only while the
+  // reader has not moved the focus off the pressed control, or pressed anything else, since the
+  // press (`pressed`, `useLeavingWatch`), and what it asked for is then drawn with no hand-on.
+  // From the press until its reads settle, Details keeps the place of the entry next to the
+  // pressed control (`keepEntryBeside`), so the entries drawn under it leave that entry where the
+  // reader saw it.
   // The one move of Details a hand-on makes is to bring the element it gives the focus to into
   // Details' view, by the least scroll (`handTo`), and keep it wholly there as it grows
   // (`keepFocusedInView`): the first entry a press draws can stand below the view, as under a new
   // day's line, where a keyboard reader would not see the focus. The entry the focus moved to is
   // then the place Details holds as the entries above it change height (`ViewportAnchor` records
   // the place at every focus moved into its rows).
-  const pressed = useRef<
+  const pressed = useLeavingWatch<
     | {
         /** The controls and the entries drawn as the press was made. */
         readonly before: HeldParts;
@@ -584,26 +583,7 @@ export function IssueHistory({
         readonly reads: boolean;
       }
     | { readonly control: Element; readonly kind: "retry" }
-  >(undefined);
-  // What ends the watch of the press `pressed` holds (`holdPress`) while it is live.
-  const pressWatch = useRef<(() => void) | null>(null);
-  /** Holds `press` until what it asked for is drawn (`pressed`), and watches the reader's focus
-   *  from the press on (`watchFocusLeaving`): the pressed control keeps the focus while its read
-   *  is out, so a focus that comes into anything else, or a press elsewhere, is the reader moving
-   *  on, and drops the press. The hand-on ends the watch, and so does a press held after it. */
-  const holdPress = (press: NonNullable<typeof pressed.current>) => {
-    pressWatch.current?.();
-    pressed.current = press;
-    pressWatch.current = watchFocusLeaving(
-      (node) => press.control.contains(node),
-      () => {
-        pressWatch.current = null;
-        pressed.current = undefined;
-      }
-    );
-  };
-  // Leaving the page, the history leaves nothing watching the reader's focus.
-  useEffect(() => () => pressWatch.current?.(), []);
+  >();
   const more = useRef<HTMLButtonElement>(null);
   const failure = useRef<HTMLDivElement>(null);
   const controlsOfList = () => [
@@ -674,12 +654,10 @@ export function IssueHistory({
     }
   };
   useLayoutEffect(() => {
-    const press = pressed.current;
+    const press = pressed.held();
     const reads = press?.kind === "retry" || press?.reads === true;
     if (press === undefined || (reads && (log.isFetching || pressWaits))) return;
-    pressed.current = undefined;
-    pressWatch.current?.();
-    pressWatch.current = null;
+    pressed.take();
     const active = document.activeElement;
     const onPage = active === null || active === document.body;
     const onPressedAfterRead = active === press.control && !(reads && readFailed);
@@ -776,12 +754,13 @@ export function IssueHistory({
           if (
             active !== null &&
             failure.current?.contains(active) === true &&
-            pressed.current?.control !== active
+            pressed.held()?.control !== active
           ) {
-            holdPress(
+            pressed.start(
               nextPageFailed
                 ? { before: heldParts(), control: active, kind: "more", reads: true }
-                : { control: active, kind: "retry" }
+                : { control: active, kind: "retry" },
+              (node) => active.contains(node)
             );
           }
           keepEntryBeside(nextPageFailed ? "under" : "above");
@@ -876,8 +855,11 @@ export function IssueHistory({
             // entries at once where more than `HISTORY_PAGE` are read and not drawn, or the log
             // has ended, and else reads older pages first until it can (`pressReads`, `short`).
             const control = event.currentTarget;
-            if (document.activeElement === control && pressed.current?.control !== control) {
-              holdPress({ before: heldParts(), control, kind: "more", reads: pressReads });
+            if (document.activeElement === control && pressed.held()?.control !== control) {
+              pressed.start(
+                { before: heldParts(), control, kind: "more", reads: pressReads },
+                (node) => control.contains(node)
+              );
             }
             keepEntryBeside("under");
             if (pressReads) {

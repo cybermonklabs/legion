@@ -644,6 +644,64 @@ test("inside NoTooltips an approval that lands after a live update took away the
   }
 });
 
+// The page's own give-back of the focus to the body keeps the approval's watch, and the reader's
+// press there does not: a pointer press on the body itself is the reader moving on, as a press on
+// a control outside the chip is. So the approval that lands with Approve gone leaves the focus on
+// the body rather than give it to the chip.
+test("inside NoTooltips an approval that lands after the reader pressed the page's body leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(written.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (approval: ArtifactApproval) => (
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <ApprovalChip artifact={artifact(approval)} variant="header" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  const view = render(page({ latest_version: 3, state: "awaiting" }));
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" });
+    approve.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+
+    await user.pointer({ keys: "[MouseLeft]", target: document.body });
+    expect(document.activeElement).toBe(document.body);
+    view.rerender(page({ latest_version: 3, state: "approved", version: 3 }));
+    expect(approve.isConnected).toBe(false);
+
+    await act(async () =>
+      written.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: null,
+        state: "approved",
+        version: 3,
+      })
+    );
+    // The write stops pending once its reads are done, and Request changes takes a press again.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Request changes" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
 // The control: after a form refusal the dialog still says so when its own request for changes is
 // refused. It sends a reason of its own, so it passes with the reason field empty or filled. A
 // 403, since a 5xx is tried again under its key and never reaches the dialog.
