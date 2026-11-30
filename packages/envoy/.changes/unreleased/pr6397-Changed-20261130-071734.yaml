@@ -1,0 +1,5 @@
+kind: Changed
+body: 'GET /api/v1/references/questions answers Cache-Control: private, max-age=60 for the question map of an ask, a comment or a message, so a browser answers repeats of one within a minute from its cache. A tab loaded before #6273 reads every source map it holds again on each document version and ask event, and its repeats now stay in the browser. The map of a document (kind=artifact), which a later tab refreshes on its document''s events, and every refusal carry no cache header.'
+time: 2026-11-30T07:17:34.564787639Z
+custom:
+    Issue: pr6397
