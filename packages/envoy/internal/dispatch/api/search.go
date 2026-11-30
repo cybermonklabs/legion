@@ -1331,15 +1331,8 @@ var (
 `
 )
 
-// searchMeaningRankedPage is a meaning statement after its meaning arms: kinds, the keyword legs
-// unioned with the five meaning arms; each list's ranking and depth; fused, as the caller scores;
-// one row per item; the totals; and the page, its snippets cut from texts and the columns a hit
-// shows read by shown (searchPageAndTailReading). seen is the parameter the acting credential is
-// bound at.
-func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int) string {
-	return searchMeaningRankedPageFor(keywordLegs, fused, exclude, texts, shown, seen, 0)
-}
-
+// searchMeaningRankedPageFor joins the selected keyword and meaning arms, then ranks and pages
+// their results. seen is the parameter for the acting credential.
 func searchMeaningRankedPageFor(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
 	var arms strings.Builder
 	arms.WriteString(keywordLegs)
@@ -1862,11 +1855,15 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	} else if s.deps.Embedder != nil {
 		// Reserve a slot before calling the embedder, so an overloaded request neither
 		// waits for an embedding nor sends another expensive statement to the database.
-		if refusal := s.admitMeaningSearch(); refusal != nil {
+		if parameters.waitForMeaning {
+			if err := s.meaningSearchSlots().Acquire(ctx, 1); err != nil {
+				return model.SearchResponse{}, err
+			}
+		} else if refusal := s.admitMeaningSearch(); refusal != nil {
 			parameters.noteShape(ctx, searchShapeBusy)
 			return model.SearchResponse{}, refusal
 		}
-		defer s.meaningSearches.Add(-1)
+		defer s.meaningSearchSlots().Release(1)
 		vector, err := s.embedQuery(ctx, parameters.text)
 		if err != nil {
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
@@ -1904,20 +1901,16 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	return response, nil
 }
 
-// admitMeaningSearch reserves a process-wide slot shared by search and related-item reads.
-// The caller releases it after rolling back its final meaning transaction.
+const meaningSearchLimit = 4
+
+// admitMeaningSearch reserves a slot without making an interactive search wait.
 func (s *server) admitMeaningSearch() *apiError {
-	for {
-		active := s.meaningSearches.Load()
-		if active >= 4 {
-			refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in 1 second.")
-			refusal.retryAfter = 1
-			return refusal
-		}
-		if s.meaningSearches.CompareAndSwap(active, active+1) {
-			return nil
-		}
+	if s.meaningSearchSlots().TryAcquire(1) {
+		return nil
 	}
+	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in 1 second.")
+	refusal.retryAfter = 1
+	return refusal
 }
 
 // stampSearchPostMarks sets the marks of each comment and message hit of results whose author

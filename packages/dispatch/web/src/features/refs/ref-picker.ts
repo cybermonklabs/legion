@@ -143,6 +143,8 @@ export interface RefPickerRow {
   readonly detail: string;
   /** The `dispatch://` address the row names. */
   readonly reference: string;
+  /** Visible while a newer query is pending, but not selectable. */
+  readonly held?: boolean;
   readonly parts?: RefPickerParts;
   /** For a row worded with a record's own text - a hit's matched words, the head of a block - that
    *  text whole, the tree the server read it into, which the list draws as its plain words
@@ -491,24 +493,8 @@ export const REF_PICKER_PARTS_WORDS: Record<
   documents: { control: "Documents", none: "No documents." },
 };
 
-/** What the instruction below calls one searched kind's rows. */
-const SEARCHED_KIND_WORDS: Record<SearchResultKind, string> = {
-  ask: "asks",
-  comment: "comments",
-  document: "documents",
-  issue: "issues",
-  message: "messages",
-};
-
-const SEARCHED_WORDS = REF_PICKER_SEARCHED_KINDS.map((kind) => SEARCHED_KIND_WORDS[kind]);
-
-/**
- * The one row the picker shows for the kinds it cannot list yet: the search route refuses a
- * query under two characters, so until the reader has typed two the list holds the parties and
- * the components, and this says what the next two letters will add. Every box offers every
- * kind, so every box says the same.
- */
-export const REF_PICKER_INSTRUCTION = `Type two characters to search ${SEARCHED_WORDS.slice(0, -1).join(", ")} and ${SEARCHED_WORDS.at(-1)}.`;
+/** What the picker shows while it needs a query. */
+export const REF_PICKER_INSTRUCTION = "Type to search.";
 
 /** What a role's row says after its role where no running session holds it: a mention of it is
  *  refused rather than kept for its next session, so it is not told. */

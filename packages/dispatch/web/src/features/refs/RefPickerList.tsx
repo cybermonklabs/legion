@@ -87,7 +87,7 @@ export function RefPickerNotes({
   const state =
     picker.searchFailure !== undefined ||
     picker.state === "rows" ||
-    (picker.state === "empty" && partiesUnknown)
+    (picker.state === "empty" && (partiesUnknown || picker.instruction !== undefined))
       ? undefined
       : picker.state;
   return (
@@ -298,6 +298,7 @@ export function RefPickerList({
     // (`sessionLine`), and that line is its description.
     <div
       aria-describedby={sessionLineId(one)}
+      aria-disabled={one.held || undefined}
       aria-selected={one.id === picker.activeId}
       className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
         one.id === picker.activeId ? selectedCardBg : ""
@@ -338,7 +339,7 @@ export function RefPickerList({
         )}
         {sessionLine(one)}
       </span>
-      <RefPartsControl picker={picker} row={one} words={words} />
+      {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
       <span className="sr-only"> {words.kinds[one.kind]}</span>
     </div>
   );

@@ -504,6 +504,7 @@ export function useRefPicker({
 
   // The parties, the people and the components are listed whole and filtered here; the hits the
   // server ranked for this query are not filtered again (`matchesQuery`).
+  const holdingSearchRows = searching && (typing || search.isPlaceholderData);
   const drawn = useMemo(() => {
     if (!open || door === undefined) return [];
     if (showsRecents) {
@@ -526,7 +527,11 @@ export function useRefPicker({
     }
     return rankPickerRows(
       [
-        ...(searching ? searchRows(search.data?.results ?? []) : []),
+        ...(searching
+          ? searchRows(search.data?.results ?? []).map((row) =>
+              holdingSearchRows ? { ...row, held: true } : row
+            )
+          : []),
         ...listed.filter((row) => matchesQuery(row, query)),
       ].filter((row) => matchesPickerDoor(row.kind, door)),
       query,
@@ -535,6 +540,7 @@ export function useRefPicker({
   }, [
     componentProject,
     door,
+    holdingSearchRows,
     listed,
     open,
     query,
@@ -543,7 +549,8 @@ export function useRefPicker({
     showsRecents,
     viewer.data?.login,
   ]);
-  const opened = openedId === undefined ? undefined : drawn.find((row) => row.id === openedId);
+  const opened =
+    openedId === undefined ? undefined : drawn.find((row) => row.id === openedId && !row.held);
   const openedParts = opened?.parts;
   const openedNode = openedParts?.kind === "blocks" ? openedParts.address : undefined;
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
@@ -579,7 +586,7 @@ export function useRefPicker({
     };
   }, [documents.data, drawn, opened, openedParts, parts.data, words.parts]);
 
-  const ordered = rows;
+  const ordered = rows.filter((row) => !row.held);
   const active = (sameQuery ? ordered.find((row) => row.id === activeId) : undefined) ?? ordered[0];
   const hasAnswer = searching && !typing && !search.isPlaceholderData && search.data !== undefined;
   if (
@@ -628,12 +635,10 @@ export function useRefPicker({
     (door === "parties" || hasAnswer);
   if (closeEmptyQuery && trigger !== undefined) setDismissed(trigger);
   const visible = open && !closeEmptyQuery;
-  const selectionPending = searching && wordsToFind.includes(" ") && !hasAnswer;
+  const selectionPending = holdingSearchRows && ordered.length === 0;
 
   const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
-    selectionPending || row === undefined || trigger === undefined
-      ? undefined
-      : insertionFor(row, trigger, caret);
+    row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
 
   const pressKey = (key: string): RefPickerKeyResult => {
     if (!visible || trigger === undefined) return { action: "ignored" };

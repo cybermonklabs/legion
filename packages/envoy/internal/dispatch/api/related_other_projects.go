@@ -117,7 +117,7 @@ func (s *server) relatedOtherProjects(
 	if refusal := s.admitMeaningSearch(); refusal != nil {
 		return nil, refusal
 	}
-	defer s.meaningSearches.Add(-1)
+	defer s.meaningSearchSlots().Release(1)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return nil, err

@@ -98,7 +98,6 @@ const (
 	relatedReasonNoEmbedder        = "no_embedder"
 	relatedReasonMeaningTimeout    = "meaning_timeout"
 	relatedReasonEmbedFailed       = "embed_failed"
-	relatedReasonMeaningBusy       = "meaning_busy"
 	relatedReasonMeaningFailed     = "meaning_failed"
 	relatedReasonKeywordsRequested = "keywords_only_requested"
 	relatedReasonTooManyBlocks     = "too_many_blocks"
@@ -668,9 +667,9 @@ func (s *server) relatedMeaningStage(
 		return relatedStage{reason: reason}
 	}
 	if refusal := s.admitMeaningSearch(); refusal != nil {
-		return failed(relatedReasonMeaningBusy, refusal)
+		return failed(relatedReasonMeaningFailed, refusal)
 	}
-	defer s.meaningSearches.Add(-1)
+	defer s.meaningSearchSlots().Release(1)
 	vector, err := s.embedQuery(ctx, text)
 	if err != nil {
 		return failed(relatedReasonEmbedFailed, err)
@@ -848,8 +847,6 @@ func relatedKeywordsOnlyNote(reason string, meaningAllowance time.Duration) stri
 		return "meaning search did not answer within " + meaningAllowance.String()
 	case relatedReasonEmbedFailed:
 		return "the text could not be embedded for meaning search"
-	case relatedReasonMeaningBusy:
-		return "meaning search is busy"
 	case relatedReasonMeaningFailed:
 		return "meaning search failed"
 	case relatedReasonKeywordsRequested:

@@ -86,8 +86,8 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 		t.Errorf("v2 busy search wrote request lines %v, want one with search_shape=busy", lines)
 	}
 	local := srv.relatedMeaningStage(t.Context(), nil, "", "sextant", nil, nil, false)
-	if local.reason != relatedReasonMeaningBusy {
-		t.Errorf("related stage returned %q with all four slots held, want %q", local.reason, relatedReasonMeaningBusy)
+	if local.reason != relatedReasonMeaningFailed {
+		t.Errorf("related stage returned %q with all four slots held, want %q", local.reason, relatedReasonMeaningFailed)
 	}
 	_, crossErr := srv.relatedOtherProjects(t.Context(), queryVector(), "ACME", e.Identity(), nil)
 	var crossRefusal *apiError

@@ -263,7 +263,9 @@ function DoorBody({
     query,
   ]);
   if (!open) return null;
-  return <RefPickerNotes picker={picker} />;
+  return (
+    <RefPickerNotes picker={picker.selectionPending ? { ...picker, state: "loading" } : picker} />
+  );
 }
 
 /**
@@ -299,8 +301,8 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
   // Each row by its id: assistant-ui's items carry an item's words alone, and what a row writes
   // and whether it holds parts are the picker's row's.
   const rows = useMemo(
-    () => new Map((picker.selectionPending ? [] : picker.rows).map((row) => [row.id, row])),
-    [picker.rows, picker.selectionPending]
+    () => new Map(picker.rows.filter((row) => !row.held).map((row) => [row.id, row])),
+    [picker.rows]
   );
   const items = useMemo<Unstable_TriggerItem[]>(
     () =>
@@ -383,8 +385,8 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
         (event.key === "Enter" || event.key === "Tab")
       ) {
         event.stopPropagation();
+        event.preventDefault();
         if (event.key === "Enter") {
-          event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }
         return;

@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -537,8 +538,9 @@ type server struct {
 	// logged or written, so no setting names it and no deploy can pin it, and a reader of the log
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
-	searchLogKey    []byte
-	meaningSearches atomic.Int32
+	searchLogKey        []byte
+	meaningSearches     *semaphore.Weighted
+	meaningSearchesOnce sync.Once
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route reads of GitHub for the life of the process (spec_results.go).
 	specReads specResultReads
@@ -985,6 +987,14 @@ func (b *backgroundWork) wait() {
 		}
 		<-idle
 	}
+}
+
+// meaningSearchSlots shares one limit with routes and direct server callers.
+func (s *server) meaningSearchSlots() *semaphore.Weighted {
+	s.meaningSearchesOnce.Do(func() {
+		s.meaningSearches = semaphore.NewWeighted(meaningSearchLimit)
+	})
+	return s.meaningSearches
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream

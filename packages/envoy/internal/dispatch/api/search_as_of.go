@@ -132,7 +132,7 @@ var searchAsOfPosts = `text_posts as materialized (
 // query has a word to rank by. It reads a post's present row and its issue at the cut only for the
 // posts that can take one of their kind's places. ranked orders each kind's rows by own, r,
 // updated_at and id, and only its first $7 (contracts.SearchKindDepth) reach legs
-// (searchQueryBodyReading, searchMeaningRankedPage, where the keyword rows of a kind are a list of
+// (searchQueryBodyReading, searchMeaningRankedPageFor, where the keyword rows of a kind are a list of
 // their own). Every comment, ask and message row has own false, and updated_at, which the issue at
 // the cut gives, orders only rows of equal r. So a row whose r is below the r of its kind's $7-th
 // row by r takes no place, whatever its updated_at, and each kind's rows are ranked by r first,

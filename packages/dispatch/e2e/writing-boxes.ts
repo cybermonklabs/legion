@@ -319,6 +319,7 @@ async function expectCaretPick(field: Locator, world: BoxWorld): Promise<void> {
   await field.pressSequentially(`Ship after #${QUERY}`);
   const list = refPicker(field.page());
   await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
+  await expect(list.getByRole("option", { selected: true })).toBeEnabled();
   await field.press("Enter");
   await expect(field).toHaveValue(`Ship after dispatch://${world.target} then deploy`);
   await field.fill("");
