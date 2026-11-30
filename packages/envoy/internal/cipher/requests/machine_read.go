@@ -2043,7 +2043,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// name, an issue key a stored reason names among them, costs the list one read. The list reads
 	// at most listRowsAtOnce rows at once, and a row whose read panics is left off and logged as
 	// one Dispatch did not answer for (readRow).
-	own, cancelOwn := context.WithTimeout(ctx, listOwnRowsBound)
+	own, cancelOwn := m.checkTimers().WithTimeout(ctx, listOwnRowsBound)
 	defer cancelOwn()
 	own = withAccessMemo(own)
 	fallback, cancel := context.WithTimeout(own, listFallbackBound)
@@ -2063,18 +2063,24 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 				readRow(&verdicts[i], func() (bool, error) {
 					return m.listedInStead(fallback, p, approver, notify, reads[i].sessionProjects, reads[i].reason)
 				})
+				m.rowRead("pending", p.RecordID, verdicts[i].listed, verdicts[i].err)
 			}
 		}
 		return nil
 	})
 	for i, p := range out {
 		if p.Kind == record.KindAgentSecret && insteadOf(i) == "" {
-			judging.Go(func() error {
+			read := func() error {
 				readRow(&verdicts[i], func() (bool, error) {
 					return m.maySeeRecord(own, approver, p.Identifiers, reads[i].sessionProjects, reads[i].reason)
 				})
+				m.rowRead("pending", p.RecordID, verdicts[i].listed, verdicts[i].err)
 				return nil
-			})
+			}
+			if !judging.TryGo(read) {
+				m.rowWaits("pending", p.RecordID)
+				judging.Go(read)
+			}
 		}
 	}
 	_ = judging.Wait()
@@ -2168,6 +2174,22 @@ type rowVerdict struct {
 func readRow(verdict *rowVerdict, read func() (bool, error)) {
 	defer recoverRead(&verdict.err)
 	verdict.listed, verdict.err = read()
+}
+
+// rowWaits runs testRowWaits, where a test set it, for list's row whose read must wait for one of
+// the list's listRowsAtOnce places.
+func (m *Machine) rowWaits(list, row string) {
+	if m.testRowWaits != nil {
+		m.testRowWaits(list, row)
+	}
+}
+
+// rowRead runs testRowRead, where a test set it, for list's row whose read has ended with listed
+// and err.
+func (m *Machine) rowRead(list, row string, listed bool, err error) {
+	if m.testRowRead != nil {
+		m.testRowRead(list, row, listed, err)
+	}
 }
 
 // errReadPanicked is the error a panic in a read of the person rule becomes (recoverRead).
@@ -2752,7 +2774,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	// for the list, on that clock, and the list asks Dispatch at most MaySeeAtOnce questions at a
 	// time (withAccessMemo), as PendingForApprover's are. A grant whose read panics is left off
 	// and logged as one Dispatch did not answer for (readRow).
-	own, cancelOwn := context.WithTimeout(ctx, listOwnRowsBound)
+	own, cancelOwn := m.checkTimers().WithTimeout(ctx, listOwnRowsBound)
 	defer cancelOwn()
 	own = withAccessMemo(own)
 	verdicts := make([]rowVerdict, len(out))
@@ -2766,12 +2788,17 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 			verdicts[i].listed = true
 			continue
 		}
-		judging.Go(func() error {
+		read := func() error {
 			readRow(&verdicts[i], func() (bool, error) {
 				return m.maySeeRecord(own, login, g.Names, reads[i].sessionProjects, reads[i].reason)
 			})
+			m.rowRead("grants", g.GrantID, verdicts[i].listed, verdicts[i].err)
 			return nil
-		})
+		}
+		if !judging.TryGo(read) {
+			m.rowWaits("grants", g.GrantID)
+			judging.Go(read)
+		}
 	}
 	_ = judging.Wait()
 	visible := out[:0]

@@ -328,8 +328,9 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
-	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on; nil is the wall clock
-	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound.
+	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on, and the clock of a list's
+	// reads of its reader's own rows (listOwnRowsBound); nil is the wall clock (clock.Real), and a
+	// test hands it a clocktest.Fake it moves past a bound.
 	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
@@ -469,6 +470,14 @@ type Machine struct {
 	// the grant to another enrollment in that window, where an adoption's commit can land; no
 	// production caller sets it.
 	testRevokeHook func()
+	// testRowWaits, when set, runs in PendingForApprover and GrantsForApprover when a row's read
+	// must wait for one of its list's listRowsAtOnce places, and testRowRead once a row's read has
+	// ended, with its verdict: list is "pending" or "grants", as logRowUnanswered names them, and
+	// row the row's id (a pending row's record id, a grant's id). They exist only so a test can
+	// tell which rows a list reads at once and when each read ends, with no clock; no production
+	// caller sets them.
+	testRowWaits func(list, row string)
+	testRowRead  func(list, row string, listed bool, err error)
 	// testCommitCut, when set, runs right after a decision's transaction has committed, and an
 	// error it returns is what the decision answers: a COMMIT the server applied whose answer
 	// the network then lost. testHoldCommit, when set, runs with every row of the decision
