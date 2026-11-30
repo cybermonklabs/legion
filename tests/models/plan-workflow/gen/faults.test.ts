@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FAULTS, FAULTS_CI, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { FAULTS, FAULTS_CI, FAULTS_DEEP, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
 import { expectCommitted, scratchDirectories } from "./testing";
 
 const scratch = scratchDirectories("plan-faults-");
@@ -20,11 +20,11 @@ function quotedNames(source: string, name: string, item: RegExp): string[] {
   return [...code.slice(open, end).matchAll(item)].map((m) => m[1]);
 }
 
-test("every committed faults/*.patch and faults_ci.qnt is the output of gen/faults.ts", async () => {
+test("every committed faults/*.patch, faults_ci.qnt and faults_deep.qnt is the output of gen/faults.ts", async () => {
   const out = await scratch();
   const written = (await writeFaults(out)).sort();
   const patches = (await readdir(FAULTS_DIR)).map((f) => join("faults", f));
-  expect([...patches, FAULTS_CI].sort()).toEqual(written);
+  expect([...patches, FAULTS_CI, FAULTS_DEEP].sort()).toEqual(written);
   await expectCommitted(
     out,
     MODEL_DIR,
@@ -70,20 +70,6 @@ test("each fault's fixture is a fixture of examples.qnt FIXTURES", async () => {
         fixture,
         known: true,
       });
-    }
-  }
-});
-
-test("each fault's ciBounds names only fields of plan_form.qnt Bounds", async () => {
-  const form = await readFile(join(MODEL_DIR, "plan_form.qnt"), "utf8");
-  const fields = [...(form.match(/type Bounds = \{([^}]*)\}/)?.[1] ?? "").matchAll(/(\w+):/g)].map(
-    (m) => m[1]
-  );
-  expect(fields).toContain("ciTasks");
-  for (const { name, ciBounds } of FAULTS) {
-    if (ciBounds !== undefined) {
-      const unknown = Object.keys(ciBounds).filter((field) => !fields.includes(field));
-      expect({ name, unknown }).toEqual({ name, unknown: [] });
     }
   }
 });

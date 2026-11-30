@@ -61,7 +61,7 @@ each stage.
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `drop.qnt` | `DROP` and `FOCUS`, the two values a fault's patch changes. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
-| `faults_ci.qnt` | The module `faults_ci`: every planted fault of the manifest in one simulator call, each as the fault of its fixture's setup, with one witness `caught_<fault>` for each, written by `gen/faults.ts` (see "Rules and planted faults"). |
+| `faults_ci.qnt`, `faults_deep.qnt` | The modules `faults_ci` and `faults_deep`: every planted fault of the manifest in one simulator call, each as the fault of its fixture's setup, with one witness `caught_<fault>` for each, under the `ci` (`all`) and deeper (`chains+uncoded`) readings of the reduction, written by `gen/faults.ts` (see "Rules and planted faults"). |
 | `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
 | `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
 | `corpus/` | The corpus of real plans, with its own README. |
@@ -239,14 +239,18 @@ one property it breaks.
 call each, and each call parses and typechecks the model again. It binds `workflow.qnt` as `plan_workflow.qnt` does,
 with no plan of `PLANS`, `DROP` and `FOCUS` "", and `SETUPS` holding each fault's fixture with `drop` set to the
 fault; `repeat-attestation` and `take-offer` run from every setup of `plan_workflow.qnt`, the corpus plan's included.
-A fault's `ciBounds` in `gen/faults.ts` replaces bounds of its setups here alone, so that `no-open-fix` runs with two
-failed CI results on each task while its fixture, which every main module and so every TLC run holds, keeps one.
-Its `init` picks a fault, then one of its setups, and its witness `caught_<fault>` is reached in a run of the fault
-once the manifest's property of the fault is broken. The fault draw is weighted by `weight` of `gen/faults.ts`, so that
-each fault's `caught_` witness is reached in at least 20 of 10,000 samples at seed 0x6542 and 30 steps.
-`gen/faults.ts` writes it from the manifest, `FAULTS` and `plan_workflow.qnt`'s binding, and `gen/faults.test.ts`
-fails when the committed file differs. The per-fault patches stay for the `deep` depth, whose modules bind `DROP`
-and `FOCUS` from `drop.qnt`.
+Its `init` picks a fault, then one of its setups, and its witness `caught_<fault>` is reached in a run of the fault once
+the manifest's property of the fault is broken. `faults_deep.qnt` is the same check bound as `deep.qnt` binds
+`workflow.qnt` (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`, the scope `chains+uncoded`) and with each fixture's own
+bounds, as the deeper run's TLC runs each fault from its fixture alone. Twice a planted fault was caught at `ci` and
+missed by the deeper run's TLC because its fixture ran reduced under `chains+uncoded` (`fix-step-order` at `7ef94cc0`
+and `close-no-defect` at `07021c0f`); `faults_deep` is the test of that kind, checking that no fault's fixture hides its
+break under the deeper run's reading. The fault draw is weighted by `weight` of `gen/faults.ts`, set from each fault's
+rate of caught runs in the two modules, so that 10,000 samples at seed 0x6542 and 30 steps reach each fault's `caught_`
+witness at least 16 times in each of `faults_ci` and `faults_deep` (`report.md` gives each count). `gen/faults.ts`
+writes both modules from the manifest, `FAULTS` and their main modules' bindings, and `gen/faults.test.ts` fails when
+either committed file differs. The per-fault patches stay for the `deep` depth, whose modules bind `DROP` and `FOCUS`
+from `drop.qnt`.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |
@@ -345,17 +349,18 @@ R3 asks the README to say, for each such fault, whether a property is missing or
     (dispatch://INFRA-6542/comment/9a789687-641b-4be4-8c0e-72478d9927b4).
 
   `plan_workflow` and `deep` use the reduction on their plans, each setup says whether it does (`reduce`: the fixtures
-  do but `stopped-defect`, the witness setups do not) and takes its module's scope, and `sim_deep` runs every
-  interleaving of its plans (its fixtures read `all`). In both scopes the early CI pass of R1 (below) comes only when
-  nothing else can happen.
+  do but `later-implementation`, `stopped-defect`, `shared-part` and `after-attester-variant`, the witness setups do
+  not) and takes its module's scope, and `sim_deep` runs every interleaving of its plans (its fixtures read `all`). In
+  both scopes the early CI pass of R1 (below) comes only when nothing else can happen.
   Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced (`all`) and
   the unreduced model (`faults_test.qnt`, `workflow_test.qnt`); `no-open-fix` needs, reduced, a plan where the agent
-  is busy with another task (`sharedImplementer`), and `fix-step-order` a plan whose second implementation step is
-  ready while the first one's fix waits or runs (`laterImplementation`), where it breaks its property in
-  `chains+uncoded` too (`fixStepOrderChainsTest`): there `afterFix` comes before `acquire`, so a step that is ready
-  when a fix ends (the review of `reviewByImplementer`) starts only after Legion acted on that end. `reduceScopeTest`
-  (`workflow_test.qnt`) shows the two scopes apart: an agent's pass while Legion's one enabled move is `acquire`, which
-  `chains+uncoded` allows and `all` refuses.
+  is busy with another task (`sharedImplementer` in `faults_test.qnt`; its fixture `shared-part` runs every
+  interleaving so both `faults_ci` and `faults_deep` reach it), and `fix-step-order` a plan whose second
+  implementation step is ready while the first one's fix waits or runs (`laterImplementation`), where it breaks its
+  property in `chains+uncoded` too (`fixStepOrderChainsTest`): there `afterFix` comes before `acquire`, so a step that
+  is ready when a fix ends (the review of `reviewByImplementer`) starts only after Legion acted on that end.
+  `reduceScopeTest` (`workflow_test.qnt`) shows the two scopes apart: an agent's pass while Legion's one enabled move
+  is `acquire`, which `chains+uncoded` allows and `all` refuses.
   **What it assumes of an implementation:** each reaction of Legion to one event commits as one transaction, so that no
   agent, CI, GitHub or owner act lands between two of its moves of the scope. Today's daemon does that for two chains
   only: `startTask` with its first step made ready, and `settle` with its outcome and the retro's start. It makes the

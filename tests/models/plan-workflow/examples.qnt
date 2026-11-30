@@ -115,6 +115,12 @@ module examples {
   // Finding 7 (README.md, "Findings"): two implementation tasks, and a task with one testing step
   // that needs both and so attests both; multitarget's tasks and steps under the finding's name.
   pure val doneTargetRestart = multitarget.with("name", "done-target-restart")
+  // One implementer shared across two parts of a sub-owner: part 1's fix waits while part 2 runs,
+  // and part 1 finishes without merging while part 0 keeps the issue open (fault no-open-fix).
+  pure val sharedPart = example("shared-part",
+    Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
+        1 -> td(Set()).with("parent", 0), 2 -> td(Set()).with("parent", 0)),
+    Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Other, 1)))
 
   pure val examplePlans = List(fiveTasks, fiveTasksSeparate, attestation, defaultPlan, nested, nestedRepair,
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
@@ -130,9 +136,10 @@ module examples {
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
   // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
   // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
-  // fault test reduced and unreduced; `stopped-defect` runs every interleaving. Its name is what a
-  // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts). It drops no fault:
-  // faults_ci.qnt sets `drop` of the fixture of each fault.
+  // fault test reduced and unreduced; `later-implementation`, `stopped-defect`, `shared-part` and
+  // `after-attester-variant` run every interleaving. Its name is what a fault's patch sets FOCUS to
+  // (drop.qnt; the fault's `fixture` in gen/faults.ts). It drops no fault: faults_ci.qnt and
+  // faults_deep.qnt set `drop` of the fixture of each fault.
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
     { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, drop: "" }
 
@@ -152,9 +159,12 @@ module examples {
     fixture("nested-repair", nestedRepair, "approved", noBounds, Set()),
     // agent-free
     fixture("shared", shared, "approved", noBounds, Set()),
-    // fix-step-order
+    // fix-step-order: every interleaving, since under `chains+uncoded` `acquire` is outside the
+    // reduction while `afterFix` runs to quiescence, so reduced random runs seldom break the rule
+    // within faults_deep's 10,000-sample budget.
     fixture("later-implementation", laterImplementation, "approved",
-      noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("onlyAllowedStarts")),
+      noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("onlyAllowedStarts"))
+      .with("reduce", false),
     // fix-only-push, fix-eligible, fix-once, fix-drained
     fixture("independent", independent, "approved",
       noBounds.with("ciFails", 2).with("ciTasks", Set(0)).with("cleanups", 1), Set("onlyAllowedStarts")),
@@ -183,10 +193,12 @@ module examples {
     fixture("after-attester", afterAttester, "approved", noBounds, Set()),
     // early-inputs, separate-merge
     fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
-    // no-open-fix: the review's cleanup commit makes CI run again while the fix waits. faults_ci.qnt
-    // runs it with more failed CI results (the fault's `ciBounds` in gen/faults.ts).
-    fixture("shared-implementer", sharedImplementer, "approved",
-      noBounds.with("ciFails", 1).with("ciTasks", Set(0)).with("cleanups", 1), Set()),
+    // no-open-fix: every interleaving, so the review's cleanup commit can run while the fix waits
+    // and part 1 finishes without merging while part 0 keeps the issue open; with two CI failures
+    // on part 1, faults_ci and faults_deep reach the fault.
+    fixture("shared-part", sharedPart, "approved",
+      noBounds.with("ciFails", 2).with("ciTasks", Set(1)).with("cleanups", 1), Set())
+      .with("reduce", false),
     // v-confirm-stale
     fixture("stale-variant", stale, "variant", noBounds, Set("completion")),
     // v-substitute
@@ -201,9 +213,12 @@ module examples {
       Set("completion")),
     // v-adopt-head: a failed test of A keeps A unattested while Z finishes.
     fixture("early-chain-variant", earlyChain, "variant", noBounds.with("k", 1), Set("attestedMerge")),
-    // v-targets-done
+    // v-targets-done: every interleaving, since under `chains+uncoded` `acquire` is outside the
+    // reduction and reduced random runs seldom break the rule within faults_deep's 10,000-sample
+    // budget.
     fixture("after-attester-variant", afterAttester, "variant",
-      noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion")),
+      noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("completion"))
+      .with("reduce", false),
     // Findings 1, 2 and 6 (README.md, "Findings") in variant2, each on the plan of the finding's test of
     // workflow_test.qnt, and the faults of their candidate rules. v2-return-earlier: the failed test before the
     // implementation step (the plan of the witness forward-return, with its bounds).

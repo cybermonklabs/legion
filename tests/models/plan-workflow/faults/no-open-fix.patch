@@ -1,4 +1,4 @@
-# no-open-fix (R7a): a task finishes only when no fix of it waits or runs. Dropping it breaks doneStays. Its runs start from the fixture shared-implementer.
+# no-open-fix (R7a): a task finishes only when no fix of it waits or runs. Dropping it breaks doneStays. Its runs start from the fixture shared-part.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@
@@ -6,5 +6,5 @@
 -  pure val DROP = ""
 -  pure val FOCUS = ""
 +  pure val DROP = "no-open-fix"
-+  pure val FOCUS = "shared-implementer"
++  pure val FOCUS = "shared-part"
  }

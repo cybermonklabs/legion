@@ -4,17 +4,15 @@
 // PLANS, no DROP and no FOCUS, and SETUPS holding for each fault its fixture of examples.qnt FIXTURES
 // (the fault's `fixture` in gen/faults.ts) with `drop` set to the fault: each run drops the fault of
 // its setup (workflow.qnt, `dropOf`). A fault with no fixture runs from every setup that
-// plan_workflow.qnt runs. Where a fault has `ciBounds` in gen/faults.ts, the bounds that it names
-// replace its fixture's, here alone (`ciBounds`). Init picks a fault in proportion to its weight
-// (WEIGHTS: the fault's `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the
-// fault's witness: a run of the fault broke the property that the manifest names for it. The patches
-// of faults/ stay for the deeper run (README.md, "Rules and planted faults").
+// plan_workflow.qnt runs. Init picks a fault in proportion to its weight (WEIGHTS: the fault's
+// `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the fault's witness: a
+// run of the fault broke the property that the manifest names for it. The patches of faults/ stay
+// for the deeper run (README.md, "Rules and planted faults").
 module faults_ci {
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
-  import plan_form.Bounds from "./plan_form"
   import plan_form.Plan from "./plan_form"
   import plan_form.Setup from "./plan_form"
   import plan_form.taskIds from "./plan_form"
@@ -27,21 +25,16 @@ module faults_ci {
       stops: 0, versions: 0, defects: 0
     }
   }
-  // The bounds of the runs of `fault` from a setup whose bounds are `b`: `b`, with each field that the
-  // fault's `ciBounds` in gen/faults.ts names set to its value there; this module alone reads it.
-  pure def ciBounds(fault: str, b: Bounds): Bounds =
-    if (fault == "no-open-fix") b.with("ciFails", 2).with("ciTasks", Set(0, 1))
-    else b
   // The setups of the runs of `fault`, each with `drop` set to it: its fixture of FIXTURES, or, for a
   // fault with no fixture (""), every setup that plan_workflow.qnt runs with no FOCUS: each plan of its
-  // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS; each with the bounds
-  // that `ciBounds` gives it.
+  // PLANS with each of its TEXTS (workflow.qnt, `planSetups`), and its SETUPS; each with its own
+  // bounds.
   pure def faultSetups(fault: str, fixture: str): List[Setup] = {
     val plans = [INFRA_1232_normal::PLAN].foldl([], (l, p) =>
       l.concat([planSetup(p, "approved"), planSetup(p, "variant"), planSetup(p, "variant2")]))
     val every = plans.concat(FIXTURES.concat(WITNESSES))
     val starts = if (fixture == "") every else FIXTURES.select(r => r.name == fixture)
-    starts.foldl([], (l, r) => l.append(r.with("drop", fault).with("bounds", ciBounds(fault, r.bounds))))
+    starts.foldl([], (l, r) => l.append(r.with("drop", fault)))
   }
   // The setups of each fault of the manifest, in its order.
   pure val FAULT_SETUPS: List[Setup] = [
@@ -61,7 +54,7 @@ module faults_ci {
     faultSetups("take-offer", ""),
     faultSetups("all-attesters", "after-attester"),
     faultSetups("early-inputs", "early-chain"),
-    faultSetups("no-open-fix", "shared-implementer"),
+    faultSetups("no-open-fix", "shared-part"),
     faultSetups("current-ci", "stopped"),
     faultSetups("separate-merge", "early-chain"),
     faultSetups("merge-needs", "early"),
@@ -92,28 +85,31 @@ module faults_ci {
     faultSetups("action-subReport", "nested")
   ].foldl([], (l, s) => l.concat(s))
   // The weight of each fault that weighs more than 1 (gen/faults.ts, `weight`): init picks a fault in
-  // proportion to its weight, so that the fast check reaches each fault's witness often enough.
+  // proportion to its weight, so that a call of the simulator reaches each fault's witness often enough.
   pure val WEIGHTS: str -> int = Map(
     "part-parent" -> 2,
+    "agent-free" -> 2,
     "fix-step-order" -> 10,
-    "fix-only-push" -> 11,
-    "default-common-head" -> 6,
-    "preserve-done" -> 3,
+    "fix-only-push" -> 14,
+    "return-destination" -> 2,
+    "default-common-head" -> 5,
+    "preserve-done" -> 9,
     "rejoin-repaired" -> 8,
     "repeat-attestation" -> 2,
-    "early-inputs" -> 11,
-    "no-open-fix" -> 73,
-    "current-ci" -> 3,
+    "early-inputs" -> 17,
+    "no-open-fix" -> 72,
+    "current-ci" -> 6,
     "merge-needs" -> 7,
     "fix-eligible" -> 2,
-    "fix-once" -> 9,
-    "fix-drained" -> 4,
-    "restart-stopped" -> 4,
-    "close-no-defect" -> 3,
+    "fix-once" -> 11,
+    "fix-drained" -> 5,
+    "restart-stopped" -> 16,
+    "close-no-defect" -> 2,
     "v-substitute" -> 8,
-    "v-notify-head" -> 4,
-    "v-adopt-head" -> 16,
-    "v-targets-done" -> 10,
+    "v-serialize-joined" -> 2,
+    "v-notify-head" -> 6,
+    "v-adopt-head" -> 19,
+    "v-targets-done" -> 35,
     "v2-retro-once" -> 2,
     "v2-ci-stop" -> 2,
     "refuse-attester-keyed" -> 3
