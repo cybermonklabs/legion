@@ -677,8 +677,44 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // fingerprints reads as the write of the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
+	return fingerprintOf(t, database.Pool)
+}
+
+// databaseSnapshot pins what database holds now, in a read-only repeatable-read transaction of its
+// own, and answers a read of that snapshot's fingerprint (databaseFingerprint's hash). The moment
+// the rows are read is the call, however long the hashing takes when the read runs: two snapshots
+// taken around a request compare the database just before and just after it, so a background write
+// can land between them only while the request runs, not while a large database is hashed.
+func databaseSnapshot(t *testing.T, database *store.Store) func() map[string]string {
+	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the snapshot's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	// A repeatable-read transaction takes its snapshot at its first statement.
+	if _, err := tx.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("take the snapshot: %v", err)
+	}
+	return func() map[string]string {
+		t.Helper()
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		return fingerprintOf(t, tx)
+	}
+}
+
+// fingerprintQuerier is what fingerprintOf reads through: the pool, or a snapshot's transaction.
+type fingerprintQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// fingerprintOf is databaseFingerprint's hash of every row of every table, read through q.
+func fingerprintOf(t *testing.T, q fingerprintQuerier) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := q.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
@@ -692,7 +728,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	fingerprint := make(map[string]string, len(tables))
 	for _, table := range tables {
 		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
+		if err := q.QueryRow(ctx, fmt.Sprintf(
 			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
 			pgx.Identifier{table}.Sanitize(),
 		)).Scan(&digest); err != nil {
