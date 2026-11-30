@@ -1369,8 +1369,8 @@ CONST_ENTRY = re.compile(rf"^\s*([A-Za-z_]\w*)\s*(?:[A-Za-z_][\w.]*\s*)?=\s*({GO
 IMPORT_LINE = re.compile(r'^\s*(?:([A-Za-z_][A-Za-z0-9_]*|\.)\s+)?"([^"]+)"\s*$')
 # What a package's own code hands a child process's environment: a whole `"NAME=value"` string,
 # `NAME + "=…"`, and a `"%s=…"` format given NAME. An entry holds no space, so a message that
-# names a variable and the value that turns it on (`t.Skip("runs only where " + NAME + "=1: …")`,
-# launcher's TestControllerPodMemoryGuardLiveSandbox) hands no child anything and hides no gate.
+# names a variable and the value that turns it on (`b.Fatal("needs " + NAME + "=1: …")`,
+# launcher's BenchmarkControllerPodMemoryGuardLiveSandbox) hands no child anything and hides no gate.
 CHILD_LITERAL = re.compile(r'"([A-Z_][A-Z0-9_]*)=[^"\s%]*"')
 CHILD_CONCAT = re.compile(r'\b((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)\s*\+\s*"=[^"\s]*"')
 CHILD_FORMAT = re.compile(r'"%s=[^"\s]*"\s*,\s*((?:[A-Za-z_]\w*\.)?[A-Za-z_]\w*)')

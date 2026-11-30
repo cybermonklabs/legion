@@ -8,14 +8,14 @@
 # daemon_go_tests, the list that already stood for exactly this closure while it was aliased
 # into the test filter and gated nothing of its own. The tests
 # the race step does not run are the plugin-pack job's (PLUGIN_PACK_TESTS), whose gate is
-# plugin-pack.py: with them goes the Bun install, which no other test of this module needs but
-# daemon-live's, and with that the lockfile and the workspace manifests, and with them skills/ and
-# the prepack script that stages each plugin's partition of it, which no other test of this module
-# reads; the daemon-live job's (DAEMON_LIVE_TESTS), whose gate is daemon-live.py: with them go
-# the dispatch CLI they run under bun and the modules it loads, and the scripts they run; and the
-# agent-harness job's pane drivers (AGENT_HARNESS_PANE_TESTS): with them go the pinned Oh My Pi,
-# the `legion` they build and the two plugins they pack; and the kind job's tests (KIND_TESTS),
-# which the plain step skips too, as the next lines say.
+# plugin-pack.py: with them goes the workspace's Bun install, which no other test of this module
+# needs but daemon-live's, and with that the lockfile and the workspace manifests, and with them
+# skills/ and the prepack script that stages each plugin's partition of it, which no other test of
+# this module reads; the daemon-live job's (DAEMON_LIVE_TESTS), whose gate is daemon-live.py: with
+# them go the dispatch CLI they run under bun and the modules it loads, and the scripts they run;
+# and the agent-harness job's pane drivers (AGENT_HARNESS_PANE_TESTS): with them go the pinned Oh
+# My Pi, the `legion` they build and the two plugins they pack; and the kind job's tests
+# (KIND_TESTS), which the plain step skips too, as the next lines say.
 # The plain step leaves seven tests out as well. Two are internal/supervise's table pins
 # (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
 # source and the source of everything it imports, which their type-checker reads from source
@@ -36,6 +36,28 @@ DAEMON_FILE = job_file("daemon-go")
 # The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
 # pulls in a step of its own; the reads below cite both.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
+# internal/workspace's real-CLI CodeGraph test runs the CodeGraph CLI that plain leg 3 alone
+# installs (`if: matrix.leg == 3` on the install and its setup-bun), the leg .github/go-legs.yaml
+# runs that package in. In another leg the test would find no CLI, and fail there on GitHub
+# Actions (testprereq.Require), so a move of the package is refused here, before any leg runs.
+CODEGRAPH_STEP = "Install the CodeGraph CLI"
+CODEGRAPH_PACKAGE = "internal/workspace"
+CODEGRAPH_LEG = "3"
+if CODEGRAPH_PACKAGE not in [p.package for p in go_legs.places(DAEMON_LEGS)[0] if p.job == DAEMON_PLAIN_JOB
+                             and str(p.leg) == CODEGRAPH_LEG and p.group is None]:
+    raise ValueError(f"{CODEGRAPH_PACKAGE}'s real-CLI CodeGraph test runs the CLI that {DAEMON_FILE}'s step "
+                     f"\"{CODEGRAPH_STEP}\" installs in leg {CODEGRAPH_LEG} of {DAEMON_PLAIN_JOB} alone "
+                     f"(`if: matrix.leg == {CODEGRAPH_LEG}`), which {GO_LEGS} no longer runs that package in whole: "
+                     f"put the package back in leg {CODEGRAPH_LEG}, or move the install's two `if:`s and "
+                     f"CODEGRAPH_LEG to the plain leg that runs it")
+# internal/intake's drain test again, by name, without the race detector and with its bound
+# (LEGION_TEST_DRAIN_MEASURE=1, set on the script so that this pin holds it), in plain leg 3; the
+# step's comment says why there.
+DRAIN_BOUND_STEP = "Hold the intake's drain to its bound"
+DRAIN_BOUND_PACKAGE = "internal/intake"
+DRAIN_BOUND_SCRIPT = "LEGION_TEST_DRAIN_MEASURE=1 " + under_runner(
+    DAEMON, "go test -count=1 -timeout 5m -run "
+            f"{names_pattern(['TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent'])} ./{DRAIN_BOUND_PACKAGE}/")
 GATE = gate("daemon_go_tests", "daemon-go", runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
@@ -95,6 +117,14 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
         (DAEMON, [f"./{SESSION_CLIENT_LEFT_PACKAGE}/"],
          f"go test -run of the session client's left-setting test in {SESSION_CLIENT_LEFT_PACKAGE}", {}),
     ], workflow=DAEMON_FILE),
+    # The intake's drain bound by name, pinned whole, since a -run is outside the simple form. No
+    # plain leg runs internal/intake, so its Run is the plain go test of the package, every test file
+    # of which the step compiles whichever test the -run then selects; the race Run names the package
+    # too, under the detector.
+    pinned_step(DAEMON_PLAIN_LEGS_JOB, DRAIN_BOUND_STEP, DAEMON, DRAIN_BOUND_SCRIPT, [
+        (DAEMON, [f"./{DRAIN_BOUND_PACKAGE}/"],
+         f"go test -run of the drain test in {DRAIN_BOUND_PACKAGE}, its bound on", {}),
+    ], workflow=DAEMON_FILE),
 ], reads=reads(
     (GO_LEGS_SCRIPT, at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
@@ -128,10 +158,16 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
                                                           f"const PoolImage, "
                                                           f"{at(DAEMON_PLAIN_LEGS_JOB, 'Pull the PostgreSQL 16 test container image', DAEMON_FILE)} "
                                                           f"const Postgres16Image"),
+    (f"{DAEMON}/docker/codegraph/package.json", f"{at(DAEMON_PLAIN_LEGS_JOB, CODEGRAPH_STEP, DAEMON_FILE)}: its frozen "
+                                                "bun install reads the CodeGraph CLI's pin from it"),
+    (f"{DAEMON}/docker/codegraph/bun.lock", f"{at(DAEMON_PLAIN_LEGS_JOB, CODEGRAPH_STEP, DAEMON_FILE)}: its frozen "
+                                            "bun install installs the versions it records, the per-platform bundle "
+                                            "it links onto PATH among them"),
 ) + forced_order_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON_FILE)
   + ceiling_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + service_settings_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_settings_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
+  + setup_bun(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
   + setup_go(DAEMON_PLAIN_LEGS_JOB, f"{DAEMON}/go.mod", DAEMON_FILE)
   + go_test_runner(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_test_runner(DAEMON_RACE_LEGS_JOB, DAEMON_FILE))
 GATE = with_reads(GATE, [

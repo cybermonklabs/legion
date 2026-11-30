@@ -1207,6 +1207,7 @@
   - TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry  # 0.3 s
   - TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard  # 1.0 s
   - TestTheRetrosRatingReachesDispatch  # 0.1 s
+  - TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff
   - TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing  # 0.1 s
   - TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing  # 0.2 s
   - TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTheOpeningAsTold  # 0.1 s

@@ -112,6 +112,10 @@ variables:
     class: set
     jobs: [claude-envoy]
     why: The Claude Code binary install-claude-code puts in claude-envoy's environment.
+  LEGION_TEST_DRAIN_MEASURE:
+    class: set
+    jobs: [daemon-go]
+    why: Turns on the one-minute bound of internal/intake's backlog drain test, which daemon-go's plain leg 3 runs again by name with it set, without the race detector that changes the time.
   LEGION_TEST_KIND_IMAGE_ARCHIVE:
     class: set
     jobs: [kind]
@@ -122,8 +126,8 @@ variables:
     why: The NATS service of the jobs that run the Oh My Pi extension tests.
   LEGION_TEST_OMP:
     class: set
-    jobs: [pi-envoy, pi-legion, pi-legion-build]
-    why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests.
+    jobs: [pi-envoy, pi-legion, pi-legion-build, agent-harness]
+    why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests, and of agent-harness, whose pane drivers run it.
   LEGION_TEST_PG_DSN:
     class: set
     jobs: [daemon-go]

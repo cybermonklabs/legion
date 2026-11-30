@@ -736,7 +736,9 @@ host.describe("the model key", () => {
   // cannot read leaves it nothing to count: the run fails there, naming the file, rather than
   // counting an empty key's characters and passing.
   test("fails at key-leak where the model key file can no longer be read", () => {
-    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], { dropKey: true });
+    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], {
+      dropKey: true,
+    });
     expect(run.code).toBe(1);
     expect(run.out).toContain(
       `FAIL key-leak: the key-leak check could not read the model key file ${join(run.dir, "model-key")}\n`
@@ -746,7 +748,9 @@ host.describe("the model key", () => {
   }, 60_000);
 
   test("refuses with exit 2, before anything is built, a run with no key in the key file and no audience", () => {
-    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], { keyFile: false });
+    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], {
+      keyFile: false,
+    });
     expect(run.code).toBe(2);
     expect(run.out).toContain(
       `FAIL arguments: the model key file ${join(run.dir, "no-key")} is not a readable file with a key in it, and APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names no audience of the pod's identity token to run on in its place: `
@@ -779,7 +783,13 @@ host.describe("the base", () => {
   };
 
   test("is the parent of the first commit that adds a news mark, in a branch merged forward past it", () => {
-    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], {}, mergedForward);
+    const run = newsRun(
+      {},
+      { plans: { full: fullPlan }, sessions: fullRun },
+      [],
+      {},
+      mergedForward
+    );
     const { c0, c1, c2 } = run.commits;
     // The test's own control: the old rule's base, the merge base of HEAD and origin/main, is c2,
     // whose prompts carry the news marks, so a run on that rule fails every check below.
@@ -802,7 +812,13 @@ host.describe("the base", () => {
 
   test("is the parent of the first commit that adds any news mark, where that commit adds the second mark", () => {
     expect(newsMarks.length).toBeGreaterThanOrEqual(2);
-    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], {}, secondMarkFirst);
+    const run = newsRun(
+      {},
+      { plans: { full: fullPlan }, sessions: fullRun },
+      [],
+      {},
+      secondMarkFirst
+    );
     const { c0, c1, c2 } = run.commits;
     // The test's own control: the first mark's own adder is c2, whose parent, c1, carries the
     // second mark, so a base read from the first mark alone fails every check below.
@@ -845,7 +861,13 @@ host.describe("the base", () => {
   }, 60_000);
 
   test("is refused with exit 2 where the clone lacks the parent of the first commit that adds a news mark", () => {
-    const run = newsRun({}, { plans: { full: fullPlan }, sessions: fullRun }, [], {}, shallowAtMark);
+    const run = newsRun(
+      {},
+      { plans: { full: fullPlan }, sessions: fullRun },
+      [],
+      {},
+      shallowAtMark
+    );
     expect(git(run.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
     expect(run.code).toBe(2);
     expect(run.out).toContain(
