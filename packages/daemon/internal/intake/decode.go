@@ -890,7 +890,7 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 }
 
 // decodeMergeGroup decodes a merge queue's group (MergeGroup): the pull request its head_ref names
-// (MergeGroupNumber), GitHub's action, and the group's own commit. One that names no action or no
+// (mergeGroupNumber), GitHub's action, and the group's own commit. One that names no action or no
 // commit is no fact: there is nothing to decide, or nothing to write on. One whose ref names no pull
 // request is no fact either, and where it asks for its checks it is answered as unnamed, its ref
 // and its commit, which the consumer warns of on a verdict repository: no legion-verdict reaches
@@ -903,7 +903,7 @@ func decodeMergeGroup(repository ghrepo.Repository, raw map[string]json.RawMessa
 		return nil, nil
 	}
 	group := MergeGroup{Repo: repository.String(), Action: action, HeadSHA: sha}
-	number, named := MergeGroupNumber(ref)
+	number, named := mergeGroupNumber(ref)
 	switch {
 	case named:
 		group.Number = number
@@ -912,6 +912,21 @@ func decodeMergeGroup(repository ghrepo.Repository, raw map[string]json.RawMessa
 		return nil, &unnamedGroup{repo: group.Repo, ref: ref, sha: sha}
 	}
 	return nil, nil
+}
+
+// mergeGroupRef is a merge queue's group branch, refs/heads/gh-readonly-queue/<base>/pr-<number>-
+// <sha>, with the number of the pull request whose group it is; the base may itself hold slashes.
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
+
+// mergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
+// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
+func mergeGroupNumber(ref string) (int, bool) {
+	match := mergeGroupRef.FindStringSubmatch(ref)
+	if match == nil {
+		return 0, false
+	}
+	number, err := strconv.Atoi(match[1])
+	return number, err == nil
 }
 
 // unnamedGroup is a merge queue's group of a heard repository that asks for its checks and whose

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1082,7 +1081,7 @@ type OutsidePullRequest struct {
 func (OutsidePullRequest) namedIssue() (string, bool) { return "", false }
 
 // MergeGroup is a merge queue's group of pull request Number of Repo: GitHub's merge_group event as
-// Envoy publishes it, with the number read from the group's head_ref (MergeGroupNumber), and
+// Envoy publishes it, with the number read from the group's head_ref (mergeGroupNumber), and
 // HeadSHA the group's own commit, which the queue waits on every required check of. Action is
 // GitHub's: checks_requested asks for those checks, and the daemon writes legion-verdict on HeadSHA
 // from the pull request's verdict at its head (internal/daemon's verdictFacts); destroyed ends
@@ -1101,21 +1100,6 @@ func (MergeGroup) namedIssue() (string, bool) { return "", false }
 // ChecksRequested says whether the group asks for its required checks, legion-verdict among them.
 func (g MergeGroup) ChecksRequested() bool {
 	return g.Action == "checks_requested"
-}
-
-// mergeGroupRef is a merge queue's group branch, refs/heads/gh-readonly-queue/<base>/pr-<number>-
-// <sha>, with the number of the pull request whose group it is; the base may itself hold slashes.
-var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
-
-// MergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
-// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
-func MergeGroupNumber(ref string) (int, bool) {
-	match := mergeGroupRef.FindStringSubmatch(ref)
-	if match == nil {
-		return 0, false
-	}
-	number, err := strconv.Atoi(match[1])
-	return number, err == nil
 }
 
 // legionFooterMarker opens the Legion footer every Legion role appends to a pull-request review:
