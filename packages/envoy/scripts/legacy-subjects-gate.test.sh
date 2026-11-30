@@ -1213,6 +1213,21 @@ jq -e '.verdict == "complete"' "$FAKE/record.json" >/dev/null ||
   fail "the open reading did not write a record with verdict complete"
 done_case
 
+# The first reading records every old-form subject it found. A long list can put the record over
+# Linux's 128 KiB argument limit, but the second reading still reads it and writes its own record.
+new_case "a second reading with a --since record over 128 KiB opens and writes its record"
+first_reading_secs 200 reading
+jq -c '.subjects_old += [range(1; 4001) | "notifications.dispatch.issue.ACME-\(.).updated"]' \
+  "$FAKE/earlier.json" >"$FAKE/earlier.tmp"
+mv "$FAKE/earlier.tmp" "$FAKE/earlier.json"
+[ "$(wc -c <"$FAKE/earlier.json")" -gt 131072 ] || fail "the first reading's record is not over 128 KiB"
+reading --since "$FAKE/earlier.json"
+expect_status 0
+expect_last "GATE OPEN"
+jq -e '.verdict == "complete"' "$FAKE/record.json" >/dev/null ||
+  fail "the open reading did not write a record with verdict complete"
+done_case
+
 # The time a first reading names must open a clean fleet however old each listener's counter line
 # is at the second reading: the first reading read each line at or before its own end, and the
 # second takes a line up to three minutes old, so the time named is those three minutes after the

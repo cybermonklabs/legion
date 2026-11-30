@@ -354,6 +354,10 @@ fi
 
 work=$(mktemp -d)
 readonly work
+# The judgement reads the --since record from this file, never as one jq argument: its list of
+# old-form subjects grows with the stream, and Linux refuses one argument over 131,072 bytes, as it
+# did an outside listener's /metrics page.
+printf '%s\n' "$earlier" >"$work/earlier.json"
 # Each Job the gate made, and what became of it: tried while its deletion runs, deleted once
 # envoy is read back holding neither it nor a pod of it, or kept when it is not shown deleted.
 jobs_made=()
@@ -861,7 +865,7 @@ jq -n \
   --arg context "$context" \
   --argjson started "$started_at" \
   --argjson finished "$finished_at" \
-  --argjson earlier "$earlier" \
+  --slurpfile earlier "$work/earlier.json" \
   --arg pods_error "$pods_error" \
   --slurpfile pods "$work/pod-reads.jsonl" \
   --slurpfile listener_sets "$work/listener-sets.json" \
@@ -872,7 +876,7 @@ jq -n \
   --argjson job_ok "$job_ok" \
   --arg job_error "$job_error" \
   --slurpfile facts "$work/facts.json" \
-  '{context: $context, started_at: $started, finished_at: $finished, earlier: $earlier,
+  '$earlier[0] as $earlier | {context: $context, started_at: $started, finished_at: $finished, earlier: $earlier,
     pods_error: (if $pods_error == "" then null else $pods_error end),
     pods: $pods, other_bus: ($listener_sets[0].other // []), bus: $bus, bus_aliases: $bus_aliases, outside: $outside,
     job: {ok: ($job_ok == 1), error: (if $job_error == "" then null else $job_error end), lines: $lines},
@@ -881,7 +885,8 @@ jq -n \
 # not be judged: UNKNOWN, with a line and a record naming the failure, never a bare jq exit.
 if ! jq -L "$here/lib" -f "$judge" "$work/input.json" >"$work/judgement.json" 2>"$work/judge.err"; then
   jq -n --arg context "$context" --argjson started "$started_at" --argjson finished "$finished_at" \
-    --argjson earlier "$earlier" --arg error "$(first_line "$work/judge.err")" '
+    --slurpfile earlier "$work/earlier.json" --arg error "$(first_line "$work/judge.err")" '
+    $earlier[0] as $earlier |
     "the judgement could not read what the gate read: \($error | gsub("[[:cntrl:]]"; "?"))" as $why
     | {verdict: "unknown", lines: ["UNKNOWN: " + $why],
        record: {gate: "legacy-subjects-gate", version: 3, context: $context, started_at: $started,
