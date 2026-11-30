@@ -1002,9 +1002,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 
 // A search at a cut whose meaning statement the server ends answers its keyword hits at the cut,
 // marked meaning_timeout, within its bound. The meaning statement at a cut runs under its share
-// of the bound and leaves the keyword statement at the cut the rest (searchBoundsAtACut). Before
-// that split it held the whole bound, and the fallback after it had the 1 s a search of the
-// present gives its own, in which production's keyword statement at a cut (2.9 s) never answered.
+// of the bound and leaves the keyword statement at the cut the rest (searchBoundsAtACut).
 //
 // The bound here is production's keyword budget and 100 ms for the meaning statement
 // (splitSearchStatementsAtACut), and the search runs while embeddings is held

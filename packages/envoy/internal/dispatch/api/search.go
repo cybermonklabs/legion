@@ -893,16 +893,10 @@ const searchTimeoutFallbackBudget = time.Second
 // the keyword statement at the cut (searchAsOfQuery), which its meaning timeout falls back to:
 // 6 s, so the meaning statement at a cut runs under the other 9 s (searchBoundsAtACut).
 //
-// The keyword statement at a cut reads the keyword table of past text and takes seconds where
-// the present's takes milliseconds. Measured on production on 2026-11-30 (Dispatch build
-// 90ad5088), a search of project INFRA at 2026-11-15T16:30:00Z, limit 50, answered by keywords
-// only in 2.9 s (took_ms 2,841), and with meaning, of comments alone, in 6.1 s (took_ms 5,738).
-// With its meaning statement under the whole bound, and no keyword fallback yet, the same search
-// of every kind answered 503 SEARCH_TIMEOUT five times of five, where keywords alone found the
-// comment it looked for first; a fallback under the present's 1 s cannot hold a 2.9 s keyword
-// statement. 6 s is about twice the keyword statement's 2.9 s, and the meaning statement keeps
-// the other 9 s. The cost is the meaning statement's: one at a cut that ran past 9 s, as one at
-// 2026-11-29T17:00:00Z did (14.9 s), now answers its keyword hits, marked, in its place.
+// The keyword statement at a cut reads the keyword table of past text, and on production's data
+// it takes seconds (2.9 s for a search of one project at a cut, limit 50), where the present's
+// takes milliseconds. 6 s is about twice that, and the meaning statement keeps the other 9 s. The
+// cost: a meaning statement at a cut that runs past 9 s is answered by its keyword hits, marked.
 //
 // Tests shorten it with the bound (splitSearchStatementsAtACut) and call no t.Parallel
 // (endSearchStatementsAt says why).
