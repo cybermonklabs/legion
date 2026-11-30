@@ -2015,10 +2015,11 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// No read of the dashboard carries a project's owner, visibility or access list yet, so a change of
-// them refreshes nothing. The feed knows the type, so it is no unknown one, which would refresh
-// every query.
-test("a project.access_changed refreshes no read", () => {
+// No read of this page carries a project's owner, visibility or access list yet, and the one
+// family a change of them refreshes, every question-map read (`questionMapTargets` in
+// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
+// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
+test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 

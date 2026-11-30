@@ -946,7 +946,6 @@ var edgeRefusedSettings = []string{
 	"ENVOY_WEBHOOKS",
 	"ENVOY_GITHUB_WEBHOOK_SECRET",
 	"ENVOY_SLACK_SIGNING_SECRET",
-	"ENVOY_GHOSTWISPR_SIGNING_SECRET",
 }
 
 // edgeRefusedPrefix begins every setting of the identity-token credentials (ENVOY_OIDC_ISSUER,
