@@ -126,7 +126,7 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, uri := startNATS(t)
-			client, err := bus.ConnectOwningStream([]string{uri})
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -197,7 +197,7 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 func TestDrainSubscriptionEndsWhatARestoreBoundAfterTheSubscriptionEnded(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -258,12 +258,12 @@ func TestDrainSubscriptionWhileTheConnectionIsDownLeavesNoPushBindingBehind(t *t
 	t.Parallel()
 	_, uri := startNATS(t)
 	relay := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.WithReconnectWait(shortReconnectWait))
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	defer client.Close()
-	direct, err := bus.ConnectOwningStream([]string{uri})
+	direct, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second client: %v", err)
 	}
@@ -348,12 +348,12 @@ func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *te
 	t.Parallel()
 	_, uri := startNATS(t)
 	relay := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{relay.url()})
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	defer client.Close()
-	direct, err := bus.ConnectOwningStream([]string{uri})
+	direct, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second client: %v", err)
 	}
@@ -437,7 +437,7 @@ func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *te
 func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -481,7 +481,7 @@ func TestDrainSubscriptionWhileTheConnectionIsLiveStillDrains(t *testing.T) {
 func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -544,7 +544,7 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, uri := startNATS(t)
-			client, err := bus.ConnectOwningStream([]string{uri})
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -601,7 +601,7 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 func TestReleaseFailedUnsubscribesWhatARestoreBound(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -654,7 +654,7 @@ func TestReleaseFailedUnsubscribesWhatARestoreBound(t *testing.T) {
 func TestReleaseFailedKeepsASubscriptionThatBound(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -694,7 +694,7 @@ func TestReleaseFailedKeepsASubscriptionThatBound(t *testing.T) {
 func TestDrainSubscriptionDrainsTheHandleARestoreBound(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

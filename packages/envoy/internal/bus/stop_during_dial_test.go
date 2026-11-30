@@ -20,7 +20,7 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	relay := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()
 	const name = "recovery-stopped-mid-dial"
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.WithName(name), bus.WithLogger(clientLogs.logger))
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestARecoveryDiallingALostServerEndsAtTheStop(t *testing.T) {
 	relay := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()
 	const name = "recovery-dialling-a-lost-server"
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.WithName(name), bus.WithLogger(clientLogs.logger))
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

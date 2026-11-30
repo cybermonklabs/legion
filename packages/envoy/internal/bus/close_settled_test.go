@@ -51,8 +51,9 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 		// server starts the row's server and answers its URL and the environment the constructor
 		// reads its credential from (WithEnvironment), on the test's goroutine.
 		server func(t *testing.T) (url string, environment func(string) (string, bool))
-		// connect is the constructor under test, run on a goroutine of its own.
-		connect func(urls []string, options ...ConnectOption) (*Client, error)
+		// connect is the constructor under test, run on a goroutine of its own. It takes the row's
+		// t, for a client whose JetStream requests wait to the row's give-up (answered).
+		connect func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error)
 		want    error
 	}{
 		{
@@ -61,7 +62,9 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			server: func(t *testing.T) (string, func(string) (string, bool)) {
 				return testnats.URL(t), testnats.SeedOnly("")
 			},
-			connect: func(urls []string, options ...ConnectOption) (*Client, error) {
+			// Its one JetStream request, the start's read of the deployed stream's subjects, waits
+			// its own firstStreamSubjectsRead (readDeployedSubjects), and no verdict reads it.
+			connect: func(_ *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
 				return Connect(urls, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)
 			},
 			want: errCheck,
@@ -73,8 +76,12 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream))
 				return grant.URL, testnats.SeedOnly(seed)
 			},
-			connect: ConnectOwningStream,
-			want:    ErrPublishDenied,
+			// The ensure's read of the stream is the request the grant refuses, and the row needs
+			// that refusal as its answer, so the client's requests wait to the test's give-up.
+			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
+				return ConnectOwningStream(urls, answered(t, options...)...)
+			},
+			want: ErrPublishDenied,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -103,7 +110,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			}
 			returned := make(chan outcome, 1)
 			go func() {
-				client, err := row.connect([]string{url}, WithEnvironment(environment), WithName(name), WithLogger(slog.New(&records)), WithClosedHook(hold), WithCloseSettleBound(closeHeldBound))
+				client, err := row.connect(t, []string{url}, WithEnvironment(environment), WithName(name), WithLogger(slog.New(&records)), WithClosedHook(hold), WithCloseSettleBound(closeHeldBound))
 				returned <- outcome{client, err}
 			}()
 			fail := func(got outcome, when string) {

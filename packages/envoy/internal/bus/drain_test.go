@@ -16,15 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectWithHandler connects a client with opts, subscribes a core handler on its connection, and
-// publishes one delivery to it, returning once the delivery has reached the handler. The handler
-// holds the delivery until release is called, and finished is closed once the handler has returned.
-// The test's cleanup calls release too, so a failed test never leaves the handler blocked; a test
-// whose handler holds nothing calls release at once.
+// connectWithHandler connects a client with opts, whose JetStream requests wait to the test's
+// give-up (bus.Answered) unless opts set a wait of their own, subscribes a core handler on its
+// connection, and publishes one delivery to it, returning once the delivery has reached the
+// handler. The handler holds the delivery until release is called, and finished is closed once the
+// handler has returned. The test's cleanup calls release too, so a failed test never leaves the
+// handler blocked; a test whose handler holds nothing calls release at once.
 func connectWithHandler(t *testing.T, opts ...bus.ConnectOption) (client *bus.Client, release func(), finished <-chan struct{}) {
 	t.Helper()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, opts...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -159,7 +160,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	t.Cleanup(publisher.Close)
 	holderSubject := contracts.LegacyAgentSubject("drain-holder")
 
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -256,7 +257,7 @@ func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) 
 	_, uri := startNATS(t)
 	start := time.Now()
 	fake := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(fake))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -300,7 +301,7 @@ func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) 
 func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clocktest.Held()))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -337,7 +338,7 @@ func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -370,19 +371,21 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 	}
 }
 
-// Drain does not wait for a bind in flight. A reconnect can lose a bind's request, which JetStream
-// then waits out for 10 s, so a shutdown that lands meanwhile, with the listener's 10 s drain
-// budget, would spend it on a subscription that delivers nothing yet. Drain returns once the
-// connection has drained, and the close ends the bind, which binds nothing: nats.go ends a request
-// still waiting at a close with ErrConnectionClosed, where the lost lookup left to itself ends with
-// its context's DeadlineExceeded once its 10 s have passed. The client waits shortReconnectWait
-// between its rounds of reconnect attempts, and the bind's lookup keeps JetStream's 10 s wait, so
-// the lost lookup still holds the bind in flight at the drain.
+// Drain does not wait for a bind in flight. A reconnect can lose a bind's request, which the
+// listener's client, setting no request wait, then waits out for the bus's 10 s (RequestTimeout),
+// so a shutdown that lands meanwhile, with the listener's 10 s drain budget, would spend it on a
+// subscription that delivers nothing yet. Drain returns once the connection has drained, and the
+// close ends the bind, which binds nothing: nats.go ends a request still waiting at a close with
+// ErrConnectionClosed, where the lost lookup left to itself ends with its context's
+// DeadlineExceeded once its wait has passed. The client waits shortReconnectWait between its
+// rounds of reconnect attempts, and its JetStream requests, the bind's lookup among them, wait to
+// the test's give-up (bus.Answered), past every wait of the row, so the lost lookup still holds
+// the bind in flight at the drain however late a loaded runner reaches it.
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReconnectWait(shortReconnectWait))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -441,7 +444,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // connection there would end Drain at once on the CLOSED event and cut the delivery off.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -518,8 +521,10 @@ func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 // A connection closed while nats.go drains it, as nats.go closes a connection whose server goes
 // away during the drain, ends the drain at once. nats.go v1.55.0 keeps the connection closed rather
 // than returning it to a draining state, so the CLOSED-event wait returns without a stale-state
-// poll. bus.Connect makes no JetStream request (it ensures no stream, unlike ConnectOwningStream),
-// so nats.go has no request subscription to drain. The test repeats the close/drain overlap and
+// poll. bus.Connect ensures no stream, unlike ConnectOwningStream: its one JetStream request is its
+// start's read of the deployed stream's subjects (readDeployedSubjects), which waits its own
+// firstStreamSubjectsRead and is over by the time Connect returns, so nats.go's request
+// subscription holds no request in flight to drain. The test repeats the close/drain overlap and
 // requires each drain to return without an error: a drain still waiting on a state the close left
 // stale would run out its own 5 s deadline and return context.DeadlineExceeded.
 func TestDrainEndsWhenTheConnectionClosesWhileNATSDrainsIt(t *testing.T) {

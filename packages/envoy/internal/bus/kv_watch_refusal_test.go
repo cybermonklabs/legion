@@ -80,14 +80,16 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 // handle of the bucket whose watches are held (heldWatch). It returns once the watch is held, with
 // the client, whose record the watch reads, the held handle, and the channel the watch answers on.
 // The client reads the seed from an environment of its own (testnats.SeedOnly), not from the
-// process's, so rows that each start their own server run in parallel. Its wait for the hold reads
-// the answer channel too: a watch that answered never reaches the hold, and the wait fails at once
-// with its answer, where a wait for the hold alone would run on to the test binary's deadline.
+// process's, so rows that each start their own server run in parallel, and its JetStream requests,
+// the bucket's create among them, wait to the test's give-up (answered) unless options set a wait
+// of their own. Its wait for the hold reads the answer channel too: a watch that answered never
+// reaches the hold, and the wait fails at once with its answer, where a wait for the hold alone
+// would run on to the test binary's deadline.
 func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error), options ...ConnectOption) (*Client, *heldWatch, <-chan watchBuilt) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
-	client, err := Connect([]string{uri}, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
+	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the client: %v", err)
 	}

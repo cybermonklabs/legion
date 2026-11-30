@@ -33,11 +33,11 @@ func newReconnectWaitFixture(t *testing.T, name string) *reconnectWaitFixture {
 	t.Helper()
 	uri := testnats.URL(t)
 	f := &reconnectWaitFixture{proxy: startRelayProxy(t, uri)}
-	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {
+	client, err := bus.ConnectOwningStream([]string{f.proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {
 		if tick := f.onTick.Load(); tick != nil {
 			(*tick)()
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

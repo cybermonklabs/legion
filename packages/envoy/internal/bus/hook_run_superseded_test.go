@@ -336,7 +336,7 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	logs := captureLogs()
-	owner, err := ConnectOwningStream([]string{uri}, WithName(t.Name()+"-owner"), WithLogger(logs.logger))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()+"-owner"), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	}
 
 	proxy := newHalfOpenProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := Connect([]string{"nats://" + proxy.addr()}, WithConnectInBackground(), WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
+	client, err := Connect([]string{"nats://" + proxy.addr()}, answered(t, WithConnectInBackground(), WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect in the background: %v", err)
 	}
