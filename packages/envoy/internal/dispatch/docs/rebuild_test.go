@@ -757,14 +757,19 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	// answer a loaded machine is slow to carry across Postgres must still reach it. The rebuild
 	// runs on the shared wait's context (testwait.Context), so an answer that never comes ends the
 	// holds query where the test gives up, and requireLiveRebuildRefusal fails the test by name.
+	// Each process's listener hub runs on a held clock (pglisten.Hub.Clock, clocktest.Held), so
+	// its idle wait never ends into a ping whose bound could drop the connection task A's query
+	// crosses: the query has no catch-up after a reconnect (INFRA-3149's ruling on the hubs). On
+	// that clock the LISTEN's bound and the redial's backoff never fire either: a correct run
+	// needs neither, and a LISTEN that never stands fails the test by name at the shared wait.
 	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	taskA, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
 	drainsToTheGiveUp(t, taskA)
 	drainsToTheGiveUp(t, taskB)
 	seedServiceText(t, taskA, artifactID, "before\n")
-	listenForRoomSync(t, "task A", taskA)
-	listenForRoomSync(t, "task B", taskB)
+	runRoomSyncOnClock(t, newRoomSync(taskA), clocktest.Held())
+	runRoomSyncOnClock(t, newRoomSync(taskB), clocktest.Held())
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
@@ -793,15 +798,6 @@ func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
 	t.Helper()
 	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
 	return service
-}
-
-// listenForRoomSync runs service's room sync, as cmd/dispatch does, until the test ends
-// (startRoomSync), and waits for its listener hub to listen, which it does once its LISTEN
-// connection is up: what names the service in the wait.
-func listenForRoomSync(t *testing.T, what string, service *Service) {
-	t.Helper()
-	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
-	testwait.Receive(t, what+"'s room sync to listen", listening)
 }
 
 // Two rebuilds of one document on two processes that each loaded the same history that cannot
