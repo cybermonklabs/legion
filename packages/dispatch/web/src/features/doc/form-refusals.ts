@@ -6,12 +6,14 @@ import type { ArtifactApproval } from "../../api/types";
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
  * approval request it refused, under the request's own key (`requestRefusalKey`, its ask). The
- * header (`ApprovalChip`) of each document the request names and each ask body of the request
- * (`ask-body/AskBody.tsx`, whose answer form, `useAskAnswerForm`, reads it) read it there. An ask
- * body has two hosts: an ask's card (`inbox/AskCard.tsx`) and Dashboard's tab
- * (`dashboard/DashboardAskBody.tsx`). So a refusal of a press in one place shows in each place
- * that shows the request, and in no place that shows another request. A header's Approve with no
- * request open is kept for its document alone (`approvalRefusalKey`).
+ * header (`ApprovalChip`) of each document awaiting an answer to that request, the reading
+ * column's approval controls (`inbox/ApprovalRequestReview.tsx`), and each ask body's answer form
+ * (`inbox/useAskAnswerForm.ts`) keep and read refusals there. The reading column shows the
+ * refusal only if its header chip reads a different key. An ask body has two hosts: an ask's
+ * card (`inbox/AskCard.tsx`) and Dashboard's tab (`dashboard/DashboardAskBody.tsx`). So a refusal
+ * of a press in one place shows in each place that shows the request, and in no place that shows
+ * another request. A header's Approve with no request open is kept for its document alone
+ * (`approvalRefusalKey`).
  *
  * A refusal belongs to that request, not to the ask body or the header that shows it, for the
  * reason an unsent answer belongs to its ask (`inbox/answer-drafts.ts`): a host can draw its ask

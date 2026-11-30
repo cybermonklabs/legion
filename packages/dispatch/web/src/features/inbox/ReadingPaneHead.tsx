@@ -252,7 +252,12 @@ export function ReadingPaneHead({
       )}
       {artifact === undefined || approval === undefined ? null : (
         <>
-          <ApprovalRequestReview ask={ask} documents={requestDocuments} onAnswered={onAnswered} />
+          <ApprovalRequestReview
+            artifact={artifact}
+            ask={ask}
+            documents={requestDocuments}
+            onAnswered={onAnswered}
+          />
           {/* The document's chip, with Request changes: Approve is the request's own, above. */}
           <ApprovalChip
             approve={false}

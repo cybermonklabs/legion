@@ -1,8 +1,8 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { ApiError, api } from "../../api/client";
-import type { Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { ApiError, api, isSpecFormRefusal } from "../../api/client";
+import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
   dangerText,
@@ -13,6 +13,16 @@ import {
   textMutedOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/classes";
+import {
+  approvalRefusalKey,
+  type FormRefusalPress,
+  pressOn,
+  requestRefusalKey,
+  requestVersions,
+  setFormRefusal,
+  useFormRefusal,
+  useRefusalSurface,
+} from "../doc/form-refusals";
 import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { artifactQueryOptions } from "./PaneDocument";
@@ -141,10 +151,10 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   );
 }
 
-/** The press of Approve: the request it answers, at the revision the column drew, and its
- *  documents' names for the shell's pending-writes indicator. */
+/** The press of Approve: the request at the revision the column drew, the surface and document
+ *  versions the form refusal answers, and the document names for the pending-writes indicator. */
 interface ApprovePress extends AskPress {
-  readonly ask: Ask;
+  readonly at: FormRefusalPress;
   readonly names: string;
 }
 
@@ -161,27 +171,49 @@ interface ApprovePress extends AskPress {
  * review: the column says so, reads the Inbox again, and offers the request at its new versions.
  * Any other refusal is shown in Dispatch's own words, and nothing more is written.
  *
+ * A form refusal (`SPEC_FORM`) is kept for the request and the versions judged. If the lead
+ * document's header chip reads that key, it shows the refusal and opens Request changes with
+ * Dispatch's reason. Otherwise the request's own alert shows the refusal here.
+ *
  * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`): the row leaves
  * the Inbox as it goes and comes back if Dispatch refuses it, and the ask is held under the
  * column while the answer is out or refused, so the column shows the refusal.
  */
 export function ApprovalRequestReview({
+  artifact,
   ask,
   documents,
   onAnswered,
 }: {
+  artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   /** The reader's approval landed; the list selects the next row. */
   onAnswered: (askId: string) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const refusalSurface = useRefusalSurface();
+  const formRefusalKey = requestRefusalKey(ask.id);
+  const approval = ask.approval;
+  const versions =
+    approval === undefined
+      ? undefined
+      : requestVersions(approval.documents, {
+          artifact_id: approval.artifact_id,
+          version: approval.version,
+        });
+  const formRefusal = useFormRefusal(formRefusalKey, versions);
+  const chipShowsFormRefusal =
+    approvalRefusalKey(artifact.approval, artifact.id) === formRefusalKey;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
     label: (press) => `Approval of ${press.names}`,
     method: "POST",
     write: (press, bounds) =>
       api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
     onError: (error, press) => {
+      if (isSpecFormRefusal(error)) {
+        setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
+      }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         // The Inbox read holds the request at its new revision and versions, and each document
         // its new state; the useOutstandingAnswerWrite above has read the Inbox again already.
@@ -193,6 +225,7 @@ export function ApprovalRequestReview({
       }
     },
     onSuccess: (_answered, press) => {
+      setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       onAnswered(press.ask.id);
       for (const document of press.ask.approval === undefined
         ? []
@@ -209,7 +242,12 @@ export function ApprovalRequestReview({
       }
     },
   });
-  const refusal = approve.isError ? approve.error : null;
+  const refusal =
+    approve.isError && !isSpecFormRefusal(approve.error)
+      ? approve.error
+      : chipShowsFormRefusal
+        ? undefined
+        : formRefusal;
   return (
     <>
       <ul
@@ -237,8 +275,10 @@ export function ApprovalRequestReview({
           data-approval-request-approve=""
           onClick={() => {
             if (approve.isPending) return;
+            setFormRefusal(formRefusalKey, undefined);
             approve.mutate({
               ask,
+              at: pressOn(refusalSurface, versions),
               names: documents.map(({ document }) => document.name).join(" and "),
             });
           }}
@@ -247,7 +287,7 @@ export function ApprovalRequestReview({
           {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
-      {refusal === null ? null : (
+      {refusal === undefined ? null : (
         <p className={`basis-full text-sm whitespace-pre-line ${dangerText}`} role="alert">
           {refusal instanceof ApiError && refusal.code === "ASK_EDITED"
             ? APPROVAL_REQUEST_WORDS.edited
